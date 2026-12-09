@@ -26,3 +26,30 @@ jobs:
         run: ruff check src tests tools
       - name: Валидатор манифеста
         run: python tools/validate_manifest.py manifest/components.json
+
+  # Вендоренные приложения (D-016): сьюты живут в своих каталогах и
+  # запускаются на своей штатной ОС — tray разрабатывался под Windows
+  # (часть тестов платформозависима), omarchy — под Linux.
+  apps-tray:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: unittest (офлайн)
+        working-directory: apps/bypass-tray
+        run: python -m unittest discover -s tests -p "test_*.py"
+
+  apps-omarchy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Установка pytest
+        run: python -m pip install pytest
+      - name: pytest (офлайн)
+        working-directory: apps/bypass-omarchy
+        run: python -m pytest tests/ -q
