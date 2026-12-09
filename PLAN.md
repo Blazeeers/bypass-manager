@@ -1,15 +1,41 @@
 # PLAN.md — план подготовки общей программы (bypass-manager)
 
-Статус: черновик v1, 09.12.2026. Основан на полном чтении обоих проектов:
-`Blazeeers/bypass-tray` v2.0.3.1 (Windows) и `Blazeeers/bypass-omarchy` 4.1.2
-(Linux/Omarchy). Оба — MIT, автор один.
+Статус: **v2, 09.12.2026**. Учтено ревью из issue #1: трёхслойное ядро
+(domain/services/platforms), src-layout, JSON-манифест, модель поставки,
+исправленная §4, исправленные фазы, критерий завершения. v1 — в истории git.
+Основан на полном чтении обоих проектов: `Blazeeers/bypass-tray` v2.0.3.1
+(Windows) и `Blazeeers/bypass-omarchy` 4.1.2 (Linux/Omarchy). Оба — MIT,
+автор один.
 
-## 1. Видение и границы
+Числовые метрики (модули, строки, тесты) — не константы плана: их источник
+правды — `tools/stats.py` (появится в фазе 0.1). Числа ниже зафиксированы на
+дату ревью и могут устаревать.
+
+## 1. Видение, границы и трёхслойная архитектура
 
 **Цель:** одно чистое ядро на Python 3.10+ (stdlib; psutil — только в трафике),
 из которого оба приложения собираются поверх: Windows-трей (pystray +
 pywebview/Tk) и Linux-виджет (QML-бар + CLI + агент JSON-RPC). Ядро знает
 «что делать», адаптеры — «чем делать на этой ОС».
+
+**Трёхслойная архитектура** (правка issue #1, P0.1). Формулировка «ядро —
+только логика без системных вызовов» из v1 противоречила составу ядра
+(traffic, updates, manifest, health делают I/O). Разрешение — три слоя и
+явные порты:
+
+- `core/domain` — чистые функции: парсинг ссылок, нормализация конфига,
+  FSM мастера, сравнение версий, политика. Запрещены `subprocess`, `socket`,
+  `os.system`, `psutil`, `platform`; `pathlib` — только по явно переданным
+  путям, без обходов.
+- `core/services` — I/O только через порты: `Clock`, `Fs`, `Http`, `Net`,
+  `Process`, `Paths`, `SecretsStore`, `Notify` (+ `Dns`, `Scheduler`,
+  `Logging` — список финализируется по инвентаризации побочных эффектов,
+  фаза 0.1).
+- `platforms/*` — реализации портов и платформенные протоколы.
+
+Правило импортов (grep-тесты в CI): `domain` не импортирует `services` и
+`platforms`; `services` не импортирует `platforms`; `core` не импортирует
+`platforms`.
 
 **Границы (что НЕ объединяется никогда):**
 
@@ -22,188 +48,233 @@ pywebview/Tk) и Linux-виджет (QML-бар + CLI + агент JSON-RPC). Я
 - Элевация: UAC против sudo/polkit.
 - Упаковка: PyInstaller ONEDIR против install.sh/git + AUR.
 
-**Принцип:** ядро — только логика без системных вызовов. Всё, что трогает
-систему, — за интерфейсами адаптеров (`platforms/base.py`).
+## 2. Текущее состояние (факты для решения; исправлено по issue #1)
 
-## 2. Текущее состояние (факты для решения)
+В v1 Linux-часть занижена примерно на четверть: учтён только
+`lib/omavpn_core`, без монолитного CLI `bin/omavpn`.
 
 | | bypass-tray (Windows) | bypass-omarchy (Linux) |
 |---|---|---|
-| Ядро | 55 модулей, ~34 тыс. строк (`src/bypass_tray/`) | 31 модуль, ~18,5 тыс. строк (`lib/omavpn_core/`) |
+| Ядро | 54 модуля, ~34 тыс. строк (`src/bypass_tray/`) | `lib/omavpn_core/` — 34 файла, ~18,5 тыс. строк; ПЛЮС `bin/omavpn` — монолитный CLI ~6,3 тыс. строк (216 функций) |
 | UI | web (JS/CSS) + pywebview, Tk-запас; pystray | QML-виджет бара; CLI; панель через JSON-RPC-агент |
-| Тесты | 1686 unittest, офлайн-контракт | ~1472 pytest |
+| Тесты | 1686 unittest, офлайн-контракт | 1526 pytest (4.1.2) |
 | Xray | да (скачивается из releases/latest БЕЗ хеша) | да (версия+sha256 закреплены в install.sh) |
 | Автообновление компонентов | ЧАСОМ молча ставит (дефолт True) | только проверка, установка явной кнопкой |
 | TUN | tun2socks v2.7.0 + wintun 0.14.1 | sing-box 1.14.1 |
 | Обход DPI | zapret 2.0 (Flowseal), служба | zapret/zapret2 (bol-van), юниты |
 | Мост | tg-ws-proxy (Flowseal) | tg-ws-proxy (Flowseal) + сборка из исходников |
-| Парсинг ссылок | vpn_import.py (чистый, покрыт) | внутри vpn.py |
+| Парсинг ссылок | `vpn_import.py` (чистый, покрыт) | **`bin/omavpn` (`parse_share_links`)**, не `vpn.py` |
+| Генерация конфига Xray | `xray.py` build_config | **`bin/omavpn` (`build_xray`)**, не `vpn.py` |
 | Валидация конфига Xray | нет (`xray -test` только для гео-файлов) | да: `-test` на временной копии `.json` |
 | Частичный сбой GitHub | молча «актуально» | partial + кэш 10 мин |
 | Убийство процессов | по имени (taskkill /im) | по точному пути |
 | Дедлайн «Отключить всё» | нет общего | 200 с |
 | Telegram API-вход для ботов | нет (только доменное правило) | да: HTTP 127.0.0.1:10810, fail-closed |
 
-Вывод: ядра параллельны (~20 совпадающих по смыслу модулей), но разошлись в
-детализации. Где реализация лучше — брать её; расхождения фиксировать в §4.
+**Ключевое следствие (правка issue #1):** `lib/omavpn_core/vpn.py` (738 строк)
+— обёртка над процессом `bin/omavpn` (`run_omavpn`); парсинг ссылок и
+генерация конфига Xray живут в монолитном CLI. Значит:
 
-## 3. Структура репозитория
+- фаза 2 (листовые модули) для links берёт эталон Windows (`vpn_import.py`)
+  и добавляет тесты на случай linux-фиксов из `bin/omavpn`;
+- фаза 3 — это **выделение логики из монолитного CLI**, а не порт модуля;
+  оценка фаз 2–3 поднята соответственно (§9).
+
+Вывод по совпадению: ядра параллельны (~20 совпадающих по смыслу модулей),
+но разошлись в детализации. Где реализация лучше — брать её; расхождения
+фиксировать в §4 и `docs/decisions.md`.
+
+## 3. Структура репозитория (src-layout; правка issue #1, P0.2)
+
+`core/` и `platforms/` в корне — не устанавливаемый пакет, а `import core` —
+слишком общее имя. Репозиторий — дистрибутив `bypass-manager` (SemVer, теги),
+пакет импорта `bypass_manager` в src-layout. Модель поставки — §6.
 
 ```
 bypass-manager/
 ├── PLAN.md
 ├── README.md
-├── pyproject.toml              # bypass-manager, Python >=3.10, dev: pytest
-├── core/                       # ЧИСТЫЙ Python, ноль системных вызовов
-│   ├── __init__.py
-│   ├── config/                 # дефолты, нормализация, миграции, пути-контракт
-│   ├── links/                  # vless/vmess/trojan/ss, base64-подписки, JSON
-│   ├── profiles/               # каталог профилей, пресеты, шаблоны, кастомные
-│   ├── routes/                 # правила маршрутизации, оверрайды, аудит-данные
-│   ├── xrayconfig/             # генерация конфига Xray (superset режимов)
-│   ├── secrets/                # маскирование ссылок, UUID, ключей REALITY
-│   ├── health/                 # пробы HTTP/TCP, уровни, вердикты, эскалация
-│   ├── history/                # журнал действий, история уровня, сводки
-│   ├── traffic/                # счётчики (psutil), xray statsquery, EMA
-│   ├── transfer/               # экспорт/импорт настроек (safe/full)
-│   ├── wizard/                 # конечный автомат мастера, schema-миграции
-│   ├── updates/                # GitHub-теги, сравнение версий, partial-кэш
-│   ├── manifest/               # загрузчик компонентов: манифест + sha256
-│   ├── panic/                  # порядок «Отключить всё», отчёт по шагам
-│   ├── telegram/               # режимы xray/tgws, конфиги, подсказки
-│   ├── blocked/                # Re:filter: валидация, состояние обновления
-│   ├── jobs/                   # реестр фоновых задач (прогресс, отмена)
-│   └── contract/               # API-контракт: белый список действий, схемы
-├── platforms/
-│   ├── base.py                 # protocols: Services, DpiBypass, Tun,
-│   │                           #   SystemProxy, Elevation, Tray, NetworkWatch,
-│   │                           #   Processes, Installer
-│   ├── windows/                # из bypass-tray: winreg, sc.exe, UAC, netsh,
-│   │                           #   WinDivert, wintun, pystray, taskkill→по пути
-│   └── linux/                  # из bypass-omarchy: systemd, NM-хуки, polkit,
-│                               #   nfqueue/zapret2, sing-box, unix-сокет
+├── CHANGELOG.md
+├── LICENSE                        # MIT, blazeeers
+├── pyproject.toml                 # bypass-manager, Python >=3.10,
+│                                  # dev: pytest, ruff
+├── src/
+│   └── bypass_manager/
+│       ├── __init__.py            # __version__ (SemVer)
+│       ├── core/
+│       │   ├── domain/            # ЧИСТЫЕ функции, ноль I/O
+│       │   │   ├── links/         # vless/vmess/trojan/ss, base64-подписки
+│       │   │   ├── versions/      # сравнение версий
+│       │   │   ├── secrets/       # маскирование ссылок, UUID, ключей
+│       │   │   ├── config/        # нормализация, схемы (чистая часть)
+│       │   │   ├── profiles/      # пресеты, шаблоны, кастомные (данные+логика)
+│       │   │   ├── wizard/        # FSM мастера
+│       │   │   └── policy/        # guard/эскалация/panic — чистая политика
+│       │   └── services/          # I/O только через порты
+│       │       ├── ports.py       # Clock, Fs, Http, Net, Process, Paths,
+│       │       │                  #   SecretsStore, Notify (+ инвентарь 0.1)
+│       │       ├── links/         # загрузка подписок через порт Http
+│       │       ├── manifest/      # загрузчик компонентов: манифест + sha256
+│       │       ├── health/        # пробы через порты Http/Net
+│       │       ├── history/       # журнал действий, история уровня
+│       │       ├── traffic/       # счётчики (psutil), xray statsquery, EMA
+│       │       ├── transfer/      # экспорт/импорт настроек (safe/full)
+│       │       ├── updates/       # GitHub-теги, partial-кэш
+│       │       ├── panic/         # порядок «Отключить всё», отчёт по шагам
+│       │       ├── telegram/      # режимы xray/tgws, конфиги
+│       │       ├── blocked/       # Re:filter: валидация
+│       │       ├── jobs/          # реестр фоновых задач
+│       │       └── contract/      # схема снимка (schema_version), действия
+│       └── platforms/
+│           ├── base.py            # протоколы: Services, DpiBypass, Tun,
+│           │                      #   SystemProxy, Elevation, Shell,
+│           │                      #   NetworkWatch, Processes, Installer
+│           ├── windows/           # winreg, sc.exe, UAC, netsh, WinDivert,
+│           │                      #   wintun, pystray
+│           └── linux/             # systemd, NM-хуки, polkit, nfqueue/zapret2,
+│                                  #   sing-box, unix-сокет
 ├── manifest/
-│   └── components.yaml         # версии + sha256 + ассеты (§5)
-├── tests/                      # общие офлайн-тесты ядра
-├── .github/workflows/          # CI: pytest на ubuntu + windows
+│   └── components.json            # JSON (stdlib), не YAML — §5
+├── tools/
+│   ├── stats.py                   # счётчик модулей/строк/тестов обоих проектов
+│   └── validate_manifest.py       # валидатор манифеста
+├── tests/                         # офлайн pytest: domain, services (фейковые
+│                                  #   порты), grep-правила импортов
+├── .github/workflows/             # CI: pytest ubuntu + windows, 3.10–3.13
 └── docs/
-    ├── CONTRACT.md             # контракт API (общий для обоих UI)
-    └── decisions.md            # журнал решений по расхождениям (§4)
+    ├── CONTRACT.md                # контракт API (общий для обоих UI)
+    ├── decisions.md               # журнал решений по расхождениям (§4)
+    └── inventory/
+        └── side-effects.md        # инвентаризация побочных эффектов (фаза 0.1)
 ```
-
-Правило импортов: `core/*` не импортирует `platforms/*`; адаптеры могут
-импортировать ядро. Кросс-проверка grep-тестом в CI.
 
 ## 4. Соответствие модулей и правила выбора эталона
 
 Правило при расхождении: брать реализацию с лучшими тестами и более свежим
 фиксом; решение записывать в `docs/decisions.md`.
 
-| Тема | Windows (bypass-tray) | Linux (omavpn_core) | Ядро | Эталон |
+**Уточнение (правка issue #1, P1):** критерий «эталон по лучшим тестам»
+слишком мягкий для модулей с семантически разным поведением (routes, health,
+wizard: аудит маршрутов и process-правила в Linux против глубокой проверки
+YouTube в Windows). Для них нужны **golden-тесты, снятые с обоих проектов**,
+и явный список «какое поведение эталонное» по каждому пункту — до написания
+общего кода.
+
+| Тема | Windows (bypass-tray) | Linux (omavpn) | Ядро | Эталон |
 |---|---|---|---|---|
-| Конфиг, нормализация | config.py (1294) | config.py, migrate.py | core/config | Windows (миграции/бэкапы битых файлов) + linux-идея версионной схемы |
-| Пути, state, store | app_paths.py | paths.py, state.py, store.py | core/config (контракт путей) | адаптеры |
-| Ссылки/подписка | vpn_import.py, vpn_subscription.py | vpn.py (парсинг) | core/links | Windows (чище, лимиты 512КБ/500) + linux-фиксы DC из конфига |
-| Профили/пресеты | profiles.py, presets.py, profile_templates.py, custom_profiles.py | profiles.py, presets.py | core/profiles | Windows (20 профилей, 10 шаблонов, кастомные) + linux «Стандартные» |
-| Маршруты/оверрайды | routes.py (1263) | netmap.py, маршруты в vpn.py | core/routes | Windows (аудит, откат, escalation-источники) |
-| Генерация конфига Xray | xray.py build_config | vpn.py build_xray | core/xrayconfig | superset: Windows-режимы + linux telegram-api вход и `-test` |
-| Секреты | secrets.py | secrets.py | core/secrets | сравнить, вероятно идентичны |
-| Health-пробы | health.py (1413) | checks.py, liveness.py | core/health | Windows (глубокая проверка YouTube) + linux «нет стратегии=warn», partial |
-| История/журнал | history.py, activity.py | history.py, activity.py | core/history | Windows (500/48ч + 60 записей) |
-| Трафик | traffic.py, xraystats.py | traffic.py | core/traffic | Windows (EMA, StatsService) |
-| Перенос | transfer.py | transfer.py | core/transfer | Windows (safe/full, бэкапы) |
-| Мастер | wizard.py (251) + web/wizard.js | wizard.py, fsm.py | core/wizard | Windows (8 шагов, schema) + linux snooze |
-| Обновления | updates.py, components.py, components_auto.py, app_update.py, self_update.py | updater.py (2252) | core/updates + platforms/install | LINUX: partial-статус, sha256, явная установка; Windows-UI кнопки |
-| Паника | panic.py | panic.py | core/panic | LINUX: дедлайн 200 с, kill по пути; Windows: отчёт по шагам |
-| Guard/надзиратель | guard.py | supervisor.py, fsm.py | core (политика лечения) + адаптеры | Linux fsm (конечный автомат) + windows эскалация 15/30/60 |
-| Статус | status.py | status.py, store.py | core/contract (схема снимка) | адаптеры собирают |
-| API/фасад | api.py (3639), bridge.py | api.py, server.py (JSON-RPC) | core/contract (белый список действий) | свести в один CONTRACT.md |
-| Задачи | jobs.py | jobs.py | core/jobs | Windows (лимит, отмена) |
-| Telegram | telegram.py, telegram_config.py | в vpn.py | core/telegram | Windows + linux API-вход и честный путь |
-| Blocked-список | blocked.py | (в updater/setup) | core/blocked | Windows (валидация protobuf + -test) |
+| Конфиг, нормализация | config.py (1294) | config.py, migrate.py | core/domain/config | Windows (миграции/бэкапы битых файлов) + linux-идея версионной схемы |
+| Пути, state, store | app_paths.py | paths.py, state.py, store.py | порт Paths + адаптеры | адаптеры |
+| Ссылки/подписка | vpn_import.py, vpn_subscription.py | **bin/omavpn: parse_share_links** | core/domain/links + core/services/links | Windows (чище, лимиты 512КБ/500) + linux-фиксы DC из конфига; golden-тесты |
+| Профили/пресеты | profiles.py, presets.py, profile_templates.py, custom_profiles.py | profiles.py, presets.py | core/domain/profiles | Windows (20 профилей, 10 шаблонов, кастомные) + linux «Стандартные» |
+| Маршруты/оверрайды | routes.py (1263) | netmap.py, маршруты в bin/omavpn | core/domain + policy | **golden-тесты с обоих проектов**; поведение расходятся семантически |
+| Генерация конфига Xray | xray.py build_config | **bin/omavpn: build_xray** | core/services/xrayconfig + golden-конфиги | superset: Windows-режимы + linux telegram-api вход и `-test` |
+| Секреты | secrets.py | secrets.py | core/domain/secrets | сравнить, вероятно идентичны |
+| Health-пробы | health.py (1413) | checks.py, liveness.py | core/services/health | Windows (глубокая проверка YouTube) + linux «нет стратегии=warn», partial; **golden-тесты** |
+| История/журнал | history.py, activity.py | history.py, activity.py | core/services/history | Windows (500/48ч + 60 записей) |
+| Трафик | traffic.py, xraystats.py | traffic.py | core/services/traffic | Windows (EMA, StatsService) |
+| Перенос | transfer.py | transfer.py | core/services/transfer | Windows (safe/full, бэкапы) |
+| Мастер | wizard.py (251) + web/wizard.js | wizard.py, fsm.py | core/domain/wizard | Windows (8 шагов, schema) + linux snooze; **golden-тесты FSM** |
+| Обновления | updates.py, components.py, components_auto.py, app_update.py, self_update.py | updater.py (2252) | core/services/updates + platforms/install | LINUX: partial-статус, sha256, явная установка; Windows-UI кнопки |
+| Паника | panic.py | panic.py | core/domain/policy + services | LINUX: дедлайн 200 с, kill по пути; Windows: отчёт по шагам |
+| Guard/надзиратель | guard.py | supervisor.py, fsm.py | core/domain/policy + адаптеры | Linux fsm (конечный автомат) + windows эскалация 15/30/60 |
+| Статус | status.py | status.py, store.py | core/services/contract (схема снимка) | адаптеры собирают |
+| API/фасад | api.py (3639), bridge.py | api.py, server.py (JSON-RPC) | core/services/contract (белый список действий) | свести в один CONTRACT.md |
+| Задачи | jobs.py | jobs.py | core/services/jobs | Windows (лимит, отмена) |
+| Telegram | telegram.py, telegram_config.py | в bin/omavpn | core/services/telegram + domain | Windows + linux API-вход и честный путь |
+| Blocked-список | blocked.py | (в updater/setup) | core/services/blocked | Windows (валидация protobuf + -test) |
 | Zapret | strategy.py, zapret_core.py | zapret2.py | не ядро: платформенные | — |
 | TUN | tun.py | sing-box | не ядро: платформенные | — |
 | Droute | droute.py | нет | платформенный (Windows) | — |
 | UI | ui.py, settings_ui.py, widgets.py, web_window.py, web/ | shell-plugin QML | не ядро; общие только design-токены (CSS) и контракт действий | — |
 | Автозапуск/планировщик | autostart.py, scheduled_task.py | systemd-таймеры | платформенные | — |
-| Установка/удаление | install.bat, uninstall.py | install.sh, uninstall.sh | core/manifest (загрузки) + платформенные сценарии | манифест общий |
+| Установка/удаление | install.bat, uninstall.py | install.sh, uninstall.sh | core/services/manifest (загрузки) + платформенные сценарии | манифест общий |
 
-## 5. Манифест компонентов (`manifest/components.yaml`)
+## 5. Манифест компонентов: формат, доверие, атомарность
 
-Единственный источник правды о загрузках для обеих ОС. Закрепленные версии —
-из `install.sh` bypass-omarchy и CI bypass-tray; sha256linux уже закреплены там
-же, остальные проставить после сверки с GitHub (до сверки — `sha256: TODO`,
-установщик с TODO-хешем отказывается ставить).
+Единственный источник правды о загрузках для обеих ОС.
 
-```yaml
-version: 1
-components:
-  xray:
-    repo: XTLS/Xray-core
-    pinned: "26.3.27"
-    assets:
-      windows/amd64: {file: Xray-windows-64.zip, sha256: TODO}
-      linux/amd64:   {file: Xray-linux-64.zip,
-                      sha256: 23cd9af937744d97776ee35ecad4972cf4b2109d1e0fe6be9930467608f7c8ae}
-      linux/arm64:   {file: Xray-linux-arm64-v8a.zip,
-                      sha256: 4d30283ae614e3057f730f67cd088a42be6fdf91f8639d82cb69e48cde80413c}
-      linux/armv7:   {file: Xray-linux-arm32-v7a.zip,
-                      sha256: c7265ae13c63ca0241a037df4ef960ad37938c8a67d984cc08834b2cfdf5654b}
-      linux/armv6:   {file: Xray-linux-arm32-v6.zip, sha256: TODO}
-  sing-box:                      # только linux
-    repo: SagerNet/sing-box
-    pinned: "1.14.1"
-    assets:
-      linux/amd64: {file: sing-box-1.14.1-linux-amd64.tar.gz,
-                    sha256: 12cb2816b52febb356f6a885b740cc8758c3f30b8ae0ca8edba80f0d2d35343f}
-      linux/arm64: {file: sing-box-1.14.1-linux-arm64.tar.gz,
-                    sha256: 6060b42fa84c5dcaeae1799af7f61b0f1ae4855d9d5ddc9e02baba17154b3ae2}
-      linux/armv7: {file: sing-box-1.14.1-linux-armv7.tar.gz, sha256: TODO}
-      linux/armv6: {file: sing-box-1.14.1-linux-armv6.tar.gz, sha256: TODO}
-  tun2socks:                     # только windows
-    repo: xjasonlyu/tun2socks
-    pinned: "v2.7.0"
-    assets:
-      windows/amd64: {file: tun2socks-windows-amd64.zip, sha256: TODO}
-  wintun:                        # только windows
-    url_base: https://www.wintun.net/builds
-    pinned: "0.14.1"
-    assets:
-      windows/amd64: {file: wintun-0.14.1.zip, sha256: TODO}
-  tgws:
-    repo: Flowseal/tg-ws-proxy
-    pinned: latest-checked       # тег фиксируется при обновлении манифеста
-    assets:
-      windows/amd64: {file: TgWsProxy_windows_x64.zip, sha256: TODO}
-      linux/amd64:   {file: TgWsProxy_linux_amd64.tar.gz, sha256: TODO}
-      linux/arm64:   {file: TgWsProxy_linux_arm64.tar.gz, sha256: TODO}
-    fallback: build-from-source  # как в bypass-omarchy 4.1.1
-  zapret:                        # платформенно-разные
-    windows: {repo: Flowseal/zapret-discord-youtube, pinned: TODO}
-    linux:   {repo: bol-van/zapret2, mode: manual}   # автоустановки нет, только проверка+хеш
-  refilter:
-    repo: 1andrevich/Re-filter-lists
-    file: geosite-refilter.dat
-    pinned: TODO
-```
+### 5.1 Формат — JSON (правка issue #1, P0.3)
 
-Правила загрузчика `core/manifest/`:
+YAML тянет PyYAML, что нарушает «только stdlib»; TOML через `tomllib`
+доступен только с 3.11 при заявленных 3.10. Решение: `manifest/components.json`
+(читается stdlib `json` на 3.10+). Стартовые данные — из `install.sh`
+bypass-omarchy и CI bypass-tray; хеши сверяются с GitHub.
+
+### 5.2 Чек-лист хешей ДО включения отказа (правка issue #1, P0.3)
+
+`sha256: TODO` и `pinned: latest-checked` противоречат правилу «только
+закреплённый тег»: если установщик выйдет с TODO-хеши, приложения просто
+перестанут ставить компоненты — это кирпич, а не безопасность. Поэтому:
+
+1. До включения отказа в установщиках ВСЕ ассеты текущих закреплённых версий
+   получают реальные sha256 (сверка с GitHub, фиксация в манифесте).
+2. `tgws` фиксируется точным тегом; `latest-checked` исключается.
+3. Компонент с TODO-хешем после включения отказа считается «недоступен»:
+   установщик честно сообщает причину и не ломает остальные компоненты.
+
+### 5.3 Цепочка доверия и бутстрап (правка issue #1, P0.3)
+
+- Манифест — одна точка компрометации для двух ОС. Решение: манифест
+  поставляется **внутри подписанного релиза ядра** (или подписывается
+  отдельно, minisign/Sigstore — решение за фазой 1), а не как отдельный
+  файл с GitHub.
+- `install.sh` не может прочитать манифест, пока ядро не установлено —
+  бутстрап-цикл. Явная цепочка: `install.sh` с закреплённым sha256 архива
+  ядра → скачивание → сверка → распаковка → только затем чтение манифеста.
+
+### 5.4 Атомарность комплекта и восстановление (дополнение issue #1, P0)
+
+Публикация комплекта (бинарник + гео-базы) из нескольких переименований
+оставляет смесь версий при сбое между ними; параллельные запуски
+установщика перезаписывают файлы друг друга. Правила:
+
+1. Комплект готовится и проверяется в отдельном staging-каталоге.
+2. Обновления одного компонента сериализуются (лок).
+3. Публикация — ОДНИМ переключением активной версии (единый rename
+   каталога/связки), а не серией файловых rename.
+4. Предыдущий рабочий комплект хранится до подтверждения запуска.
+5. Windows: если файл занят или процесс не удаётся остановить — отказ с
+   понятным отчётом; процесс не убиваем «в лоб».
+
+**Приёмка:** прерывание на каждом шаге публикации, занятый файл и два
+одновременных запуска. После повторного запуска доступен целиком старый или
+целиком новый комплект. При провале проверки запуска восстанавливается
+предыдущий.
+
+### 5.5 Правила загрузчика `core/services/manifest/`
 
 1. Определение платформы: `sys.platform` + архитектура (`platform.machine`,
    для windows — разрядность exe). Неизвестная связка → честный отказ.
 2. Загрузка только по закреплённому тегу/версии из манифеста; «latest» —
    исключительно как информация «что вышло», не как источник установки.
-3. sha256 сверяется ДО распаковки; при `TODO` или несовпадении — установка
-   отклоняется с понятным текстом (по образцу `verify_sha256` из install.sh).
-4. Атомарная публикация: временный файл в том же каталоге → rename; комплект
-   (ядро+гео-базы) готовится целиком до публикации; прежнему файлу — бэкап
-   жёсткой ссылкой/копией, лимит 3 копии (как в bypass-omarchy 4.0.12).
-5. Partial-политика GitHub: сбой одного компонента ≠ «всё актуально»
+3. sha256 сверяется ДО распаковки; при несовпадении — установка отклоняется
+   с понятным текстом (по образцу `verify_sha256` из install.sh).
+4. Partial-политика GitHub: сбой одного компонента ≠ «всё актуально»
    (статус partial, кэш ошибки 10 мин, честная строка в UI).
 
-## 6. Платформенные адаптеры (`platforms/base.py`)
+## 6. Модель поставки и потребления ядра (новая секция, issue #1, P0.2)
 
-Protocols (только сигнатуры + докстринги на первом этапе):
+- Дистрибутив `bypass-manager`: SemVer, теги `v*`, CHANGELOG.md. Ломающее
+  изменение — только в мажорной версии.
+- Приложения потребляют **пиннутый тег** ядра (первоначально; submodule —
+  возможная альтернатива, решение в decisions.md).
+- Рассинхрон ловится **ночным CI обоих приложений**: гоняет свои сьюты
+  против `bypass-manager@main`. Без этого правило «заморозки» (§12.3)
+  неудержимо.
+- Ядро релизится независимо от приложений; в release notes приложений
+  указывается версия ядра.
+
+## 7. Платформенные адаптеры и порты
+
+**Правка issue #1 (P1): протоколы не задаются сверху вниз.** Сначала —
+инвентаризация побочных эффектов по обоим кодовым базам
+(`docs/inventory/side-effects.md`, фаза 0.1), из неё — порты
+`core/services/ports.py` и протоколы `platforms/base.py`, потом код.
+
+Кандидаты в порты: `Clock`, `Fs`, `Http`, `Net`, `Process`, `Paths`,
+`SecretsStore`, `Notify`, `Dns`, `Scheduler`, `Logging`.
+
+Протоколы платформенного уровня (сигнатуры + докстринги на первом этапе):
 
 - `Services`: start/stop/restart/state — sc.exe (Windows) / systemctl (Linux).
 - `DpiBypass`: install/start/stop/strategy — winws2+WinDivert-служба /
@@ -212,136 +283,169 @@ Protocols (только сигнатуры + докстринги на перв�
 - `SystemProxy`: enable/disable/is_ours — реестр HKCU / no-op (на Linux нет
   глобального прокси; адаптер возвращает «не применимо», ядро не падает).
 - `Elevation`: elevate(action) — UAC / pkexec+sudo с одним запросом.
-- `Tray`: show/hide/icon/menu — pystray / Quickshell-события агента.
+- `Shell` (вместо `Tray` — на Linux нет трея): Windows — pystray-меню;
+  Linux — события Quickshell-бара через агент.
 - `NetworkWatch`: on_change(callback) — опрос шлюза / NM-dispatcher.
 - `Processes`: kill_exact_path, list_by_name — psutil у обеих ОС, но убийство
   только по точному пути exe (урок bypass-omarchy 4.0.12); taskkill/sc stop —
   только внутри платформенного адаптера.
-- `Installer`: install_component/remove_component — поверх core/manifest.
+- `Installer`: install_component/remove_component — поверх
+  core/services/manifest.
 
-Ядро (panic, guard-политика, wizard) вызывает ТОЛЬКО protocols. Тесты ядра
-подсовывают фейковые адаптеры — как сейчас подсовываются mock'и в обоих
-проектах.
+Ядро (policy, panic, wizard) вызывает ТОЛЬКО порты и протоколы. Тесты ядра
+подсовывают фейковые порты/адаптеры.
 
-## 7. Контракт API (`core/contract/`, `docs/CONTRACT.md`)
+## 8. Контракт API (`core/services/contract/`, `docs/CONTRACT.md`)
 
 Оба проекта уже имеют белый список действий (Windows `api.ACTIONS`, Linux
 `api.py` + JSON-RPC). Задачи:
 
 1. Свести действия в одну таблицу: имя → аргументы → ответ → побочные
-   эффекты (системные/сетевые/файловые). Расхождения (есть в одном, нет в
-   другом) — список «что добавить куда».
-2. Схема снимка состояния (status snapshot) — единый JSON: уровень, сервисы,
-   прокси, туннель, маршруты, обновления, история. UI обоих проектов рендерят
-   его; расширения — аддитивные поля (как linux `telegram_via` к `tg_path`).
+   эффекты (системные/сетевые/файловые). Расхождения — список «что добавить
+   куда».
+2. Схема снимка состояния (status snapshot) — единый JSON с **`schema_version`
+   и политикой «расширения — только аддитивные поля»** (правка issue #1, P2:
+   это заносится в CONTRACT.md, а не остаётся только словами в плане).
 3. Транспорт не унифицируется: Windows — pywebview-мост in-process, Linux —
    JSON-RPC на unix-сокете. Унифицированы имена, аргументы, ответы и правила
    отказа (`accepted: false + error`, без молчаливого успеха).
 4. Секреты через контракт не передаются в снимке; только по явному действию
    и с маскированием в журнале (secrets — общее ядро).
 
-## 8. Фазы и критерии приёмки
+## 9. Фазы, оценки, критерии приёмки (правка issue #1)
 
-### Фаза 0 — скелет (PR #1)
-Репозиторий, PLAN.md, каталоги, `platforms/base.py` (protocols),
-`core/links/` первым модулем (эталон — vpn_import.py Windows + тесты),
-манифест + валидатор, CI (ubuntu + windows, офлайн pytest).
-**Приёмка:** тесты зелёные на обеих ОС; grep-тест запрещённых импортов в core/
- зелёный; манифест валиден.
+Оценки — для одного мейнтейнера, в сессиях работы; пересматриваются после
+фазы 0.1 (появятся `tools/stats.py` и инвентаризация).
 
-### Фаза 1 — манифест и загрузчик (максимальная польза, минимальный риск)
-`core/manifest/`: определение платформы, выбор ассета, sha256-сверка,
-атомарная публикация, бэкапы (лимит 3), partial-политика GitHub.
-**Приёмка:** установщик ставит xray/tgws с проверкой хеша на тестовых
-ассетах; битый/чужой хеш — отказ; обрыв записи не оставляет полуправого
-бинарника. После фазы оба проекта могут точечно подменить свои загрузки
-(Windows: ensure_core/install_zapret/install_tgws/blocked.update;
-Linux: install.sh — на чтение манифеста).
+| Фаза | Оценка | Критерий приёмки | Что удаляется |
+|---|---|---|---|
+| **0.1** Инвентаризация и факты | 1–2 сессии | `side-effects.md` готов; `tools/stats.py` работает; §4 исправлена; формат манифеста (JSON) и цепочка доверия/бутстрапа зафиксированы | — |
+| **0** Скелет (PR #1) | 1–2 сессии | src-layout, pyproject, порты (по инвентарю), protocols; `core/domain/links` (эталон vpn_import.py + тесты); манифест JSON + валидатор; CI (ubuntu+windows, pytest, grep-тесты импортов) зелёные на обеих ОС, тесты офлайн | — |
+| **1** Манифест и загрузчик | 3–5 сессий | **Обязательное условие: полные хеши всех текущих ассетов до включения отказа; tgws — точный тег.** Порядок: сначала Windows (там дыра releases/latest), потом Linux install.sh через бутстрап-цепочку. Атомарность комплекта по §5.4 | Часовая автоустановка Windows из releases/latest без хеша |
+| **1+** Проверка поставляемых сборок | входит в фазу 1 | До подключения загрузчика: определено, привязан ли манифест к версии приложения или выпускается отдельно; указаны версии схемы, которые понимает каждый потребитель. Smoke-тест готовых Windows- и Linux-сборок в чистой среде: обновление с предыдущего релиза, чтение доставленного манифеста, загрузка локального тестового ассета. Старый потребитель с новым манифестом проверяется, если схема поставки допускает такую комбинацию | — |
+| **2** Листовые модули (урезанная) | 2–3 сессии | Только links (остаток), secrets, сравнение версий, presets-данные, transfer, blocked-валидация. Метод: **копирование + переименование импортов**. Критерий: сьюты обоих проектов зелёные БЕЗ правок. Переписывание — только когда оба сьютa проходят без правок | Дублирующийся парсинг/сравнение версий в обоих проектах |
+| **3** Конфиг Xray | 4–8 сессий (самая ценная и дорогая) | Выделение `parse_share_links`/`build_xray` из `bin/omavpn` в ядро; superset-генерация (режимы blocked/all, TUN-правила, DNS-inbound, bot-api правило до Re:filter, telegram-api вход 10810 fail-closed, verify-хост через proxy, geoip:telegram выше РФ, свои сервера правил v2); golden-конфиги; `xray -test` на обеих ОС (CI ставит ядро из манифеста); битый конфиг не затирает рабочий | `build_xray`/`parse_share_links` из `bin/omavpn` |
+| **4** Поведение | 6–10 сессий | health-пробы и вердикты (включая «нет стратегии в сети = warn», partial), guard/эскалация (15/30/60, до 5 серверов, оверрайды переживают аудит), panic с дедлайном 200 с, kill по точному пути, updates (partial + явная установка по дефолту), **миграция данных (§11)**. Golden-тесты routes/health/wizard из обоих проектов. Сценарии «частичный сбой GitHub», «отказ UAC», «прерванная публикация» воспроизводимы тестами | Дублирующаяся поведение-логика в обоих проектах |
+| **5** Адаптеры и внедрение | самая длинная | `platforms/windows/` из bypass-tray, `platforms/linux/` из bypass-omarchy. Внедрение по одному модулю за раз; в каждом проекте полный набор тестов зелёный после каждого шага; контрактные тесты адаптеров с фейковой платформой; поведенческих регрессий нет | Старые реализации модулей в обоих проектах |
+| **6** UI-контракт и релизы | 2–3 сессии | DESIGN-токены (CSS-палитра Windows web — общая), CONTRACT.md актуализирован (schema_version, аддитивность), единое версионирование ядра, CHANGELOG ядра, docs/support (контракт для ИИ-агентов по образцу bypass-omarchy: report/setup-plan/runbook), модель доверия апдейтера и подпись Windows-сборки (§13) | — |
 
-### Фаза 2 — чистые модули
-links (остаток), profiles/presets/templates/custom, secrets, config-нормализация,
-сравнение версий, transfer, history/activity, traffic/xraystats, wizard-FSM,
-jobs, blocked. Тесты портируются из обоих проектов (офлайн).
-**Приёмка:** каждый модуль имеет тесты из обоих наборов регрессий; расхождения
-зафиксированы в decisions.md.
+**Метрика завершения объединения** (правка issue #1, P0.4): «0 модулей с
+дублирующей логикой; оба приложения собираются с одного тега ядра; старые
+ядра удалены из обоих репозиториев».
 
-### Фаза 3 — конфиг Xray
-`core/xrayconfig/`: superset-генерация (режимы blocked/all, TUN-правила,
-DNS-inbound, bot-api правило до Re:filter, telegram-api вход 10810 с
-fail-closed, verify-хост через proxy, geoip:telegram выше РФ, свои сервера
-правил v2). Валидация `xray -test` на временной копии `.json` — часть ядра
-(вызов через адаптер Processes).
-**Приёмка:** конфиг проходит `xray -test` на обеих ОС (CI ставит ядро из
-манифеста); регрессии test_xray_*, test_tun (XrayTunRuleTests), linux
-build_xray-тесты — зелёные; битый конфиг не затирает рабочий.
+Фаза 5 внедрения (детали из v1): bypass-tray импортирует ядро вместо своих
+модулей, тесты остаются зелёными (1686 → постепенно общие); bypass-omarchy
+заменяет модули omavpn_core ядром; install.sh переводится на чтение
+манифеста (версии/хеши уже совпадут автоматически).
 
-### Фаза 4 — поведение
-health-пробы и вердикты (включая «нет стратегии в сети = warn», partial-статусы),
-политика guard/эскалации (15/30/60, до 5 серверов, оверрайды переживают аудит),
-panic с дедлайном 200 с и отчётом по шагам, kill по точному пути, updates
-(partial + явная установка по дефолту).
-**Приёмка:** регрессии health/guard/panic/updates из обоих проектов; сценарий
-«частичный сбой GitHub» и «отказ UAC» воспроизводимы тестами.
+Фазы 4+ (поведение и адаптеры) начинаются только после того, как листовой
+этап (фазы 1–2) доказал работоспособность процесса поставки.
 
-### Фаза 5 — адаптеры и внедрение в проекты
-`platforms/windows/` переносится из bypass-tray (winreg/sc/UAC/netsh/WinDivert/
-wintun/pystray), `platforms/linux/` — из bypass-omarchy (systemd/NM/polkit/
-nfqueue/sing-box/unix-сокет). Внедрение — по одному модулю за раз:
-bypass-tray импортирует core вместо своих модулей, тесты остаются зелёными
-(1686 → постепенно общие); bypass-omarchy заменяет модули omavpn_core.
-**Приёмка:** в каждом проекте полный набор тестов зелёный после каждого
-шага; поведенческих регрессий нет (сверить вручную: TUN-выход, паника,
-обновление, импорт VPN).
+## 10. Тестирование
 
-### Фаза 6 — UI-контракт и релизы
-DESIGN-токены (CSS-палитра Windows web — общая), CONTRACT.md актуализирован,
-единое версионирование ядра, CHANGELOG ядра, docs/support (контракт для
-ИИ-агентов по образцу bypass-omarchy: report/setup-plan/runbook).
-**Приёмка:** CONTRACT.md покрывает все действия обоих UI; релиз ядра
-проходит smoke обеих платформ.
-
-## 9. Тестирование
-
-- Ядро: офлайн pytest (сеть/процессы/файлы — только temp-каталоги и mock'и),
-  как в обоих текущих проектах. Общие регрессии живут в tests/ репозитория.
-- CI: две ОС. На windows — без службы/TUN (только чистая логика и манифест);
-  на ubuntu — интеграция с sing-box/xray из манифеста в temp-каталог.
-- Регрессии из bypass-tray (1686 unittest) и bypass-omarchy (~1472 pytest)
+- Ядро: офлайн pytest (сеть/процессы/файлы — только temp-каталоги и фейковые
+  порты), как в обоих текущих проектах. Общие регрессии живут в tests/
+  репозитория.
+- CI: две ОС, **матрица Python 3.10–3.13**, линт (ruff), явная проверка
+  `xray -test` на обеих ОС из манифеста. На windows — без службы/TUN (только
+  чистая логика и манифест); на ubuntu — интеграция с sing-box/xray из
+  манифеста в temp-каталог. **Контрактные тесты адаптеров с фейковой
+  платформой** (правка issue #1, P1).
+- Smoke-тест поставляемых сборок в чистой среде — фаза 1+ (§9).
+- Регрессии из bypass-tray (1686 unittest) и bypass-omarchy (1526 pytest)
   мигрируют вместе с модулями; до миграции оба проекта остаются источником
   истины о поведении.
 - Манифест: тест-валидатор (структура, формат sha256, полнота ассетов) +
   еженедельная CI-проверка «хеш ассета с GitHub совпадает с манифестом»
-  (отдельный workflow, не блокирующий релизы).
+  (отдельный workflow, не блокирующий релизы; результат — еженедельный PR
+  в манифест, §13).
 
-## 10. Порядок внедрения в существующие проекты
+## 11. Миграция данных (adoption; новая секция, issue #1, P1)
+
+Config-миграций мало: у уже установленных приложений есть своё состояние.
+
+- Что мигрирует: `settings.json`, история, профили, оверрайды маршрутов;
+  Windows `%APPDATA%` против Linux XDG — единая точка входа в ядре (порт
+  Paths + адаптеры).
+- Механизм: ядро читает старые файлы, конвертирует, делает бэкап перед
+  записью; покрыто тестами (чистая установка, старые файлы без ключа, битый
+  файл, повторный старт после миграции).
+- **Переход со старых настроек автообновления** (дополнение issue #1, P1):
+  смена дефолта `auto_update_components` с True не меняет уже сохранённое
+  значение. Если явно выбранное значение и старый дефолт неразличимы (хранятся
+  одинаково), при первом обновлении с прежней версии установка переводится в
+  режим «проверка + явное подтверждение». Тесты: чистая установка, старые
+  настройки без ключа, сохранённые `true` и `false`, повторный старт после
+  миграции, последующий выбор пользователя.
+
+## 12. Порядок внедрения в существующие проекты
 
 1. bypass-tray (Windows) — первым: у него острее всего дыра с загрузками без
    хешей (часовая автоустановка из latest). Фаза 1 закрывает её; дефолт
-   `auto_update_components` с True сменить на «проверка + явная кнопка».
-2. bypass-omarchy — переводом install.sh на чтение манифеста (версии/хеши уже
-   совпадут автоматически) и заменой модулей omavpn_core ядром по мере готовности.
+   `auto_update_components` с True сменить на «проверка + явная кнопка»
+   (миграция — §11).
+2. bypass-omarchy — переводом install.sh на чтение манифеста через
+   бутстрап-цепочку (§5.3) и заменой модулей ядром по мере готовности.
 3. Заморозка расхождений: на время миграции новые фичи добавляются СНАЧАЛА в
-   ядро, потом в проекты (иначе миграция бесконечна).
+   ядро, потом в проекты. Enforcement — ночной CI обоих приложений против
+   `bypass-manager@main` (§6).
 
-## 11. Риски
+## 13. Управление и открытые вопросы (правка issue #1, P2)
 
-- **Расхождение во времени:** пока ядро не готово, проекты продолжают расходиться.
-  Меры: заморозка (п.10.3), decisions.md, еженедельная сверка модулей.
+- **Куда идут issues/PR:** поведение ядра — в bypass-manager; платформенное
+  поведение приложения — в его репозитории; кросс-ссылки в шаблонах.
+- **Версии:** SemVer ядра независим от версий приложений; приложения пинят
+  тег ядра; в release notes приложений — версия ядра.
+- **Кто обновляет манифест:** еженедельный CI-PR со сверкой хешей с GitHub
+  (§10) — да, добавляется явно.
+- **Подпись Windows-сборки/SmartScreen и модель доверия апдейтера:** сейчас
+  sha256 и бинарник приходят из одного канала; если безопасность загрузок —
+  приоритет, модель доверия называется явно (решение — фаза 6, с учётом
+  §5.3 про подписанный релиз ядра).
+- **Самообновление самого ядра:** `app_update.py` (Windows) и install.sh
+  (Linux) остаются платформенными, но нужен общий ответ «ядро устарело»:
+  `core/services/updates` сравнивает установленную версию ядра с закреплённым
+  тегом, который пинит приложение.
+- **Строки ядра:** сознательное решение на сейчас — «всё по-русски» (как в
+  обоих проектах). Если появится локализация — английские ключи + каталоги
+  переводов; решение фиксируется в decisions.md до первого общего модуля с
+  пользовательским текстом.
+
+## 14. Альтернатива (рассмотрена; issue #1, P1)
+
+Альтернатива: начать с тонкого общего пакета (манифест + контракт + secrets +
+links + сравнение версий), а поведение объединять только, если измеренная
+стоимость дублирования выше стоимости интеграции.
+
+Решение: порядок фаз v2 уже отражает эту альтернативу (фазы 1–2 = тонкий
+пакет, поведение — только после доказательства процесса). Точка пересмотра —
+после фазы 2: если измеренная стоимость дублирования окажется ниже
+стоимости интеграции, остановиться на «тонком пакете» и заморозить ядро.
+
+## 15. Риски
+
+- **Расхождение во времени:** пока ядро не готово, проекты продолжают
+  расходиться. Меры: заморозка (§12.3) с enforcement через ночной CI (§6),
+  decisions.md, еженедельная сверка модулей.
 - **Два UI-мира:** QML-бар и web-фронт не сливаются; общий только контракт
-  действий и design-токены. Не пытаться переписать QML на web — это фича бара.
+  действий и design-токены. Не пытаться переписать QML на web — это фича
+  бара.
 - **Tk-запас Windows:** легаси (~5 тыс. строк). Решение: Tk остаётся запасным
-  режимом на время миграции, затем честно удалить или оставить как есть; в ядро
-  не тащить.
+  режимом на время миграции, затем честно удалить или оставить как есть; в
+  ядро не тащить.
 - **Один мейнтейнер:** фазы делать по одной, каждая заканчивается зелёным CI
   и рабочими обоими проектами. Никаких «большолитых» слияний.
+- **Монолитный CLI Linux:** фаза 3 — выделение логики из `bin/omavpn`
+  (6,3 тыс. строк), а не порт модуля; это самая дорогая часть, оценка
+  поднята в §9.
 - **Лицензии:** оба MIT — совместимо; сторонние компоненты (Xray MPL-2.0,
   zapret MIT, tg-ws MIT, Re:filter MIT, wintun, tun2socks, sing-box) —
   как в THIRD_PARTY.md обоих проектов.
 
-## 12. Что не объединяется (итоговый список)
+## 16. Что не объединяется (итоговый список)
 
 Обход DPI (WinDivert/winws2 ↔ nfqueue/zapret2), TUN (tun2socks+wintun ↔
-sing-box), системный прокси (реестр ↔ no-op), трей/бар (pystray ↔ QML),
+sing-box), системный прокси (реестр ↔ no-op), трей/бар (pystray ↔ QML/бар),
 элевация (UAC ↔ sudo/polkit), упаковка (PyInstaller ↔ install.sh), Droute
 (только Windows), systemd-таймеры ↔ планировщик Windows.
 
