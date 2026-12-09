@@ -65,6 +65,21 @@ class TestAssetUrl:
             {"file": "wintun-0.14.1.zip"})
         assert url == "https://www.wintun.net/builds/wintun-0.14.1.zip"
 
+    def test_release_tag_wins_over_pinned(self) -> None:
+        # zapret-discord-youtube: тег числовой (2.0.0), префикс v не нужен.
+        url = asset_url(
+            {"repo": "Flowseal/zapret-discord-youtube", "pinned": "2.0.0",
+             "release_tag": "2.0.0"},
+            {"file": "zapret-discord-youtube-2.0.0.zip"})
+        assert "/download/2.0.0/" in url
+
+    def test_release_tag_v_used_verbatim(self) -> None:
+        url = asset_url(
+            {"repo": "bol-van/zapret2", "pinned": "v1.0.8",
+             "release_tag": "v1.0.8"},
+            {"file": "zapret2-v1.0.8.tar.gz"})
+        assert url.endswith("/download/v1.0.8/zapret2-v1.0.8.tar.gz")
+
     def test_no_source_raises(self) -> None:
         with pytest.raises(ValueError):
             asset_url({"pinned": "1.0"}, {"file": "f"})

@@ -94,6 +94,16 @@ def _validate_file_component(name: str, component: dict,
         errors.append(f"{where}: нет repo")
     if not str(component.get("file") or "").strip():
         errors.append(f"{where}: нет file")
+    # sha256 для формы file необязателен, но если есть — формату быть обязан.
+    if "sha256" in component:
+        sha = component.get("sha256")
+        if not isinstance(sha, str) or not sha.strip():
+            errors.append(f"{where}: sha256 пустой")
+        elif sha == "TODO":
+            todos.append(f"{where}: sha256 TODO")
+        elif not _SHA256_RE.fullmatch(sha):
+            errors.append(f"{where}: sha256 не формат sha256 "
+                          f"(64 строчных hex): {sha!r}")
 
 
 def validate(manifest: dict) -> tuple[list[str], list[str]]:
@@ -179,9 +189,11 @@ def detect_platform(sys_platform: str, machine: str, *,
 def asset_url(component: dict, asset: dict) -> str:
     """URL загрузки: GitHub-релиз по закреплённому тегу или url_base (§5.5.2).
 
-    «latest» источником никогда не бывает. Тег нормализуется префиксом ``v``
-    (XTLS/Xray-core и SagerNet/sing-box публикуют ``v<версия>``, tun2socks
-    уже закреплён как ``v2.7.0`` — двойного ``vv`` не будет).
+    «latest» источником никогда не бывает. Тег: явный ``release_tag`` из
+    манифеста (zapret-discord-youtube — числовой ``2.0.0``, Re-filter —
+    ``25112026``), иначе ``pinned`` с нормализацией префикса ``v`` (XTLS и
+    SagerNet публикуют ``v<версия>``, tun2socks закреплён как ``v2.7.0`` —
+    двойного ``vv`` не будет).
     """
     file_name = str(asset.get("file") or "").strip()
     if not file_name:
@@ -193,12 +205,14 @@ def asset_url(component: dict, asset: dict) -> str:
     if not repo:
         raise ValueError("у компонента нет repo и url_base — загрузка "
                          "невозможна")
-    tag = str(component.get("pinned") or "").strip()
+    tag = str(component.get("release_tag") or "").strip()
+    if not tag:
+        tag = str(component.get("pinned") or "").strip()
+        if tag and not tag.lower().startswith("v"):
+            tag = "v" + tag
     if not tag:
         raise ValueError("у компонента нет pinned — загрузка невозможна "
                          "(§5.2)")
-    if not tag.lower().startswith("v"):
-        tag = "v" + tag
     return f"https://github.com/{repo}/releases/download/{tag}/{file_name}"
 
 
