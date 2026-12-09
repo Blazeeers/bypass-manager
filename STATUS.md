@@ -248,8 +248,8 @@
 | Golden-механика (фаза 3, 3A): захват из вендоренного монолита через importlib+стабы с самосверкой; фиксированный HOME для детерминированного XRAY_LOG | `tools/capture_goldens_xrayconfig.py`, `tests/goldens/xrayconfig_transform.json` | 8fa841a | самосвертка захвата (6 сценариев монолит==ядро) |
 | Links-надмножество (фаза 3, 3A.2): `parse_socks` (эквивалентность монолиту структурная), схемы socks/socks5/shadowsocks, `SHARE_LINK_UNSUPPORTED`, `parse_share_links` с RuntimeError-семантикой | `core/domain/links/parsing.py` | 66a63f6 | test_links_socks.py (19: юниты, конвейер, share_links, эквивалентность socks); эквивалентность с tray перепроверена |
 | Миграция данных — доменные преобразования (фаза 4, 4A): атомы omarchy (`truthy`/`as_int`/`as_float`/`json_norm`/`norm_domain`/`count_entries`/`route_overrides` — отличия документированы, сверка побайтовая) + `normalise_auto_update_components` (копия tray) + `migrate_auto_update` (таблица решений §12.1: true→переключение с заметкой, false/мусор/нет ключа→False, `already_migrated`→выбор пользователя цел) | `migrate.py` | 501b6fc | test_migrate_domain.py (82: корпуса + живое сравнение с вендоренными оригиналами + таблица auto_update) |
-| Маршрутная доменная логика (фаза 4, 4B, D-031): tray-база побайтово (`clean_domain`/`normalize_user_domain`/`is_valid_domain`/`normalise_routes`/`routes_payload`/`user_routes`/`decide`/`decide_route`/`_is_stream_domain`/`SERVICE_DOMAINS`/`DEFAULT_DOMAINS`) + атомы omarchy отдельными именами (`omarchy_norm_domain`/`omarchy_valid_domain`/`parse_route_overrides`/`DOMAIN_RE`/`ROUTE_PATHS`); расхождения сторон документированы, не унифицированы | `routes.py` | (этот коммит) | test_routes_core.py (153: goldens 145 кейсов обеих сторон + живое сравнение + юниты D-031 + wiring) |
-| Нормализация режимов (фаза 4, 4B, D-031): tray-копии `ROUTING_MODES`/`DISCORD_VIA_MODES`/`normalise_routing_mode`/`normalise_discord_via` + атомы omarchy `OMARCHY_ROUTING_MODES`/`omarchy_routing_mode`/`omarchy_discord_via_is_vpn` (словари режимов сторон разные — документировано) | `config.py` | (этот коммит) | test_routes_core.py (goldens + юниты расхождений) |
+| Маршрутная доменная логика (фаза 4, 4B, D-031): tray-база побайтово (`clean_domain`/`normalize_user_domain`/`is_valid_domain`/`normalise_routes`/`routes_payload`/`user_routes`/`decide`/`decide_route`/`_is_stream_domain`/`SERVICE_DOMAINS`/`DEFAULT_DOMAINS`) + атомы omarchy отдельными именами (`omarchy_norm_domain`/`omarchy_valid_domain`/`parse_route_overrides`/`DOMAIN_RE`/`ROUTE_PATHS`); расхождения сторон документированы, не унифицированы | `routes.py` | 0824f50 | test_routes_core.py (153: goldens 145 кейсов обеих сторон + живое сравнение + юниты D-031 + wiring) |
+| Нормализация режимов (фаза 4, 4B, D-031): tray-копии `ROUTING_MODES`/`DISCORD_VIA_MODES`/`normalise_routing_mode`/`normalise_discord_via` + атомы omarchy `OMARCHY_ROUTING_MODES`/`omarchy_routing_mode`/`omarchy_discord_via_is_vpn` (словари режимов сторон разные — документировано) | `config.py` | 0824f50 | test_routes_core.py (goldens + юниты расхождений) |
 
 ### Ядро — сервисы (`src/bypass_manager/core/services/`)
 
@@ -283,7 +283,7 @@
 |---|---|---|
 | Валидатор манифеста (CLI + правила; UTF-8 stdout — Windows cp1252) | `tools/validate_manifest.py` | 7d70520, 05e5c7e |
 | Счётчик модулей/строк/тестов обоих проектов | `tools/stats.py` | 77dd4d4 |
-| Захват golden routes с обеих сторон (фаза 4, 4B): tray routes + omavpn-атомы, самосвертка vendored==core, заметки omarchy — префикс файла отбрасывается | `tools/capture_goldens_routes.py`, `tests/routes_corpus.py`, `tests/goldens/routes_corpus.json` (145 кейсов) | (этот коммит) |
+| Захват golden routes с обеих сторон (фаза 4, 4B): tray routes + omavpn-атомы, самосвертка vendored==core, заметки omarchy — префикс файла отбрасывается | `tools/capture_goldens_routes.py`, `tests/routes_corpus.py`, `tests/goldens/routes_corpus.json` (145 кейсов) | 0824f50 |
 | CI ядра: pytest-матрица ubuntu+windows × Python 3.10–3.13, ruff, валидатор | `.github/workflows/ci.yml` | 5235d90 |
 | CI приложений: apps-tray (windows, unittest -v, timeout 60), apps-omarchy (ubuntu, pytest, timeout 15) | `.github/workflows/ci.yml` | b8a250e, 6c4f94d |
 
@@ -345,10 +345,10 @@
 | 4A, цикл 1: `count_entries` — мёртвый параметр `notes`; комментарий tray-копии у `normalise_auto_update_components` потерян; докстринг отличий от оригиналов неточен | параметр удалён; комментарий возвращён; докстринг — точный перечень (4 пункта, сверка побайтовая) | 501b6fc |
 | 4A, цикл 2: требование §11 «%APPDATA% против XDG» не покрыто тестом явно | добавлен `test_location_independent` (один сценарий в двух стилях корневых каталогов — результат идентичен) | 501b6fc |
 | 4A, цикл 3: 9 граничных проб + 5 мутаций механизма | пробелов покрытия нет: все 5 мутаций ловятся сьютом (файл восстановлен побайтово) | — |
-| 4B, цикл 1: докстринг `omarchy_valid_domain` парафразирован при заявленном «сохранён оригинал» | восстановлен дословно из omavpn (побайтовая сверка цикла) | (этот коммит) |
-| 4B, цикл 2: 3 непокрытые ветви корпусов (emoji-домен `normalize_user_domain`, метка с `_` и длина >253 в `is_valid_domain`) | добавлены в корпус; golden перезахвачен (самосвертка прошла) | (этот коммит) |
-| 4B, цикл 3 (реализация): кейс `conflict_reversed` {"x.com": ..., "x.com": ...} бессмыслен — литерал словаря сворачивался до одного ключа (F601 ruff) | заменён на `conflict_direct_first` (разные литералы одного домена) | (этот коммит) |
-| 4B, цикл 4: `import urllib.parse` в `xraygeneration` стал мёртвым после удаления копии `clean_domain` (F401 ruff) | импорт удалён | (этот коммит) |
+| 4B, цикл 1: докстринг `omarchy_valid_domain` парафразирован при заявленном «сохранён оригинал» | восстановлен дословно из omavpn (побайтовая сверка цикла) | 0824f50 |
+| 4B, цикл 2: 3 непокрытые ветви корпусов (emoji-домен `normalize_user_domain`, метка с `_` и длина >253 в `is_valid_domain`) | добавлены в корпус; golden перезахвачен (самосвертка прошла) | 0824f50 |
+| 4B, цикл 3 (реализация): кейс `conflict_reversed` {"x.com": ..., "x.com": ...} бессмыслен — литерал словаря сворачивался до одного ключа (F601 ruff) | заменён на `conflict_direct_first` (разные литералы одного домена) | 0824f50 |
+| 4B, цикл 4: `import urllib.parse` в `xraygeneration` стал мёртвым после удаления копии `clean_domain` (F401 ruff) | импорт удалён | 0824f50 |
 | 4B, цикл 3: 148 граничных проб + 6 мутаций routes/config | пробелов покрытия нет: все 6 мутаций ловятся (дефолт `discord_via` — замороженными goldens генерации), файлы восстановлены побайтово | — |
 
 ## Тестирование (состояние на 09.12.2026)
