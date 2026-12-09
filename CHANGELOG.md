@@ -6,6 +6,18 @@
 
 ## [Unreleased]
 
+### Добавлено (фаза 3, подшаг 3D: CI `xray -test` на обеих ОС)
+- `tools/ci_xray_goldens.py` — две фазы: `install` (xray из манифеста
+  механизмами ядра: валидация + `detect_platform` + `asset_url`; sha256
+  до распаковки; несовпадение — отказ) и `test` (22 golden-конфига:
+  трансформация 3A + генерация 3C; правка `log.error`; запуск
+  `xray -test -c` с `XRAY_LOCATION_ASSET` — паттерн tray).
+- CI-задача `xray-test` (матрица ubuntu+windows, timeout 20 мин).
+- Живое `xray -test` обнажило нереалистичность фикстур (vless без
+  `encryption: "none"`, балансировщик без `tag`, ссылка с
+  `security=tcp`) — фикстуры исправлены, golden перезахвачены с
+  самосверткой tray/ядро; локально **22/22 на Linux** (D-028).
+
 ### Добавлено (фаза 3, подшаг 3C: суперсет-аудит + замороженные goldens)
 - Аудит всего списка суперсета PLAN §9 по коду (таблица — D-027): пункты
   Xray-стороны покрыты 3A/3B; DNS-inbound tray-TUN (:53→dns outbound +

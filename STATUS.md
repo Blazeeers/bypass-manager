@@ -128,6 +128,16 @@
     Тестов 35 (16 замороженных + 16 живых + 2 структурных + шов); ядро
     259; apps не менялись, tray diff 0. Фикс цикла 1: all_mode-кейс
     после рефакторинга вызывался с пустыми overrides.
+19. **Фаза 3, подшаг 3D: CI `xray -test` на обеих ОС** —
+    `tools/ci_xray_goldens.py` (install: xray из манифеста механизмами
+    ядра, sha256 до распаковки; test: 22 golden — 6 трансформация + 16
+    генерация, правка log.error, `XRAY_LOCATION_ASSET` — паттерн tray) +
+    CI-задача `xray-test` (ubuntu+windows, timeout 20). Живое подтверждение
+    ценой находок цикла 1: первый прогон 0/22 — фикстуры были
+    нереалистичны (vless без `encryption: "none"`, балансировщик без
+    `tag`, ссылка с `security=tcp`); после фиксов golden перезахвачены
+    (самосвертка сохранила эквивалентность tray/ядро) — **22/22 на
+    Linux**; windows-подтверждение — первый CI-прогон (D-028).
 
 ## Фазы PLAN.md (§9)
 
@@ -138,7 +148,7 @@
 | 1 Манифест и загрузчик | 🟡 в работе | 09.12.2026 | ядро + манифест (0 TODO) готовы; tray: шаги A и B готовы; omarchy: шаг C1 готов (установщики на манифест); **остался C2 — полная бутстрап-цепочка §5.3 после упаковки ядра** |
 | 1+ Проверка сборок | ❌ не начата | — | возможна только после внедрения и первой сборки |
 | 2 Листовые модули | ✅ готово (в чистом объёме) | 09.12.2026 | перенесены: secrets, версии, blocked, пресеты (механика), шаблоны — 5 модулей; transfer/links-остаток/слияние пресетов отложены: метод «копирование» неприменим, зависимости — фаза 4/5 (D-023) |
-| 3 Конфиг Xray | 🟡 в работе | 09.12.2026 | 3A, 3A.2, 3B и 3C готовы (трансформация D-024; links D-025; генерация D-026; суперсет-аудит + замороженные goldens D-027); следующий 3D (CI xray -test), впереди 3E (переключение приложений) |
+| 3 Конфиг Xray | 🟡 в работе | 09.12.2026 | 3A, 3A.2, 3B, 3C и 3D готовы (трансформация D-024; links D-025; генерация D-026; суперсет-аудит D-027; CI xray -test D-028); впереди 3E (переключение приложений) |
 | 4 Поведение | ❌ не начата | — | health/routes/guard/panic/updates + миграции |
 | 5 Адаптеры | ❌ не начата | — | platforms/windows, platforms/linux |
 | 6 UI-контракт и релизы | ❌ не начата | — | CONTRACT финал, docs/support, подпись |
@@ -163,6 +173,7 @@
 | Трансформация конфига подписки (фаза 3, 3A): извлечение `build_xray` из монолита — inbounds/telegram-api/bot-api-до-Re:filter/выбор ноды с починкой балансировщика/blackhole fail-closed | `xrayconfig.py` | 8fa841a | test_xrayconfig.py (10: 6 golden + живое сравнение + 3 юнита) |
 | Генерация конфига Xray (фаза 3, 3B): `build_config` + замыкание зависимостей из tray (хелперы, константы доменов/DoH, `BuiltConfig`, копии routes/config до слияния фазы 4); 4 шва (D-026) | `xraygeneration.py` | 00075a5 | test_xraygeneration.py (19: корпус 16 живого сравнения + 2 структурных + шов `servers=None`) |
 | Замороженные goldens генерации + суперсет-аудит §9 (фаза 3, 3C): захват tray-вывода с самосверткой; единый источник входов теста и захвата; аудит-таблица D-027 | `tools/capture_goldens_xraygeneration.py`, `tests/goldens/xraygeneration_corpus.json`, `tests/xraygen_corpus.py` | 4412f2c | test_xraygeneration.py (35: +16 замороженных goldens) |
+| CI `xray -test` на обеих ОС (фаза 3, 3D): install из манифеста механизмами ядра (sha256 до распаковки) + test по 22 golden; фикстуры приведены к реалистичным (encryption/tag/ссылка), golden перезахвачены | `tools/ci_xray_goldens.py`, `.github/workflows/ci.yml` (задача xray-test), `tools/capture_goldens_xrayconfig.py`, `tests/xraygen_corpus.py` | 94a1029 | локально 22/22 на Linux; CI-прогон — windows-подтверждение |
 | Golden-механика (фаза 3, 3A): захват из вендоренного монолита через importlib+стабы с самосверкой; фиксированный HOME для детерминированного XRAY_LOG | `tools/capture_goldens_xrayconfig.py`, `tests/goldens/xrayconfig_transform.json` | 8fa841a | самосвертка захвата (6 сценариев монолит==ядро) |
 | Links-надмножество (фаза 3, 3A.2): `parse_socks` (эквивалентность монолиту структурная), схемы socks/socks5/shadowsocks, `SHARE_LINK_UNSUPPORTED`, `parse_share_links` с RuntimeError-семантикой | `core/domain/links/parsing.py` | 66a63f6 | test_links_socks.py (19: юниты, конвейер, share_links, эквивалентность socks); эквивалентность с tray перепроверена |
 
@@ -297,7 +308,8 @@
   - [x] 3C: суперсет-аудит §9 (таблица — D-027) + замороженные goldens
     генерации (16 кейсов, самосвертка захвата); sing-box-резолверы —
     linux-TUN по §16 не объединяются (адаптер/фаза 5);
-  - [ ] 3D: CI `xray -test` на обеих ОС (xray из манифеста);
+  - [x] 3D: CI `xray -test` на обеих ОС (xray из манифеста; install+test
+    фазы, 22 golden; локально 22/22 на Linux — D-028);
   - [ ] 3E: переключение приложений на ядро (сьюты зелёные).
 - [ ] Фаза 4: поведение (health, routes, guard/panic, updates) + миграции данных (§11).
 - [ ] Фаза 5: адаптеры `platforms/windows`, `platforms/linux`; распаковка архивов и комплект (§5.4, D-014).
