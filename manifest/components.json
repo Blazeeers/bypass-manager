@@ -1,0 +1,116 @@
+{
+  "schema_version": 1,
+  "meta": {
+    "description": "Манифест загрузок bypass-manager: единственный источник правды о версиях и хешах компонентов для обеих ОС (PLAN.md §5). Формат — JSON (stdlib), не YAML.",
+    "hashes_verified_at": "2026-12-09",
+    "hashes_verified_by": "sha256sum ассетов, скачанных из закреплённых релизов на GitHub; хеши xray linux/amd64, sing-box linux/amd64 и tgws linux/amd64 сверены с закреплёнными в install.sh bypass-omarchy и совпали",
+    "todo_policy": "sha256: TODO допустим только до включения отказа установщиков (§5.2); компонент с TODO считается недоступным, остальные не ломает"
+  },
+  "components": {
+    "xray": {
+      "repo": "XTLS/Xray-core",
+      "pinned": "26.3.27",
+      "assets": {
+        "windows/amd64": {
+          "file": "Xray-windows-64.zip",
+          "sha256": "d004c39288ce9ada487c6f398c7c545f7d749e44bdfdd59dbc9f865afba4e1ad"
+        },
+        "linux/amd64": {
+          "file": "Xray-linux-64.zip",
+          "sha256": "23cd9af937744d97776ee35ecad4972cf4b2109d1e0fe6be9930467608f7c8ae"
+        },
+        "linux/arm64": {
+          "file": "Xray-linux-arm64-v8a.zip",
+          "sha256": "4d30283ae614e3057f730f67cd088a42be6fdf91f8639d82cb69e48cde80413c"
+        },
+        "linux/armv7": {
+          "file": "Xray-linux-arm32-v7a.zip",
+          "sha256": "c7265ae13c63ca0241a037df4ef960ad37938c8a67d984cc08834b2cfdf5654b"
+        },
+        "linux/armv6": {
+          "file": "Xray-linux-arm32-v6.zip",
+          "sha256": "0c6e751e2bba3f3ff09a793dd6a6bc45fd6fd89f49b49dfc0cf6d922dc123bec"
+        }
+      }
+    },
+    "sing-box": {
+      "repo": "SagerNet/sing-box",
+      "pinned": "1.14.1",
+      "note": "только linux (Windows TUN — tun2socks+wintun)",
+      "assets": {
+        "linux/amd64": {
+          "file": "sing-box-1.14.1-linux-amd64.tar.gz",
+          "sha256": "12cb2816b52febb356f6a885b740cc8758c3f30b8ae0ca8edba80f0d2d35343f"
+        },
+        "linux/arm64": {
+          "file": "sing-box-1.14.1-linux-arm64.tar.gz",
+          "sha256": "6060b42fa84c5dcaeae1799af7f61b0f1ae4855d9d5ddc9e02baba17154b3ae2"
+        },
+        "linux/armv7": {
+          "file": "sing-box-1.14.1-linux-armv7.tar.gz",
+          "sha256": "f2c8af2e3576f40f8ab0d06e1d44840e4eb6bcf410ba8d42381781cb0d6fe41b"
+        },
+        "linux/armv6": {
+          "file": "sing-box-1.14.1-linux-armv6.tar.gz",
+          "sha256": "62ab9ef6ae87deaf13f42c91f6a84f1c68fdd920f4e3e941b859da0a54a5c383"
+        }
+      }
+    },
+    "tun2socks": {
+      "repo": "xjasonlyu/tun2socks",
+      "pinned": "v2.7.0",
+      "note": "только windows",
+      "assets": {
+        "windows/amd64": {
+          "file": "tun2socks-windows-amd64.zip",
+          "sha256": "c5d46e9452f6c9cc7c15ab9158d6d6a0169ceecd6bca019ce476b49337d2be43"
+        }
+      }
+    },
+    "wintun": {
+      "repo": "",
+      "url_base": "https://www.wintun.net/builds",
+      "pinned": "0.14.1",
+      "note": "только windows; вне GitHub — хеш сверен локально 2026-12-09",
+      "assets": {
+        "windows/amd64": {
+          "file": "wintun-0.14.1.zip",
+          "sha256": "960ac78dd01620a72888969e1fcb94b11b70ed47ee62deeae90caf058536efe0"
+        }
+      }
+    },
+    "tgws": {
+      "repo": "Flowseal/tg-ws-proxy",
+      "pinned": "1.10.4",
+      "note": "точный тег (правка issue #1: latest-checked исключён); linux-arm64 ассета у релиза нет — fallback build-from-source, как в bypass-omarchy 4.1.1",
+      "assets": {
+        "windows/amd64": {
+          "file": "TgWsProxy_windows.exe",
+          "sha256": "b51436e8960307316135e64ac14753b1f3b0e7a46afe1bd6081353b82de20f09"
+        },
+        "linux/amd64": {
+          "file": "TgWsProxy_linux_amd64",
+          "sha256": "818ce6c3c49b0e07f1ab689586adf3a23ec5106fd4f947848f7d8145f8ba2676"
+        }
+      },
+      "fallback": "build-from-source"
+    },
+    "zapret": {
+      "note": "платформенно-разные: Windows — winws2-служба из релиза; Linux — zapret2 без автоустановки (только проверка+хеш)",
+      "windows": {
+        "repo": "Flowseal/zapret-discord-youtube",
+        "pinned": "TODO"
+      },
+      "linux": {
+        "repo": "bol-van/zapret2",
+        "mode": "manual",
+        "pinned": "TODO"
+      }
+    },
+    "refilter": {
+      "repo": "1andrevich/Re-filter-lists",
+      "file": "geosite-refilter.dat",
+      "pinned": "TODO"
+    }
+  }
+}
