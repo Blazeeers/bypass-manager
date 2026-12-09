@@ -110,10 +110,12 @@
 | Windows cp1252: русский stdout ронял инструменты в CI | UTF-8 reconfigure в tools | 05e5c7e |
 | Windows WinError 183: rename не заменяет цель | os.replace + докстринг порта Fs.rename | 389fcdf |
 | ETXTBSY отсутствует на ubuntu-раннерах | честный скип в вендоренном тесте | 6c4f94d |
+| Ревью-проход: поле `file` манифеста не проверялось как имя файла (путь «../» уводил бы запись из целевого каталога) | `is_safe_file_name` в домене; проверка в установщике (до сети и лока) и в валидаторе; +4 теста | ea08afa |
+| Ревью-проход: `apps/bypass-tray/packaging/bypass-tray.ico` не попал в git (вендоренный .gitignore игнорирует, а в исходном репозитории файл ТРЕКАБИСЬ) | force-add — верность вендору v2.0.3.1 | 5798ed0 |
 
 ## Тестирование (состояние на 09.12.2026)
 
-- **Ядро:** `.venv/bin/python -m pytest` — 94 passed (офлайн); `ruff check src tests tools` — чисто; `tools/validate_manifest.py` — валиден, 0 TODO.
+- **Ядро:** `.venv/bin/python -m pytest` — 98 passed (офлайн); `ruff check src tests tools` — чисто; `tools/validate_manifest.py` — валиден, 0 TODO.
 - **Эквивалентность links с эталоном:** скрипт сверки против bypass-tray — 0 расхождений (parse_link/links_from_text/parse_input).
 - **omarchy 4.1.2 (Linux):** `pytest tests/` в `apps/bypass-omarchy` — 1511 passed; на ubuntu-раннере ~86 тестов скипаются (среда), ETXTBSY-тест починен.
 - **tray v2.0.3.1:** сьют windows-шный (1360 собрано на Linux; 62 падения платформозависимы — schtasks/winreg/CRLF — норма). Штатный прогон — CI windows-latest (исторически медленный runner).
