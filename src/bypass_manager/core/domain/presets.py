@@ -35,6 +35,8 @@ from __future__ import annotations
 import copy
 from typing import Any
 
+from bypass_manager.core.domain import config as core_config
+
 __all__ = [
     "PRESETS",
     "PRESET_KEYS",
@@ -43,6 +45,13 @@ __all__ = [
     "get",
     "apply",
     "active",
+    # tray-сторона (D-036): каталог и matching-семантика
+    "TRAY_PRESETS",
+    "tray_get",
+    "tray_title",
+    "tray_apply",
+    "tray_matches",
+    "tray_active",
 ]
 
 #: Ключи, которые сценарий имеет право менять. Всё остальное — не его дело.
@@ -225,3 +234,143 @@ def active(settings: dict[str, Any], *,
         "changed_keys": changed_keys,
         "values": values,
     }
+
+
+# ---- tray-сторона: каталог и matching-семантика (D-036) -------------------
+#
+# Контракты сторон НЕсовместимы, поэтому слияние в единый ``apply``/
+# ``active`` невозможно без продуктовый выбор: tray ``apply`` возвращает
+# НОВЫЙ словарь (``cfg`` не меняется; неизвестный id — тот же объект),
+# ``active`` — matching по значениям (снимка нет); omarchy ``apply`` —
+# МУТАЦИЯ + ``scenario_snapshot`` + ``changed`` + ``PresetError``. Ядро
+# несёт обе семантики: omarchy — канонические ``apply``/``active`` выше,
+# tray — каталог ``TRAY_PRESETS`` и matching-функции с префиксом ``tray_``
+# здесь. Шов ``defaults``: tray ``_matches`` берёт отсутствующие ключи из
+# ``DEFAULTS`` приложения (в ядре схемы нет) — ядро принимает дефолты
+# параметром. Единый контракт — решение фазы 5+; подсистема сценариев
+# новичков (``get_scenario``/``apply_scenario``/``scenario_state``) —
+# отложение (tray-специфична, переплетена с ``config``).
+
+#: Каталог tray: 4 сценария маршрутизации (копия bypass-tray ``presets.py``).
+TRAY_PRESETS: list[dict[str, Any]] = [
+    {
+        "id": "zapret",
+        "title": "Под zapret",
+        "hint": "Заблокированное из списка Re:filter идёт через VPN, а YouTube "
+                "и Discord остаются под zapret. Так настроено по умолчанию.",
+        "values": {
+            "routing_mode": "blocked",
+            "youtube_via_vpn": False,
+            "blocked_list_enabled": True,
+        },
+    },
+    {
+        "id": "vpn",
+        "title": "Всё через VPN",
+        "hint": "Весь трафик, кроме РФ и локальной сети, идёт через VPN; YouTube "
+                "принудительно через VPN. Общий список заблокированных в этом "
+                "режиме не нужен — он выключен.",
+        "values": {
+            "routing_mode": "all",
+            "youtube_via_vpn": True,
+            "blocked_list_enabled": False,
+        },
+    },
+    {
+        "id": "telegram",
+        "title": "Только Telegram",
+        "hint": "Через VPN идут только ваши правила маршрутов — минимум трафика. "
+                "Telegram работает через tg-ws-proxy, список заблокированных и "
+                "YouTube через VPN выключены.",
+        "values": {
+            "routing_mode": "blocked",
+            "youtube_via_vpn": False,
+            "blocked_list_enabled": False,
+        },
+    },
+    {
+        "id": "max",
+        "title": "Максимум обхода",
+        "hint": "Всё через VPN и список заблокированных включён. В режиме «всё, "
+                "кроме РФ» список и «YouTube через VPN» уже ничего не добавляют — "
+                "они остаются включёнными на случай возврата в режим списка.",
+        "values": {
+            "routing_mode": "all",
+            "youtube_via_vpn": True,
+            "blocked_list_enabled": True,
+        },
+    },
+]
+
+_TRAY_BY_ID: dict[str, dict] = {preset["id"]: preset for preset in TRAY_PRESETS}
+
+
+def tray_get(preset_id: Any) -> dict[str, Any] | None:
+    """Сценарий tray по id или ``None`` (копия tray ``get``)."""
+    return _TRAY_BY_ID.get(str(preset_id or "").strip())
+
+
+def tray_title(preset_id: Any) -> str:
+    """Название сценария tray для журнала; неизвестный id — пустая строка."""
+    preset = tray_get(preset_id)
+    return str(preset["title"]) if preset else ""
+
+
+def tray_apply(cfg: dict, preset_id: Any) -> dict:
+    """Конфиг со значениями сценария — НОВЫЙ словарь, ``cfg`` не меняется.
+
+    Копия tray ``apply``: переносятся все ключи как есть (сценарий не
+    касается ``xray_routes``/``xray_links``). Неизвестный id — возвращается
+    **тот же** объект ``cfg`` (признак «не применено»: ``tray_apply(cfg,
+    "нет") is cfg``). ОТЛИЧИЕ от omarchy ``apply`` (мутация + snapshot +
+    ``PresetError``) — контракты сторон несовместимы (D-036).
+    """
+    preset = tray_get(preset_id)
+    if preset is None or not isinstance(cfg, dict):
+        return cfg
+    merged = dict(cfg)
+    merged.update(preset["values"])
+    return merged
+
+
+def tray_matches(cfg: dict, values: dict,
+                 defaults: dict[str, Any] | None = None) -> bool:
+    """Совпадает ли конфиг со значениями сценария по его ключам.
+
+    Копия tray ``_matches`` с швом ``defaults``: tray берёт отсутствующие
+    ключи из ``DEFAULTS`` приложения, ядро — из параметра. ``routing_mode``
+    сравнивается через ``normalise_routing_mode`` (ядерный config 4B);
+    булево значение из строки правленого вручную config.json не должно
+    читаться как «включено» только потому, что оно непустое.
+    """
+    defaults = defaults or {}
+    for key, want in values.items():
+        got = cfg.get(key, defaults.get(key))
+        if key == "routing_mode":
+            if core_config.normalise_routing_mode(got) != want:
+                return False
+        elif isinstance(want, bool):
+            if isinstance(got, str):
+                got = got.strip().lower() in ("1", "true", "yes", "on")
+            if bool(got) != want:
+                return False
+        elif got != want:
+            return False
+    return True
+
+
+def tray_active(cfg: dict,
+                defaults: dict[str, Any] | None = None) -> str | None:
+    """id сценария tray, которому соответствует конфиг, иначе ``None``.
+
+    Копия tray ``active`` (matching-active): сравниваются только ключи
+    сценария; отсутствующий ключ берётся из ``defaults`` (шов). Ничего не
+    бросает: битое значение просто не совпадёт. ОТЛИЧИЕ от omarchy
+    ``active`` (снимок ``scenario_snapshot`` + ``changed``) — D-036.
+    """
+    if not isinstance(cfg, dict):
+        return None
+    for preset in TRAY_PRESETS:
+        if tray_matches(cfg, preset["values"], defaults):
+            return str(preset["id"])
+    return None

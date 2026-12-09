@@ -6,6 +6,32 @@
 
 ## [Unreleased]
 
+### Добавлено (фаза 4, подшаг 4G: пресеты — tray-каталог + matching-семантика)
+- Отложение D-022 закрыто: контракты apply/active сторон **несовместимы**
+  (tray: новый словарь + matching-active; omarchy: мутация + snapshot +
+  PresetError) — ядро несёт обе семантики: omarchy канонические
+  `apply`/`active` (2A) + tray-секция здесь (D-036).
+- `core/domain/presets.py` tray-секция: `TRAY_PRESETS` (каталог 4
+  сценариев: zapret/vpn/telegram/max — копия tray) + `tray_get`/
+  `tray_title`/`tray_apply` (НОВЫЙ словарь, неизвестный id — тот же
+  объект)/`tray_matches` (шов `defaults`: tray берёт отсутствующие ключи
+  из `DEFAULTS` приложения — ядро принимает дефолты параметром;
+  `routing_mode` — через ядерный `config.normalise_routing_mode` 4B)/
+  `tray_active` (matching-active).
+- **Отложено**: подсистема сценариев новичков (`get_scenario`/
+  `apply_scenario`/`scenario_state` — tray-специфична, переплетена с
+  `config`); слияние контрактов apply/active в единый — фаза 5+.
+- Golden с обеих сторон (паттерн 3C/…/4F): `tests/presets_corpus.py` +
+  `tools/capture_goldens_presets.py` (самосвертка; subset-дефолты tray
+  (ключи values) и omarchy (`PRESET_KEYS`) хранятся в golden — тест
+  самодостаточен) → `tests/goldens/presets_corpus.json` (53 кейса);
+  `tests/test_presets_tray.py` (60 тестов: goldens + живое сравнение +
+  юниты несовместимости контрактов и шва defaults).
+- Ядро 957 passed; ruff чисто; приложения на базе. Проверки: 6 мутаций
+  (мутация вместо нового словаря, булева строка, matching→первый пресет,
+  нормализация routing_mode, snapshot, strip в tray_get) — все ловятся
+  (пробел strip-кейса закрыт: добавлен `" zapret "`), пробелов нет.
+
 ### Добавлено (фаза 4, подшаг 4F: transfer — чистое ядро переноса)
 - Отложение D-022/D-023 закрыто в чистом объёме: зависимости
   (`config`/`routes`/`secrets`) теперь в ядре (2A/4B), поэтому чистое ядро

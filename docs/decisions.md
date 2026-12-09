@@ -875,3 +875,50 @@ tray-версии приложения (``version_tuple``/``is_newer``) — ОТ
 - Проверки: 6 мутаций (kept-строки/kept-словари, регистр сигнатуры,
   enabled-проверка конфликтов, лимит decode, рекурсия count_links) — все
   ловятся, пробелов нет.
+
+## D-036. Фаза 4, подшаг 4G: пресеты — tray-каталог + matching-семантика (09.12.2026)
+
+Отложение D-022 (слияние каталогов и семантик пресетов в фазу 4 по
+golden-тестам обеих сторон).
+
+**Контракты apply/active сторон НЕсовместимы** — слияние в единый
+``apply``/``active`` невозможно без продуктовый выбор:
+* tray ``apply`` — возвращает НОВЫЙ словарь (``cfg`` не меняется;
+  неизвестный id — тот же объект ``cfg``); ``active`` — matching по
+  значениям (снимка нет), отсутствующие ключи из ``DEFAULTS``;
+* omarchy ``apply`` — МУТАЦИЯ на месте + ``scenario_snapshot`` +
+  ``changed`` + ``PresetError``; ``active`` — по снимку (значения сами по
+  себе не «активны»), ``changed`` сравнивает со снимком.
+Ядро несёт обе семантики: omarchy — канонические ``apply``/``active``
+(2A), tray — каталог ``TRAY_PRESETS`` и matching-функции с префиксом
+``tray_`` (``tray_get``/``tray_title``/``tray_apply``/``tray_matches``/
+``tray_active``). Единый контракт — решение фазы 5+.
+
+**Шов ``defaults``**: tray ``_matches``/``active`` берут отсутствующие
+ключи из ``DEFAULTS`` приложения (в ядре схемы нет) — ядро принимает
+дефолты параметром (как ``defaults`` у omarchy ``apply``/``active`` 2A).
+``tray_matches`` сравнивает ``routing_mode`` через ядерный
+``config.normalise_routing_mode`` (4B).
+
+**Отложено**: подсистема сценариев новичков (``get_scenario``/
+``apply_scenario``/``scenario_state``/``_scenario_value``) — tray-
+специфична, переплетена с ``config`` (``ZAPRET_MISSING_WARNING`` и др.);
+слияние контрактов apply/active — фаза 5+.
+
+Доставка:
+- ``core/domain/presets.py``: tray-секция — ``TRAY_PRESETS`` (каталог 4
+  сценариев: zapret/vpn/telegram/max — копия tray) + ``tray_get``/
+  ``tray_title``/``tray_apply`` (новый словарь)/``tray_matches`` (шов
+  ``defaults``)/``tray_active`` (matching-active); omarchy-семантика
+  (``apply``/``active``) без изменений (2A).
+- Golden с обеих сторон (паттерн 3C/…/4F): ``tests/presets_corpus.py`` +
+  ``tools/capture_goldens_presets.py`` (самосвертка; subset-дефолты tray
+  (ключи values) и omarchy (``PRESET_KEYS``) хранятся в golden — тест
+  самодостаточен) → ``tests/goldens/presets_corpus.json`` (53 кейса);
+  ``tests/test_presets_tray.py`` (60 тестов: goldens + живое сравнение +
+  юниты несовместимости контрактов и шва defaults).
+- Ядро 957 passed; ruff чисто; приложения на базе (не менялись).
+- Проверки: 6 мутаций (мутация вместо нового словаря, булева строка,
+  matching→первый пресет, нормализация routing_mode, snapshot, strip в
+  ``tray_get``) — все ловятся (пробел strip-кейса закрыт: добавлен
+  ``" zapret "``), пробелов нет.

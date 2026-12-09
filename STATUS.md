@@ -268,6 +268,19 @@
     корпус 78 кейсов (самосвертка; known_keys в golden; bytes/huge/object()
     — юнит-тесты, вне golden — не JSON) + живое сравнение; 86 тестов.
     Ядро 899. Проверки: 6 мутаций — все ловятся.
+28. **Фаза 4, подшаг 4G: пресеты — tray-каталог + matching-семантика** —
+    отложение D-022 закрыто: контракты apply/active сторон НЕсовместимы
+    (tray: новый словарь + matching-active; omarchy: мутация + snapshot +
+    PresetError) — ядро несёт обе семантики: omarchy канонические
+    `apply`/`active` (2A) + tray-секция `TRAY_PRESETS` (каталог 4
+    сценариев) и `tray_get`/`tray_title`/`tray_apply`/`tray_matches`/
+    `tray_active` (шов `defaults`: tray берёт отсутствующие ключи из
+    `DEFAULTS` приложения — ядро принимает дефолты параметром;
+    `routing_mode` — через ядерный `config.normalise_routing_mode` 4B).
+    Сценарии новичков + слияние контрактов — отложение (фаза 5+).
+    Golden: корпус 53 кейса (самосвертка; subset-дефолты tray/omarchy в
+    golden) + живое сравнение; 60 тестов. Ядро 957. Проверки: 6 мутаций
+    — все ловятся (пробел strip-кейса закрыт), пробелов нет (D-036).
 
 ## Фазы PLAN.md (§9)
 
@@ -279,7 +292,7 @@
 | 1+ Проверка сборок | ❌ не начата | — | возможна только после внедрения и первой сборки |
 | 2 Листовые модули | ✅ готово (в чистом объёме) | 09.12.2026 | перенесены: secrets, версии, blocked, пресеты (механика), шаблоны — 5 модулей; transfer/links-остаток/слияние пресетов отложены: метод «копирование» неприменим, зависимости — фаза 4/5 (D-023) |
 | 3 Конфиг Xray | ✅ готово | 09.12.2026 | 3A–3E готовы (трансформация D-024; links D-025; генерация D-026; суперсет-аудит D-027; CI xray -test D-028; переключение приложений D-029); E5 (share-парсеры omavpn) — отложение, слияние в фазе 4 |
-| 4 Поведение | 🟡 в работе | 09.12.2026 | 4A–4F готовы (миграция §11 D-030; routes D-031; health D-032; guard/panic D-033; updates D-034; transfer D-035); впереди 4G пресеты, 4H wizard, 4I E5-парсеры |
+| 4 Поведение | 🟡 в работе | 09.12.2026 | 4A–4G готовы (миграция §11 D-030; routes D-031; health D-032; guard/panic D-033; updates D-034; transfer D-035; пресеты D-036); впереди 4H wizard, 4I E5-парсеры |
 | 5 Адаптеры | ❌ не начата | — | platforms/windows, platforms/linux |
 | 6 UI-контракт и релизы | ❌ не начата | — | CONTRACT финал, docs/support, подпись |
 
@@ -298,7 +311,7 @@
 | Маскирование секретов (фаза 2, 2A): ссылки/параметры/структуры + ссылки подписок в тексте — копия omarchy 4.1.2 (суперсет tray) | `secrets.py` | b9784db | test_secrets_tray.py (29, юнион) + test_secrets_omarchy.py (10) |
 | Сравнение версий (фаза 2, 2A): `version_key` (алгоритм omarchy — суперсет) + `version_gt` | `versions.py` | b9784db | test_versions.py (15: юнион tray+omarchy кейсов) |
 | Валидация geosite Re:filter (фаза 2, 2B): protobuf-разбор GeoSiteList + `is_valid` с явными порогами — копия tray без переписывания | `blocked.py` | 4a744c1 | test_blocked.py (19: синтетика + сценарии smoke); сверка с реальным dat-файлом — идентично |
-| Сценарии настроек (фаза 2, 2C): копия omarchy `presets.py` + явный параметр `defaults` (Defaults приложения — на вызывающем); слияние с tray-семантикой — фаза 4 (D-022) | `presets.py` | 95e882f | test_presets_core.py (13: юнион omarchy + новые на defaults) |
+| Сценарии настроек (фаза 2, 2C): копия omarchy `presets.py` + явный параметр `defaults` (Defaults приложения — на вызывающем); tray-каталог + matching-семантика добавлены в фазе 4 (4G, D-036): `TRAY_PRESETS` + `tray_get`/`tray_title`/`tray_apply`/`tray_matches`/`tray_active` (контракты сторон несовместимы — ядро несёт обе семантики; шов `defaults`) | `presets.py` | 95e882f, (4G) | test_presets_core.py (13) + test_presets_tray.py (60: goldens 53 кейса + живое сравнение + юниты D-036) |
 | Шаблоны профилей (фаза 2, 2C): побайтовая копия tray `profile_templates.py` (10 шаблонов) | `profile_templates.py` | 95e882f | test_profile_templates_core.py (6; validate/create — приложение, фаза 4/5) |
 | Трансформация конфига подписки (фаза 3, 3A): извлечение `build_xray` из монолита — inbounds/telegram-api/bot-api-до-Re:filter/выбор ноды с починкой балансировщика/blackhole fail-closed | `xrayconfig.py` | 8fa841a | test_xrayconfig.py (10: 6 golden + живое сравнение + 3 юнита) |
 | Генерация конфига Xray (фаза 3, 3B): `build_config` + замыкание зависимостей из tray (хелперы, константы доменов/DoH, `BuiltConfig`, копии routes/config до слияния фазы 4); 4 шва (D-026) | `xraygeneration.py` | 00075a5 | test_xraygeneration.py (19: корпус 16 живого сравнения + 2 структурных + шов `servers=None`) |
@@ -313,7 +326,7 @@
 | Чистая политика guard/эскалации (фаза 4, 4D, D-033): `VPN_MAX_SERVERS`/`VPN_BACKOFFS` 15/30/60/`vpn_backoff`/`overdue` (шов Clock `now`)/`server_ids`/`broken_services`/`escalation_snapshot` от состояния-параметров; I/O-механизмы (heal/`_escalate_override`/глобалы) — фаза 5 | `guard.py` | 9632f25 | test_guard_core.py (85: goldens 76 кейсов + живое сравнение + юниты D-033) |
 | Чистое правило владения системным прокси panic (фаза 4, 4D, D-033): `has_port`/`split_proxy_endpoint`/`proxy_server_is_ours`/`proxy_pac_is_ours` + константы; kill по точному пути — контракт порта Process (`kill_exact_path`, суперсет «по имени») | `panic.py` | 9632f25 | test_guard_core.py (goldens + живое сравнение + юниты) |
 | Чистое ядро updates (фаза 4, 4E, D-034): tray-база (`version_tuple`/`is_newer` — отдельный алгоритм от `versions.version_key`; `release_from`; `safe_url`; `parse_release`) + атомы omarchy (`strip_v`/`package_key`/`package_compare`/`is_outdated`; непакетный путь — `versions.version_key`); I/O и сценарии — фаза 5 | `updates.py` | 53951c0 | test_updates_core.py (96: goldens 88 кейсов + живое сравнение + юниты D-034) |
-| Чистое ядро transfer (фаза 4, 4F, D-035): tray-база (`settings_from` шов `known_keys`; `routes_payload` через routes 4B; `routes_for_export`; `coerce_setting` списки-строки; `mode_setting`) + атомы omarchy (`decode`/`count_links`/`coerce` списки-словари/`profile_map`/`routing_signature`/`enabled_routing_conflicts`/`fail`); оркестрация и зависимые (vpn/profiles) — фаза 5 | `transfer.py` | (этот коммит) | test_transfer_core.py (86: goldens 78 кейсов + живое сравнение + юниты D-035) |
+| Чистое ядро transfer (фаза 4, 4F, D-035): tray-база (`settings_from` шов `known_keys`; `routes_payload` через routes 4B; `routes_for_export`; `coerce_setting` списки-строки; `mode_setting`) + атомы omarchy (`decode`/`count_links`/`coerce` списки-словари/`profile_map`/`routing_signature`/`enabled_routing_conflicts`/`fail`); оркестрация и зависимые (vpn/profiles) — фаза 5 | `transfer.py` | 68755cb | test_transfer_core.py (86: goldens 78 кейсов + живое сравнение + юниты D-035) |
 
 ### Ядро — сервисы (`src/bypass_manager/core/services/`)
 
@@ -351,7 +364,8 @@
 | Захват golden health (фаза 4, 4C): tray health/config + omavpn_core.liveness, самосвертка vendored==core | `tools/capture_goldens_health.py`, `tests/health_corpus.py`, `tests/goldens/health_corpus.json` (123 кейса) | 0fe207d |
 | Захват golden guard/panic (фаза 4, 4D): tray guard/panic, самосвертка; глобалы эскалации tray устанавливались на время захвата, `overdue` — с mock `time.time` | `tools/capture_goldens_guard.py`, `tests/guard_corpus.py`, `tests/goldens/guard_corpus.json` (76 кейсов) | 9632f25 |
 | Захват golden updates (фаза 4, 4E): tray app_update/updates + omavpn_core.updater, самосвертка vendored==core | `tools/capture_goldens_updates.py`, `tests/updates_corpus.py`, `tests/goldens/updates_corpus.json` (88 кейсов) | 53951c0 |
-| Захват golden transfer (фаза 4, 4F): tray transfer + omavpn_core.transfer, самосвертка; `known_keys` в golden; bytes/huge/object() — юнит-тесты (вне golden — не JSON) | `tools/capture_goldens_transfer.py`, `tests/transfer_corpus.py`, `tests/goldens/transfer_corpus.json` (78 кейсов) | (этот коммит) |
+| Захват golden transfer (фаза 4, 4F): tray transfer + omavpn_core.transfer, самосвертка; `known_keys` в golden; bytes/huge/object() — юнит-тесты (вне golden — не JSON) | `tools/capture_goldens_transfer.py`, `tests/transfer_corpus.py`, `tests/goldens/transfer_corpus.json` (78 кейсов) | 68755cb |
+| Захват golden пресетов (фаза 4, 4G): tray presets + omavpn_core.presets, самосвертка; subset-дефолты tray (ключи values) и omarchy (PRESET_KEYS) в golden — тест самодостаточен | `tools/capture_goldens_presets.py`, `tests/presets_corpus.py`, `tests/goldens/presets_corpus.json` (53 кейса) | (этот коммит) |
 | CI ядра: pytest-матрица ubuntu+windows × Python 3.10–3.13, ruff, валидатор | `.github/workflows/ci.yml` | 5235d90 |
 | CI приложений: apps-tray (windows, unittest -v, timeout 60), apps-omarchy (ubuntu, pytest, timeout 15) | `.github/workflows/ci.yml` | b8a250e, 6c4f94d |
 
@@ -499,7 +513,9 @@
     D-034).
   - [x] 4F: transfer — чистое ядро переноса (golden 78 кейсов; 86 тестов;
     оркестрация и зависимые vpn/profiles — фаза 5; D-035).
-  - [ ] 4G пресеты, 4H wizard, 4I E5-парсеры.
+  - [x] 4G: пресеты — tray-каталог + matching-семантика (golden 53 кейса;
+    60 тестов; сценарии новичков + слияние контрактов — фаза 5+; D-036).
+  - [ ] 4H wizard, 4I E5-парсеры.
   - [ ] 4A.2 (фаза 5): внедрение механизма миграции в приложения —
     omarchy `migrate_legacy` и tray `load_config` на ядро (golden-сверка
     с оригиналами, по образцу 3E).
