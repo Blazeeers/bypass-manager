@@ -1,7 +1,7 @@
 """Установка компонента через порты: загрузка → sha256 → staging → атомарная
 публикация (PLAN.md §5.4, §5.5, фаза 1).
 
-Границы (docs/decisions.md, D-014): файловый публикация ОДНОГО ассета.
+Границы (docs/decisions.md, D-014): файловая публикация ОДНОГО ассета.
 Распаковка архивов (xray zip, sing-box tar.gz) и переключение комплекта
 (бинарник + гео-базы через junction/symlink) — забота платформенных
 адаптеров (фаза 5). Ядро гарантирует: sha256 сверяется ДО публикации,
@@ -14,7 +14,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from bypass_manager.core.domain.manifest import asset_url, verify_sha256
+from bypass_manager.core.domain.manifest import (
+    asset_url,
+    is_safe_file_name,
+    verify_sha256,
+)
 from bypass_manager.core.services.ports import Fs, Http, Locks
 
 from .errors import ManifestError
@@ -63,6 +67,13 @@ class ComponentInstaller:
         if asset is None:
             raise ManifestError(
                 f"компонент «{name}»: нет ассета для «{platform_key}»")
+        # Имя файла проверяем ДО сети и лока: подменённый манифест не
+        # должен уводить запись за пределы целевого каталога.
+        file_name = str(asset.get("file") or "").strip()
+        if not is_safe_file_name(file_name):
+            raise ManifestError(
+                f"компонент «{name}»: небезопасное имя файла "
+                f"«{file_name}» в манифесте — нужно простое имя без пути")
         expected = str(asset.get("sha256") or "").strip()
         if not expected or expected == "TODO":
             raise ManifestError(
@@ -75,15 +86,13 @@ class ComponentInstaller:
             raise ManifestError(
                 f"обновление «{name}» уже выполняется другим процессом")
         try:
-            return self._download_publish(name, pinned, asset, expected,
-                                          url, target)
+            return self._download_publish(name, pinned, file_name,
+                                          expected, url, target)
         finally:
             self._locks.release(lock_key)
 
-    def _download_publish(self, name: str, pinned: str, asset: dict,
-                          expected: str, url: str,
-                          target: Path) -> dict:
-        file_name = str(asset.get("file") or "").strip()
+    def _download_publish(self, name: str, pinned: str, file_name: str,
+                          expected: str, url: str, target: Path) -> dict:
         staging = target / (file_name + _PART_SUFFIX)
         final = target / file_name
         try:

@@ -92,6 +92,32 @@ def test_latest_pinned_forbidden() -> None:
     assert any("latest-checked" in e for e in errors)
 
 
+def test_unsafe_file_name_assets_form() -> None:
+    # Ревью-проход 09.12.2026: подменённый манифест не должен уводить
+    # запись за целевой каталог («../evil»).
+    manifest = minimal_manifest()
+    manifest["components"]["xray"]["assets"]["linux/amd64"]["file"] = \
+        "../evil"
+    errors, _ = validate(manifest)
+    assert any("небезопасное имя" in e for e in errors)
+
+
+def test_unsafe_file_name_file_form() -> None:
+    manifest = minimal_manifest()
+    manifest["components"]["evil"] = {
+        "repo": "a/b", "pinned": "1.0", "file": ".hidden"}
+    errors, _ = validate(manifest)
+    assert any("небезопасное имя" in e for e in errors)
+
+
+def test_safe_file_names_accepted() -> None:
+    manifest = minimal_manifest()
+    manifest["components"]["xray"]["assets"]["linux/amd64"]["file"] = \
+        "Xray-linux-64.zip"
+    errors, _ = validate(manifest)
+    assert not any("небезопасное имя" in e for e in errors)
+
+
 def test_missing_pinned_is_error_not_silent_pass() -> None:
     # Аудит 09.12.2026: без pinned компонент формы assets/file проходил
     # валидацию молча — это ошибка.

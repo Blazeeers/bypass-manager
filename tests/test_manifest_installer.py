@@ -201,6 +201,21 @@ class TestInstall:
         with pytest.raises(ManifestError, match="не найден"):
             env["installer"].install("nope", "linux/amd64", env["target"])
 
+    def test_unsafe_file_name_refused_before_download(self, tmp_path) -> None:
+        # Ревью-проход: проверка имени файла — до сети и лока.
+        bad = manifest_dict()
+        bad["components"]["tgws"]["assets"]["linux/amd64"]["file"] = \
+            "../evil"
+        http = FakeHttp({URL: (200, PAYLOAD)})
+        locks = FakeLocks()
+        installer = ComponentInstaller(
+            bad, http=http,
+            fs=RecordingFs(tmp_path), locks=locks)
+        with pytest.raises(ManifestError, match="небезопасное имя"):
+            installer.install("tgws", "linux/amd64", tmp_path)
+        assert http.requests == []
+        assert locks.acquired == []
+
     def test_platform_forms_are_adapter_job(self, env) -> None:
         with pytest.raises(ManifestError, match="платформенная установка"):
             env["installer"].install("zapret", "linux/amd64",

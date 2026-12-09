@@ -26,6 +26,16 @@ _PLATFORM_ASSET_RE = re.compile(r"^[a-z0-9]+/[a-z0-9-]+$")
 _FORBIDDEN_PINNED = {"latest", "latest-checked", ""}
 
 
+def is_safe_file_name(name: str) -> bool:
+    """Простое имя файла: без пути и без точки в начале.
+
+    Защита от подменённого манифеста: ``file`` не должен уводить запись за
+    пределы целевого каталога («../evil», «C:\\…», скрытые «.part»-имена).
+    """
+    return bool(name) and "/" not in name and "\\" not in name \
+        and not name.startswith(".")
+
+
 def _validate_asset(where: str, asset, errors: list[str],
                     todos: list[str]) -> None:
     if not isinstance(asset, dict):
@@ -34,6 +44,9 @@ def _validate_asset(where: str, asset, errors: list[str],
     name = str(asset.get("file") or "").strip()
     if not name:
         errors.append(f"{where}: нет поля file")
+    elif not is_safe_file_name(name):
+        errors.append(f"{where}: небезопасное имя файла «{name}» — "
+                      f"нужно простое имя без пути")
     sha = asset.get("sha256")
     if not isinstance(sha, str) or not sha.strip():
         errors.append(f"{where}: нет sha256")
@@ -76,6 +89,10 @@ def _validate_platform_component(name: str, component: dict,
             continue
         if not str(sub.get("repo") or "").strip():
             errors.append(f"{where}.{platform}: нет repo")
+        fname = str(sub.get("file") or "").strip()
+        if fname and not is_safe_file_name(fname):
+            errors.append(f"{where}.{platform}: небезопасное имя файла "
+                          f"«{fname}» — нужно простое имя без пути")
         pinned = str(sub.get("pinned") or "")
         if pinned in _FORBIDDEN_PINNED:
             if pinned == "":
@@ -92,8 +109,12 @@ def _validate_file_component(name: str, component: dict,
     where = f"components.{name}"
     if not str(component.get("repo") or "").strip():
         errors.append(f"{where}: нет repo")
-    if not str(component.get("file") or "").strip():
+    fname = str(component.get("file") or "").strip()
+    if not fname:
         errors.append(f"{where}: нет file")
+    elif not is_safe_file_name(fname):
+        errors.append(f"{where}: небезопасное имя файла «{fname}» — "
+                      f"нужно простое имя без пути")
     # sha256 для формы file необязателен, но если есть — формату быть обязан.
     if "sha256" in component:
         sha = component.get("sha256")
