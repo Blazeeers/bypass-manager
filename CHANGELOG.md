@@ -6,6 +6,43 @@
 
 ## [Unreleased]
 
+### Добавлено (фаза 4, подшаг 4D: guard/эскалация + panic — чистая политика)
+- `core/domain/guard.py`: политика эскалации VPN — `VPN_MAX_SERVERS` (5),
+  `VPN_BACKOFFS` (15/30/60 мин), `VPN_HEAL_DELAY` + `vpn_backoff(attempts)`,
+  `overdue(last_ts, minutes, now)` (шов Clock: tray зовёт `time.time()`
+  сам, ядро принимает `now` параметром), `server_ids(row)`,
+  `broken_services(health)`, `escalation_snapshot(...)` — срез эскалации
+  от состояния-параметров (в tray состояние — модульные глобалы; ядро
+  чистое, приложение передаёт состояние; «оверрайды переживают аудит» —
+  прикладное состояние, ядро даёт срез).
+- `core/domain/panic.py`: чистое правило владения системным прокси —
+  `has_port`/`split_proxy_endpoint`/`proxy_server_is_ours`/
+  `proxy_pac_is_ours` + константы (`PROBE_URL`/`PROBE_OK`/`ISOLATED_ERROR`/
+  `FOREIGN_PROXY_REASON`/`PROXY_MARKER`/`PROXY_LOCAL_HOSTS`/
+  `LOCAL_HOSTS_BARE`): хост сверяется целиком, не подстрокой
+  (`127.0.0.1.evil` — чужой); PAC требует локальный хост.
+- **Объём**: I/O-механизмы — фаза 5: heal-перезапуски сервисов,
+  `_escalate_override` (запись файла + журнал + глобалы), `_sync_network`,
+  `restore_system_proxy`/`_stop_vpn`/`_stop_tun`/`_refresh_wininet`
+  (реестр/netsh/процессы), `own_proxy_port`/`proxy_is_ours` (фолбэк
+  config), `_query_value` (winreg), omarchy `disable_all` (systemctl),
+  управление глобалами эскалации, оркестрация panic с дедлайном.
+  **kill по точному пути** — контракт порта Process (`kill_exact_path`,
+  фаза 0): суперсет tray-подхода «по имени» (`taskkill /im`); реализация —
+  адаптеры фазы 5.
+- **Расхождение сторон** (D-033, не унифицировано): tray panic — возврат
+  прокси/остановка VPN (реестр/netsh); omarchy panic — `disable_all`
+  (systemctl). Ядро — чистое правило владения прокси; механизмы —
+  адаптеры фазы 5.
+- Golden (паттерн 3C/4B/4C): `tests/guard_corpus.py` +
+  `tools/capture_goldens_guard.py` (самосвертка; глобалы tray
+  устанавливались на время захвата, `overdue` — с mock `time.time`) →
+  `tests/goldens/guard_corpus.json` (76 кейсов); `tests/test_guard_core.py`
+  (85 тестов: goldens + живое сравнение + юниты политики и расхождений).
+- Ядро 717 passed; ruff чисто; приложения на базе. Проверки: 6 мутаций
+  (индекс бэкоффа, «метки нет», список сломанных, next_at, подстрока хоста,
+  требование локального хоста PAC) — все ловятся, пробелов нет.
+
 ### Добавлено (фаза 4, подшаг 4C: health — чистое ядро вердиктов)
 - `core/domain/health.py` (~337 строк): tray-база побайтово — `verdict`
   (агрегация fail/warn/ok; пустой отчёт → warn: «проверок не было» ничем

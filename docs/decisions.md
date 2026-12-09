@@ -718,3 +718,61 @@ _check_tgws``/своя проверка) и пробы (HTTP/TCP/YouTube-video/T
 - Проверки: 6 мутаций health-ядра (вердикт пустого, правило своей
   проверки, режим all, лимит своих проверок, кламп таймаута, сравнение
   времени в liveness) — все ловятся golden/живым сравнением, пробелов нет.
+
+## D-033. Фаза 4, подшаг 4D: guard/эскалация + panic — чистая политика (09.12.2026)
+
+PLAN §9 фаза 4: «guard/эскалация (15/30/60, до 5 серверов, оверрайды
+переживают аудит), panic с дедлайном 200 с, kill по точному пути».
+
+**Объём**: чистая политика без I/O. Механизмы I/O — фаза 5: heal-перезапуски
+сервисов (``_heal_tgws/_heal_zapret/_heal_tun/_heal_vpn``),
+``_escalate_override`` (``routes.enable_service_proxy`` — запись файла +
+журнал + мутация глобалов), ``_sync_network`` (``networks.current``),
+``restore_system_proxy``/``_stop_vpn``/``_stop_tun``/``_refresh_wininet``
+(реестр/netsh/процессы), ``own_proxy_port``/``proxy_is_ours`` (фолбэк
+``config.load_config()``), ``_query_value`` (winreg), omarchy ``disable_all``
+(systemctl), управление глобалами эскалации (прикладное состояние),
+оркестрация panic с дедлайном (I/O-шаги).
+
+**Шов Clock**: ``overdue`` в tray вызывает ``time.time()``; ядро принимает
+``now`` параметром (порт Clock — приложение передаёт время).
+
+**Состояние эскалации**: в tray — модульные глобалы (``_VPN_ATTEMPTS``/
+``_VPN_FAILED``/``_VPN_NETWORK``/``_VPN_OVERRIDE``/``_VPN_SWITCH_AT``);
+ядро — чистые функции от состояния-параметра (``escalation_snapshot``),
+приложение управляет глобалами и передаёт их (порт-шов, как ``servers``
+в 3B). «Оверрайды переживают аудит» — сохранение ``_VPN_OVERRIDE`` между
+аудитами — прикладное состояние; ядро даёт чистый срез.
+
+**Расхождение сторон (не унифицировано)**: tray panic — возврат системного
+прокси и остановка VPN/TUN (Windows: реестр/netsh); omarchy panic —
+``disable_all`` (systemctl user stop VPN/tgws/autoconnect + проба) —
+Linux, другой механизм. Ядро несёт чистое правило владения прокси
+(«трогать/не трогать» — общее решение); механизмы остановки — адаптеры
+фазы 5.
+
+**kill по точному пути**: контракт порта Process (``kill_exact_path``,
+фаза 0) — суперсет tray-подхода «по имени» (``taskkill /im``); omarchy
+убивает по точному пути бинарника. Реализация — адаптеры фазы 5.
+
+Доставка:
+- ``core/domain/guard.py``: ``VPN_MAX_SERVERS``/``VPN_BACKOFFS``
+  (15/30/60 мин)/``VPN_HEAL_DELAY`` + ``vpn_backoff(attempts)``/
+  ``overdue(last_ts, minutes, now)`` (шов Clock)/``server_ids(row)``/
+  ``broken_services(health)``/``escalation_snapshot(...)`` — копии tray
+  ``guard.py`` (публичные имена без ``_``).
+- ``core/domain/panic.py``: константы ``PROBE_URL``/``PROBE_OK``/
+  ``ISOLATED_ERROR``/``FOREIGN_PROXY_REASON``/``PROXY_MARKER``/
+  ``PROXY_LOCAL_HOSTS``/``LOCAL_HOSTS_BARE`` + ``has_port``/
+  ``split_proxy_endpoint``/``proxy_server_is_ours``/``proxy_pac_is_ours`` —
+  копии tray ``panic.py`` (правило владения системным прокси).
+- Golden (паттерн 3C/4B/4C): ``tests/guard_corpus.py`` +
+  ``tools/capture_goldens_guard.py`` (самосвертка vendored==core; глобалы
+  эскалации tray устанавливаются на время захвата, ``overdue`` — с
+  mock'ом ``time.time``) → ``tests/goldens/guard_corpus.json`` (76 кейсов);
+  ``tests/test_guard_core.py`` (85 тестов: goldens + живое сравнение +
+  юниты политики и расхождений D-033).
+- Ядро 717 passed; ruff чисто; приложения на базе (не менялись).
+- Проверки: 6 мутаций (индекс бэкоффа, «метки нет» в overdue, список
+  сломанных, next_at, подстрока хоста в proxy_server, требование
+  локального хоста в PAC) — все ловятся, пробелов нет.

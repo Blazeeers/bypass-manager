@@ -1,0 +1,654 @@
+{
+ "broken_services": [
+  {
+   "input": {
+    "items": [
+     {
+      "id": "youtube",
+      "state": "bad"
+     },
+     {
+      "id": "discord",
+      "state": "warn"
+     },
+     {
+      "id": "telegram",
+      "state": "bad"
+     }
+    ]
+   },
+   "output": [
+    "youtube",
+    "telegram"
+   ]
+  },
+  {
+   "input": {
+    "items": []
+   },
+   "output": []
+  },
+  {
+   "input": null,
+   "output": []
+  },
+  {
+   "input": {
+    "items": [
+     "мусор",
+     {
+      "id": "youtube",
+      "state": "bad"
+     }
+    ]
+   },
+   "output": [
+    "youtube"
+   ]
+  },
+  {
+   "input": {
+    "items": [
+     {
+      "id": "youtube",
+      "state": "ok"
+     }
+    ]
+   },
+   "output": []
+  },
+  {
+   "input": {
+    "items": [
+     {
+      "state": "bad"
+     }
+    ]
+   },
+   "output": []
+  }
+ ],
+ "escalation_snapshot": [
+  {
+   "input": [
+    0,
+    [],
+    "",
+    [],
+    0.0
+   ],
+   "output": {
+    "attempts": 0,
+    "backoff": 900,
+    "failed": [],
+    "max": 5,
+    "network": "",
+    "next_at": 900.0,
+    "overridden": []
+   }
+  },
+  {
+   "input": [
+    1,
+    [
+     "DE"
+    ],
+    "net1",
+    [],
+    100.0
+   ],
+   "output": {
+    "attempts": 1,
+    "backoff": 900,
+    "failed": [
+     "DE"
+    ],
+    "max": 5,
+    "network": "net1",
+    "next_at": 1000.0,
+    "overridden": []
+   }
+  },
+  {
+   "input": [
+    3,
+    [
+     "DE",
+     "NL",
+     "SE"
+    ],
+    "net1",
+    [
+     "youtube"
+    ],
+    200.0
+   ],
+   "output": {
+    "attempts": 3,
+    "backoff": 3600,
+    "failed": [
+     "DE",
+     "NL",
+     "SE"
+    ],
+    "max": 5,
+    "network": "net1",
+    "next_at": 3800.0,
+    "overridden": [
+     "youtube"
+    ]
+   }
+  },
+  {
+   "input": [
+    5,
+    [
+     "a",
+     "b",
+     "c",
+     "d",
+     "e"
+    ],
+    "net2",
+    [],
+    300.0
+   ],
+   "output": {
+    "attempts": 5,
+    "backoff": 3600,
+    "failed": [
+     "a",
+     "b",
+     "c",
+     "d",
+     "e"
+    ],
+    "max": 5,
+    "network": "net2",
+    "next_at": 3900.0,
+    "overridden": []
+   }
+  },
+  {
+   "input": [
+    10,
+    [],
+    "net3",
+    [
+     "x",
+     "y"
+    ],
+    400.0
+   ],
+   "output": {
+    "attempts": 10,
+    "backoff": 3600,
+    "failed": [],
+    "max": 5,
+    "network": "net3",
+    "next_at": 4000.0,
+    "overridden": [
+     "x",
+     "y"
+    ]
+   }
+  }
+ ],
+ "has_port": [
+  {
+   "input": [
+    "http=127.0.0.1:10818",
+    10818
+   ],
+   "output": true
+  },
+  {
+   "input": [
+    "http=127.0.0.1:10818;https=127.0.0.1:10819",
+    10819
+   ],
+   "output": true
+  },
+  {
+   "input": [
+    "108180",
+    10818
+   ],
+   "output": false
+  },
+  {
+   "input": [
+    "port 10818 end",
+    10818
+   ],
+   "output": true
+  },
+  {
+   "input": [
+    "1081",
+    10818
+   ],
+   "output": false
+  },
+  {
+   "input": [
+    "",
+    10818
+   ],
+   "output": false
+  },
+  {
+   "input": [
+    "10818",
+    10818
+   ],
+   "output": true
+  }
+ ],
+ "overdue": [
+  {
+   "input": [
+    null,
+    15,
+    1000.0
+   ],
+   "output": true
+  },
+  {
+   "input": [
+    0,
+    15,
+    1000.0
+   ],
+   "output": true
+  },
+  {
+   "input": [
+    "",
+    15,
+    1000.0
+   ],
+   "output": true
+  },
+  {
+   "input": [
+    900.0,
+    15,
+    1000.0
+   ],
+   "output": false
+  },
+  {
+   "input": [
+    700.0,
+    15,
+    1000.0
+   ],
+   "output": false
+  },
+  {
+   "input": [
+    100.0,
+    15,
+    1000.0
+   ],
+   "output": true
+  },
+  {
+   "input": [
+    50.0,
+    15,
+    1000.0
+   ],
+   "output": true
+  },
+  {
+   "input": [
+    "мусор",
+    15,
+    1000.0
+   ],
+   "output": true
+  },
+  {
+   "input": [
+    900.0,
+    0,
+    1000.0
+   ],
+   "output": true
+  },
+  {
+   "input": [
+    900.0,
+    -5,
+    1000.0
+   ],
+   "output": true
+  },
+  {
+   "input": [
+    1000.0,
+    15,
+    1000.0
+   ],
+   "output": false
+  }
+ ],
+ "proxy_pac_is_ours": [
+  {
+   "input": [
+    "http://127.0.0.1:10818/proxy.pac",
+    10818
+   ],
+   "output": true
+  },
+  {
+   "input": [
+    "http://localhost:10818/proxy.pac",
+    10818
+   ],
+   "output": true
+  },
+  {
+   "input": [
+    "http://[::1]:10818/proxy.pac",
+    10818
+   ],
+   "output": true
+  },
+  {
+   "input": [
+    "http://pac.local/10818.pac",
+    10818
+   ],
+   "output": false
+  },
+  {
+   "input": [
+    "http://127.0.0.1:10819/proxy.pac",
+    10818
+   ],
+   "output": false
+  },
+  {
+   "input": [
+    "http://bypass-tray/10818.pac",
+    10818
+   ],
+   "output": true
+  },
+  {
+   "input": [
+    "",
+    10818
+   ],
+   "output": false
+  },
+  {
+   "input": [
+    null,
+    10818
+   ],
+   "output": false
+  },
+  {
+   "input": [
+    "http://[bad",
+    10818
+   ],
+   "output": false
+  },
+  {
+   "input": [
+    "http://127.0.0.1:10818",
+    10818
+   ],
+   "output": true
+  }
+ ],
+ "proxy_server_is_ours": [
+  {
+   "input": [
+    "http=127.0.0.1:10818",
+    10818
+   ],
+   "output": true
+  },
+  {
+   "input": [
+    "127.0.0.1:10818",
+    10818
+   ],
+   "output": true
+  },
+  {
+   "input": [
+    "[::1]:10818",
+    10818
+   ],
+   "output": true
+  },
+  {
+   "input": [
+    "http=bypass-tray-marker=127.0.0.1:10818",
+    10818
+   ],
+   "output": true
+  },
+  {
+   "input": [
+    "http=127.0.0.1.evil:10818",
+    10818
+   ],
+   "output": false
+  },
+  {
+   "input": [
+    "corp.local/127.0.0.1:10818",
+    10818
+   ],
+   "output": false
+  },
+  {
+   "input": [
+    "http=127.0.0.1:10819",
+    10818
+   ],
+   "output": false
+  },
+  {
+   "input": [
+    "",
+    10818
+   ],
+   "output": false
+  },
+  {
+   "input": [
+    null,
+    10818
+   ],
+   "output": false
+  },
+  {
+   "input": [
+    "http=127.0.0.1:10818;http=[::1]:10819",
+    10819
+   ],
+   "output": true
+  }
+ ],
+ "server_ids": [
+  {
+   "input": {
+    "host": "de.example.com",
+    "name": "DE"
+   },
+   "output": [
+    "DE",
+    "de.example.com"
+   ]
+  },
+  {
+   "input": {
+    "host": "de.example.com"
+   },
+   "output": [
+    "de.example.com"
+   ]
+  },
+  {
+   "input": {
+    "name": "DE"
+   },
+   "output": [
+    "DE"
+   ]
+  },
+  {
+   "input": {
+    "host": " de.example.com ",
+    "name": " DE "
+   },
+   "output": [
+    "DE",
+    "de.example.com"
+   ]
+  },
+  {
+   "input": {},
+   "output": []
+  },
+  {
+   "input": null,
+   "output": []
+  },
+  {
+   "input": {
+    "host": "",
+    "name": ""
+   },
+   "output": []
+  },
+  {
+   "input": {
+    "host": 42,
+    "name": null
+   },
+   "output": [
+    "42"
+   ]
+  }
+ ],
+ "split_proxy_endpoint": [
+  {
+   "input": "http=127.0.0.1:10818",
+   "output": [
+    "127.0.0.1",
+    "10818"
+   ]
+  },
+  {
+   "input": "127.0.0.1:10818",
+   "output": [
+    "127.0.0.1",
+    "10818"
+   ]
+  },
+  {
+   "input": "[::1]:10818",
+   "output": [
+    "[::1]",
+    "10818"
+   ]
+  },
+  {
+   "input": "[::1]",
+   "output": [
+    "[::1]",
+    ""
+   ]
+  },
+  {
+   "input": "localhost",
+   "output": [
+    "localhost",
+    ""
+   ]
+  },
+  {
+   "input": "example.com:443",
+   "output": [
+    "example.com",
+    "443"
+   ]
+  },
+  {
+   "input": "",
+   "output": [
+    "",
+    ""
+   ]
+  },
+  {
+   "input": "=127.0.0.1:10818",
+   "output": [
+    "127.0.0.1",
+    "10818"
+   ]
+  },
+  {
+   "input": "[bad:10818",
+   "output": [
+    "[bad:10818",
+    ""
+   ]
+  },
+  {
+   "input": "127.0.0.1",
+   "output": [
+    "127.0.0.1",
+    ""
+   ]
+  }
+ ],
+ "vpn_backoff": [
+  {
+   "attempts": -1,
+   "output": 900.0
+  },
+  {
+   "attempts": 0,
+   "output": 900.0
+  },
+  {
+   "attempts": 1,
+   "output": 900.0
+  },
+  {
+   "attempts": 2,
+   "output": 1800.0
+  },
+  {
+   "attempts": 3,
+   "output": 3600.0
+  },
+  {
+   "attempts": 4,
+   "output": 3600.0
+  },
+  {
+   "attempts": 5,
+   "output": 3600.0
+  },
+  {
+   "attempts": 10,
+   "output": 3600.0
+  },
+  {
+   "attempts": 100,
+   "output": 3600.0
+  }
+ ]
+}

@@ -222,6 +222,22 @@
     дашборд сервисов, omarchy — состояние VPN/zapret). Golden обеих
     сторон: корпус 123 кейса (самосвертка) + живое сравнение; 125 тестов.
     Ядро 632. Проверки: 6 мутаций — все ловятся, пробелов нет.
+25. **Фаза 4, подшаг 4D: guard/эскалация + panic — чистая политика** —
+    `core/domain/guard.py` (политика эскалации: `VPN_MAX_SERVERS`/
+    `VPN_BACKOFFS` 15/30/60/`vpn_backoff`/`overdue` с швом Clock `now`/
+    `server_ids`/`broken_services`/`escalation_snapshot` от состояния-
+    параметров вместо глобалов tray) + `core/domain/panic.py` (правило
+    владения системным прокси: `has_port`/`split_proxy_endpoint`/
+    `proxy_server_is_ours`/`proxy_pac_is_ours` + константы). I/O-механизмы
+    (heal-перезапуски, `_escalate_override`, `_sync_network`,
+    restore_system_proxy/реестр/netsh, omarchy disable_all/systemctl,
+    глобалы эскалации, оркестрация panic с дедлайном) — фаза 5.
+    kill по точному пути — контракт порта Process (`kill_exact_path`,
+    фаза 0), суперсет «по имени». Расхождение сторон документировано
+    (D-033: tray panic — прокси/VPN реестр+netsh; omarchy — disable_all
+    systemctl). Golden: корпус 76 кейсов (самосвертка; глобалы tray
+    устанавливались, `overdue` — с mock времени) + живое сравнение;
+    85 тестов. Ядро 717. Проверки: 6 мутаций — все ловятся.
 
 ## Фазы PLAN.md (§9)
 
@@ -233,7 +249,7 @@
 | 1+ Проверка сборок | ❌ не начата | — | возможна только после внедрения и первой сборки |
 | 2 Листовые модули | ✅ готово (в чистом объёме) | 09.12.2026 | перенесены: secrets, версии, blocked, пресеты (механика), шаблоны — 5 модулей; transfer/links-остаток/слияние пресетов отложены: метод «копирование» неприменим, зависимости — фаза 4/5 (D-023) |
 | 3 Конфиг Xray | ✅ готово | 09.12.2026 | 3A–3E готовы (трансформация D-024; links D-025; генерация D-026; суперсет-аудит D-027; CI xray -test D-028; переключение приложений D-029); E5 (share-парсеры omavpn) — отложение, слияние в фазе 4 |
-| 4 Поведение | 🟡 в работе | 09.12.2026 | 4A (миграция §11, D-030), 4B (routes, шов 3B №3, D-031) и 4C (health-ядро, D-032) готовы; впереди 4D guard/panic, 4E updates, 4F transfer, 4G пресеты, 4H wizard, 4I E5-парсеры |
+| 4 Поведение | 🟡 в работе | 09.12.2026 | 4A (миграция §11, D-030), 4B (routes, D-031), 4C (health-ядро, D-032) и 4D (guard/panic-политика, D-033) готовы; впереди 4E updates, 4F transfer, 4G пресеты, 4H wizard, 4I E5-парсеры |
 | 5 Адаптеры | ❌ не начата | — | platforms/windows, platforms/linux |
 | 6 UI-контракт и релизы | ❌ не начата | — | CONTRACT финал, docs/support, подпись |
 
@@ -263,7 +279,9 @@
 | Миграция данных — доменные преобразования (фаза 4, 4A): атомы omarchy (`truthy`/`as_int`/`as_float`/`json_norm`/`norm_domain`/`count_entries`/`route_overrides` — отличия документированы, сверка побайтовая) + `normalise_auto_update_components` (копия tray) + `migrate_auto_update` (таблица решений §12.1: true→переключение с заметкой, false/мусор/нет ключа→False, `already_migrated`→выбор пользователя цел) | `migrate.py` | 501b6fc | test_migrate_domain.py (82: корпуса + живое сравнение с вендоренными оригиналами + таблица auto_update) |
 | Маршрутная доменная логика (фаза 4, 4B, D-031): tray-база побайтово (`clean_domain`/`normalize_user_domain`/`is_valid_domain`/`normalise_routes`/`routes_payload`/`user_routes`/`decide`/`decide_route`/`_is_stream_domain`/`SERVICE_DOMAINS`/`DEFAULT_DOMAINS`) + атомы omarchy отдельными именами (`omarchy_norm_domain`/`omarchy_valid_domain`/`parse_route_overrides`/`DOMAIN_RE`/`ROUTE_PATHS`); расхождения сторон документированы, не унифицированы | `routes.py` | 0824f50 | test_routes_core.py (153: goldens 145 кейсов обеих сторон + живое сравнение + юниты D-031 + wiring) |
 | Нормализация режимов (фаза 4, 4B, D-031): tray-копии `ROUTING_MODES`/`DISCORD_VIA_MODES`/`normalise_routing_mode`/`normalise_discord_via` + атомы omarchy `OMARCHY_ROUTING_MODES`/`omarchy_routing_mode`/`omarchy_discord_via_is_vpn` (словари режимов сторон разные — документировано) | `config.py` | 0824f50 | test_routes_core.py (goldens + юниты расхождений) |
-| Чистое ядро health-вердиктов (фаза 4, 4C, D-032): tray-база побайтово (`verdict`/`health_item`/`why`/`custom_item_state`/`proxied_groups`/нормализация `health_items`) + атом omarchy `liveness_changed`; per-service вердикт-машины и пробы — фаза 5 (I/O-переплетение) | `health.py` | (этот коммит) | test_health_core.py (125: goldens 123 кейса + живое сравнение + юниты D-032) |
+| Чистое ядро health-вердиктов (фаза 4, 4C, D-032): tray-база побайтово (`verdict`/`health_item`/`why`/`custom_item_state`/`proxied_groups`/нормализация `health_items`) + атом omarchy `liveness_changed`; per-service вердикт-машины и пробы — фаза 5 (I/O-переплетение) | `health.py` | 0fe207d | test_health_core.py (125: goldens 123 кейса + живое сравнение + юниты D-032) |
+| Чистая политика guard/эскалации (фаза 4, 4D, D-033): `VPN_MAX_SERVERS`/`VPN_BACKOFFS` 15/30/60/`vpn_backoff`/`overdue` (шов Clock `now`)/`server_ids`/`broken_services`/`escalation_snapshot` от состояния-параметров; I/O-механизмы (heal/`_escalate_override`/глобалы) — фаза 5 | `guard.py` | (этот коммит) | test_guard_core.py (85: goldens 76 кейсов + живое сравнение + юниты D-033) |
+| Чистое правило владения системным прокси panic (фаза 4, 4D, D-033): `has_port`/`split_proxy_endpoint`/`proxy_server_is_ours`/`proxy_pac_is_ours` + константы; kill по точному пути — контракт порта Process (`kill_exact_path`, суперсет «по имени») | `panic.py` | (этот коммит) | test_guard_core.py (goldens + живое сравнение + юниты) |
 
 ### Ядро — сервисы (`src/bypass_manager/core/services/`)
 
@@ -298,6 +316,8 @@
 | Валидатор манифеста (CLI + правила; UTF-8 stdout — Windows cp1252) | `tools/validate_manifest.py` | 7d70520, 05e5c7e |
 | Счётчик модулей/строк/тестов обоих проектов | `tools/stats.py` | 77dd4d4 |
 | Захват golden routes с обеих сторон (фаза 4, 4B): tray routes + omavpn-атомы, самосвертка vendored==core, заметки omarchy — префикс файла отбрасывается | `tools/capture_goldens_routes.py`, `tests/routes_corpus.py`, `tests/goldens/routes_corpus.json` (145 кейсов) | 0824f50 |
+| Захват golden health (фаза 4, 4C): tray health/config + omavpn_core.liveness, самосвертка vendored==core | `tools/capture_goldens_health.py`, `tests/health_corpus.py`, `tests/goldens/health_corpus.json` (123 кейса) | 0fe207d |
+| Захват golden guard/panic (фаза 4, 4D): tray guard/panic, самосвертка; глобалы эскалации tray устанавливались на время захвата, `overdue` — с mock `time.time` | `tools/capture_goldens_guard.py`, `tests/guard_corpus.py`, `tests/goldens/guard_corpus.json` (76 кейсов) | (этот коммит) |
 | CI ядра: pytest-матрица ubuntu+windows × Python 3.10–3.13, ruff, валидатор | `.github/workflows/ci.yml` | 5235d90 |
 | CI приложений: apps-tray (windows, unittest -v, timeout 60), apps-omarchy (ubuntu, pytest, timeout 15) | `.github/workflows/ci.yml` | b8a250e, 6c4f94d |
 
@@ -434,8 +454,13 @@
   - [x] 4B: routes — слияние маршрутной логики в ядро (tray-база +
     атомы omarchy; шов 3B №3 закрыт; golden 145 кейсов обеих сторон;
     153 теста; D-031).
-  - [ ] 4C health, 4D guard/panic, 4E updates, 4F transfer,
-    4G пресеты, 4H wizard, 4I E5-парсеры.
+  - [x] 4C: health — чистое ядро вердиктов (tray-база + атом omarchy
+    liveness; golden 123 кейса; 125 тестов; per-service вердикты и пробы —
+    фаза 5; D-032).
+  - [x] 4D: guard/эскалация + panic — чистая политика (golden 76 кейсов;
+    85 тестов; I/O-механизмы и kill по точному пути — порт Process, фаза 5;
+    D-033).
+  - [ ] 4E updates, 4F transfer, 4G пресеты, 4H wizard, 4I E5-парсеры.
   - [ ] 4A.2 (фаза 5): внедрение механизма миграции в приложения —
     omarchy `migrate_legacy` и tray `load_config` на ядро (golden-сверка
     с оригиналами, по образцу 3E).
