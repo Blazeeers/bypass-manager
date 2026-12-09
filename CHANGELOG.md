@@ -16,9 +16,9 @@
   tray — только на Windows (см. CI).
 - Починен вендоренный тест omarchy
   `test_running_binary_rejects_inplace_write_but_accepts_rename`: на
-  файловых системах раннеров ETXTBSY не возникает — теперь такой
- .environment честно скипается (на Linux поведение ядра проверяется как
-  раньше). Job-ам приложений добавлены timeout-minutes.
+  файловых системах раннеров ETXTBSY не возникает — теперь такая среда
+  честно скипается (на Linux поведение ядра проверяется как раньше).
+  Job-ам приложений добавлены timeout-minutes.
 
 ### Добавлено (манифест полностью закреплён)
 - zapret: windows `2.0.0` (zapret-discord-youtube-2.0.0.zip), linux
