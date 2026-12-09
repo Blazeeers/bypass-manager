@@ -141,6 +141,33 @@ class TestFetchVerifiedAsset(unittest.TestCase):
         self.assertIn("недоступен", str(caught.exception))
 
 
+class TestPinnedVersion(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.path = Path(self._tmp.name) / "components.json"
+
+    def _write(self, manifest: dict) -> None:
+        self.path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    def test_pinned_from_manifest(self) -> None:
+        self._write(manifest_dict())
+        self.assertEqual(
+            manager.pinned_version("xray", manifest_path=self.path),
+            "26.3.27")
+
+    def test_unknown_component_raises(self) -> None:
+        self._write(manifest_dict())
+        with self.assertRaises(ManifestError):
+            manager.pinned_version("нет-такого", manifest_path=self.path)
+
+    def test_todo_pinned_raises(self) -> None:
+        self._write(manifest_dict(pinned="TODO"))
+        with self.assertRaises(ManifestError) as caught:
+            manager.pinned_version("xray", manifest_path=self.path)
+        self.assertIn("нет закреплённой версии", str(caught.exception))
+
+
 class TestLockFileLocks(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()

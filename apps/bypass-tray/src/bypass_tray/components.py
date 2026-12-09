@@ -111,6 +111,20 @@ def download(url: str, target: Path, progress=None) -> Path:
 # ---- установка ------------------------------------------------------------
 
 
+def _fetch_verified(component: str, dest: Path) -> Path:
+    """Шов bypass-manager (фаза 1, шаг B): файл компонента из закреплённого
+    релиза с проверкой sha256 до публикации. Ленивый импорт: tray не
+    ломается, если ядро не установлено. Тесты подменяют этот шов."""
+    from . import manager
+    return manager.fetch_verified_asset(component, dest)
+
+
+def _pinned_version(component: str) -> str:
+    """Шов: версия, закреплённая в манифесте (для отчёта результатов)."""
+    from . import manager
+    return manager.pinned_version(component)
+
+
 def _flatten(root: Path) -> None:
     """Если архив распаковался в одну вложенную папку — поднимаем содержимое."""
     entries = [p for p in root.iterdir()]
@@ -122,20 +136,24 @@ def _flatten(root: Path) -> None:
 
 
 def install_zapret(progress=None, target: Path | None = None) -> dict:
-    """Скачивает и распаковывает zapret, не задевая рабочую копию до проверки.
+    """Распаковывает zapret из закреплённого релиза, не задевая рабочую
+    копию до проверки.
 
-    Архив качается рядом и распаковывается во временную папку; только после
-    проверки ``general*.bat`` каталог подменяется. При обрыве прежняя
-    установка остаётся на месте.
+    Источник — манифест bypass-manager (шаг B): закреплённый тег + sha256
+    до распаковки; ``latest`` в пути установки не используется (§5.5.2).
+    Архив скачивается в временный каталог и распаковывается во временную
+    папку; только после проверки ``general*.bat`` каталог подменяется.
+    При обрыве прежняя установка остаётся на месте. ``progress`` сохранён
+    для совместимости API — загрузчик манифеста не репортит пошагово.
     """
-    asset: dict = {}
+    version = ""
     explicit_target = target is not None
     target = Path(target) if target is not None else zapret_dir()
     parent = target.parent
     parent.mkdir(parents=True, exist_ok=True)
     staging = parent / f"zapret-new-{os.getpid()}"
     old = parent / f"zapret-old-{os.getpid()}"
-    archive = parent / f"zapret-{os.getpid()}.zip"
+    fetch_dir = parent / f"zapret-dl-{os.getpid()}"
     shutil.rmtree(staging, ignore_errors=True)
     shutil.rmtree(old, ignore_errors=True)
     try:
@@ -147,8 +165,9 @@ def install_zapret(progress=None, target: Path | None = None) -> dict:
                 "zapret запущен (winws/winws2) — остановите службу и повторите "
                 "установку, иначе Windows не заменит занятые файлы (WinError 32)")
 
-        asset = latest_asset(ZAPRET_REPO, suffixes=ZAPRET_SUFFIXES)
-        download(asset["url"], archive, progress)
+        version = _pinned_version("zapret")
+        fetch_dir.mkdir(parents=True, exist_ok=True)
+        archive = _fetch_verified("zapret", fetch_dir)
         staging.mkdir(parents=True)
         with zipfile.ZipFile(archive) as bundle:
             bundle.extractall(staging)
@@ -175,44 +194,52 @@ def install_zapret(progress=None, target: Path | None = None) -> dict:
         if not explicit_target:
             # Тег нужен шагу «Компоненты»: без него установку не сравнить с
             # последним релизом и зелёный бейдж не доказать.
-            _remember_tag(str(asset.get("tag") or ""))
-        return {"ok": True, "dir": str(target), "version": asset["tag"],
+            _remember_tag(version)
+        return {"ok": True, "dir": str(target), "version": version,
                 "bats": len(bats), "core": core, "error": ""}
     except Exception as exc:  # noqa: BLE001
         shutil.rmtree(staging, ignore_errors=True)
         return {"ok": False, "dir": str(target) if target.exists() else "",
-                "version": asset.get("tag", ""), "bats": 0, "core": "",
+                "version": version, "bats": 0, "core": "",
                 "error": f"{type(exc).__name__}: {exc}"}
     finally:
-        try:
-            archive.unlink(missing_ok=True)
-        except OSError:
-            pass
+        shutil.rmtree(fetch_dir, ignore_errors=True)
 
 
 def install_tgws(progress=None, target: Path | None = None) -> dict:
-    """Скачивает tg-ws-proxy и подменяет бинарник только после проверки.
+    """Ставит tg-ws-proxy из закреплённого релиза и подменяет бинарник
+    только после проверки.
 
-    Скачивание идёт в ``.new``: битый или недокачанный файл не станет рабочим.
+    Источник — манифест bypass-manager (шаг B): закреплённый тег + sha256
+    до подмены. Файл скачивается в временный каталог, затем подменяется
+    через ``.new`` рядом с целью: битый или недокачанный файл не станет
+    рабочим. ``progress`` сохранён для совместимости API — загрузчик
+    манифеста не репортит пошагово.
     """
-    asset = latest_asset(TGWS_REPO, exact=TGWS_ASSET)
     target = Path(target) if target is not None else tgws_exe()
     target.parent.mkdir(parents=True, exist_ok=True)
     staged = target.with_name(target.name + ".new")
+    fetch_dir = target.parent / f"tgws-dl-{os.getpid()}"
+    version = ""
     try:
-        download(asset["url"], staged, progress)
+        version = _pinned_version("tgws")
+        fetch_dir.mkdir(parents=True, exist_ok=True)
+        fetched = _fetch_verified("tgws", fetch_dir)
+        os.replace(fetched, staged)
         size = staged.stat().st_size if staged.is_file() else 0
         if size <= 1024 * 1024:
             raise ValueError("файл не скачался или слишком мал")
         os.replace(staged, target)
-        return {"ok": True, "exe": str(target), "version": asset["tag"], "error": ""}
+        return {"ok": True, "exe": str(target), "version": version, "error": ""}
     except Exception as exc:  # noqa: BLE001
         try:
             staged.unlink(missing_ok=True)
         except OSError:
             pass
-        return {"ok": False, "exe": str(target), "version": asset.get("tag", ""),
+        return {"ok": False, "exe": str(target), "version": version,
                 "error": f"{type(exc).__name__}: {exc}"}
+    finally:
+        shutil.rmtree(fetch_dir, ignore_errors=True)
 
 
 def install_all(progress=None) -> dict:
@@ -750,15 +777,15 @@ def update_zapret(cfg: dict | None = None, on_progress=None) -> dict:
     stamp = time.strftime("%Y%m%d-%H%M%S")
     staging = parent / f"zapret-new-{os.getpid()}"
     old = parent / f"{target.name}.old-{stamp}"
-    archive = parent / f"zapret-{os.getpid()}.zip"
+    fetch_dir = parent / f"zapret-dl-{os.getpid()}"
+    version = ""
     shutil.rmtree(staging, ignore_errors=True)
     moved_old = False
     try:
         emit("скачиваю релиз zapret…", 20, "download")
-        asset = latest_asset(ZAPRET_REPO, suffixes=ZAPRET_SUFFIXES)
-        download(asset["url"], archive,
-                 lambda p, done, total: emit(
-                     f"zapret: {done} из {total} МБ", p, "download"))
+        # Источник — манифест (шаг B): закреплённый тег + sha256 до распаковки.
+        version = _pinned_version("zapret")
+        archive = _fetch_verified("zapret", fetch_dir)
         emit("распаковываю архив…", 55, "extract")
         staging.mkdir(parents=True)
         with zipfile.ZipFile(archive) as bundle:
@@ -832,13 +859,13 @@ def update_zapret(cfg: dict | None = None, on_progress=None) -> dict:
             _rollback(target, old, moved_old, old_binpath, emit)
             return fail(last_error or "ни одна стратегия не подошла")
 
-        _remember_tag(str(asset.get("tag") or ""))
+        _remember_tag(version)
         shutil.rmtree(old, ignore_errors=True)
         emit(f"обход поднят: {chosen}", 95, "verify")
         return {"ok": True, "core": zapret_core.detect(target),
                 "core_old": core_before, "dir": str(target),
                 "strategy": chosen, "steps": steps, "error": "",
-                "tag": str(asset.get("tag") or ""), "streams": streams,
+                "tag": version, "streams": streams,
                 "streams_note": streams_note}
     except Exception as exc:  # noqa: BLE001
         if moved_old and not target.exists() and old.exists():
@@ -849,7 +876,4 @@ def update_zapret(cfg: dict | None = None, on_progress=None) -> dict:
         return fail(f"{type(exc).__name__}: {exc}")
     finally:
         shutil.rmtree(staging, ignore_errors=True)
-        try:
-            archive.unlink(missing_ok=True)
-        except OSError:
-            pass
+        shutil.rmtree(fetch_dir, ignore_errors=True)

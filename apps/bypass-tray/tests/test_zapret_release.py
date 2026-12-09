@@ -145,18 +145,20 @@ class InstallWritesTagTests(_ConfigDirCase):
             for name, data in V2_ENTRIES.items():
                 bundle.writestr(name, data)
 
-        def fake_download(url, target, progress=None):
-            target.parent.mkdir(parents=True, exist_ok=True)
+        def fake_fetch(component, dest):
+            # Шов bypass-manager: закреплённый релиз вместо latest_asset.
+            dest.mkdir(parents=True, exist_ok=True)
+            target = dest / "release.zip"
             shutil.copyfile(archive, target)
-            return Path(target)
+            return target
 
         target = self.root / "zapret"
         with mock.patch.object(components, "zapret_dir",
                                return_value=target), \
-                mock.patch.object(components, "latest_asset",
-                                  return_value=ASSET), \
-                mock.patch.object(components, "download",
-                                  side_effect=fake_download), \
+                mock.patch.object(components, "_fetch_verified",
+                                  side_effect=fake_fetch), \
+                mock.patch.object(components, "_pinned_version",
+                                  return_value=ASSET["tag"]), \
                 mock.patch.object(components.actions, "_pids",
                                   return_value=set()):
             result = components.install_zapret()

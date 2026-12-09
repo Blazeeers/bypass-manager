@@ -218,6 +218,24 @@ def current_platform_key() -> str | None:
     return detect_platform(sys.platform, platform.machine(), exe64=exe64)
 
 
+def pinned_version(component: str,
+                   manifest_path: Path | None = None) -> str:
+    """Версия, закреплённая в манифесте (для отчёта результатов и UI).
+
+    ManifestError — компонент отсутствует или версия не закреплена (§5.2).
+    """
+    path = manifest_path or find_manifest_path()
+    manifest = load_manifest(LocalFs(), path)
+    comp = (manifest.get("components") or {}).get(component)
+    if comp is None:
+        raise ManifestError(f"компонент «{component}» не найден в манифесте")
+    pinned = str(comp.get("pinned") or "").strip()
+    if not pinned or pinned == "TODO":
+        raise ManifestError(
+            f"у компонента «{component}» нет закреплённой версии (§5.2)")
+    return pinned
+
+
 def fetch_verified_asset(component: str, dest: Path, *,
                          http: UrllibHttp | None = None,
                          fs: LocalFs | None = None,

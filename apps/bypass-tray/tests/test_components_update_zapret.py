@@ -89,17 +89,19 @@ class UpdateZapretTests(unittest.TestCase):
             for name, data in entries.items():
                 bundle.writestr(name, data)
 
-    def fake_download(self, url, target, progress=None):
-        target.parent.mkdir(parents=True, exist_ok=True)
+    def fake_fetch(self, component, dest):
+        # Шов bypass-manager: закреплённый релиз вместо latest_asset.
+        dest.mkdir(parents=True, exist_ok=True)
+        target = dest / "release.zip"
         shutil.copyfile(self._archive, target)
-        return Path(target)
+        return target
 
     def _stack(self, install_service) -> contextlib.ExitStack:
         stack = contextlib.ExitStack()
         stack.enter_context(mock.patch.object(
-            components, "latest_asset", return_value=ASSET))
+            components, "_fetch_verified", side_effect=self.fake_fetch))
         stack.enter_context(mock.patch.object(
-            components, "download", side_effect=self.fake_download))
+            components, "_pinned_version", return_value=ASSET["tag"]))
         stack.enter_context(mock.patch.object(
             components, "_service_binpath", return_value=""))
         stack.enter_context(mock.patch.object(

@@ -296,8 +296,12 @@ def _zapret_progress(on_progress):
     return report
 
 
-def _download(url: str, target: Path, progress=None) -> Path:
-    return components.download(url, target, progress)
+def _fetch_verified(component: str, dest: Path) -> Path:
+    """Шов bypass-manager (фаза 1, шаг B): файл компонента из закреплённого
+    релиза с проверкой sha256. Ленивый импорт: tray не ломается, если ядро
+    не установлено. Тесты подменяют этот шов."""
+    from . import manager
+    return manager.fetch_verified_asset(component, dest)
 
 
 def _leaf(root: Path, name: str) -> Path | None:
@@ -311,9 +315,11 @@ def _leaf(root: Path, name: str) -> Path | None:
 def _install_xray(cfg: dict | None = None, on_progress=None) -> dict:
     """Ставит ядро Xray: архив во временный каталог, подмена после проверки.
 
-    Битый или недокачанный архив оставляет прежние файлы нетронутыми:
-    распаковка идёт в ``core-new-*``, а рабочие файлы заменяются только по
-    одному, старые сохраняются рядом как ``*.old``.
+    Источник — манифест bypass-manager (шаг B): закреплённый тег + sha256
+    до распаковки; ``latest`` без хеша больше не используется. Битый или
+    недокачанный архив оставляет прежние файлы нетронутыми: распаковка
+    идёт в ``core-new-*``, а рабочие файлы заменяются только по одному,
+    старые сохраняются рядом как ``*.old``.
     """
     try:
         target = Path(xray.xray_path())
@@ -321,12 +327,13 @@ def _install_xray(cfg: dict | None = None, on_progress=None) -> dict:
         return {"ok": False, "version": "", "path": "", "error":
                 f"{type(exc).__name__}: {exc}"}
     parent = target.parent
-    archive = parent / f"core-{os.getpid()}.zip"
+    fetch_dir = parent / f"core-dl-{os.getpid()}"
     staging = parent / f"core-new-{os.getpid()}"
     try:
         parent.mkdir(parents=True, exist_ok=True)
         _emit(on_progress, "xray", "скачиваю ядро Xray…", 5)
-        _download(xray.CORE_URL, archive, _download_progress(on_progress, "xray"))
+        fetch_dir.mkdir(parents=True, exist_ok=True)
+        archive = _fetch_verified("xray", fetch_dir)
         _emit(on_progress, "xray", "распаковываю архив…", 55)
         shutil.rmtree(staging, ignore_errors=True)
         staging.mkdir(parents=True)
@@ -352,10 +359,7 @@ def _install_xray(cfg: dict | None = None, on_progress=None) -> dict:
                 "error": f"{type(exc).__name__}: {exc}"}
     finally:
         shutil.rmtree(staging, ignore_errors=True)
-        try:
-            archive.unlink(missing_ok=True)
-        except OSError:
-            pass
+        shutil.rmtree(fetch_dir, ignore_errors=True)
 
 
 def _ensure_zapret(cfg: dict, on_progress=None) -> dict:

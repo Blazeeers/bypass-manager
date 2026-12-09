@@ -47,14 +47,17 @@ class InstallZapretCoreTests(unittest.TestCase):
                     pids: set[int] = frozenset()) -> dict:
         archive = self.make_archive(entries)
 
-        def fake_download(url, target, progress=None):
-            target.parent.mkdir(parents=True, exist_ok=True)
+        def fake_fetch(component, dest):
+            # Шов bypass-manager: закреплённый релиз вместо latest_asset.
+            dest.mkdir(parents=True, exist_ok=True)
+            target = dest / "release.zip"
             shutil.copyfile(archive, target)
-            return Path(target)
+            return target
 
-        with mock.patch.object(components, "latest_asset", return_value=ASSET), \
-                mock.patch.object(components, "download",
-                                  side_effect=fake_download), \
+        with mock.patch.object(components, "_fetch_verified",
+                               side_effect=fake_fetch), \
+                mock.patch.object(components, "_pinned_version",
+                                  return_value=ASSET["tag"]), \
                 mock.patch.object(actions, "_pids", return_value=set(pids)):
             return components.install_zapret(target=self.target)
 

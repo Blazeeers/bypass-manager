@@ -190,15 +190,17 @@ class ReleaseTagsTests(ComponentsAutoBase):
 
 class EnsureTests(ComponentsAutoBase):
     def _core_zip(self, entries: dict[str, bytes]):
-        def download(url, target, progress=None):
-            target.parent.mkdir(parents=True, exist_ok=True)
+        def fetch(component, dest):
+            # Шов bypass-manager: закреплённый релиз вместо latest+download.
+            dest.mkdir(parents=True, exist_ok=True)
+            target = dest / "core.zip"
             with zipfile.ZipFile(target, "w") as bundle:
                 for name, data in entries.items():
                     bundle.writestr(name, data)
-            return Path(target)
+            return target
 
-        patch = mock.patch.object(components_auto, "_download",
-                                  side_effect=download)
+        patch = mock.patch.object(components_auto, "_fetch_verified",
+                                  side_effect=fetch)
         patch.start()
         self.addCleanup(patch.stop)
 
@@ -245,13 +247,15 @@ class EnsureTests(ComponentsAutoBase):
         target = self._bin()
         cfg = self._zapret_and_tgws()
 
-        def download(url, path, progress=None):
-            path.parent.mkdir(parents=True, exist_ok=True)
+        def fetch(component, dest):
+            # Шов bypass-manager: закреплённый релиз вместо latest+download.
+            dest.mkdir(parents=True, exist_ok=True)
+            path = dest / "core.zip"
             path.write_bytes(b"not a zip at all")
-            return Path(path)
+            return path
 
-        with mock.patch.object(components_auto, "_download",
-                               side_effect=download):
+        with mock.patch.object(components_auto, "_fetch_verified",
+                               side_effect=fetch):
             with mock.patch.object(updates, "_xray_version",
                                    return_value="25.6.8"):
                 result = components_auto.ensure(cfg)

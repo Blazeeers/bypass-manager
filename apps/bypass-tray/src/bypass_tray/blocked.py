@@ -23,7 +23,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import urllib.request
 from pathlib import Path
 
 from . import config, xray
@@ -32,7 +31,6 @@ from .actions import CREATE_NO_WINDOW
 FILE_NAME = "geosite-refilter.dat"
 CATEGORY = "REFILTER"
 SOURCE_REPO = "1andrevich/Re-filter-lists"
-SOURCE_URL = "https://github.com/1andrevich/Re-filter-lists/releases/latest/download/geosite.dat"
 #: Запасное значение для интерфейса, если файл ещё не разобран.
 DOMAIN_COUNT = 81061
 SOURCE_TAG = "19102026"
@@ -304,35 +302,37 @@ def _xray_test(data_path: Path) -> tuple[bool, str]:
         return True, f"xray -test не запустился: {type(exc).__name__}"
 
 
+def _fetch_verified(component: str, dest: Path) -> Path:
+    """Шов bypass-manager (фаза 1, шаг B): файл из закреплённого релиза
+    с проверкой sha256. Ленивый импорт: tray не ломается, если ядро не
+    установлено. Тесты подменяют этот шов."""
+    from . import manager
+    return manager.fetch_verified_asset(component, dest)
+
+
 def update(progress=None) -> dict:
     """Скачивает свежий список, проверяет и атомарно заменяет файл.
 
-    ``progress(percent, mb_done, mb_total)`` вызывается по мере загрузки.
+    Источник — манифест bypass-manager (шаг B): закреплённый тег + sha256
+    до проверки; ``latest`` без хеша больше не используется.
+    ``progress(percent, mb_done, mb_total)`` вызывается один раз после
+    успешной загрузки (загрузчик манифеста не репортит пошагово).
     При ошибке временный файл удаляется, старый список не трогается;
     время попытки пишется в состояние, чтобы не долбить сеть каждый старт.
     """
     target = bin_path()
     part = target.with_name(target.name + ".part")
+    fetch_dir = target.parent / f"refilter-dl-{os.getpid()}"
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
-        request = urllib.request.Request(SOURCE_URL,
-                                         headers={"User-Agent": "bypass-tray"})
-        with urllib.request.urlopen(request, timeout=60) as response:
-            total = int(response.headers.get("Content-Length") or 0)
-            done = 0
-            with open(part, "wb") as handle:
-                while True:
-                    chunk = response.read(262144)
-                    if not chunk:
-                        break
-                    handle.write(chunk)
-                    done += len(chunk)
-                    if progress is not None and total:
-                        try:
-                            progress(int(done * 100 / total), done // 1048576,
-                                     total // 1048576)
-                        except Exception:  # noqa: BLE001
-                            pass
+        fetch_dir.mkdir(parents=True, exist_ok=True)
+        fetched = _fetch_verified("refilter", fetch_dir)
+        os.replace(fetched, part)
+        if progress is not None:
+            try:
+                progress(50, 0, 0)
+            except Exception:  # noqa: BLE001
+                pass
         if not _valid(part):
             raise ValueError("файл не прошёл разбор GeoSiteList/REFILTER")
         tested, message = _xray_test(part)
@@ -365,6 +365,8 @@ def update(progress=None) -> dict:
         _write_state({"last_attempt": time.time(),
                       "error": f"{type(exc).__name__}: {exc}"[:300]})
         return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+    finally:
+        shutil.rmtree(fetch_dir, ignore_errors=True)
 
 
 def info(cfg: dict | None = None) -> dict:
