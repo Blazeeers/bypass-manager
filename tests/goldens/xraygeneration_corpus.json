@@ -1,0 +1,6259 @@
+[
+  {
+    "expected_cfg": {
+      "api": {
+        "services": [
+          "StatsService"
+        ],
+        "tag": "api"
+      },
+      "dns": {
+        "queryStrategy": "UseIPv4",
+        "servers": [
+          {
+            "address": "77.88.8.8",
+            "domains": [
+              "geosite:category-ru",
+              "geosite:private",
+              "domain:ads.example.com",
+              "geosite:youtube",
+              "domain:youtube.com",
+              "domain:youtu.be",
+              "domain:ytimg.com",
+              "domain:googlevideo.com",
+              "domain:youtube-nocookie.com",
+              "domain:youtube.googleapis.com",
+              "geosite:discord",
+              "domain:discord.com",
+              "domain:discord.gg",
+              "domain:discordapp.com",
+              "domain:discordapp.net",
+              "domain:discord.media",
+              "domain:discordcdn.com",
+              "domain:gateway.discord.gg",
+              "domain:de.example.com"
+            ]
+          },
+          {
+            "address": "https://1.1.1.1/dns-query"
+          },
+          {
+            "address": "https://dns.google/dns-query"
+          }
+        ]
+      },
+      "inbounds": [
+        {
+          "listen": "127.0.0.1",
+          "port": 10085,
+          "protocol": "dokodemo-door",
+          "settings": {
+            "address": "127.0.0.1"
+          },
+          "tag": "api"
+        },
+        {
+          "listen": "127.0.0.1",
+          "port": 10808,
+          "protocol": "mixed",
+          "settings": {
+            "auth": "noauth",
+            "udp": true
+          },
+          "sniffing": {
+            "destOverride": [
+              "http",
+              "tls"
+            ],
+            "enabled": true
+          },
+          "tag": "in"
+        },
+        {
+          "listen": "127.0.0.1",
+          "port": 10819,
+          "protocol": "socks",
+          "settings": {
+            "auth": "noauth",
+            "udp": true
+          },
+          "tag": "droute"
+        }
+      ],
+      "log": {
+        "access": "none",
+        "loglevel": "warning"
+      },
+      "outbounds": [
+        {
+          "protocol": "freedom",
+          "tag": "direct"
+        },
+        {
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "de.example.com",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "u-DE"
+                  }
+                ]
+              }
+            ]
+          },
+          "tag": "proxy"
+        },
+        {
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "nl.example.com",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "u-NL"
+                  }
+                ]
+              }
+            ]
+          },
+          "tag": "proxy-nl-140235"
+        },
+        {
+          "protocol": "blackhole",
+          "tag": "block"
+        }
+      ],
+      "policy": {
+        "levels": {
+          "0": {
+            "statsUserDownlink": true,
+            "statsUserUplink": true
+          }
+        },
+        "system": {
+          "statsInboundDownlink": true,
+          "statsInboundUplink": true
+        }
+      },
+      "routing": {
+        "domainStrategy": "IPIfNonMatch",
+        "rules": [
+          {
+            "inboundTag": [
+              "api"
+            ],
+            "outboundTag": "api",
+            "type": "field"
+          },
+          {
+            "inboundTag": [
+              "droute"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:speed.cloudflare.com"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:api.telegram.org"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:ads.example.com"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:games.example.com"
+            ],
+            "outboundTag": "proxy-nl-140235",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "geosite:youtube",
+              "domain:youtube.com",
+              "domain:youtu.be",
+              "domain:ytimg.com",
+              "domain:googlevideo.com",
+              "domain:youtube-nocookie.com",
+              "domain:youtube.googleapis.com",
+              "geosite:discord",
+              "domain:discord.com",
+              "domain:discord.gg",
+              "domain:discordapp.com",
+              "domain:discordapp.net",
+              "domain:discord.media",
+              "domain:discordcdn.com",
+              "domain:gateway.discord.gg"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "geosite:category-ads-all"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "ip": [
+              "geoip:telegram"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "geosite:category-ru",
+              "geosite:private"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          },
+          {
+            "ip": [
+              "geoip:ru",
+              "geoip:private"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:instagram.com",
+              "domain:cdninstagram.com",
+              "domain:facebook.com",
+              "domain:fb.com",
+              "domain:fbcdn.net",
+              "domain:x.com",
+              "domain:twitter.com",
+              "domain:t.co",
+              "domain:twimg.com",
+              "domain:tiktok.com",
+              "domain:tiktokcdn.com",
+              "domain:reddit.com",
+              "domain:redd.it",
+              "domain:linkedin.com",
+              "domain:licdn.com",
+              "domain:threads.net",
+              "domain:medium.com",
+              "domain:signal.org",
+              "geosite:telegram",
+              "domain:telegram.org",
+              "domain:telegram.me",
+              "domain:telegram.dog",
+              "domain:telegram.space",
+              "domain:t.me",
+              "domain:tdesktop.com",
+              "domain:telesco.pe",
+              "domain:api.telegram.org",
+              "domain:bot.telegram.org",
+              "domain:web.telegram.org",
+              "domain:webk.telegram.org",
+              "domain:webz.telegram.org",
+              "domain:bbc.com",
+              "domain:cnn.com",
+              "domain:dw.com",
+              "domain:openai.com",
+              "domain:chatgpt.com",
+              "domain:anthropic.com",
+              "domain:claude.ai"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "ip": [
+              "1.1.1.1",
+              "1.0.0.1",
+              "8.8.8.8",
+              "8.8.4.4"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          }
+        ]
+      },
+      "stats": {}
+    },
+    "expected_warnings": [],
+    "kwargs": {
+      "blocked_rule": "geosite:category-ads-all",
+      "current_server": {
+        "host": "de.example.com",
+        "name": "DE",
+        "outbound": {
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "de.example.com",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "u-DE"
+                  }
+                ]
+              }
+            ]
+          },
+          "tag": "proxy"
+        },
+        "port": 443
+      },
+      "port": 10808,
+      "routing_mode": "blocked",
+      "servers": [
+        {
+          "host": "de.example.com",
+          "name": "DE",
+          "outbound": {
+            "protocol": "vless",
+            "settings": {
+              "vnext": [
+                {
+                  "address": "de.example.com",
+                  "port": 443,
+                  "users": [
+                    {
+                      "id": "u-DE"
+                    }
+                  ]
+                }
+              ]
+            },
+            "tag": "proxy"
+          },
+          "port": 443
+        },
+        {
+          "host": "nl.example.com",
+          "name": "NL",
+          "outbound": {
+            "protocol": "vless",
+            "settings": {
+              "vnext": [
+                {
+                  "address": "nl.example.com",
+                  "port": 443,
+                  "users": [
+                    {
+                      "id": "u-NL"
+                    }
+                  ]
+                }
+              ]
+            },
+            "tag": "proxy"
+          },
+          "port": 443
+        }
+      ],
+      "user_routes": {
+        "ads.example.com": "direct",
+        "games.example.com": {
+          "route": "proxy",
+          "server": "NL"
+        }
+      },
+      "xray_stats_port": 10085
+    },
+    "name": "blocked_default",
+    "server": {
+      "host": "de.example.com",
+      "name": "DE",
+      "outbound": {
+        "protocol": "vless",
+        "settings": {
+          "vnext": [
+            {
+              "address": "de.example.com",
+              "port": 443,
+              "users": [
+                {
+                  "id": "u-DE"
+                }
+              ]
+            }
+          ]
+        },
+        "tag": "proxy"
+      },
+      "port": 443
+    }
+  },
+  {
+    "expected_cfg": {
+      "api": {
+        "services": [
+          "StatsService"
+        ],
+        "tag": "api"
+      },
+      "dns": {
+        "queryStrategy": "UseIPv4",
+        "servers": [
+          {
+            "address": "77.88.8.8",
+            "domains": [
+              "geosite:category-ru",
+              "geosite:private",
+              "domain:ads.example.com",
+              "domain:de.example.com"
+            ]
+          },
+          {
+            "address": "https://1.1.1.1/dns-query"
+          },
+          {
+            "address": "https://dns.google/dns-query"
+          }
+        ]
+      },
+      "inbounds": [
+        {
+          "listen": "127.0.0.1",
+          "port": 10085,
+          "protocol": "dokodemo-door",
+          "settings": {
+            "address": "127.0.0.1"
+          },
+          "tag": "api"
+        },
+        {
+          "listen": "127.0.0.1",
+          "port": 10808,
+          "protocol": "mixed",
+          "settings": {
+            "auth": "noauth",
+            "udp": true
+          },
+          "sniffing": {
+            "destOverride": [
+              "http",
+              "tls"
+            ],
+            "enabled": true
+          },
+          "tag": "in"
+        },
+        {
+          "listen": "127.0.0.1",
+          "port": 10819,
+          "protocol": "socks",
+          "settings": {
+            "auth": "noauth",
+            "udp": true
+          },
+          "tag": "droute"
+        }
+      ],
+      "log": {
+        "access": "none",
+        "loglevel": "warning"
+      },
+      "outbounds": [
+        {
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "de.example.com",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "u-DE"
+                  }
+                ]
+              }
+            ]
+          },
+          "tag": "proxy"
+        },
+        {
+          "protocol": "freedom",
+          "tag": "direct"
+        },
+        {
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "nl.example.com",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "u-NL"
+                  }
+                ]
+              }
+            ]
+          },
+          "tag": "proxy-nl-140235"
+        },
+        {
+          "protocol": "blackhole",
+          "tag": "block"
+        }
+      ],
+      "policy": {
+        "levels": {
+          "0": {
+            "statsUserDownlink": true,
+            "statsUserUplink": true
+          }
+        },
+        "system": {
+          "statsInboundDownlink": true,
+          "statsInboundUplink": true
+        }
+      },
+      "routing": {
+        "domainStrategy": "IPIfNonMatch",
+        "rules": [
+          {
+            "inboundTag": [
+              "api"
+            ],
+            "outboundTag": "api",
+            "type": "field"
+          },
+          {
+            "inboundTag": [
+              "droute"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:speed.cloudflare.com"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:api.telegram.org"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:ads.example.com"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:games.example.com"
+            ],
+            "outboundTag": "proxy-nl-140235",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "geosite:category-ads-all"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "ip": [
+              "geoip:telegram"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "geosite:category-ru",
+              "geosite:private"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          },
+          {
+            "ip": [
+              "geoip:ru",
+              "geoip:private"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:instagram.com",
+              "domain:cdninstagram.com",
+              "domain:facebook.com",
+              "domain:fb.com",
+              "domain:fbcdn.net",
+              "domain:x.com",
+              "domain:twitter.com",
+              "domain:t.co",
+              "domain:twimg.com",
+              "domain:tiktok.com",
+              "domain:tiktokcdn.com",
+              "domain:reddit.com",
+              "domain:redd.it",
+              "domain:linkedin.com",
+              "domain:licdn.com",
+              "domain:threads.net",
+              "domain:medium.com",
+              "domain:signal.org",
+              "geosite:telegram",
+              "domain:telegram.org",
+              "domain:telegram.me",
+              "domain:telegram.dog",
+              "domain:telegram.space",
+              "domain:t.me",
+              "domain:tdesktop.com",
+              "domain:telesco.pe",
+              "domain:api.telegram.org",
+              "domain:bot.telegram.org",
+              "domain:web.telegram.org",
+              "domain:webk.telegram.org",
+              "domain:webz.telegram.org",
+              "domain:bbc.com",
+              "domain:cnn.com",
+              "domain:dw.com",
+              "domain:openai.com",
+              "domain:chatgpt.com",
+              "domain:anthropic.com",
+              "domain:claude.ai"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "ip": [
+              "1.1.1.1",
+              "1.0.0.1",
+              "8.8.8.8",
+              "8.8.4.4"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          }
+        ]
+      },
+      "stats": {}
+    },
+    "expected_warnings": [],
+    "kwargs": {
+      "blocked_rule": "geosite:category-ads-all",
+      "current_server": {
+        "host": "de.example.com",
+        "name": "DE",
+        "outbound": {
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "de.example.com",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "u-DE"
+                  }
+                ]
+              }
+            ]
+          },
+          "tag": "proxy"
+        },
+        "port": 443
+      },
+      "port": 10808,
+      "routing_mode": "all",
+      "servers": [
+        {
+          "host": "de.example.com",
+          "name": "DE",
+          "outbound": {
+            "protocol": "vless",
+            "settings": {
+              "vnext": [
+                {
+                  "address": "de.example.com",
+                  "port": 443,
+                  "users": [
+                    {
+                      "id": "u-DE"
+                    }
+                  ]
+                }
+              ]
+            },
+            "tag": "proxy"
+          },
+          "port": 443
+        },
+        {
+          "host": "nl.example.com",
+          "name": "NL",
+          "outbound": {
+            "protocol": "vless",
+            "settings": {
+              "vnext": [
+                {
+                  "address": "nl.example.com",
+                  "port": 443,
+                  "users": [
+                    {
+                      "id": "u-NL"
+                    }
+                  ]
+                }
+              ]
+            },
+            "tag": "proxy"
+          },
+          "port": 443
+        }
+      ],
+      "user_routes": {
+        "ads.example.com": "direct",
+        "games.example.com": {
+          "route": "proxy",
+          "server": "NL"
+        }
+      },
+      "xray_stats_port": 10085
+    },
+    "name": "all_mode",
+    "server": {
+      "host": "de.example.com",
+      "name": "DE",
+      "outbound": {
+        "protocol": "vless",
+        "settings": {
+          "vnext": [
+            {
+              "address": "de.example.com",
+              "port": 443,
+              "users": [
+                {
+                  "id": "u-DE"
+                }
+              ]
+            }
+          ]
+        },
+        "tag": "proxy"
+      },
+      "port": 443
+    }
+  },
+  {
+    "expected_cfg": {
+      "api": {
+        "services": [
+          "StatsService"
+        ],
+        "tag": "api"
+      },
+      "dns": {
+        "queryStrategy": "UseIPv4",
+        "servers": [
+          {
+            "address": "77.88.8.8",
+            "domains": [
+              "geosite:category-ru",
+              "geosite:private",
+              "domain:de.example.com"
+            ]
+          },
+          {
+            "address": "https://1.1.1.1/dns-query"
+          },
+          {
+            "address": "https://dns.google/dns-query"
+          }
+        ]
+      },
+      "inbounds": [
+        {
+          "listen": "127.0.0.1",
+          "port": 10085,
+          "protocol": "dokodemo-door",
+          "settings": {
+            "address": "127.0.0.1"
+          },
+          "tag": "api"
+        },
+        {
+          "listen": "127.0.0.1",
+          "port": 10808,
+          "protocol": "mixed",
+          "settings": {
+            "auth": "noauth",
+            "udp": true
+          },
+          "sniffing": {
+            "destOverride": [
+              "http",
+              "tls"
+            ],
+            "enabled": true
+          },
+          "tag": "in"
+        },
+        {
+          "listen": "127.0.0.1",
+          "port": 10819,
+          "protocol": "socks",
+          "settings": {
+            "auth": "noauth",
+            "udp": true
+          },
+          "tag": "droute"
+        }
+      ],
+      "log": {
+        "access": "none",
+        "loglevel": "warning"
+      },
+      "outbounds": [
+        {
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "de.example.com",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "u-DE"
+                  }
+                ]
+              }
+            ]
+          },
+          "tag": "proxy"
+        },
+        {
+          "protocol": "freedom",
+          "tag": "direct"
+        },
+        {
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "nl.example.com",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "u-NL"
+                  }
+                ]
+              }
+            ]
+          },
+          "tag": "proxy-nl-140235"
+        },
+        {
+          "protocol": "blackhole",
+          "tag": "block"
+        },
+        {
+          "protocol": "dns",
+          "settings": {
+            "nonIPQuery": "drop"
+          },
+          "tag": "dns"
+        }
+      ],
+      "policy": {
+        "levels": {
+          "0": {
+            "statsUserDownlink": true,
+            "statsUserUplink": true
+          }
+        },
+        "system": {
+          "statsInboundDownlink": true,
+          "statsInboundUplink": true
+        }
+      },
+      "routing": {
+        "domainStrategy": "AsIs",
+        "rules": [
+          {
+            "inboundTag": [
+              "api"
+            ],
+            "outboundTag": "api",
+            "type": "field"
+          },
+          {
+            "outboundTag": "dns",
+            "port": "53",
+            "type": "field"
+          },
+          {
+            "inboundTag": [
+              "droute"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:speed.cloudflare.com"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:games.example.com"
+            ],
+            "outboundTag": "proxy-nl-140235",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "geosite:category-ads-all"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "ip": [
+              "geoip:telegram"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "geosite:private"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          },
+          {
+            "ip": [
+              "geoip:private"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:instagram.com",
+              "domain:cdninstagram.com",
+              "domain:facebook.com",
+              "domain:fb.com",
+              "domain:fbcdn.net",
+              "domain:x.com",
+              "domain:twitter.com",
+              "domain:t.co",
+              "domain:twimg.com",
+              "domain:tiktok.com",
+              "domain:tiktokcdn.com",
+              "domain:reddit.com",
+              "domain:redd.it",
+              "domain:linkedin.com",
+              "domain:licdn.com",
+              "domain:threads.net",
+              "domain:medium.com",
+              "domain:signal.org",
+              "geosite:telegram",
+              "domain:telegram.org",
+              "domain:telegram.me",
+              "domain:telegram.dog",
+              "domain:telegram.space",
+              "domain:t.me",
+              "domain:tdesktop.com",
+              "domain:telesco.pe",
+              "domain:api.telegram.org",
+              "domain:bot.telegram.org",
+              "domain:web.telegram.org",
+              "domain:webk.telegram.org",
+              "domain:webz.telegram.org",
+              "domain:bbc.com",
+              "domain:cnn.com",
+              "domain:dw.com",
+              "domain:openai.com",
+              "domain:chatgpt.com",
+              "domain:anthropic.com",
+              "domain:claude.ai"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "ip": [
+              "1.1.1.1",
+              "1.0.0.1",
+              "8.8.8.8",
+              "8.8.4.4"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          }
+        ]
+      },
+      "stats": {}
+    },
+    "expected_warnings": [],
+    "kwargs": {
+      "blocked_rule": "geosite:category-ads-all",
+      "current_server": {
+        "host": "de.example.com",
+        "name": "DE",
+        "outbound": {
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "de.example.com",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "u-DE"
+                  }
+                ]
+              }
+            ]
+          },
+          "tag": "proxy"
+        },
+        "port": 443
+      },
+      "port": 10808,
+      "routing_mode": "blocked",
+      "servers": [
+        {
+          "host": "de.example.com",
+          "name": "DE",
+          "outbound": {
+            "protocol": "vless",
+            "settings": {
+              "vnext": [
+                {
+                  "address": "de.example.com",
+                  "port": 443,
+                  "users": [
+                    {
+                      "id": "u-DE"
+                    }
+                  ]
+                }
+              ]
+            },
+            "tag": "proxy"
+          },
+          "port": 443
+        },
+        {
+          "host": "nl.example.com",
+          "name": "NL",
+          "outbound": {
+            "protocol": "vless",
+            "settings": {
+              "vnext": [
+                {
+                  "address": "nl.example.com",
+                  "port": 443,
+                  "users": [
+                    {
+                      "id": "u-NL"
+                    }
+                  ]
+                }
+              ]
+            },
+            "tag": "proxy"
+          },
+          "port": 443
+        }
+      ],
+      "tun_enabled": true,
+      "user_routes": {
+        "ads.example.com": "direct",
+        "games.example.com": {
+          "route": "proxy",
+          "server": "NL"
+        }
+      },
+      "xray_stats_port": 10085
+    },
+    "name": "tun",
+    "server": {
+      "host": "de.example.com",
+      "name": "DE",
+      "outbound": {
+        "protocol": "vless",
+        "settings": {
+          "vnext": [
+            {
+              "address": "de.example.com",
+              "port": 443,
+              "users": [
+                {
+                  "id": "u-DE"
+                }
+              ]
+            }
+          ]
+        },
+        "tag": "proxy"
+      },
+      "port": 443
+    }
+  },
+  {
+    "expected_cfg": {
+      "api": {
+        "services": [
+          "StatsService"
+        ],
+        "tag": "api"
+      },
+      "dns": {
+        "queryStrategy": "UseIPv4",
+        "servers": [
+          {
+            "address": "77.88.8.8",
+            "domains": [
+              "geosite:category-ru",
+              "geosite:private",
+              "domain:ads.example.com",
+              "geosite:discord",
+              "domain:discord.com",
+              "domain:discord.gg",
+              "domain:discordapp.com",
+              "domain:discordapp.net",
+              "domain:discord.media",
+              "domain:discordcdn.com",
+              "domain:gateway.discord.gg",
+              "domain:de.example.com"
+            ]
+          },
+          {
+            "address": "https://1.1.1.1/dns-query"
+          },
+          {
+            "address": "https://dns.google/dns-query"
+          }
+        ]
+      },
+      "inbounds": [
+        {
+          "listen": "127.0.0.1",
+          "port": 10085,
+          "protocol": "dokodemo-door",
+          "settings": {
+            "address": "127.0.0.1"
+          },
+          "tag": "api"
+        },
+        {
+          "listen": "127.0.0.1",
+          "port": 10808,
+          "protocol": "mixed",
+          "settings": {
+            "auth": "noauth",
+            "udp": true
+          },
+          "sniffing": {
+            "destOverride": [
+              "http",
+              "tls"
+            ],
+            "enabled": true
+          },
+          "tag": "in"
+        },
+        {
+          "listen": "127.0.0.1",
+          "port": 10819,
+          "protocol": "socks",
+          "settings": {
+            "auth": "noauth",
+            "udp": true
+          },
+          "tag": "droute"
+        }
+      ],
+      "log": {
+        "access": "none",
+        "loglevel": "warning"
+      },
+      "outbounds": [
+        {
+          "protocol": "freedom",
+          "tag": "direct"
+        },
+        {
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "de.example.com",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "u-DE"
+                  }
+                ]
+              }
+            ]
+          },
+          "tag": "proxy"
+        },
+        {
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "nl.example.com",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "u-NL"
+                  }
+                ]
+              }
+            ]
+          },
+          "tag": "proxy-nl-140235"
+        },
+        {
+          "protocol": "blackhole",
+          "tag": "block"
+        }
+      ],
+      "policy": {
+        "levels": {
+          "0": {
+            "statsUserDownlink": true,
+            "statsUserUplink": true
+          }
+        },
+        "system": {
+          "statsInboundDownlink": true,
+          "statsInboundUplink": true
+        }
+      },
+      "routing": {
+        "domainStrategy": "IPIfNonMatch",
+        "rules": [
+          {
+            "inboundTag": [
+              "api"
+            ],
+            "outboundTag": "api",
+            "type": "field"
+          },
+          {
+            "inboundTag": [
+              "droute"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:speed.cloudflare.com"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:api.telegram.org"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:ads.example.com"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:games.example.com"
+            ],
+            "outboundTag": "proxy-nl-140235",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "geosite:discord",
+              "domain:discord.com",
+              "domain:discord.gg",
+              "domain:discordapp.com",
+              "domain:discordapp.net",
+              "domain:discord.media",
+              "domain:discordcdn.com",
+              "domain:gateway.discord.gg"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "geosite:category-ads-all"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "ip": [
+              "geoip:telegram"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "geosite:category-ru",
+              "geosite:private"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          },
+          {
+            "ip": [
+              "geoip:ru",
+              "geoip:private"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:instagram.com",
+              "domain:cdninstagram.com",
+              "domain:facebook.com",
+              "domain:fb.com",
+              "domain:fbcdn.net",
+              "domain:x.com",
+              "domain:twitter.com",
+              "domain:t.co",
+              "domain:twimg.com",
+              "domain:tiktok.com",
+              "domain:tiktokcdn.com",
+              "domain:reddit.com",
+              "domain:redd.it",
+              "domain:linkedin.com",
+              "domain:licdn.com",
+              "domain:threads.net",
+              "domain:medium.com",
+              "domain:signal.org",
+              "geosite:telegram",
+              "domain:telegram.org",
+              "domain:telegram.me",
+              "domain:telegram.dog",
+              "domain:telegram.space",
+              "domain:t.me",
+              "domain:tdesktop.com",
+              "domain:telesco.pe",
+              "domain:api.telegram.org",
+              "domain:bot.telegram.org",
+              "domain:web.telegram.org",
+              "domain:webk.telegram.org",
+              "domain:webz.telegram.org",
+              "domain:bbc.com",
+              "domain:cnn.com",
+              "domain:dw.com",
+              "domain:openai.com",
+              "domain:chatgpt.com",
+              "domain:anthropic.com",
+              "domain:claude.ai",
+              "geosite:youtube",
+              "domain:youtube.com",
+              "domain:youtu.be",
+              "domain:ytimg.com",
+              "domain:googlevideo.com",
+              "domain:youtube-nocookie.com",
+              "domain:youtube.googleapis.com"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "ip": [
+              "1.1.1.1",
+              "1.0.0.1",
+              "8.8.8.8",
+              "8.8.4.4"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          }
+        ]
+      },
+      "stats": {}
+    },
+    "expected_warnings": [],
+    "kwargs": {
+      "blocked_rule": "geosite:category-ads-all",
+      "current_server": {
+        "host": "de.example.com",
+        "name": "DE",
+        "outbound": {
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "de.example.com",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "u-DE"
+                  }
+                ]
+              }
+            ]
+          },
+          "tag": "proxy"
+        },
+        "port": 443
+      },
+      "port": 10808,
+      "routing_mode": "blocked",
+      "servers": [
+        {
+          "host": "de.example.com",
+          "name": "DE",
+          "outbound": {
+            "protocol": "vless",
+            "settings": {
+              "vnext": [
+                {
+                  "address": "de.example.com",
+                  "port": 443,
+                  "users": [
+                    {
+                      "id": "u-DE"
+                    }
+                  ]
+                }
+              ]
+            },
+            "tag": "proxy"
+          },
+          "port": 443
+        },
+        {
+          "host": "nl.example.com",
+          "name": "NL",
+          "outbound": {
+            "protocol": "vless",
+            "settings": {
+              "vnext": [
+                {
+                  "address": "nl.example.com",
+                  "port": 443,
+                  "users": [
+                    {
+                      "id": "u-NL"
+                    }
+                  ]
+                }
+              ]
+            },
+            "tag": "proxy"
+          },
+          "port": 443
+        }
+      ],
+      "stream_via_proxy": true,
+      "user_routes": {
+        "ads.example.com": "direct",
+        "games.example.com": {
+          "route": "proxy",
+          "server": "NL"
+        }
+      },
+      "xray_stats_port": 10085
+    },
+    "name": "youtube_via_proxy",
+    "server": {
+      "host": "de.example.com",
+      "name": "DE",
+      "outbound": {
+        "protocol": "vless",
+        "settings": {
+          "vnext": [
+            {
+              "address": "de.example.com",
+              "port": 443,
+              "users": [
+                {
+                  "id": "u-DE"
+                }
+              ]
+            }
+          ]
+        },
+        "tag": "proxy"
+      },
+      "port": 443
+    }
+  },
+  {
+    "expected_cfg": {
+      "api": {
+        "services": [
+          "StatsService"
+        ],
+        "tag": "api"
+      },
+      "dns": {
+        "queryStrategy": "UseIPv4",
+        "servers": [
+          {
+            "address": "77.88.8.8",
+            "domains": [
+              "geosite:category-ru",
+              "geosite:private",
+              "domain:ads.example.com",
+              "geosite:youtube",
+              "domain:youtube.com",
+              "domain:youtu.be",
+              "domain:ytimg.com",
+              "domain:googlevideo.com",
+              "domain:youtube-nocookie.com",
+              "domain:youtube.googleapis.com",
+              "domain:de.example.com"
+            ]
+          },
+          {
+            "address": "https://1.1.1.1/dns-query"
+          },
+          {
+            "address": "https://dns.google/dns-query"
+          }
+        ]
+      },
+      "inbounds": [
+        {
+          "listen": "127.0.0.1",
+          "port": 10085,
+          "protocol": "dokodemo-door",
+          "settings": {
+            "address": "127.0.0.1"
+          },
+          "tag": "api"
+        },
+        {
+          "listen": "127.0.0.1",
+          "port": 10808,
+          "protocol": "mixed",
+          "settings": {
+            "auth": "noauth",
+            "udp": true
+          },
+          "sniffing": {
+            "destOverride": [
+              "http",
+              "tls"
+            ],
+            "enabled": true
+          },
+          "tag": "in"
+        },
+        {
+          "listen": "127.0.0.1",
+          "port": 10819,
+          "protocol": "socks",
+          "settings": {
+            "auth": "noauth",
+            "udp": true
+          },
+          "tag": "droute"
+        }
+      ],
+      "log": {
+        "access": "none",
+        "loglevel": "warning"
+      },
+      "outbounds": [
+        {
+          "protocol": "freedom",
+          "tag": "direct"
+        },
+        {
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "de.example.com",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "u-DE"
+                  }
+                ]
+              }
+            ]
+          },
+          "tag": "proxy"
+        },
+        {
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "nl.example.com",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "u-NL"
+                  }
+                ]
+              }
+            ]
+          },
+          "tag": "proxy-nl-140235"
+        },
+        {
+          "protocol": "blackhole",
+          "tag": "block"
+        }
+      ],
+      "policy": {
+        "levels": {
+          "0": {
+            "statsUserDownlink": true,
+            "statsUserUplink": true
+          }
+        },
+        "system": {
+          "statsInboundDownlink": true,
+          "statsInboundUplink": true
+        }
+      },
+      "routing": {
+        "domainStrategy": "IPIfNonMatch",
+        "rules": [
+          {
+            "inboundTag": [
+              "api"
+            ],
+            "outboundTag": "api",
+            "type": "field"
+          },
+          {
+            "inboundTag": [
+              "droute"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:speed.cloudflare.com"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:api.telegram.org"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:ads.example.com"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:games.example.com"
+            ],
+            "outboundTag": "proxy-nl-140235",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "geosite:youtube",
+              "domain:youtube.com",
+              "domain:youtu.be",
+              "domain:ytimg.com",
+              "domain:googlevideo.com",
+              "domain:youtube-nocookie.com",
+              "domain:youtube.googleapis.com"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "geosite:category-ads-all"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "ip": [
+              "geoip:telegram"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "geosite:category-ru",
+              "geosite:private"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          },
+          {
+            "ip": [
+              "geoip:ru",
+              "geoip:private"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:instagram.com",
+              "domain:cdninstagram.com",
+              "domain:facebook.com",
+              "domain:fb.com",
+              "domain:fbcdn.net",
+              "domain:x.com",
+              "domain:twitter.com",
+              "domain:t.co",
+              "domain:twimg.com",
+              "domain:tiktok.com",
+              "domain:tiktokcdn.com",
+              "domain:reddit.com",
+              "domain:redd.it",
+              "domain:linkedin.com",
+              "domain:licdn.com",
+              "domain:threads.net",
+              "domain:medium.com",
+              "domain:signal.org",
+              "geosite:telegram",
+              "domain:telegram.org",
+              "domain:telegram.me",
+              "domain:telegram.dog",
+              "domain:telegram.space",
+              "domain:t.me",
+              "domain:tdesktop.com",
+              "domain:telesco.pe",
+              "domain:api.telegram.org",
+              "domain:bot.telegram.org",
+              "domain:web.telegram.org",
+              "domain:webk.telegram.org",
+              "domain:webz.telegram.org",
+              "domain:bbc.com",
+              "domain:cnn.com",
+              "domain:dw.com",
+              "domain:openai.com",
+              "domain:chatgpt.com",
+              "domain:anthropic.com",
+              "domain:claude.ai",
+              "geosite:discord",
+              "domain:discord.com",
+              "domain:discord.gg",
+              "domain:discordapp.com",
+              "domain:discordapp.net",
+              "domain:discord.media",
+              "domain:discordcdn.com",
+              "domain:gateway.discord.gg"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "ip": [
+              "1.1.1.1",
+              "1.0.0.1",
+              "8.8.8.8",
+              "8.8.4.4"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          }
+        ]
+      },
+      "stats": {}
+    },
+    "expected_warnings": [],
+    "kwargs": {
+      "blocked_rule": "geosite:category-ads-all",
+      "current_server": {
+        "host": "de.example.com",
+        "name": "DE",
+        "outbound": {
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "de.example.com",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "u-DE"
+                  }
+                ]
+              }
+            ]
+          },
+          "tag": "proxy"
+        },
+        "port": 443
+      },
+      "discord_via": "vpn",
+      "port": 10808,
+      "routing_mode": "blocked",
+      "servers": [
+        {
+          "host": "de.example.com",
+          "name": "DE",
+          "outbound": {
+            "protocol": "vless",
+            "settings": {
+              "vnext": [
+                {
+                  "address": "de.example.com",
+                  "port": 443,
+                  "users": [
+                    {
+                      "id": "u-DE"
+                    }
+                  ]
+                }
+              ]
+            },
+            "tag": "proxy"
+          },
+          "port": 443
+        },
+        {
+          "host": "nl.example.com",
+          "name": "NL",
+          "outbound": {
+            "protocol": "vless",
+            "settings": {
+              "vnext": [
+                {
+                  "address": "nl.example.com",
+                  "port": 443,
+                  "users": [
+                    {
+                      "id": "u-NL"
+                    }
+                  ]
+                }
+              ]
+            },
+            "tag": "proxy"
+          },
+          "port": 443
+        }
+      ],
+      "user_routes": {
+        "ads.example.com": "direct",
+        "games.example.com": {
+          "route": "proxy",
+          "server": "NL"
+        }
+      },
+      "xray_stats_port": 10085
+    },
+    "name": "discord_via_vpn",
+    "server": {
+      "host": "de.example.com",
+      "name": "DE",
+      "outbound": {
+        "protocol": "vless",
+        "settings": {
+          "vnext": [
+            {
+              "address": "de.example.com",
+              "port": 443,
+              "users": [
+                {
+                  "id": "u-DE"
+                }
+              ]
+            }
+          ]
+        },
+        "tag": "proxy"
+      },
+      "port": 443
+    }
+  },
+  {
+    "expected_cfg": {
+      "api": {
+        "services": [
+          "StatsService"
+        ],
+        "tag": "api"
+      },
+      "dns": {
+        "queryStrategy": "UseIPv4",
+        "servers": [
+          {
+            "address": "77.88.8.8",
+            "domains": [
+              "geosite:category-ru",
+              "geosite:private",
+              "domain:ads.example.com",
+              "geosite:youtube",
+              "domain:youtube.com",
+              "domain:youtu.be",
+              "domain:ytimg.com",
+              "domain:googlevideo.com",
+              "domain:youtube-nocookie.com",
+              "domain:youtube.googleapis.com",
+              "domain:de.example.com"
+            ]
+          },
+          {
+            "address": "https://1.1.1.1/dns-query"
+          },
+          {
+            "address": "https://dns.google/dns-query"
+          }
+        ]
+      },
+      "inbounds": [
+        {
+          "listen": "127.0.0.1",
+          "port": 10085,
+          "protocol": "dokodemo-door",
+          "settings": {
+            "address": "127.0.0.1"
+          },
+          "tag": "api"
+        },
+        {
+          "listen": "127.0.0.1",
+          "port": 10808,
+          "protocol": "mixed",
+          "settings": {
+            "auth": "noauth",
+            "udp": true
+          },
+          "sniffing": {
+            "destOverride": [
+              "http",
+              "tls"
+            ],
+            "enabled": true
+          },
+          "tag": "in"
+        },
+        {
+          "listen": "127.0.0.1",
+          "port": 10819,
+          "protocol": "socks",
+          "settings": {
+            "auth": "noauth",
+            "udp": true
+          },
+          "tag": "droute"
+        }
+      ],
+      "log": {
+        "access": "none",
+        "loglevel": "warning"
+      },
+      "outbounds": [
+        {
+          "protocol": "freedom",
+          "tag": "direct"
+        },
+        {
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "de.example.com",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "u-DE"
+                  }
+                ]
+              }
+            ]
+          },
+          "tag": "proxy"
+        },
+        {
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "nl.example.com",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "u-NL"
+                  }
+                ]
+              }
+            ]
+          },
+          "tag": "proxy-nl-140235"
+        },
+        {
+          "protocol": "blackhole",
+          "tag": "block"
+        }
+      ],
+      "policy": {
+        "levels": {
+          "0": {
+            "statsUserDownlink": true,
+            "statsUserUplink": true
+          }
+        },
+        "system": {
+          "statsInboundDownlink": true,
+          "statsInboundUplink": true
+        }
+      },
+      "routing": {
+        "domainStrategy": "IPIfNonMatch",
+        "rules": [
+          {
+            "inboundTag": [
+              "api"
+            ],
+            "outboundTag": "api",
+            "type": "field"
+          },
+          {
+            "inboundTag": [
+              "droute"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:speed.cloudflare.com"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:api.telegram.org"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:ads.example.com"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:games.example.com"
+            ],
+            "outboundTag": "proxy-nl-140235",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "geosite:youtube",
+              "domain:youtube.com",
+              "domain:youtu.be",
+              "domain:ytimg.com",
+              "domain:googlevideo.com",
+              "domain:youtube-nocookie.com",
+              "domain:youtube.googleapis.com"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "geosite:category-ads-all"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "ip": [
+              "geoip:telegram"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "geosite:category-ru",
+              "geosite:private"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          },
+          {
+            "ip": [
+              "geoip:ru",
+              "geoip:private"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:instagram.com",
+              "domain:cdninstagram.com",
+              "domain:facebook.com",
+              "domain:fb.com",
+              "domain:fbcdn.net",
+              "domain:x.com",
+              "domain:twitter.com",
+              "domain:t.co",
+              "domain:twimg.com",
+              "domain:tiktok.com",
+              "domain:tiktokcdn.com",
+              "domain:reddit.com",
+              "domain:redd.it",
+              "domain:linkedin.com",
+              "domain:licdn.com",
+              "domain:threads.net",
+              "domain:medium.com",
+              "domain:signal.org",
+              "geosite:telegram",
+              "domain:telegram.org",
+              "domain:telegram.me",
+              "domain:telegram.dog",
+              "domain:telegram.space",
+              "domain:t.me",
+              "domain:tdesktop.com",
+              "domain:telesco.pe",
+              "domain:api.telegram.org",
+              "domain:bot.telegram.org",
+              "domain:web.telegram.org",
+              "domain:webk.telegram.org",
+              "domain:webz.telegram.org",
+              "domain:bbc.com",
+              "domain:cnn.com",
+              "domain:dw.com",
+              "domain:openai.com",
+              "domain:chatgpt.com",
+              "domain:anthropic.com",
+              "domain:claude.ai",
+              "geosite:discord",
+              "domain:discord.com",
+              "domain:discord.gg",
+              "domain:discordapp.com",
+              "domain:discordapp.net",
+              "domain:discord.media",
+              "domain:discordcdn.com",
+              "domain:gateway.discord.gg"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "ip": [
+              "1.1.1.1",
+              "1.0.0.1",
+              "8.8.8.8",
+              "8.8.4.4"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          }
+        ]
+      },
+      "stats": {}
+    },
+    "expected_warnings": [],
+    "kwargs": {
+      "blocked_rule": "geosite:category-ads-all",
+      "current_server": {
+        "host": "de.example.com",
+        "name": "DE",
+        "outbound": {
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "de.example.com",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "u-DE"
+                  }
+                ]
+              }
+            ]
+          },
+          "tag": "proxy"
+        },
+        "port": 443
+      },
+      "discord_via": "vpn",
+      "discord_via_proxy": true,
+      "port": 10808,
+      "routing_mode": "blocked",
+      "servers": [
+        {
+          "host": "de.example.com",
+          "name": "DE",
+          "outbound": {
+            "protocol": "vless",
+            "settings": {
+              "vnext": [
+                {
+                  "address": "de.example.com",
+                  "port": 443,
+                  "users": [
+                    {
+                      "id": "u-DE"
+                    }
+                  ]
+                }
+              ]
+            },
+            "tag": "proxy"
+          },
+          "port": 443
+        },
+        {
+          "host": "nl.example.com",
+          "name": "NL",
+          "outbound": {
+            "protocol": "vless",
+            "settings": {
+              "vnext": [
+                {
+                  "address": "nl.example.com",
+                  "port": 443,
+                  "users": [
+                    {
+                      "id": "u-NL"
+                    }
+                  ]
+                }
+              ]
+            },
+            "tag": "proxy"
+          },
+          "port": 443
+        }
+      ],
+      "user_routes": {
+        "ads.example.com": "direct",
+        "games.example.com": {
+          "route": "proxy",
+          "server": "NL"
+        }
+      },
+      "xray_stats_port": 10085
+    },
+    "name": "discord_via_vpn_and_proxy_flag",
+    "server": {
+      "host": "de.example.com",
+      "name": "DE",
+      "outbound": {
+        "protocol": "vless",
+        "settings": {
+          "vnext": [
+            {
+              "address": "de.example.com",
+              "port": 443,
+              "users": [
+                {
+                  "id": "u-DE"
+                }
+              ]
+            }
+          ]
+        },
+        "tag": "proxy"
+      },
+      "port": 443
+    }
+  },
+  {
+    "expected_cfg": {
+      "api": {
+        "services": [
+          "StatsService"
+        ],
+        "tag": "api"
+      },
+      "dns": {
+        "queryStrategy": "UseIPv4",
+        "servers": [
+          {
+            "address": "77.88.8.8",
+            "domains": [
+              "geosite:category-ru",
+              "geosite:private",
+              "domain:ads.example.com",
+              "geosite:youtube",
+              "domain:youtube.com",
+              "domain:youtu.be",
+              "domain:ytimg.com",
+              "domain:googlevideo.com",
+              "domain:youtube-nocookie.com",
+              "domain:youtube.googleapis.com",
+              "geosite:discord",
+              "domain:discord.com",
+              "domain:discord.gg",
+              "domain:discordapp.com",
+              "domain:discordapp.net",
+              "domain:discord.media",
+              "domain:discordcdn.com",
+              "domain:gateway.discord.gg",
+              "domain:de.example.com"
+            ]
+          },
+          {
+            "address": "https://1.1.1.1/dns-query"
+          },
+          {
+            "address": "https://dns.google/dns-query"
+          }
+        ]
+      },
+      "inbounds": [
+        {
+          "listen": "127.0.0.1",
+          "port": 10085,
+          "protocol": "dokodemo-door",
+          "settings": {
+            "address": "127.0.0.1"
+          },
+          "tag": "api"
+        },
+        {
+          "listen": "127.0.0.1",
+          "port": 10808,
+          "protocol": "mixed",
+          "settings": {
+            "auth": "noauth",
+            "udp": true
+          },
+          "sniffing": {
+            "destOverride": [
+              "http",
+              "tls"
+            ],
+            "enabled": true
+          },
+          "tag": "in"
+        },
+        {
+          "listen": "127.0.0.1",
+          "port": 10819,
+          "protocol": "socks",
+          "settings": {
+            "auth": "noauth",
+            "udp": true
+          },
+          "tag": "droute"
+        }
+      ],
+      "log": {
+        "access": "none",
+        "loglevel": "warning"
+      },
+      "outbounds": [
+        {
+          "protocol": "freedom",
+          "tag": "direct"
+        },
+        {
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "de.example.com",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "u-DE"
+                  }
+                ]
+              }
+            ]
+          },
+          "tag": "proxy"
+        },
+        {
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "nl.example.com",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "u-NL"
+                  }
+                ]
+              }
+            ]
+          },
+          "tag": "proxy-nl-140235"
+        },
+        {
+          "protocol": "blackhole",
+          "tag": "block"
+        }
+      ],
+      "policy": {
+        "levels": {
+          "0": {
+            "statsUserDownlink": true,
+            "statsUserUplink": true
+          }
+        },
+        "system": {
+          "statsInboundDownlink": true,
+          "statsInboundUplink": true
+        }
+      },
+      "routing": {
+        "domainStrategy": "IPIfNonMatch",
+        "rules": [
+          {
+            "inboundTag": [
+              "api"
+            ],
+            "outboundTag": "api",
+            "type": "field"
+          },
+          {
+            "inboundTag": [
+              "droute"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:speed.cloudflare.com"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:api.telegram.org"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:ads.example.com"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:games.example.com"
+            ],
+            "outboundTag": "proxy-nl-140235",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "geosite:youtube",
+              "domain:youtube.com",
+              "domain:youtu.be",
+              "domain:ytimg.com",
+              "domain:googlevideo.com",
+              "domain:youtube-nocookie.com",
+              "domain:youtube.googleapis.com",
+              "geosite:discord",
+              "domain:discord.com",
+              "domain:discord.gg",
+              "domain:discordapp.com",
+              "domain:discordapp.net",
+              "domain:discord.media",
+              "domain:discordcdn.com",
+              "domain:gateway.discord.gg"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "geosite:category-ads-all"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "ip": [
+              "geoip:telegram"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "geosite:category-ru",
+              "geosite:private"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          },
+          {
+            "ip": [
+              "geoip:ru",
+              "geoip:private"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:instagram.com",
+              "domain:cdninstagram.com",
+              "domain:facebook.com",
+              "domain:fb.com",
+              "domain:fbcdn.net",
+              "domain:x.com",
+              "domain:twitter.com",
+              "domain:t.co",
+              "domain:twimg.com",
+              "domain:tiktok.com",
+              "domain:tiktokcdn.com",
+              "domain:reddit.com",
+              "domain:redd.it",
+              "domain:linkedin.com",
+              "domain:licdn.com",
+              "domain:threads.net",
+              "domain:medium.com",
+              "domain:signal.org",
+              "geosite:telegram",
+              "domain:telegram.org",
+              "domain:telegram.me",
+              "domain:telegram.dog",
+              "domain:telegram.space",
+              "domain:t.me",
+              "domain:tdesktop.com",
+              "domain:telesco.pe",
+              "domain:api.telegram.org",
+              "domain:bot.telegram.org",
+              "domain:web.telegram.org",
+              "domain:webk.telegram.org",
+              "domain:webz.telegram.org",
+              "domain:bbc.com",
+              "domain:cnn.com",
+              "domain:dw.com",
+              "domain:openai.com",
+              "domain:chatgpt.com",
+              "domain:anthropic.com",
+              "domain:claude.ai"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "ip": [
+              "1.1.1.1",
+              "1.0.0.1",
+              "8.8.8.8",
+              "8.8.4.4"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          }
+        ]
+      },
+      "stats": {}
+    },
+    "expected_warnings": [],
+    "kwargs": {
+      "blocked_rule": "geosite:category-ads-all",
+      "current_server": {
+        "host": "de.example.com",
+        "name": "DE",
+        "outbound": {
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "de.example.com",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "u-DE"
+                  }
+                ]
+              }
+            ]
+          },
+          "tag": "proxy"
+        },
+        "port": 443
+      },
+      "game_via_proxy": true,
+      "port": 10808,
+      "routing_mode": "blocked",
+      "servers": [
+        {
+          "host": "de.example.com",
+          "name": "DE",
+          "outbound": {
+            "protocol": "vless",
+            "settings": {
+              "vnext": [
+                {
+                  "address": "de.example.com",
+                  "port": 443,
+                  "users": [
+                    {
+                      "id": "u-DE"
+                    }
+                  ]
+                }
+              ]
+            },
+            "tag": "proxy"
+          },
+          "port": 443
+        },
+        {
+          "host": "nl.example.com",
+          "name": "NL",
+          "outbound": {
+            "protocol": "vless",
+            "settings": {
+              "vnext": [
+                {
+                  "address": "nl.example.com",
+                  "port": 443,
+                  "users": [
+                    {
+                      "id": "u-NL"
+                    }
+                  ]
+                }
+              ]
+            },
+            "tag": "proxy"
+          },
+          "port": 443
+        }
+      ],
+      "user_routes": {
+        "ads.example.com": "direct",
+        "games.example.com": {
+          "route": "proxy",
+          "server": "NL"
+        }
+      },
+      "xray_stats_port": 10085
+    },
+    "name": "game_via_proxy",
+    "server": {
+      "host": "de.example.com",
+      "name": "DE",
+      "outbound": {
+        "protocol": "vless",
+        "settings": {
+          "vnext": [
+            {
+              "address": "de.example.com",
+              "port": 443,
+              "users": [
+                {
+                  "id": "u-DE"
+                }
+              ]
+            }
+          ]
+        },
+        "tag": "proxy"
+      },
+      "port": 443
+    }
+  },
+  {
+    "expected_cfg": {
+      "api": {
+        "services": [
+          "StatsService"
+        ],
+        "tag": "api"
+      },
+      "dns": {
+        "queryStrategy": "UseIPv4",
+        "servers": [
+          {
+            "address": "77.88.8.8",
+            "domains": [
+              "geosite:category-ru",
+              "geosite:private",
+              "domain:ads.example.com",
+              "domain:de.example.com"
+            ]
+          },
+          {
+            "address": "https://1.1.1.1/dns-query"
+          },
+          {
+            "address": "https://dns.google/dns-query"
+          }
+        ]
+      },
+      "inbounds": [
+        {
+          "listen": "127.0.0.1",
+          "port": 10085,
+          "protocol": "dokodemo-door",
+          "settings": {
+            "address": "127.0.0.1"
+          },
+          "tag": "api"
+        },
+        {
+          "listen": "127.0.0.1",
+          "port": 10808,
+          "protocol": "mixed",
+          "settings": {
+            "auth": "noauth",
+            "udp": true
+          },
+          "sniffing": {
+            "destOverride": [
+              "http",
+              "tls"
+            ],
+            "enabled": true
+          },
+          "tag": "in"
+        },
+        {
+          "listen": "127.0.0.1",
+          "port": 10819,
+          "protocol": "socks",
+          "settings": {
+            "auth": "noauth",
+            "udp": true
+          },
+          "tag": "droute"
+        }
+      ],
+      "log": {
+        "access": "none",
+        "loglevel": "warning"
+      },
+      "outbounds": [
+        {
+          "protocol": "freedom",
+          "tag": "direct"
+        },
+        {
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "de.example.com",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "u-DE"
+                  }
+                ]
+              }
+            ]
+          },
+          "tag": "proxy"
+        },
+        {
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "nl.example.com",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "u-NL"
+                  }
+                ]
+              }
+            ]
+          },
+          "tag": "proxy-nl-140235"
+        },
+        {
+          "protocol": "blackhole",
+          "tag": "block"
+        }
+      ],
+      "policy": {
+        "levels": {
+          "0": {
+            "statsUserDownlink": true,
+            "statsUserUplink": true
+          }
+        },
+        "system": {
+          "statsInboundDownlink": true,
+          "statsInboundUplink": true
+        }
+      },
+      "routing": {
+        "domainStrategy": "IPIfNonMatch",
+        "rules": [
+          {
+            "inboundTag": [
+              "api"
+            ],
+            "outboundTag": "api",
+            "type": "field"
+          },
+          {
+            "inboundTag": [
+              "droute"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:speed.cloudflare.com"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:api.telegram.org"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:ads.example.com"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:games.example.com"
+            ],
+            "outboundTag": "proxy-nl-140235",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "geosite:category-ads-all"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "ip": [
+              "geoip:telegram"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "geosite:category-ru",
+              "geosite:private"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          },
+          {
+            "ip": [
+              "geoip:ru",
+              "geoip:private"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:instagram.com",
+              "domain:cdninstagram.com",
+              "domain:facebook.com",
+              "domain:fb.com",
+              "domain:fbcdn.net",
+              "domain:x.com",
+              "domain:twitter.com",
+              "domain:t.co",
+              "domain:twimg.com",
+              "domain:tiktok.com",
+              "domain:tiktokcdn.com",
+              "domain:reddit.com",
+              "domain:redd.it",
+              "domain:linkedin.com",
+              "domain:licdn.com",
+              "domain:threads.net",
+              "domain:medium.com",
+              "domain:signal.org",
+              "geosite:telegram",
+              "domain:telegram.org",
+              "domain:telegram.me",
+              "domain:telegram.dog",
+              "domain:telegram.space",
+              "domain:t.me",
+              "domain:tdesktop.com",
+              "domain:telesco.pe",
+              "domain:api.telegram.org",
+              "domain:bot.telegram.org",
+              "domain:web.telegram.org",
+              "domain:webk.telegram.org",
+              "domain:webz.telegram.org",
+              "domain:bbc.com",
+              "domain:cnn.com",
+              "domain:dw.com",
+              "domain:openai.com",
+              "domain:chatgpt.com",
+              "domain:anthropic.com",
+              "domain:claude.ai",
+              "geosite:youtube",
+              "domain:youtube.com",
+              "domain:youtu.be",
+              "domain:ytimg.com",
+              "domain:googlevideo.com",
+              "domain:youtube-nocookie.com",
+              "domain:youtube.googleapis.com",
+              "geosite:discord",
+              "domain:discord.com",
+              "domain:discord.gg",
+              "domain:discordapp.com",
+              "domain:discordapp.net",
+              "domain:discord.media",
+              "domain:discordcdn.com",
+              "domain:gateway.discord.gg"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "ip": [
+              "1.1.1.1",
+              "1.0.0.1",
+              "8.8.8.8",
+              "8.8.4.4"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          }
+        ]
+      },
+      "stats": {}
+    },
+    "expected_warnings": [],
+    "kwargs": {
+      "blocked_rule": "geosite:category-ads-all",
+      "current_server": {
+        "host": "de.example.com",
+        "name": "DE",
+        "outbound": {
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "de.example.com",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "u-DE"
+                  }
+                ]
+              }
+            ]
+          },
+          "tag": "proxy"
+        },
+        "port": 443
+      },
+      "port": 10808,
+      "routing_mode": "blocked",
+      "servers": [
+        {
+          "host": "de.example.com",
+          "name": "DE",
+          "outbound": {
+            "protocol": "vless",
+            "settings": {
+              "vnext": [
+                {
+                  "address": "de.example.com",
+                  "port": 443,
+                  "users": [
+                    {
+                      "id": "u-DE"
+                    }
+                  ]
+                }
+              ]
+            },
+            "tag": "proxy"
+          },
+          "port": 443
+        },
+        {
+          "host": "nl.example.com",
+          "name": "NL",
+          "outbound": {
+            "protocol": "vless",
+            "settings": {
+              "vnext": [
+                {
+                  "address": "nl.example.com",
+                  "port": 443,
+                  "users": [
+                    {
+                      "id": "u-NL"
+                    }
+                  ]
+                }
+              ]
+            },
+            "tag": "proxy"
+          },
+          "port": 443
+        }
+      ],
+      "stream_fallback": true,
+      "user_routes": {
+        "ads.example.com": "direct",
+        "games.example.com": {
+          "route": "proxy",
+          "server": "NL"
+        }
+      },
+      "xray_stats_port": 10085
+    },
+    "name": "stream_fallback",
+    "server": {
+      "host": "de.example.com",
+      "name": "DE",
+      "outbound": {
+        "protocol": "vless",
+        "settings": {
+          "vnext": [
+            {
+              "address": "de.example.com",
+              "port": 443,
+              "users": [
+                {
+                  "id": "u-DE"
+                }
+              ]
+            }
+          ]
+        },
+        "tag": "proxy"
+      },
+      "port": 443
+    }
+  },
+  {
+    "expected_cfg": {
+      "api": {
+        "services": [
+          "StatsService"
+        ],
+        "tag": "api"
+      },
+      "dns": {
+        "queryStrategy": "UseIPv4",
+        "servers": [
+          {
+            "address": "77.88.8.8",
+            "domains": [
+              "geosite:category-ru",
+              "geosite:private",
+              "domain:ads.example.com",
+              "geosite:youtube",
+              "domain:youtube.com",
+              "domain:youtu.be",
+              "domain:ytimg.com",
+              "domain:googlevideo.com",
+              "domain:youtube-nocookie.com",
+              "domain:youtube.googleapis.com",
+              "geosite:discord",
+              "domain:discord.com",
+              "domain:discord.gg",
+              "domain:discordapp.com",
+              "domain:discordapp.net",
+              "domain:discord.media",
+              "domain:discordcdn.com",
+              "domain:gateway.discord.gg",
+              "domain:de.example.com"
+            ]
+          },
+          {
+            "address": "https://1.1.1.1/dns-query"
+          },
+          {
+            "address": "https://dns.google/dns-query"
+          }
+        ]
+      },
+      "inbounds": [
+        {
+          "listen": "127.0.0.1",
+          "port": 10085,
+          "protocol": "dokodemo-door",
+          "settings": {
+            "address": "127.0.0.1"
+          },
+          "tag": "api"
+        },
+        {
+          "listen": "127.0.0.1",
+          "port": 10808,
+          "protocol": "mixed",
+          "settings": {
+            "auth": "noauth",
+            "udp": true
+          },
+          "sniffing": {
+            "destOverride": [
+              "http",
+              "tls"
+            ],
+            "enabled": true
+          },
+          "tag": "in"
+        },
+        {
+          "listen": "127.0.0.1",
+          "port": 10819,
+          "protocol": "socks",
+          "settings": {
+            "auth": "noauth",
+            "udp": true
+          },
+          "tag": "droute"
+        }
+      ],
+      "log": {
+        "access": "none",
+        "loglevel": "warning"
+      },
+      "outbounds": [
+        {
+          "protocol": "freedom",
+          "tag": "direct"
+        },
+        {
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "de.example.com",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "u-DE"
+                  }
+                ]
+              }
+            ]
+          },
+          "tag": "proxy"
+        },
+        {
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "nl.example.com",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "u-NL"
+                  }
+                ]
+              }
+            ]
+          },
+          "tag": "proxy-nl-140235"
+        },
+        {
+          "protocol": "blackhole",
+          "tag": "block"
+        }
+      ],
+      "policy": {
+        "levels": {
+          "0": {
+            "statsUserDownlink": true,
+            "statsUserUplink": true
+          }
+        },
+        "system": {
+          "statsInboundDownlink": true,
+          "statsInboundUplink": true
+        }
+      },
+      "routing": {
+        "domainStrategy": "IPIfNonMatch",
+        "rules": [
+          {
+            "inboundTag": [
+              "api"
+            ],
+            "outboundTag": "api",
+            "type": "field"
+          },
+          {
+            "inboundTag": [
+              "droute"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:speed.cloudflare.com"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:api.telegram.org"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:ads.example.com"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:games.example.com"
+            ],
+            "outboundTag": "proxy-nl-140235",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:example.com"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "geosite:youtube",
+              "domain:youtube.com",
+              "domain:youtu.be",
+              "domain:ytimg.com",
+              "domain:googlevideo.com",
+              "domain:youtube-nocookie.com",
+              "domain:youtube.googleapis.com",
+              "geosite:discord",
+              "domain:discord.com",
+              "domain:discord.gg",
+              "domain:discordapp.com",
+              "domain:discordapp.net",
+              "domain:discord.media",
+              "domain:discordcdn.com",
+              "domain:gateway.discord.gg"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "geosite:category-ads-all"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "ip": [
+              "geoip:telegram"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "geosite:category-ru",
+              "geosite:private"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          },
+          {
+            "ip": [
+              "geoip:ru",
+              "geoip:private"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:instagram.com",
+              "domain:cdninstagram.com",
+              "domain:facebook.com",
+              "domain:fb.com",
+              "domain:fbcdn.net",
+              "domain:x.com",
+              "domain:twitter.com",
+              "domain:t.co",
+              "domain:twimg.com",
+              "domain:tiktok.com",
+              "domain:tiktokcdn.com",
+              "domain:reddit.com",
+              "domain:redd.it",
+              "domain:linkedin.com",
+              "domain:licdn.com",
+              "domain:threads.net",
+              "domain:medium.com",
+              "domain:signal.org",
+              "geosite:telegram",
+              "domain:telegram.org",
+              "domain:telegram.me",
+              "domain:telegram.dog",
+              "domain:telegram.space",
+              "domain:t.me",
+              "domain:tdesktop.com",
+              "domain:telesco.pe",
+              "domain:api.telegram.org",
+              "domain:bot.telegram.org",
+              "domain:web.telegram.org",
+              "domain:webk.telegram.org",
+              "domain:webz.telegram.org",
+              "domain:bbc.com",
+              "domain:cnn.com",
+              "domain:dw.com",
+              "domain:openai.com",
+              "domain:chatgpt.com",
+              "domain:anthropic.com",
+              "domain:claude.ai"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "ip": [
+              "1.1.1.1",
+              "1.0.0.1",
+              "8.8.8.8",
+              "8.8.4.4"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          }
+        ]
+      },
+      "stats": {}
+    },
+    "expected_warnings": [],
+    "kwargs": {
+      "blocked_rule": "geosite:category-ads-all",
+      "current_server": {
+        "host": "de.example.com",
+        "name": "DE",
+        "outbound": {
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "de.example.com",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "u-DE"
+                  }
+                ]
+              }
+            ]
+          },
+          "tag": "proxy"
+        },
+        "port": 443
+      },
+      "port": 10808,
+      "priority_proxy_domains": [
+        "domain:example.com"
+      ],
+      "routing_mode": "blocked",
+      "servers": [
+        {
+          "host": "de.example.com",
+          "name": "DE",
+          "outbound": {
+            "protocol": "vless",
+            "settings": {
+              "vnext": [
+                {
+                  "address": "de.example.com",
+                  "port": 443,
+                  "users": [
+                    {
+                      "id": "u-DE"
+                    }
+                  ]
+                }
+              ]
+            },
+            "tag": "proxy"
+          },
+          "port": 443
+        },
+        {
+          "host": "nl.example.com",
+          "name": "NL",
+          "outbound": {
+            "protocol": "vless",
+            "settings": {
+              "vnext": [
+                {
+                  "address": "nl.example.com",
+                  "port": 443,
+                  "users": [
+                    {
+                      "id": "u-NL"
+                    }
+                  ]
+                }
+              ]
+            },
+            "tag": "proxy"
+          },
+          "port": 443
+        }
+      ],
+      "user_routes": {
+        "ads.example.com": "direct",
+        "games.example.com": {
+          "route": "proxy",
+          "server": "NL"
+        }
+      },
+      "xray_stats_port": 10085
+    },
+    "name": "priority_domains",
+    "server": {
+      "host": "de.example.com",
+      "name": "DE",
+      "outbound": {
+        "protocol": "vless",
+        "settings": {
+          "vnext": [
+            {
+              "address": "de.example.com",
+              "port": 443,
+              "users": [
+                {
+                  "id": "u-DE"
+                }
+              ]
+            }
+          ]
+        },
+        "tag": "proxy"
+      },
+      "port": 443
+    }
+  },
+  {
+    "expected_cfg": {
+      "api": {
+        "services": [
+          "StatsService"
+        ],
+        "tag": "api"
+      },
+      "dns": {
+        "hosts": {
+          "de.example.com": [
+            "1.2.3.4"
+          ]
+        },
+        "queryStrategy": "UseIPv4",
+        "servers": [
+          {
+            "address": "77.88.8.8",
+            "domains": [
+              "geosite:category-ru",
+              "geosite:private",
+              "domain:ads.example.com",
+              "geosite:youtube",
+              "domain:youtube.com",
+              "domain:youtu.be",
+              "domain:ytimg.com",
+              "domain:googlevideo.com",
+              "domain:youtube-nocookie.com",
+              "domain:youtube.googleapis.com",
+              "geosite:discord",
+              "domain:discord.com",
+              "domain:discord.gg",
+              "domain:discordapp.com",
+              "domain:discordapp.net",
+              "domain:discord.media",
+              "domain:discordcdn.com",
+              "domain:gateway.discord.gg"
+            ]
+          },
+          {
+            "address": "https://1.1.1.1/dns-query"
+          },
+          {
+            "address": "https://dns.google/dns-query"
+          }
+        ]
+      },
+      "inbounds": [
+        {
+          "listen": "127.0.0.1",
+          "port": 10085,
+          "protocol": "dokodemo-door",
+          "settings": {
+            "address": "127.0.0.1"
+          },
+          "tag": "api"
+        },
+        {
+          "listen": "127.0.0.1",
+          "port": 10808,
+          "protocol": "mixed",
+          "settings": {
+            "auth": "noauth",
+            "udp": true
+          },
+          "sniffing": {
+            "destOverride": [
+              "http",
+              "tls"
+            ],
+            "enabled": true
+          },
+          "tag": "in"
+        },
+        {
+          "listen": "127.0.0.1",
+          "port": 10819,
+          "protocol": "socks",
+          "settings": {
+            "auth": "noauth",
+            "udp": true
+          },
+          "tag": "droute"
+        }
+      ],
+      "log": {
+        "access": "none",
+        "loglevel": "warning"
+      },
+      "outbounds": [
+        {
+          "protocol": "freedom",
+          "tag": "direct"
+        },
+        {
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "de.example.com",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "u-DE"
+                  }
+                ]
+              }
+            ]
+          },
+          "tag": "proxy"
+        },
+        {
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "nl.example.com",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "u-NL"
+                  }
+                ]
+              }
+            ]
+          },
+          "tag": "proxy-nl-140235"
+        },
+        {
+          "protocol": "blackhole",
+          "tag": "block"
+        }
+      ],
+      "policy": {
+        "levels": {
+          "0": {
+            "statsUserDownlink": true,
+            "statsUserUplink": true
+          }
+        },
+        "system": {
+          "statsInboundDownlink": true,
+          "statsInboundUplink": true
+        }
+      },
+      "routing": {
+        "domainStrategy": "IPIfNonMatch",
+        "rules": [
+          {
+            "inboundTag": [
+              "api"
+            ],
+            "outboundTag": "api",
+            "type": "field"
+          },
+          {
+            "inboundTag": [
+              "droute"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:speed.cloudflare.com"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:api.telegram.org"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:ads.example.com"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:games.example.com"
+            ],
+            "outboundTag": "proxy-nl-140235",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "geosite:youtube",
+              "domain:youtube.com",
+              "domain:youtu.be",
+              "domain:ytimg.com",
+              "domain:googlevideo.com",
+              "domain:youtube-nocookie.com",
+              "domain:youtube.googleapis.com",
+              "geosite:discord",
+              "domain:discord.com",
+              "domain:discord.gg",
+              "domain:discordapp.com",
+              "domain:discordapp.net",
+              "domain:discord.media",
+              "domain:discordcdn.com",
+              "domain:gateway.discord.gg"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "geosite:category-ads-all"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "ip": [
+              "geoip:telegram"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "geosite:category-ru",
+              "geosite:private"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          },
+          {
+            "ip": [
+              "geoip:ru",
+              "geoip:private"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:instagram.com",
+              "domain:cdninstagram.com",
+              "domain:facebook.com",
+              "domain:fb.com",
+              "domain:fbcdn.net",
+              "domain:x.com",
+              "domain:twitter.com",
+              "domain:t.co",
+              "domain:twimg.com",
+              "domain:tiktok.com",
+              "domain:tiktokcdn.com",
+              "domain:reddit.com",
+              "domain:redd.it",
+              "domain:linkedin.com",
+              "domain:licdn.com",
+              "domain:threads.net",
+              "domain:medium.com",
+              "domain:signal.org",
+              "geosite:telegram",
+              "domain:telegram.org",
+              "domain:telegram.me",
+              "domain:telegram.dog",
+              "domain:telegram.space",
+              "domain:t.me",
+              "domain:tdesktop.com",
+              "domain:telesco.pe",
+              "domain:api.telegram.org",
+              "domain:bot.telegram.org",
+              "domain:web.telegram.org",
+              "domain:webk.telegram.org",
+              "domain:webz.telegram.org",
+              "domain:bbc.com",
+              "domain:cnn.com",
+              "domain:dw.com",
+              "domain:openai.com",
+              "domain:chatgpt.com",
+              "domain:anthropic.com",
+              "domain:claude.ai"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "ip": [
+              "1.1.1.1",
+              "1.0.0.1",
+              "8.8.8.8",
+              "8.8.4.4"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          }
+        ]
+      },
+      "stats": {}
+    },
+    "expected_warnings": [],
+    "kwargs": {
+      "blocked_rule": "geosite:category-ads-all",
+      "current_server": {
+        "host": "de.example.com",
+        "name": "DE",
+        "outbound": {
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "de.example.com",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "u-DE"
+                  }
+                ]
+              }
+            ]
+          },
+          "tag": "proxy"
+        },
+        "port": 443
+      },
+      "dns_hosts": {
+        "de.example.com": [
+          "1.2.3.4"
+        ]
+      },
+      "port": 10808,
+      "routing_mode": "blocked",
+      "servers": [
+        {
+          "host": "de.example.com",
+          "name": "DE",
+          "outbound": {
+            "protocol": "vless",
+            "settings": {
+              "vnext": [
+                {
+                  "address": "de.example.com",
+                  "port": 443,
+                  "users": [
+                    {
+                      "id": "u-DE"
+                    }
+                  ]
+                }
+              ]
+            },
+            "tag": "proxy"
+          },
+          "port": 443
+        },
+        {
+          "host": "nl.example.com",
+          "name": "NL",
+          "outbound": {
+            "protocol": "vless",
+            "settings": {
+              "vnext": [
+                {
+                  "address": "nl.example.com",
+                  "port": 443,
+                  "users": [
+                    {
+                      "id": "u-NL"
+                    }
+                  ]
+                }
+              ]
+            },
+            "tag": "proxy"
+          },
+          "port": 443
+        }
+      ],
+      "user_routes": {
+        "ads.example.com": "direct",
+        "games.example.com": {
+          "route": "proxy",
+          "server": "NL"
+        }
+      },
+      "xray_stats_port": 10085
+    },
+    "name": "dns_hosts",
+    "server": {
+      "host": "de.example.com",
+      "name": "DE",
+      "outbound": {
+        "protocol": "vless",
+        "settings": {
+          "vnext": [
+            {
+              "address": "de.example.com",
+              "port": 443,
+              "users": [
+                {
+                  "id": "u-DE"
+                }
+              ]
+            }
+          ]
+        },
+        "tag": "proxy"
+      },
+      "port": 443
+    }
+  },
+  {
+    "expected_cfg": {
+      "api": {
+        "services": [
+          "StatsService"
+        ],
+        "tag": "api"
+      },
+      "dns": {
+        "queryStrategy": "UseIPv4",
+        "servers": [
+          {
+            "address": "77.88.8.8",
+            "domains": [
+              "geosite:category-ru",
+              "geosite:private",
+              "domain:ads.example.com",
+              "geosite:youtube",
+              "domain:youtube.com",
+              "domain:youtu.be",
+              "domain:ytimg.com",
+              "domain:googlevideo.com",
+              "domain:youtube-nocookie.com",
+              "domain:youtube.googleapis.com",
+              "geosite:discord",
+              "domain:discord.com",
+              "domain:discord.gg",
+              "domain:discordapp.com",
+              "domain:discordapp.net",
+              "domain:discord.media",
+              "domain:discordcdn.com",
+              "domain:gateway.discord.gg",
+              "domain:de.example.com"
+            ]
+          },
+          {
+            "address": "https://1.1.1.1/dns-query"
+          },
+          {
+            "address": "https://dns.google/dns-query"
+          }
+        ]
+      },
+      "inbounds": [
+        {
+          "listen": "127.0.0.1",
+          "port": 10086,
+          "protocol": "dokodemo-door",
+          "settings": {
+            "address": "127.0.0.1"
+          },
+          "tag": "api"
+        },
+        {
+          "listen": "127.0.0.1",
+          "port": 10808,
+          "protocol": "mixed",
+          "settings": {
+            "auth": "noauth",
+            "udp": true
+          },
+          "sniffing": {
+            "destOverride": [
+              "http",
+              "tls"
+            ],
+            "enabled": true
+          },
+          "tag": "in"
+        },
+        {
+          "listen": "127.0.0.1",
+          "port": 10900,
+          "protocol": "socks",
+          "settings": {
+            "auth": "noauth",
+            "udp": true
+          },
+          "tag": "droute"
+        }
+      ],
+      "log": {
+        "access": "none",
+        "loglevel": "warning"
+      },
+      "outbounds": [
+        {
+          "protocol": "freedom",
+          "tag": "direct"
+        },
+        {
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "de.example.com",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "u-DE"
+                  }
+                ]
+              }
+            ]
+          },
+          "tag": "proxy"
+        },
+        {
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "nl.example.com",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "u-NL"
+                  }
+                ]
+              }
+            ]
+          },
+          "tag": "proxy-nl-140235"
+        },
+        {
+          "protocol": "blackhole",
+          "tag": "block"
+        }
+      ],
+      "policy": {
+        "levels": {
+          "0": {
+            "statsUserDownlink": true,
+            "statsUserUplink": true
+          }
+        },
+        "system": {
+          "statsInboundDownlink": true,
+          "statsInboundUplink": true
+        }
+      },
+      "routing": {
+        "domainStrategy": "IPIfNonMatch",
+        "rules": [
+          {
+            "inboundTag": [
+              "api"
+            ],
+            "outboundTag": "api",
+            "type": "field"
+          },
+          {
+            "inboundTag": [
+              "droute"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:speed.cloudflare.com"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:api.telegram.org"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:ads.example.com"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:games.example.com"
+            ],
+            "outboundTag": "proxy-nl-140235",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "geosite:youtube",
+              "domain:youtube.com",
+              "domain:youtu.be",
+              "domain:ytimg.com",
+              "domain:googlevideo.com",
+              "domain:youtube-nocookie.com",
+              "domain:youtube.googleapis.com",
+              "geosite:discord",
+              "domain:discord.com",
+              "domain:discord.gg",
+              "domain:discordapp.com",
+              "domain:discordapp.net",
+              "domain:discord.media",
+              "domain:discordcdn.com",
+              "domain:gateway.discord.gg"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "geosite:category-ads-all"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "ip": [
+              "geoip:telegram"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "geosite:category-ru",
+              "geosite:private"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          },
+          {
+            "ip": [
+              "geoip:ru",
+              "geoip:private"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:instagram.com",
+              "domain:cdninstagram.com",
+              "domain:facebook.com",
+              "domain:fb.com",
+              "domain:fbcdn.net",
+              "domain:x.com",
+              "domain:twitter.com",
+              "domain:t.co",
+              "domain:twimg.com",
+              "domain:tiktok.com",
+              "domain:tiktokcdn.com",
+              "domain:reddit.com",
+              "domain:redd.it",
+              "domain:linkedin.com",
+              "domain:licdn.com",
+              "domain:threads.net",
+              "domain:medium.com",
+              "domain:signal.org",
+              "geosite:telegram",
+              "domain:telegram.org",
+              "domain:telegram.me",
+              "domain:telegram.dog",
+              "domain:telegram.space",
+              "domain:t.me",
+              "domain:tdesktop.com",
+              "domain:telesco.pe",
+              "domain:api.telegram.org",
+              "domain:bot.telegram.org",
+              "domain:web.telegram.org",
+              "domain:webk.telegram.org",
+              "domain:webz.telegram.org",
+              "domain:bbc.com",
+              "domain:cnn.com",
+              "domain:dw.com",
+              "domain:openai.com",
+              "domain:chatgpt.com",
+              "domain:anthropic.com",
+              "domain:claude.ai"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "ip": [
+              "1.1.1.1",
+              "1.0.0.1",
+              "8.8.8.8",
+              "8.8.4.4"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          }
+        ]
+      },
+      "stats": {}
+    },
+    "expected_warnings": [],
+    "kwargs": {
+      "blocked_rule": "geosite:category-ads-all",
+      "current_server": {
+        "host": "de.example.com",
+        "name": "DE",
+        "outbound": {
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "de.example.com",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "u-DE"
+                  }
+                ]
+              }
+            ]
+          },
+          "tag": "proxy"
+        },
+        "port": 443
+      },
+      "droute_port": 10900,
+      "port": 10808,
+      "routing_mode": "blocked",
+      "servers": [
+        {
+          "host": "de.example.com",
+          "name": "DE",
+          "outbound": {
+            "protocol": "vless",
+            "settings": {
+              "vnext": [
+                {
+                  "address": "de.example.com",
+                  "port": 443,
+                  "users": [
+                    {
+                      "id": "u-DE"
+                    }
+                  ]
+                }
+              ]
+            },
+            "tag": "proxy"
+          },
+          "port": 443
+        },
+        {
+          "host": "nl.example.com",
+          "name": "NL",
+          "outbound": {
+            "protocol": "vless",
+            "settings": {
+              "vnext": [
+                {
+                  "address": "nl.example.com",
+                  "port": 443,
+                  "users": [
+                    {
+                      "id": "u-NL"
+                    }
+                  ]
+                }
+              ]
+            },
+            "tag": "proxy"
+          },
+          "port": 443
+        }
+      ],
+      "user_routes": {
+        "ads.example.com": "direct",
+        "games.example.com": {
+          "route": "proxy",
+          "server": "NL"
+        }
+      },
+      "xray_stats_port": 10086
+    },
+    "name": "custom_ports",
+    "server": {
+      "host": "de.example.com",
+      "name": "DE",
+      "outbound": {
+        "protocol": "vless",
+        "settings": {
+          "vnext": [
+            {
+              "address": "de.example.com",
+              "port": 443,
+              "users": [
+                {
+                  "id": "u-DE"
+                }
+              ]
+            }
+          ]
+        },
+        "tag": "proxy"
+      },
+      "port": 443
+    }
+  },
+  {
+    "expected_cfg": {
+      "api": {
+        "services": [
+          "StatsService"
+        ],
+        "tag": "api"
+      },
+      "dns": {
+        "queryStrategy": "UseIPv4",
+        "servers": [
+          {
+            "address": "77.88.8.8",
+            "domains": [
+              "geosite:category-ru",
+              "geosite:private",
+              "domain:ads.example.com",
+              "domain:audit.example.com",
+              "geosite:youtube",
+              "domain:youtube.com",
+              "domain:youtu.be",
+              "domain:ytimg.com",
+              "domain:googlevideo.com",
+              "domain:youtube-nocookie.com",
+              "domain:youtube.googleapis.com",
+              "geosite:discord",
+              "domain:discord.com",
+              "domain:discord.gg",
+              "domain:discordapp.com",
+              "domain:discordapp.net",
+              "domain:discord.media",
+              "domain:discordcdn.com",
+              "domain:gateway.discord.gg",
+              "domain:de.example.com"
+            ]
+          },
+          {
+            "address": "https://1.1.1.1/dns-query"
+          },
+          {
+            "address": "https://dns.google/dns-query"
+          }
+        ]
+      },
+      "inbounds": [
+        {
+          "listen": "127.0.0.1",
+          "port": 10085,
+          "protocol": "dokodemo-door",
+          "settings": {
+            "address": "127.0.0.1"
+          },
+          "tag": "api"
+        },
+        {
+          "listen": "127.0.0.1",
+          "port": 10808,
+          "protocol": "mixed",
+          "settings": {
+            "auth": "noauth",
+            "udp": true
+          },
+          "sniffing": {
+            "destOverride": [
+              "http",
+              "tls"
+            ],
+            "enabled": true
+          },
+          "tag": "in"
+        },
+        {
+          "listen": "127.0.0.1",
+          "port": 10819,
+          "protocol": "socks",
+          "settings": {
+            "auth": "noauth",
+            "udp": true
+          },
+          "tag": "droute"
+        }
+      ],
+      "log": {
+        "access": "none",
+        "loglevel": "warning"
+      },
+      "outbounds": [
+        {
+          "protocol": "freedom",
+          "tag": "direct"
+        },
+        {
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "de.example.com",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "u-DE"
+                  }
+                ]
+              }
+            ]
+          },
+          "tag": "proxy"
+        },
+        {
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "nl.example.com",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "u-NL"
+                  }
+                ]
+              }
+            ]
+          },
+          "tag": "proxy-nl-140235"
+        },
+        {
+          "protocol": "blackhole",
+          "tag": "block"
+        }
+      ],
+      "policy": {
+        "levels": {
+          "0": {
+            "statsUserDownlink": true,
+            "statsUserUplink": true
+          }
+        },
+        "system": {
+          "statsInboundDownlink": true,
+          "statsInboundUplink": true
+        }
+      },
+      "routing": {
+        "domainStrategy": "IPIfNonMatch",
+        "rules": [
+          {
+            "inboundTag": [
+              "api"
+            ],
+            "outboundTag": "api",
+            "type": "field"
+          },
+          {
+            "inboundTag": [
+              "droute"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:speed.cloudflare.com"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:api.telegram.org"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:ads.example.com"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:games.example.com"
+            ],
+            "outboundTag": "proxy-nl-140235",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:audit.example.com"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "geosite:youtube",
+              "domain:youtube.com",
+              "domain:youtu.be",
+              "domain:ytimg.com",
+              "domain:googlevideo.com",
+              "domain:youtube-nocookie.com",
+              "domain:youtube.googleapis.com",
+              "geosite:discord",
+              "domain:discord.com",
+              "domain:discord.gg",
+              "domain:discordapp.com",
+              "domain:discordapp.net",
+              "domain:discord.media",
+              "domain:discordcdn.com",
+              "domain:gateway.discord.gg"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "geosite:category-ads-all"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "ip": [
+              "geoip:telegram"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "geosite:category-ru",
+              "geosite:private"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          },
+          {
+            "ip": [
+              "geoip:ru",
+              "geoip:private"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:instagram.com",
+              "domain:cdninstagram.com",
+              "domain:facebook.com",
+              "domain:fb.com",
+              "domain:fbcdn.net",
+              "domain:x.com",
+              "domain:twitter.com",
+              "domain:t.co",
+              "domain:twimg.com",
+              "domain:tiktok.com",
+              "domain:tiktokcdn.com",
+              "domain:reddit.com",
+              "domain:redd.it",
+              "domain:linkedin.com",
+              "domain:licdn.com",
+              "domain:threads.net",
+              "domain:medium.com",
+              "domain:signal.org",
+              "geosite:telegram",
+              "domain:telegram.org",
+              "domain:telegram.me",
+              "domain:telegram.dog",
+              "domain:telegram.space",
+              "domain:t.me",
+              "domain:tdesktop.com",
+              "domain:telesco.pe",
+              "domain:api.telegram.org",
+              "domain:bot.telegram.org",
+              "domain:web.telegram.org",
+              "domain:webk.telegram.org",
+              "domain:webz.telegram.org",
+              "domain:bbc.com",
+              "domain:cnn.com",
+              "domain:dw.com",
+              "domain:openai.com",
+              "domain:chatgpt.com",
+              "domain:anthropic.com",
+              "domain:claude.ai"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "ip": [
+              "1.1.1.1",
+              "1.0.0.1",
+              "8.8.8.8",
+              "8.8.4.4"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          }
+        ]
+      },
+      "stats": {}
+    },
+    "expected_warnings": [],
+    "kwargs": {
+      "blocked_rule": "geosite:category-ads-all",
+      "current_server": {
+        "host": "de.example.com",
+        "name": "DE",
+        "outbound": {
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "de.example.com",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "u-DE"
+                  }
+                ]
+              }
+            ]
+          },
+          "tag": "proxy"
+        },
+        "port": 443
+      },
+      "direct_domains": [
+        "audit.example.com",
+        "games.example.com"
+      ],
+      "port": 10808,
+      "routing_mode": "blocked",
+      "servers": [
+        {
+          "host": "de.example.com",
+          "name": "DE",
+          "outbound": {
+            "protocol": "vless",
+            "settings": {
+              "vnext": [
+                {
+                  "address": "de.example.com",
+                  "port": 443,
+                  "users": [
+                    {
+                      "id": "u-DE"
+                    }
+                  ]
+                }
+              ]
+            },
+            "tag": "proxy"
+          },
+          "port": 443
+        },
+        {
+          "host": "nl.example.com",
+          "name": "NL",
+          "outbound": {
+            "protocol": "vless",
+            "settings": {
+              "vnext": [
+                {
+                  "address": "nl.example.com",
+                  "port": 443,
+                  "users": [
+                    {
+                      "id": "u-NL"
+                    }
+                  ]
+                }
+              ]
+            },
+            "tag": "proxy"
+          },
+          "port": 443
+        }
+      ],
+      "user_routes": {
+        "ads.example.com": "direct",
+        "games.example.com": {
+          "route": "proxy",
+          "server": "NL"
+        }
+      },
+      "xray_stats_port": 10085
+    },
+    "name": "direct_domains_audit",
+    "server": {
+      "host": "de.example.com",
+      "name": "DE",
+      "outbound": {
+        "protocol": "vless",
+        "settings": {
+          "vnext": [
+            {
+              "address": "de.example.com",
+              "port": 443,
+              "users": [
+                {
+                  "id": "u-DE"
+                }
+              ]
+            }
+          ]
+        },
+        "tag": "proxy"
+      },
+      "port": 443
+    }
+  },
+  {
+    "expected_cfg": {
+      "api": {
+        "services": [
+          "StatsService"
+        ],
+        "tag": "api"
+      },
+      "dns": {
+        "queryStrategy": "UseIPv4",
+        "servers": [
+          {
+            "address": "77.88.8.8",
+            "domains": [
+              "geosite:category-ru",
+              "geosite:private",
+              "domain:ads.example.com",
+              "geosite:youtube",
+              "domain:youtube.com",
+              "domain:youtu.be",
+              "domain:ytimg.com",
+              "domain:googlevideo.com",
+              "domain:youtube-nocookie.com",
+              "domain:youtube.googleapis.com",
+              "geosite:discord",
+              "domain:discord.com",
+              "domain:discord.gg",
+              "domain:discordapp.com",
+              "domain:discordapp.net",
+              "domain:discord.media",
+              "domain:discordcdn.com",
+              "domain:gateway.discord.gg",
+              "domain:de.example.com"
+            ]
+          },
+          {
+            "address": "https://1.1.1.1/dns-query"
+          },
+          {
+            "address": "https://dns.google/dns-query"
+          }
+        ]
+      },
+      "inbounds": [
+        {
+          "listen": "127.0.0.1",
+          "port": 10085,
+          "protocol": "dokodemo-door",
+          "settings": {
+            "address": "127.0.0.1"
+          },
+          "tag": "api"
+        },
+        {
+          "listen": "127.0.0.1",
+          "port": 10808,
+          "protocol": "mixed",
+          "settings": {
+            "auth": "noauth",
+            "udp": true
+          },
+          "sniffing": {
+            "destOverride": [
+              "http",
+              "tls"
+            ],
+            "enabled": true
+          },
+          "tag": "in"
+        },
+        {
+          "listen": "127.0.0.1",
+          "port": 10819,
+          "protocol": "socks",
+          "settings": {
+            "auth": "noauth",
+            "udp": true
+          },
+          "tag": "droute"
+        }
+      ],
+      "log": {
+        "access": "none",
+        "loglevel": "warning"
+      },
+      "outbounds": [
+        {
+          "protocol": "freedom",
+          "tag": "direct"
+        },
+        {
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "de.example.com",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "u-DE"
+                  }
+                ]
+              }
+            ]
+          },
+          "tag": "proxy"
+        },
+        {
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "nl.example.com",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "u-NL"
+                  }
+                ]
+              }
+            ]
+          },
+          "tag": "proxy-nl-140235"
+        },
+        {
+          "protocol": "blackhole",
+          "tag": "block"
+        }
+      ],
+      "policy": {
+        "levels": {
+          "0": {
+            "statsUserDownlink": true,
+            "statsUserUplink": true
+          }
+        },
+        "system": {
+          "statsInboundDownlink": true,
+          "statsInboundUplink": true
+        }
+      },
+      "routing": {
+        "domainStrategy": "IPIfNonMatch",
+        "rules": [
+          {
+            "inboundTag": [
+              "api"
+            ],
+            "outboundTag": "api",
+            "type": "field"
+          },
+          {
+            "inboundTag": [
+              "droute"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:speed.cloudflare.com"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:api.telegram.org"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:ads.example.com"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:games.example.com"
+            ],
+            "outboundTag": "proxy-nl-140235",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "geosite:youtube",
+              "domain:youtube.com",
+              "domain:youtu.be",
+              "domain:ytimg.com",
+              "domain:googlevideo.com",
+              "domain:youtube-nocookie.com",
+              "domain:youtube.googleapis.com",
+              "geosite:discord",
+              "domain:discord.com",
+              "domain:discord.gg",
+              "domain:discordapp.com",
+              "domain:discordapp.net",
+              "domain:discord.media",
+              "domain:discordcdn.com",
+              "domain:gateway.discord.gg"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "geosite:category-ads-all"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "ip": [
+              "geoip:telegram"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "geosite:category-ru",
+              "geosite:private"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          },
+          {
+            "ip": [
+              "geoip:ru",
+              "geoip:private"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:instagram.com",
+              "domain:cdninstagram.com",
+              "domain:facebook.com",
+              "domain:fb.com",
+              "domain:fbcdn.net",
+              "domain:x.com",
+              "domain:twitter.com",
+              "domain:t.co",
+              "domain:twimg.com",
+              "domain:tiktok.com",
+              "domain:tiktokcdn.com",
+              "domain:reddit.com",
+              "domain:redd.it",
+              "domain:linkedin.com",
+              "domain:licdn.com",
+              "domain:threads.net",
+              "domain:medium.com",
+              "domain:signal.org",
+              "geosite:telegram",
+              "domain:telegram.org",
+              "domain:telegram.me",
+              "domain:telegram.dog",
+              "domain:telegram.space",
+              "domain:t.me",
+              "domain:tdesktop.com",
+              "domain:telesco.pe",
+              "domain:api.telegram.org",
+              "domain:bot.telegram.org",
+              "domain:web.telegram.org",
+              "domain:webk.telegram.org",
+              "domain:webz.telegram.org",
+              "domain:bbc.com",
+              "domain:cnn.com",
+              "domain:dw.com",
+              "domain:openai.com",
+              "domain:chatgpt.com",
+              "domain:anthropic.com",
+              "domain:claude.ai",
+              "domain:extra.example.com"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "ip": [
+              "1.1.1.1",
+              "1.0.0.1",
+              "8.8.8.8",
+              "8.8.4.4"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          }
+        ]
+      },
+      "stats": {}
+    },
+    "expected_warnings": [],
+    "kwargs": {
+      "blocked_rule": "geosite:category-ads-all",
+      "current_server": {
+        "host": "de.example.com",
+        "name": "DE",
+        "outbound": {
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "de.example.com",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "u-DE"
+                  }
+                ]
+              }
+            ]
+          },
+          "tag": "proxy"
+        },
+        "port": 443
+      },
+      "extra_domains": [
+        "domain:extra.example.com"
+      ],
+      "port": 10808,
+      "routing_mode": "blocked",
+      "servers": [
+        {
+          "host": "de.example.com",
+          "name": "DE",
+          "outbound": {
+            "protocol": "vless",
+            "settings": {
+              "vnext": [
+                {
+                  "address": "de.example.com",
+                  "port": 443,
+                  "users": [
+                    {
+                      "id": "u-DE"
+                    }
+                  ]
+                }
+              ]
+            },
+            "tag": "proxy"
+          },
+          "port": 443
+        },
+        {
+          "host": "nl.example.com",
+          "name": "NL",
+          "outbound": {
+            "protocol": "vless",
+            "settings": {
+              "vnext": [
+                {
+                  "address": "nl.example.com",
+                  "port": 443,
+                  "users": [
+                    {
+                      "id": "u-NL"
+                    }
+                  ]
+                }
+              ]
+            },
+            "tag": "proxy"
+          },
+          "port": 443
+        }
+      ],
+      "user_routes": {
+        "ads.example.com": "direct",
+        "games.example.com": {
+          "route": "proxy",
+          "server": "NL"
+        }
+      },
+      "xray_stats_port": 10085
+    },
+    "name": "extra_domains",
+    "server": {
+      "host": "de.example.com",
+      "name": "DE",
+      "outbound": {
+        "protocol": "vless",
+        "settings": {
+          "vnext": [
+            {
+              "address": "de.example.com",
+              "port": 443,
+              "users": [
+                {
+                  "id": "u-DE"
+                }
+              ]
+            }
+          ]
+        },
+        "tag": "proxy"
+      },
+      "port": 443
+    }
+  },
+  {
+    "expected_cfg": {
+      "api": {
+        "services": [
+          "StatsService"
+        ],
+        "tag": "api"
+      },
+      "dns": {
+        "queryStrategy": "UseIPv4",
+        "servers": [
+          {
+            "address": "77.88.8.8",
+            "domains": [
+              "geosite:category-ru",
+              "geosite:private",
+              "geosite:youtube",
+              "domain:youtube.com",
+              "domain:youtu.be",
+              "domain:ytimg.com",
+              "domain:googlevideo.com",
+              "domain:youtube-nocookie.com",
+              "domain:youtube.googleapis.com",
+              "geosite:discord",
+              "domain:discord.com",
+              "domain:discord.gg",
+              "domain:discordapp.com",
+              "domain:discordapp.net",
+              "domain:discord.media",
+              "domain:discordcdn.com",
+              "domain:gateway.discord.gg",
+              "domain:de.example.com"
+            ]
+          },
+          {
+            "address": "https://1.1.1.1/dns-query"
+          },
+          {
+            "address": "https://dns.google/dns-query"
+          }
+        ]
+      },
+      "inbounds": [
+        {
+          "listen": "127.0.0.1",
+          "port": 10085,
+          "protocol": "dokodemo-door",
+          "settings": {
+            "address": "127.0.0.1"
+          },
+          "tag": "api"
+        },
+        {
+          "listen": "127.0.0.1",
+          "port": 10808,
+          "protocol": "mixed",
+          "settings": {
+            "auth": "noauth",
+            "udp": true
+          },
+          "sniffing": {
+            "destOverride": [
+              "http",
+              "tls"
+            ],
+            "enabled": true
+          },
+          "tag": "in"
+        },
+        {
+          "listen": "127.0.0.1",
+          "port": 10819,
+          "protocol": "socks",
+          "settings": {
+            "auth": "noauth",
+            "udp": true
+          },
+          "tag": "droute"
+        }
+      ],
+      "log": {
+        "access": "none",
+        "loglevel": "warning"
+      },
+      "outbounds": [
+        {
+          "protocol": "freedom",
+          "tag": "direct"
+        },
+        {
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "de.example.com",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "u-DE"
+                  }
+                ]
+              }
+            ]
+          },
+          "tag": "proxy"
+        },
+        {
+          "protocol": "blackhole",
+          "tag": "block"
+        }
+      ],
+      "policy": {
+        "levels": {
+          "0": {
+            "statsUserDownlink": true,
+            "statsUserUplink": true
+          }
+        },
+        "system": {
+          "statsInboundDownlink": true,
+          "statsInboundUplink": true
+        }
+      },
+      "routing": {
+        "domainStrategy": "IPIfNonMatch",
+        "rules": [
+          {
+            "inboundTag": [
+              "api"
+            ],
+            "outboundTag": "api",
+            "type": "field"
+          },
+          {
+            "inboundTag": [
+              "droute"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:speed.cloudflare.com"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:api.telegram.org"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "geosite:youtube",
+              "domain:youtube.com",
+              "domain:youtu.be",
+              "domain:ytimg.com",
+              "domain:googlevideo.com",
+              "domain:youtube-nocookie.com",
+              "domain:youtube.googleapis.com",
+              "geosite:discord",
+              "domain:discord.com",
+              "domain:discord.gg",
+              "domain:discordapp.com",
+              "domain:discordapp.net",
+              "domain:discord.media",
+              "domain:discordcdn.com",
+              "domain:gateway.discord.gg"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "geosite:category-ads-all"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "ip": [
+              "geoip:telegram"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "geosite:category-ru",
+              "geosite:private"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          },
+          {
+            "ip": [
+              "geoip:ru",
+              "geoip:private"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:instagram.com",
+              "domain:cdninstagram.com",
+              "domain:facebook.com",
+              "domain:fb.com",
+              "domain:fbcdn.net",
+              "domain:x.com",
+              "domain:twitter.com",
+              "domain:t.co",
+              "domain:twimg.com",
+              "domain:tiktok.com",
+              "domain:tiktokcdn.com",
+              "domain:reddit.com",
+              "domain:redd.it",
+              "domain:linkedin.com",
+              "domain:licdn.com",
+              "domain:threads.net",
+              "domain:medium.com",
+              "domain:signal.org",
+              "geosite:telegram",
+              "domain:telegram.org",
+              "domain:telegram.me",
+              "domain:telegram.dog",
+              "domain:telegram.space",
+              "domain:t.me",
+              "domain:tdesktop.com",
+              "domain:telesco.pe",
+              "domain:api.telegram.org",
+              "domain:bot.telegram.org",
+              "domain:web.telegram.org",
+              "domain:webk.telegram.org",
+              "domain:webz.telegram.org",
+              "domain:bbc.com",
+              "domain:cnn.com",
+              "domain:dw.com",
+              "domain:openai.com",
+              "domain:chatgpt.com",
+              "domain:anthropic.com",
+              "domain:claude.ai"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "ip": [
+              "1.1.1.1",
+              "1.0.0.1",
+              "8.8.8.8",
+              "8.8.4.4"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          }
+        ]
+      },
+      "stats": {}
+    },
+    "expected_warnings": [],
+    "kwargs": {
+      "blocked_rule": "geosite:category-ads-all",
+      "current_server": {
+        "host": "de.example.com",
+        "name": "DE",
+        "outbound": {
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "de.example.com",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "u-DE"
+                  }
+                ]
+              }
+            ]
+          },
+          "tag": "proxy"
+        },
+        "port": 443
+      },
+      "port": 10808,
+      "routing_mode": "blocked",
+      "servers": [
+        {
+          "host": "de.example.com",
+          "name": "DE",
+          "outbound": {
+            "protocol": "vless",
+            "settings": {
+              "vnext": [
+                {
+                  "address": "de.example.com",
+                  "port": 443,
+                  "users": [
+                    {
+                      "id": "u-DE"
+                    }
+                  ]
+                }
+              ]
+            },
+            "tag": "proxy"
+          },
+          "port": 443
+        },
+        {
+          "host": "nl.example.com",
+          "name": "NL",
+          "outbound": {
+            "protocol": "vless",
+            "settings": {
+              "vnext": [
+                {
+                  "address": "nl.example.com",
+                  "port": 443,
+                  "users": [
+                    {
+                      "id": "u-NL"
+                    }
+                  ]
+                }
+              ]
+            },
+            "tag": "proxy"
+          },
+          "port": 443
+        }
+      ],
+      "user_routes": {},
+      "xray_stats_port": 10085
+    },
+    "name": "user_routes_empty",
+    "server": {
+      "host": "de.example.com",
+      "name": "DE",
+      "outbound": {
+        "protocol": "vless",
+        "settings": {
+          "vnext": [
+            {
+              "address": "de.example.com",
+              "port": 443,
+              "users": [
+                {
+                  "id": "u-DE"
+                }
+              ]
+            }
+          ]
+        },
+        "tag": "proxy"
+      },
+      "port": 443
+    }
+  },
+  {
+    "expected_cfg": {
+      "api": {
+        "services": [
+          "StatsService"
+        ],
+        "tag": "api"
+      },
+      "dns": {
+        "queryStrategy": "UseIPv4",
+        "servers": [
+          {
+            "address": "77.88.8.8",
+            "domains": [
+              "geosite:category-ru",
+              "geosite:private",
+              "geosite:youtube",
+              "domain:youtube.com",
+              "domain:youtu.be",
+              "domain:ytimg.com",
+              "domain:googlevideo.com",
+              "domain:youtube-nocookie.com",
+              "domain:youtube.googleapis.com",
+              "geosite:discord",
+              "domain:discord.com",
+              "domain:discord.gg",
+              "domain:discordapp.com",
+              "domain:discordapp.net",
+              "domain:discord.media",
+              "domain:discordcdn.com",
+              "domain:gateway.discord.gg",
+              "domain:de.example.com"
+            ]
+          },
+          {
+            "address": "https://1.1.1.1/dns-query"
+          },
+          {
+            "address": "https://dns.google/dns-query"
+          }
+        ]
+      },
+      "inbounds": [
+        {
+          "listen": "127.0.0.1",
+          "port": 10085,
+          "protocol": "dokodemo-door",
+          "settings": {
+            "address": "127.0.0.1"
+          },
+          "tag": "api"
+        },
+        {
+          "listen": "127.0.0.1",
+          "port": 10808,
+          "protocol": "mixed",
+          "settings": {
+            "auth": "noauth",
+            "udp": true
+          },
+          "sniffing": {
+            "destOverride": [
+              "http",
+              "tls"
+            ],
+            "enabled": true
+          },
+          "tag": "in"
+        },
+        {
+          "listen": "127.0.0.1",
+          "port": 10819,
+          "protocol": "socks",
+          "settings": {
+            "auth": "noauth",
+            "udp": true
+          },
+          "tag": "droute"
+        }
+      ],
+      "log": {
+        "access": "none",
+        "loglevel": "warning"
+      },
+      "outbounds": [
+        {
+          "protocol": "freedom",
+          "tag": "direct"
+        },
+        {
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "de.example.com",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "u-DE"
+                  }
+                ]
+              }
+            ]
+          },
+          "tag": "proxy"
+        },
+        {
+          "protocol": "blackhole",
+          "tag": "block"
+        }
+      ],
+      "policy": {
+        "levels": {
+          "0": {
+            "statsUserDownlink": true,
+            "statsUserUplink": true
+          }
+        },
+        "system": {
+          "statsInboundDownlink": true,
+          "statsInboundUplink": true
+        }
+      },
+      "routing": {
+        "domainStrategy": "IPIfNonMatch",
+        "rules": [
+          {
+            "inboundTag": [
+              "api"
+            ],
+            "outboundTag": "api",
+            "type": "field"
+          },
+          {
+            "inboundTag": [
+              "droute"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:speed.cloudflare.com"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:api.telegram.org"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:x.example.com"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "geosite:youtube",
+              "domain:youtube.com",
+              "domain:youtu.be",
+              "domain:ytimg.com",
+              "domain:googlevideo.com",
+              "domain:youtube-nocookie.com",
+              "domain:youtube.googleapis.com",
+              "geosite:discord",
+              "domain:discord.com",
+              "domain:discord.gg",
+              "domain:discordapp.com",
+              "domain:discordapp.net",
+              "domain:discord.media",
+              "domain:discordcdn.com",
+              "domain:gateway.discord.gg"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "geosite:category-ads-all"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "ip": [
+              "geoip:telegram"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "geosite:category-ru",
+              "geosite:private"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          },
+          {
+            "ip": [
+              "geoip:ru",
+              "geoip:private"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:instagram.com",
+              "domain:cdninstagram.com",
+              "domain:facebook.com",
+              "domain:fb.com",
+              "domain:fbcdn.net",
+              "domain:x.com",
+              "domain:twitter.com",
+              "domain:t.co",
+              "domain:twimg.com",
+              "domain:tiktok.com",
+              "domain:tiktokcdn.com",
+              "domain:reddit.com",
+              "domain:redd.it",
+              "domain:linkedin.com",
+              "domain:licdn.com",
+              "domain:threads.net",
+              "domain:medium.com",
+              "domain:signal.org",
+              "geosite:telegram",
+              "domain:telegram.org",
+              "domain:telegram.me",
+              "domain:telegram.dog",
+              "domain:telegram.space",
+              "domain:t.me",
+              "domain:tdesktop.com",
+              "domain:telesco.pe",
+              "domain:api.telegram.org",
+              "domain:bot.telegram.org",
+              "domain:web.telegram.org",
+              "domain:webk.telegram.org",
+              "domain:webz.telegram.org",
+              "domain:bbc.com",
+              "domain:cnn.com",
+              "domain:dw.com",
+              "domain:openai.com",
+              "domain:chatgpt.com",
+              "domain:anthropic.com",
+              "domain:claude.ai"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "ip": [
+              "1.1.1.1",
+              "1.0.0.1",
+              "8.8.8.8",
+              "8.8.4.4"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          }
+        ]
+      },
+      "stats": {}
+    },
+    "expected_warnings": [
+      "правило x.example.com: сервер «НЕТ-ТАКОГО» не найден — веду через текущий"
+    ],
+    "kwargs": {
+      "blocked_rule": "geosite:category-ads-all",
+      "current_server": {
+        "host": "de.example.com",
+        "name": "DE",
+        "outbound": {
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "de.example.com",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "u-DE"
+                  }
+                ]
+              }
+            ]
+          },
+          "tag": "proxy"
+        },
+        "port": 443
+      },
+      "port": 10808,
+      "routing_mode": "blocked",
+      "servers": [
+        {
+          "host": "de.example.com",
+          "name": "DE",
+          "outbound": {
+            "protocol": "vless",
+            "settings": {
+              "vnext": [
+                {
+                  "address": "de.example.com",
+                  "port": 443,
+                  "users": [
+                    {
+                      "id": "u-DE"
+                    }
+                  ]
+                }
+              ]
+            },
+            "tag": "proxy"
+          },
+          "port": 443
+        },
+        {
+          "host": "nl.example.com",
+          "name": "NL",
+          "outbound": {
+            "protocol": "vless",
+            "settings": {
+              "vnext": [
+                {
+                  "address": "nl.example.com",
+                  "port": 443,
+                  "users": [
+                    {
+                      "id": "u-NL"
+                    }
+                  ]
+                }
+              ]
+            },
+            "tag": "proxy"
+          },
+          "port": 443
+        }
+      ],
+      "user_routes": {
+        "x.example.com": {
+          "route": "proxy",
+          "server": "НЕТ-ТАКОГО"
+        }
+      },
+      "xray_stats_port": 10085
+    },
+    "name": "unknown_server_rule",
+    "server": {
+      "host": "de.example.com",
+      "name": "DE",
+      "outbound": {
+        "protocol": "vless",
+        "settings": {
+          "vnext": [
+            {
+              "address": "de.example.com",
+              "port": 443,
+              "users": [
+                {
+                  "id": "u-DE"
+                }
+              ]
+            }
+          ]
+        },
+        "tag": "proxy"
+      },
+      "port": 443
+    }
+  },
+  {
+    "expected_cfg": {
+      "api": {
+        "services": [
+          "StatsService"
+        ],
+        "tag": "api"
+      },
+      "dns": {
+        "queryStrategy": "UseIPv4",
+        "servers": [
+          {
+            "address": "77.88.8.8",
+            "domains": [
+              "geosite:category-ru",
+              "geosite:private",
+              "geosite:youtube",
+              "domain:youtube.com",
+              "domain:youtu.be",
+              "domain:ytimg.com",
+              "domain:googlevideo.com",
+              "domain:youtube-nocookie.com",
+              "domain:youtube.googleapis.com",
+              "geosite:discord",
+              "domain:discord.com",
+              "domain:discord.gg",
+              "domain:discordapp.com",
+              "domain:discordapp.net",
+              "domain:discord.media",
+              "domain:discordcdn.com",
+              "domain:gateway.discord.gg",
+              "domain:de.example.com"
+            ]
+          },
+          {
+            "address": "https://1.1.1.1/dns-query"
+          },
+          {
+            "address": "https://dns.google/dns-query"
+          }
+        ]
+      },
+      "inbounds": [
+        {
+          "listen": "127.0.0.1",
+          "port": 10085,
+          "protocol": "dokodemo-door",
+          "settings": {
+            "address": "127.0.0.1"
+          },
+          "tag": "api"
+        },
+        {
+          "listen": "127.0.0.1",
+          "port": 10808,
+          "protocol": "mixed",
+          "settings": {
+            "auth": "noauth",
+            "udp": true
+          },
+          "sniffing": {
+            "destOverride": [
+              "http",
+              "tls"
+            ],
+            "enabled": true
+          },
+          "tag": "in"
+        },
+        {
+          "listen": "127.0.0.1",
+          "port": 10819,
+          "protocol": "socks",
+          "settings": {
+            "auth": "noauth",
+            "udp": true
+          },
+          "tag": "droute"
+        }
+      ],
+      "log": {
+        "access": "none",
+        "loglevel": "warning"
+      },
+      "outbounds": [
+        {
+          "protocol": "freedom",
+          "tag": "direct"
+        },
+        {
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "de.example.com",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "u-DE"
+                  }
+                ]
+              }
+            ]
+          },
+          "tag": "proxy"
+        },
+        {
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "nl2.example.com",
+                "port": 443,
+                "users": [
+                  {
+                    "encryption": "none",
+                    "flow": "",
+                    "id": "u"
+                  }
+                ]
+              }
+            ]
+          },
+          "streamSettings": {
+            "network": "tcp",
+            "security": "tcp"
+          },
+          "tag": "proxy-nl2-289aaa"
+        },
+        {
+          "protocol": "blackhole",
+          "tag": "block"
+        }
+      ],
+      "policy": {
+        "levels": {
+          "0": {
+            "statsUserDownlink": true,
+            "statsUserUplink": true
+          }
+        },
+        "system": {
+          "statsInboundDownlink": true,
+          "statsInboundUplink": true
+        }
+      },
+      "routing": {
+        "domainStrategy": "IPIfNonMatch",
+        "rules": [
+          {
+            "inboundTag": [
+              "api"
+            ],
+            "outboundTag": "api",
+            "type": "field"
+          },
+          {
+            "inboundTag": [
+              "droute"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:speed.cloudflare.com"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:api.telegram.org"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:games2.example.com"
+            ],
+            "outboundTag": "proxy-nl2-289aaa",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "geosite:youtube",
+              "domain:youtube.com",
+              "domain:youtu.be",
+              "domain:ytimg.com",
+              "domain:googlevideo.com",
+              "domain:youtube-nocookie.com",
+              "domain:youtube.googleapis.com",
+              "geosite:discord",
+              "domain:discord.com",
+              "domain:discord.gg",
+              "domain:discordapp.com",
+              "domain:discordapp.net",
+              "domain:discord.media",
+              "domain:discordcdn.com",
+              "domain:gateway.discord.gg"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "geosite:category-ads-all"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "ip": [
+              "geoip:telegram"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "geosite:category-ru",
+              "geosite:private"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          },
+          {
+            "ip": [
+              "geoip:ru",
+              "geoip:private"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:instagram.com",
+              "domain:cdninstagram.com",
+              "domain:facebook.com",
+              "domain:fb.com",
+              "domain:fbcdn.net",
+              "domain:x.com",
+              "domain:twitter.com",
+              "domain:t.co",
+              "domain:twimg.com",
+              "domain:tiktok.com",
+              "domain:tiktokcdn.com",
+              "domain:reddit.com",
+              "domain:redd.it",
+              "domain:linkedin.com",
+              "domain:licdn.com",
+              "domain:threads.net",
+              "domain:medium.com",
+              "domain:signal.org",
+              "geosite:telegram",
+              "domain:telegram.org",
+              "domain:telegram.me",
+              "domain:telegram.dog",
+              "domain:telegram.space",
+              "domain:t.me",
+              "domain:tdesktop.com",
+              "domain:telesco.pe",
+              "domain:api.telegram.org",
+              "domain:bot.telegram.org",
+              "domain:web.telegram.org",
+              "domain:webk.telegram.org",
+              "domain:webz.telegram.org",
+              "domain:bbc.com",
+              "domain:cnn.com",
+              "domain:dw.com",
+              "domain:openai.com",
+              "domain:chatgpt.com",
+              "domain:anthropic.com",
+              "domain:claude.ai"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "ip": [
+              "1.1.1.1",
+              "1.0.0.1",
+              "8.8.8.8",
+              "8.8.4.4"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          }
+        ]
+      },
+      "stats": {}
+    },
+    "expected_warnings": [],
+    "kwargs": {
+      "blocked_rule": "geosite:category-ads-all",
+      "current_server": {
+        "host": "de.example.com",
+        "name": "DE",
+        "outbound": {
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "de.example.com",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "u-DE"
+                  }
+                ]
+              }
+            ]
+          },
+          "tag": "proxy"
+        },
+        "port": 443
+      },
+      "port": 10808,
+      "routing_mode": "blocked",
+      "servers": [
+        {
+          "host": "de.example.com",
+          "name": "DE",
+          "outbound": {
+            "protocol": "vless",
+            "settings": {
+              "vnext": [
+                {
+                  "address": "de.example.com",
+                  "port": 443,
+                  "users": [
+                    {
+                      "id": "u-DE"
+                    }
+                  ]
+                }
+              ]
+            },
+            "tag": "proxy"
+          },
+          "port": 443
+        },
+        {
+          "host": "nl2.example.com",
+          "link": "vless://u@nl2.example.com:443?type=tcp&security=tcp#NL2",
+          "name": "NL2",
+          "port": 443
+        }
+      ],
+      "user_routes": {
+        "games2.example.com": {
+          "route": "proxy",
+          "server": "NL2"
+        }
+      },
+      "xray_stats_port": 10085
+    },
+    "name": "server_from_link",
+    "server": {
+      "host": "de.example.com",
+      "name": "DE",
+      "outbound": {
+        "protocol": "vless",
+        "settings": {
+          "vnext": [
+            {
+              "address": "de.example.com",
+              "port": 443,
+              "users": [
+                {
+                  "id": "u-DE"
+                }
+              ]
+            }
+          ]
+        },
+        "tag": "proxy"
+      },
+      "port": 443
+    }
+  }
+]
