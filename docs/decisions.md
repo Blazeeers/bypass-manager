@@ -252,3 +252,20 @@ v4.1.2 (commit 073db4f). История — в исходных репозито
 - План фазы 2: 2A secrets+версии (этот) → 2B blocked-валидация →
   2C presets-данные → 2D transfer → 2E links-остаток (подписочный
   кэш — сервисный, нужны порты; вероятнее фаза 4).
+
+## D-021. Фаза 2, подшаг 2B: blocked-валидация в ядро (09.12.2026)
+
+- `core/domain/blocked.py` — чистый protobuf-разбор GeoSiteList из
+  bypass-tray `blocked.py` (копирование без переписывания:
+  `read_varint`/`take`/`skip_field`/`parse_site`/`parse_bytes`); прикладные
+  части (пути, stat-кэш, `_xray_test`, состояния, загрузка) НЕ портились.
+- Добавлен `is_valid(data, *, min_size, min_count)` — пороги явные:
+  в tray это `MIN_SIZE=1_000_000`/`MIN_COUNT=50_000`; ядро их не навязывает.
+- Тесты: 19 (синтетический protobuf + сценарии smoke-тестов tray «обрезанный
+  файл»/«мусор с сигнатурой»); сверка с РЕАЛЬНЫМИ данными
+  `data/geosite-refilter.dat` (1.74 МБ, 81395 доменов): tray `_parse` и
+  core `parse_bytes` — идентичный результат; `_valid` == `is_valid`.
+- Приложение не менялось (переключение `blocked._parse/_valid` на ядро —
+  фаза 5); tray-сьют = базовые 62 (дифф пуст), omarchy = 1527.
+- План фазы 2: 2A ✓ → 2B ✓ → 2C presets-данные → 2D transfer →
+  2E links-остаток.
