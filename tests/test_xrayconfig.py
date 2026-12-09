@@ -38,13 +38,21 @@ def test_golden_transform(case: dict) -> None:
 
 
 def _load_monolith(monkeypatch):
-    """Загрузить вендоренный монолит со стабами; HOME зафиксирован."""
+    """Загрузить вендоренный монолит со стабами; HOME зафиксирован.
+
+    Монолит — linux-CLI (omarchy): на уровнях модуля у него ``fcntl`` и
+    прочие unix-импорты — на Windows загрузка невозможна, тест честно
+    скипается (CI windows это поймал на прогоне ee59739: 4 падения).
+    """
     monkeypatch.setenv("HOME", "/golden-home-live")
     loader = SourceFileLoader("omavpn_live", str(MONOLITH))
     spec = importlib.util.spec_from_loader("omavpn_live", loader)
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
-    loader.exec_module(module)
+    try:
+        loader.exec_module(module)
+    except ImportError as exc:
+        pytest.skip(f"вендоренный монолит не импортируется на этой платформе: {exc}")
     return module
 
 

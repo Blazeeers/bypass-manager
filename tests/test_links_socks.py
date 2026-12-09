@@ -141,12 +141,17 @@ class TestParseShareLinks:
 
 
 def _load_monolith(monkeypatch):
+    # Монолит — linux-CLI (fcntl на уровне модуля): на Windows загрузка
+    # невозможна — честный скип (урок CI windows, прогон ee59739).
     monkeypatch.setenv("HOME", "/golden-home-links")
     loader = SourceFileLoader("omavpn_links", str(MONOLITH))
     spec = importlib.util.spec_from_loader("omavpn_links", loader)
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
-    loader.exec_module(module)
+    try:
+        loader.exec_module(module)
+    except ImportError as exc:
+        pytest.skip(f"вендоренный монолит не импортируется на этой платформе: {exc}")
     return module
 
 
