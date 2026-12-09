@@ -6,6 +6,33 @@
 
 ## [Unreleased]
 
+### Добавлено (фаза 4, подшаг 4C: health — чистое ядро вердиктов)
+- `core/domain/health.py` (~337 строк): tray-база побайтово — `verdict`
+  (агрегация fail/warn/ok; пустой отчёт → warn: «проверок не было» ничем
+  не лучше проблемы), `health_item`/`why` (конструкторы), `custom_item_state`
+  (отказ — warn, у критичной — bad), `proxied_groups` (флаги маршрута
+  YouTube/Discord), нормализация `health_items` (`default_health_items` +
+  `health_text/bool/timeout/via/level` + `valid_https/tcp_target` +
+  `normalise_expect` + `normalise_health_items` + константы `HEALTH_*`);
+  атом omarchy `liveness_changed`/`LIVENESS_CHANGED_KEYS` (копия omavpn
+  `changed` — сравнение по ключам состояния без времени `checked_wall`/
+  `mono`). Публичные имена — без `_`-префикса tray (D-032).
+- **Объём**: per-service вердикт-машины (`_check_youtube/_check_discord/
+  _check_zapret/_check_tun/_check_vpn/_check_tgws`/своя) и пробы
+  (HTTP/TCP/YouTube-video/TLS/`tun.status()`) — **фаза 5**: переплетены с
+  живыми пробами (пробы через порты Net/Http/Process + внедрение).
+  `_check_zapret` не взят и при чистой логике — зовёт `_tun_active` →
+  `tun.status()` (I/O).
+- **Расхождения сторон** (не унифицированы, D-032): tray health — дашборд
+  сервисов; omarchy liveness — наблюдаемое состояние VPN/zapret
+  (процесс-основа, `/proc`). Ядро несёт чистое ядро каждой стороны.
+- Golden с обеих сторон (паттерн 3C/4B): `tests/health_corpus.py` +
+  `tools/capture_goldens_health.py` (самосвертка vendored==core) →
+  `tests/goldens/health_corpus.json` (123 кейса); `tests/test_health_core.py`
+  (125 тестов: goldens + живое сравнение + юниты правил и расхождений).
+- Ядро 632 passed; ruff чисто; приложения на базе. Проверки: 6 мутаций
+  health-ядра — все ловятся golden/живым сравнением, пробелов нет.
+
 ### Добавлено (фаза 4, подшаг 4B: routes — слияние маршрутной логики в ядро)
 - Метод: **tray-база побайтово + атомы omarchy отдельными именами**;
   жёсткое унифицирование не делается — стороны расходятся ПОСТРОЕНИЕМ

@@ -1,0 +1,2220 @@
+{
+ "omarchy": {
+  "liveness_changed": [
+   {
+    "current": {
+     "vpn": "up",
+     "zapret": "on"
+    },
+    "name": "same",
+    "output": false,
+    "previous": {
+     "vpn": "up",
+     "zapret": "on"
+    }
+   },
+   {
+    "current": {
+     "vpn": "down"
+    },
+    "name": "vpn_diff",
+    "output": true,
+    "previous": {
+     "vpn": "up"
+    }
+   },
+   {
+    "current": {
+     "zapret": "off"
+    },
+    "name": "zapret_diff",
+    "output": true,
+    "previous": {
+     "zapret": "on"
+    }
+   },
+   {
+    "current": {
+     "vpn_reason": "b"
+    },
+    "name": "vpn_reason_diff",
+    "output": true,
+    "previous": {
+     "vpn_reason": "a"
+    }
+   },
+   {
+    "current": {
+     "vpn": "up"
+    },
+    "name": "new_key",
+    "output": true,
+    "previous": {}
+   },
+   {
+    "current": {
+     "vpn": "up"
+    },
+    "name": "previous_not_mapping",
+    "output": true,
+    "previous": "мусор"
+   },
+   {
+    "current": {
+     "vpn": "up"
+    },
+    "name": "previous_none",
+    "output": true,
+    "previous": null
+   },
+   {
+    "current": {
+     "checked_wall": 2,
+     "vpn": "up"
+    },
+    "name": "time_keys_ignored",
+    "output": false,
+    "previous": {
+     "checked_wall": 1,
+     "vpn": "up"
+    }
+   },
+   {
+    "current": {
+     "mono": 2.0,
+     "zapret_intent": "on"
+    },
+    "name": "mono_ignored",
+    "output": false,
+    "previous": {
+     "mono": 1.0,
+     "zapret_intent": "on"
+    }
+   },
+   {
+    "current": {
+     "vpn": "z",
+     "vpn_confident": false,
+     "vpn_mode": "proxy",
+     "vpn_reason": "y",
+     "vpn_tun": false,
+     "zapret": "x",
+     "zapret_intent": "v",
+     "zapret_reason": "w"
+    },
+    "name": "all_keys_diff",
+    "output": true,
+    "previous": {
+     "vpn": "a",
+     "vpn_confident": true,
+     "vpn_mode": "tun",
+     "vpn_reason": "b",
+     "vpn_tun": true,
+     "zapret": "c",
+     "zapret_intent": "e",
+     "zapret_reason": "d"
+    }
+   }
+  ]
+ },
+ "tray": {
+  "custom_item_state": [
+   {
+    "ok": true,
+    "output": "ok",
+    "record": {
+     "level": "critical"
+    }
+   },
+   {
+    "ok": false,
+    "output": "bad",
+    "record": {
+     "level": "critical"
+    }
+   },
+   {
+    "ok": false,
+    "output": "warn",
+    "record": {
+     "level": "minor"
+    }
+   },
+   {
+    "ok": false,
+    "output": "warn",
+    "record": {}
+   },
+   {
+    "ok": false,
+    "output": "warn",
+    "record": {
+     "level": "мусор"
+    }
+   },
+   {
+    "ok": false,
+    "output": "warn",
+    "record": {
+     "level": "CRITICAL"
+    }
+   }
+  ],
+  "default_health_items": [
+   {
+    "check": true,
+    "expect": {},
+    "id": "zapret",
+    "kind": "builtin",
+    "level": "critical",
+    "probe": "zapret",
+    "show": true,
+    "target": "",
+    "timeout": 5,
+    "title": "zapret · обход DPI",
+    "via": "auto"
+   },
+   {
+    "check": true,
+    "expect": {},
+    "id": "youtube",
+    "kind": "builtin",
+    "level": "critical",
+    "probe": "youtube",
+    "show": true,
+    "target": "",
+    "timeout": 5,
+    "title": "YouTube",
+    "via": "auto"
+   },
+   {
+    "check": true,
+    "expect": {},
+    "id": "discord",
+    "kind": "builtin",
+    "level": "critical",
+    "probe": "discord",
+    "show": true,
+    "target": "",
+    "timeout": 5,
+    "title": "Discord",
+    "via": "auto"
+   },
+   {
+    "check": true,
+    "expect": {},
+    "id": "deepseek",
+    "kind": "builtin",
+    "level": "critical",
+    "probe": "deepseek",
+    "show": true,
+    "target": "",
+    "timeout": 5,
+    "title": "DeepSeek API",
+    "via": "auto"
+   },
+   {
+    "check": true,
+    "expect": {},
+    "id": "telegram",
+    "kind": "builtin",
+    "level": "minor",
+    "probe": "telegram",
+    "show": true,
+    "target": "",
+    "timeout": 5,
+    "title": "Telegram",
+    "via": "auto"
+   },
+   {
+    "check": true,
+    "expect": {},
+    "id": "tgwsproxy",
+    "kind": "builtin",
+    "level": "minor",
+    "probe": "tgwsproxy",
+    "show": true,
+    "target": "",
+    "timeout": 5,
+    "title": "tg-ws-proxy",
+    "via": "auto"
+   },
+   {
+    "check": true,
+    "expect": {},
+    "id": "vpn",
+    "kind": "builtin",
+    "level": "critical",
+    "probe": "vpn",
+    "show": true,
+    "target": "",
+    "timeout": 5,
+    "title": "VPN",
+    "via": "auto"
+   }
+  ],
+  "health_bool": [
+   {
+    "input": [
+     true,
+     true
+    ],
+    "output": true
+   },
+   {
+    "input": [
+     false,
+     false
+    ],
+    "output": false
+   },
+   {
+    "input": [
+     1,
+     true
+    ],
+    "output": true
+   },
+   {
+    "input": [
+     0,
+     false
+    ],
+    "output": false
+   },
+   {
+    "input": [
+     "мусор",
+     true
+    ],
+    "output": true
+   },
+   {
+    "input": [
+     null,
+     false
+    ],
+    "output": false
+   }
+  ],
+  "health_level": [
+   {
+    "input": [
+     "youtube",
+     "critical",
+     "builtin"
+    ],
+    "output": "critical"
+   },
+   {
+    "input": [
+     "youtube",
+     null,
+     "builtin"
+    ],
+    "output": "critical"
+   },
+   {
+    "input": [
+     "telegram",
+     null,
+     "builtin"
+    ],
+    "output": "minor"
+   },
+   {
+    "input": [
+     "telegram",
+     "critical",
+     "builtin"
+    ],
+    "output": "critical"
+   },
+   {
+    "input": [
+     "custom",
+     null,
+     "https"
+    ],
+    "output": "minor"
+   },
+   {
+    "input": [
+     "custom",
+     "critical",
+     "https"
+    ],
+    "output": "critical"
+   },
+   {
+    "input": [
+     "x",
+     "мусор",
+     "builtin"
+    ],
+    "output": "minor"
+   }
+  ],
+  "health_text": [
+   {
+    "input": [
+     "  example.com  ",
+     64
+    ],
+    "output": "example.com"
+   },
+   {
+    "input": [
+     null,
+     64
+    ],
+    "output": ""
+   },
+   {
+    "input": [
+     42,
+     8
+    ],
+    "output": "42"
+   },
+   {
+    "input": [
+     "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+     10
+    ],
+    "output": "xxxxxxxxxx"
+   }
+  ],
+  "health_timeout": [
+   {
+    "input": 5,
+    "output": 5
+   },
+   {
+    "input": "5",
+    "output": 5
+   },
+   {
+    "input": 0.4,
+    "output": 1
+   },
+   {
+    "input": 100,
+    "output": 15
+   },
+   {
+    "input": -10,
+    "output": 1
+   },
+   {
+    "input": "мусор",
+    "output": 5
+   },
+   {
+    "input": null,
+    "output": 5
+   },
+   {
+    "input": 2.6,
+    "output": 3
+   }
+  ],
+  "health_via": [
+   {
+    "input": "auto",
+    "output": "auto"
+   },
+   {
+    "input": "proxy",
+    "output": "proxy"
+   },
+   {
+    "input": "direct",
+    "output": "direct"
+   },
+   {
+    "input": "PROXY",
+    "output": "proxy"
+   },
+   {
+    "input": "мусор",
+    "output": "auto"
+   },
+   {
+    "input": null,
+    "output": "auto"
+   },
+   {
+    "input": "",
+    "output": "auto"
+   }
+  ],
+  "normalise_expect": [
+   {
+    "input": null,
+    "output": {
+     "contains": "",
+     "status": "any"
+    }
+   },
+   {
+    "input": "мусор",
+    "output": {
+     "contains": "",
+     "status": "any"
+    }
+   },
+   {
+    "input": {},
+    "output": {
+     "contains": "",
+     "status": "any"
+    }
+   },
+   {
+    "input": {
+     "status": "2xx"
+    },
+    "output": {
+     "contains": "",
+     "status": "2xx"
+    }
+   },
+   {
+    "input": {
+     "status": "ANY"
+    },
+    "output": {
+     "contains": "",
+     "status": "any"
+    }
+   },
+   {
+    "input": {
+     "status": "200"
+    },
+    "output": {
+     "contains": "",
+     "status": 200
+    }
+   },
+   {
+    "input": {
+     "status": "99"
+    },
+    "output": {
+     "contains": "",
+     "status": "any"
+    }
+   },
+   {
+    "input": {
+     "status": true
+    },
+    "output": {
+     "contains": "",
+     "status": "any"
+    }
+   },
+   {
+    "input": {
+     "status": 404
+    },
+    "output": {
+     "contains": "",
+     "status": 404
+    }
+   },
+   {
+    "input": {
+     "status": 999
+    },
+    "output": {
+     "contains": "",
+     "status": "any"
+    }
+   },
+   {
+    "input": {
+     "contains": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    },
+    "output": {
+     "contains": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+     "status": "any"
+    }
+   },
+   {
+    "input": {
+     "contains": 42
+    },
+    "output": {
+     "contains": "",
+     "status": "any"
+    }
+   }
+  ],
+  "normalise_health_items": [
+   {
+    "input": null,
+    "items": [
+     {
+      "check": true,
+      "expect": {},
+      "id": "zapret",
+      "kind": "builtin",
+      "level": "critical",
+      "probe": "zapret",
+      "show": true,
+      "target": "",
+      "timeout": 5,
+      "title": "zapret · обход DPI",
+      "via": "auto"
+     },
+     {
+      "check": true,
+      "expect": {},
+      "id": "youtube",
+      "kind": "builtin",
+      "level": "critical",
+      "probe": "youtube",
+      "show": true,
+      "target": "",
+      "timeout": 5,
+      "title": "YouTube",
+      "via": "auto"
+     },
+     {
+      "check": true,
+      "expect": {},
+      "id": "discord",
+      "kind": "builtin",
+      "level": "critical",
+      "probe": "discord",
+      "show": true,
+      "target": "",
+      "timeout": 5,
+      "title": "Discord",
+      "via": "auto"
+     },
+     {
+      "check": true,
+      "expect": {},
+      "id": "deepseek",
+      "kind": "builtin",
+      "level": "critical",
+      "probe": "deepseek",
+      "show": true,
+      "target": "",
+      "timeout": 5,
+      "title": "DeepSeek API",
+      "via": "auto"
+     },
+     {
+      "check": true,
+      "expect": {},
+      "id": "telegram",
+      "kind": "builtin",
+      "level": "minor",
+      "probe": "telegram",
+      "show": true,
+      "target": "",
+      "timeout": 5,
+      "title": "Telegram",
+      "via": "auto"
+     },
+     {
+      "check": true,
+      "expect": {},
+      "id": "tgwsproxy",
+      "kind": "builtin",
+      "level": "minor",
+      "probe": "tgwsproxy",
+      "show": true,
+      "target": "",
+      "timeout": 5,
+      "title": "tg-ws-proxy",
+      "via": "auto"
+     },
+     {
+      "check": true,
+      "expect": {},
+      "id": "vpn",
+      "kind": "builtin",
+      "level": "critical",
+      "probe": "vpn",
+      "show": true,
+      "target": "",
+      "timeout": 5,
+      "title": "VPN",
+      "via": "auto"
+     }
+    ],
+    "name": "none",
+    "problems": []
+   },
+   {
+    "input": [],
+    "items": [
+     {
+      "check": true,
+      "expect": {},
+      "id": "zapret",
+      "kind": "builtin",
+      "level": "critical",
+      "probe": "zapret",
+      "show": true,
+      "target": "",
+      "timeout": 5,
+      "title": "zapret · обход DPI",
+      "via": "auto"
+     },
+     {
+      "check": true,
+      "expect": {},
+      "id": "youtube",
+      "kind": "builtin",
+      "level": "critical",
+      "probe": "youtube",
+      "show": true,
+      "target": "",
+      "timeout": 5,
+      "title": "YouTube",
+      "via": "auto"
+     },
+     {
+      "check": true,
+      "expect": {},
+      "id": "discord",
+      "kind": "builtin",
+      "level": "critical",
+      "probe": "discord",
+      "show": true,
+      "target": "",
+      "timeout": 5,
+      "title": "Discord",
+      "via": "auto"
+     },
+     {
+      "check": true,
+      "expect": {},
+      "id": "deepseek",
+      "kind": "builtin",
+      "level": "critical",
+      "probe": "deepseek",
+      "show": true,
+      "target": "",
+      "timeout": 5,
+      "title": "DeepSeek API",
+      "via": "auto"
+     },
+     {
+      "check": true,
+      "expect": {},
+      "id": "telegram",
+      "kind": "builtin",
+      "level": "minor",
+      "probe": "telegram",
+      "show": true,
+      "target": "",
+      "timeout": 5,
+      "title": "Telegram",
+      "via": "auto"
+     },
+     {
+      "check": true,
+      "expect": {},
+      "id": "tgwsproxy",
+      "kind": "builtin",
+      "level": "minor",
+      "probe": "tgwsproxy",
+      "show": true,
+      "target": "",
+      "timeout": 5,
+      "title": "tg-ws-proxy",
+      "via": "auto"
+     },
+     {
+      "check": true,
+      "expect": {},
+      "id": "vpn",
+      "kind": "builtin",
+      "level": "critical",
+      "probe": "vpn",
+      "show": true,
+      "target": "",
+      "timeout": 5,
+      "title": "VPN",
+      "via": "auto"
+     }
+    ],
+    "name": "empty_list",
+    "problems": [
+     "health_items: ни одной годной записи — взяты встроенные"
+    ]
+   },
+   {
+    "input": "мусор",
+    "items": [
+     {
+      "check": true,
+      "expect": {},
+      "id": "zapret",
+      "kind": "builtin",
+      "level": "critical",
+      "probe": "zapret",
+      "show": true,
+      "target": "",
+      "timeout": 5,
+      "title": "zapret · обход DPI",
+      "via": "auto"
+     },
+     {
+      "check": true,
+      "expect": {},
+      "id": "youtube",
+      "kind": "builtin",
+      "level": "critical",
+      "probe": "youtube",
+      "show": true,
+      "target": "",
+      "timeout": 5,
+      "title": "YouTube",
+      "via": "auto"
+     },
+     {
+      "check": true,
+      "expect": {},
+      "id": "discord",
+      "kind": "builtin",
+      "level": "critical",
+      "probe": "discord",
+      "show": true,
+      "target": "",
+      "timeout": 5,
+      "title": "Discord",
+      "via": "auto"
+     },
+     {
+      "check": true,
+      "expect": {},
+      "id": "deepseek",
+      "kind": "builtin",
+      "level": "critical",
+      "probe": "deepseek",
+      "show": true,
+      "target": "",
+      "timeout": 5,
+      "title": "DeepSeek API",
+      "via": "auto"
+     },
+     {
+      "check": true,
+      "expect": {},
+      "id": "telegram",
+      "kind": "builtin",
+      "level": "minor",
+      "probe": "telegram",
+      "show": true,
+      "target": "",
+      "timeout": 5,
+      "title": "Telegram",
+      "via": "auto"
+     },
+     {
+      "check": true,
+      "expect": {},
+      "id": "tgwsproxy",
+      "kind": "builtin",
+      "level": "minor",
+      "probe": "tgwsproxy",
+      "show": true,
+      "target": "",
+      "timeout": 5,
+      "title": "tg-ws-proxy",
+      "via": "auto"
+     },
+     {
+      "check": true,
+      "expect": {},
+      "id": "vpn",
+      "kind": "builtin",
+      "level": "critical",
+      "probe": "vpn",
+      "show": true,
+      "target": "",
+      "timeout": 5,
+      "title": "VPN",
+      "via": "auto"
+     }
+    ],
+    "name": "not_list",
+    "problems": [
+     "health_items: ожидался список"
+    ]
+   },
+   {
+    "input": [
+     {
+      "id": "youtube",
+      "kind": "builtin",
+      "probe": "youtube",
+      "title": "YouTube"
+     }
+    ],
+    "items": [
+     {
+      "check": true,
+      "expect": {},
+      "id": "youtube",
+      "kind": "builtin",
+      "level": "critical",
+      "probe": "youtube",
+      "show": true,
+      "target": "",
+      "timeout": 5,
+      "title": "YouTube",
+      "via": "auto"
+     }
+    ],
+    "name": "valid_builtin",
+    "problems": []
+   },
+   {
+    "input": [
+     {
+      "expect": {
+       "contains": "ok",
+       "status": "2xx"
+      },
+      "id": "site",
+      "kind": "https",
+      "target": "https://example.com",
+      "title": "Сайт"
+     }
+    ],
+    "items": [
+     {
+      "check": true,
+      "expect": {
+       "contains": "ok",
+       "status": "2xx"
+      },
+      "id": "site",
+      "kind": "https",
+      "level": "minor",
+      "probe": "",
+      "show": true,
+      "target": "https://example.com",
+      "timeout": 5,
+      "title": "Сайт",
+      "via": "auto"
+     }
+    ],
+    "name": "valid_https",
+    "problems": []
+   },
+   {
+    "input": [
+     {
+      "id": "port",
+      "kind": "tcp",
+      "target": "example.com:443",
+      "title": "Порт"
+     }
+    ],
+    "items": [
+     {
+      "check": true,
+      "expect": {},
+      "id": "port",
+      "kind": "tcp",
+      "level": "minor",
+      "probe": "",
+      "show": true,
+      "target": "example.com:443",
+      "timeout": 5,
+      "title": "Порт",
+      "via": "auto"
+     }
+    ],
+    "name": "valid_tcp",
+    "problems": []
+   },
+   {
+    "input": [
+     {
+      "kind": "builtin",
+      "probe": "youtube",
+      "title": "Без id"
+     }
+    ],
+    "items": [
+     {
+      "check": true,
+      "expect": {},
+      "id": "zapret",
+      "kind": "builtin",
+      "level": "critical",
+      "probe": "zapret",
+      "show": true,
+      "target": "",
+      "timeout": 5,
+      "title": "zapret · обход DPI",
+      "via": "auto"
+     },
+     {
+      "check": true,
+      "expect": {},
+      "id": "youtube",
+      "kind": "builtin",
+      "level": "critical",
+      "probe": "youtube",
+      "show": true,
+      "target": "",
+      "timeout": 5,
+      "title": "YouTube",
+      "via": "auto"
+     },
+     {
+      "check": true,
+      "expect": {},
+      "id": "discord",
+      "kind": "builtin",
+      "level": "critical",
+      "probe": "discord",
+      "show": true,
+      "target": "",
+      "timeout": 5,
+      "title": "Discord",
+      "via": "auto"
+     },
+     {
+      "check": true,
+      "expect": {},
+      "id": "deepseek",
+      "kind": "builtin",
+      "level": "critical",
+      "probe": "deepseek",
+      "show": true,
+      "target": "",
+      "timeout": 5,
+      "title": "DeepSeek API",
+      "via": "auto"
+     },
+     {
+      "check": true,
+      "expect": {},
+      "id": "telegram",
+      "kind": "builtin",
+      "level": "minor",
+      "probe": "telegram",
+      "show": true,
+      "target": "",
+      "timeout": 5,
+      "title": "Telegram",
+      "via": "auto"
+     },
+     {
+      "check": true,
+      "expect": {},
+      "id": "tgwsproxy",
+      "kind": "builtin",
+      "level": "minor",
+      "probe": "tgwsproxy",
+      "show": true,
+      "target": "",
+      "timeout": 5,
+      "title": "tg-ws-proxy",
+      "via": "auto"
+     },
+     {
+      "check": true,
+      "expect": {},
+      "id": "vpn",
+      "kind": "builtin",
+      "level": "critical",
+      "probe": "vpn",
+      "show": true,
+      "target": "",
+      "timeout": 5,
+      "title": "VPN",
+      "via": "auto"
+     }
+    ],
+    "name": "no_id",
+    "problems": [
+     "#1: нет id или title",
+     "health_items: ни одной годной записи — взяты встроенные"
+    ]
+   },
+   {
+    "input": [
+     {
+      "id": "x",
+      "kind": "weird",
+      "title": "X"
+     }
+    ],
+    "items": [
+     {
+      "check": true,
+      "expect": {},
+      "id": "zapret",
+      "kind": "builtin",
+      "level": "critical",
+      "probe": "zapret",
+      "show": true,
+      "target": "",
+      "timeout": 5,
+      "title": "zapret · обход DPI",
+      "via": "auto"
+     },
+     {
+      "check": true,
+      "expect": {},
+      "id": "youtube",
+      "kind": "builtin",
+      "level": "critical",
+      "probe": "youtube",
+      "show": true,
+      "target": "",
+      "timeout": 5,
+      "title": "YouTube",
+      "via": "auto"
+     },
+     {
+      "check": true,
+      "expect": {},
+      "id": "discord",
+      "kind": "builtin",
+      "level": "critical",
+      "probe": "discord",
+      "show": true,
+      "target": "",
+      "timeout": 5,
+      "title": "Discord",
+      "via": "auto"
+     },
+     {
+      "check": true,
+      "expect": {},
+      "id": "deepseek",
+      "kind": "builtin",
+      "level": "critical",
+      "probe": "deepseek",
+      "show": true,
+      "target": "",
+      "timeout": 5,
+      "title": "DeepSeek API",
+      "via": "auto"
+     },
+     {
+      "check": true,
+      "expect": {},
+      "id": "telegram",
+      "kind": "builtin",
+      "level": "minor",
+      "probe": "telegram",
+      "show": true,
+      "target": "",
+      "timeout": 5,
+      "title": "Telegram",
+      "via": "auto"
+     },
+     {
+      "check": true,
+      "expect": {},
+      "id": "tgwsproxy",
+      "kind": "builtin",
+      "level": "minor",
+      "probe": "tgwsproxy",
+      "show": true,
+      "target": "",
+      "timeout": 5,
+      "title": "tg-ws-proxy",
+      "via": "auto"
+     },
+     {
+      "check": true,
+      "expect": {},
+      "id": "vpn",
+      "kind": "builtin",
+      "level": "critical",
+      "probe": "vpn",
+      "show": true,
+      "target": "",
+      "timeout": 5,
+      "title": "VPN",
+      "via": "auto"
+     }
+    ],
+    "name": "unknown_kind",
+    "problems": [
+     "#1 (x): неизвестный kind",
+     "health_items: ни одной годной записи — взяты встроенные"
+    ]
+   },
+   {
+    "input": [
+     {
+      "id": "x",
+      "kind": "builtin",
+      "probe": "нет-такой",
+      "title": "X"
+     }
+    ],
+    "items": [
+     {
+      "check": true,
+      "expect": {},
+      "id": "zapret",
+      "kind": "builtin",
+      "level": "critical",
+      "probe": "zapret",
+      "show": true,
+      "target": "",
+      "timeout": 5,
+      "title": "zapret · обход DPI",
+      "via": "auto"
+     },
+     {
+      "check": true,
+      "expect": {},
+      "id": "youtube",
+      "kind": "builtin",
+      "level": "critical",
+      "probe": "youtube",
+      "show": true,
+      "target": "",
+      "timeout": 5,
+      "title": "YouTube",
+      "via": "auto"
+     },
+     {
+      "check": true,
+      "expect": {},
+      "id": "discord",
+      "kind": "builtin",
+      "level": "critical",
+      "probe": "discord",
+      "show": true,
+      "target": "",
+      "timeout": 5,
+      "title": "Discord",
+      "via": "auto"
+     },
+     {
+      "check": true,
+      "expect": {},
+      "id": "deepseek",
+      "kind": "builtin",
+      "level": "critical",
+      "probe": "deepseek",
+      "show": true,
+      "target": "",
+      "timeout": 5,
+      "title": "DeepSeek API",
+      "via": "auto"
+     },
+     {
+      "check": true,
+      "expect": {},
+      "id": "telegram",
+      "kind": "builtin",
+      "level": "minor",
+      "probe": "telegram",
+      "show": true,
+      "target": "",
+      "timeout": 5,
+      "title": "Telegram",
+      "via": "auto"
+     },
+     {
+      "check": true,
+      "expect": {},
+      "id": "tgwsproxy",
+      "kind": "builtin",
+      "level": "minor",
+      "probe": "tgwsproxy",
+      "show": true,
+      "target": "",
+      "timeout": 5,
+      "title": "tg-ws-proxy",
+      "via": "auto"
+     },
+     {
+      "check": true,
+      "expect": {},
+      "id": "vpn",
+      "kind": "builtin",
+      "level": "critical",
+      "probe": "vpn",
+      "show": true,
+      "target": "",
+      "timeout": 5,
+      "title": "VPN",
+      "via": "auto"
+     }
+    ],
+    "name": "unknown_probe",
+    "problems": [
+     "#1 (x): неизвестная проба нет-такой",
+     "health_items: ни одной годной записи — взяты встроенные"
+    ]
+   },
+   {
+    "input": [
+     {
+      "id": "x",
+      "kind": "https",
+      "target": "не-адрес",
+      "title": "X"
+     }
+    ],
+    "items": [
+     {
+      "check": true,
+      "expect": {},
+      "id": "zapret",
+      "kind": "builtin",
+      "level": "critical",
+      "probe": "zapret",
+      "show": true,
+      "target": "",
+      "timeout": 5,
+      "title": "zapret · обход DPI",
+      "via": "auto"
+     },
+     {
+      "check": true,
+      "expect": {},
+      "id": "youtube",
+      "kind": "builtin",
+      "level": "critical",
+      "probe": "youtube",
+      "show": true,
+      "target": "",
+      "timeout": 5,
+      "title": "YouTube",
+      "via": "auto"
+     },
+     {
+      "check": true,
+      "expect": {},
+      "id": "discord",
+      "kind": "builtin",
+      "level": "critical",
+      "probe": "discord",
+      "show": true,
+      "target": "",
+      "timeout": 5,
+      "title": "Discord",
+      "via": "auto"
+     },
+     {
+      "check": true,
+      "expect": {},
+      "id": "deepseek",
+      "kind": "builtin",
+      "level": "critical",
+      "probe": "deepseek",
+      "show": true,
+      "target": "",
+      "timeout": 5,
+      "title": "DeepSeek API",
+      "via": "auto"
+     },
+     {
+      "check": true,
+      "expect": {},
+      "id": "telegram",
+      "kind": "builtin",
+      "level": "minor",
+      "probe": "telegram",
+      "show": true,
+      "target": "",
+      "timeout": 5,
+      "title": "Telegram",
+      "via": "auto"
+     },
+     {
+      "check": true,
+      "expect": {},
+      "id": "tgwsproxy",
+      "kind": "builtin",
+      "level": "minor",
+      "probe": "tgwsproxy",
+      "show": true,
+      "target": "",
+      "timeout": 5,
+      "title": "tg-ws-proxy",
+      "via": "auto"
+     },
+     {
+      "check": true,
+      "expect": {},
+      "id": "vpn",
+      "kind": "builtin",
+      "level": "critical",
+      "probe": "vpn",
+      "show": true,
+      "target": "",
+      "timeout": 5,
+      "title": "VPN",
+      "via": "auto"
+     }
+    ],
+    "name": "broken_https_target",
+    "problems": [
+     "#1 (x): битый адрес https",
+     "health_items: ни одной годной записи — взяты встроенные"
+    ]
+   },
+   {
+    "input": [
+     {
+      "id": "x",
+      "kind": "tcp",
+      "target": "хост:abc",
+      "title": "X"
+     }
+    ],
+    "items": [
+     {
+      "check": true,
+      "expect": {},
+      "id": "zapret",
+      "kind": "builtin",
+      "level": "critical",
+      "probe": "zapret",
+      "show": true,
+      "target": "",
+      "timeout": 5,
+      "title": "zapret · обход DPI",
+      "via": "auto"
+     },
+     {
+      "check": true,
+      "expect": {},
+      "id": "youtube",
+      "kind": "builtin",
+      "level": "critical",
+      "probe": "youtube",
+      "show": true,
+      "target": "",
+      "timeout": 5,
+      "title": "YouTube",
+      "via": "auto"
+     },
+     {
+      "check": true,
+      "expect": {},
+      "id": "discord",
+      "kind": "builtin",
+      "level": "critical",
+      "probe": "discord",
+      "show": true,
+      "target": "",
+      "timeout": 5,
+      "title": "Discord",
+      "via": "auto"
+     },
+     {
+      "check": true,
+      "expect": {},
+      "id": "deepseek",
+      "kind": "builtin",
+      "level": "critical",
+      "probe": "deepseek",
+      "show": true,
+      "target": "",
+      "timeout": 5,
+      "title": "DeepSeek API",
+      "via": "auto"
+     },
+     {
+      "check": true,
+      "expect": {},
+      "id": "telegram",
+      "kind": "builtin",
+      "level": "minor",
+      "probe": "telegram",
+      "show": true,
+      "target": "",
+      "timeout": 5,
+      "title": "Telegram",
+      "via": "auto"
+     },
+     {
+      "check": true,
+      "expect": {},
+      "id": "tgwsproxy",
+      "kind": "builtin",
+      "level": "minor",
+      "probe": "tgwsproxy",
+      "show": true,
+      "target": "",
+      "timeout": 5,
+      "title": "tg-ws-proxy",
+      "via": "auto"
+     },
+     {
+      "check": true,
+      "expect": {},
+      "id": "vpn",
+      "kind": "builtin",
+      "level": "critical",
+      "probe": "vpn",
+      "show": true,
+      "target": "",
+      "timeout": 5,
+      "title": "VPN",
+      "via": "auto"
+     }
+    ],
+    "name": "broken_tcp_target",
+    "problems": [
+     "#1 (x): битый адрес tcp",
+     "health_items: ни одной годной записи — взяты встроенные"
+    ]
+   },
+   {
+    "input": [
+     {
+      "id": "x",
+      "kind": "builtin",
+      "probe": "youtube",
+      "title": "X1"
+     },
+     {
+      "id": "x",
+      "kind": "builtin",
+      "probe": "telegram",
+      "title": "X2"
+     }
+    ],
+    "items": [
+     {
+      "check": true,
+      "expect": {},
+      "id": "x",
+      "kind": "builtin",
+      "level": "minor",
+      "probe": "youtube",
+      "show": true,
+      "target": "",
+      "timeout": 5,
+      "title": "X1",
+      "via": "auto"
+     }
+    ],
+    "name": "duplicate_id",
+    "problems": [
+     "#2: повтор id x"
+    ]
+   },
+   {
+    "input": [
+     "мусор"
+    ],
+    "items": [
+     {
+      "check": true,
+      "expect": {},
+      "id": "zapret",
+      "kind": "builtin",
+      "level": "critical",
+      "probe": "zapret",
+      "show": true,
+      "target": "",
+      "timeout": 5,
+      "title": "zapret · обход DPI",
+      "via": "auto"
+     },
+     {
+      "check": true,
+      "expect": {},
+      "id": "youtube",
+      "kind": "builtin",
+      "level": "critical",
+      "probe": "youtube",
+      "show": true,
+      "target": "",
+      "timeout": 5,
+      "title": "YouTube",
+      "via": "auto"
+     },
+     {
+      "check": true,
+      "expect": {},
+      "id": "discord",
+      "kind": "builtin",
+      "level": "critical",
+      "probe": "discord",
+      "show": true,
+      "target": "",
+      "timeout": 5,
+      "title": "Discord",
+      "via": "auto"
+     },
+     {
+      "check": true,
+      "expect": {},
+      "id": "deepseek",
+      "kind": "builtin",
+      "level": "critical",
+      "probe": "deepseek",
+      "show": true,
+      "target": "",
+      "timeout": 5,
+      "title": "DeepSeek API",
+      "via": "auto"
+     },
+     {
+      "check": true,
+      "expect": {},
+      "id": "telegram",
+      "kind": "builtin",
+      "level": "minor",
+      "probe": "telegram",
+      "show": true,
+      "target": "",
+      "timeout": 5,
+      "title": "Telegram",
+      "via": "auto"
+     },
+     {
+      "check": true,
+      "expect": {},
+      "id": "tgwsproxy",
+      "kind": "builtin",
+      "level": "minor",
+      "probe": "tgwsproxy",
+      "show": true,
+      "target": "",
+      "timeout": 5,
+      "title": "tg-ws-proxy",
+      "via": "auto"
+     },
+     {
+      "check": true,
+      "expect": {},
+      "id": "vpn",
+      "kind": "builtin",
+      "level": "critical",
+      "probe": "vpn",
+      "show": true,
+      "target": "",
+      "timeout": 5,
+      "title": "VPN",
+      "via": "auto"
+     }
+    ],
+    "name": "non_dict_entry",
+    "problems": [
+     "#1: не запись",
+     "health_items: ни одной годной записи — взяты встроенные"
+    ]
+   },
+   {
+    "input": [
+     {
+      "check": false,
+      "id": "x",
+      "kind": "builtin",
+      "probe": "youtube",
+      "title": "X"
+     }
+    ],
+    "items": [
+     {
+      "check": false,
+      "expect": {},
+      "id": "x",
+      "kind": "builtin",
+      "level": "minor",
+      "probe": "youtube",
+      "show": false,
+      "target": "",
+      "timeout": 5,
+      "title": "X",
+      "via": "auto"
+     }
+    ],
+    "name": "show_check_consistency",
+    "problems": []
+   },
+   {
+    "input": [
+     {
+      "id": "c0",
+      "kind": "tcp",
+      "target": "example.com:443",
+      "title": "C0"
+     },
+     {
+      "id": "c1",
+      "kind": "tcp",
+      "target": "example.com:444",
+      "title": "C1"
+     },
+     {
+      "id": "c2",
+      "kind": "tcp",
+      "target": "example.com:445",
+      "title": "C2"
+     },
+     {
+      "id": "c3",
+      "kind": "tcp",
+      "target": "example.com:446",
+      "title": "C3"
+     },
+     {
+      "id": "c4",
+      "kind": "tcp",
+      "target": "example.com:447",
+      "title": "C4"
+     },
+     {
+      "id": "c5",
+      "kind": "tcp",
+      "target": "example.com:448",
+      "title": "C5"
+     },
+     {
+      "id": "c6",
+      "kind": "tcp",
+      "target": "example.com:449",
+      "title": "C6"
+     },
+     {
+      "id": "c7",
+      "kind": "tcp",
+      "target": "example.com:450",
+      "title": "C7"
+     },
+     {
+      "id": "c8",
+      "kind": "tcp",
+      "target": "example.com:451",
+      "title": "C8"
+     },
+     {
+      "id": "c9",
+      "kind": "tcp",
+      "target": "example.com:452",
+      "title": "C9"
+     },
+     {
+      "id": "c10",
+      "kind": "tcp",
+      "target": "example.com:453",
+      "title": "C10"
+     },
+     {
+      "id": "c11",
+      "kind": "tcp",
+      "target": "example.com:454",
+      "title": "C11"
+     }
+    ],
+    "items": [
+     {
+      "check": true,
+      "expect": {},
+      "id": "c0",
+      "kind": "tcp",
+      "level": "minor",
+      "probe": "",
+      "show": true,
+      "target": "example.com:443",
+      "timeout": 5,
+      "title": "C0",
+      "via": "auto"
+     },
+     {
+      "check": true,
+      "expect": {},
+      "id": "c1",
+      "kind": "tcp",
+      "level": "minor",
+      "probe": "",
+      "show": true,
+      "target": "example.com:444",
+      "timeout": 5,
+      "title": "C1",
+      "via": "auto"
+     },
+     {
+      "check": true,
+      "expect": {},
+      "id": "c2",
+      "kind": "tcp",
+      "level": "minor",
+      "probe": "",
+      "show": true,
+      "target": "example.com:445",
+      "timeout": 5,
+      "title": "C2",
+      "via": "auto"
+     },
+     {
+      "check": true,
+      "expect": {},
+      "id": "c3",
+      "kind": "tcp",
+      "level": "minor",
+      "probe": "",
+      "show": true,
+      "target": "example.com:446",
+      "timeout": 5,
+      "title": "C3",
+      "via": "auto"
+     },
+     {
+      "check": true,
+      "expect": {},
+      "id": "c4",
+      "kind": "tcp",
+      "level": "minor",
+      "probe": "",
+      "show": true,
+      "target": "example.com:447",
+      "timeout": 5,
+      "title": "C4",
+      "via": "auto"
+     },
+     {
+      "check": true,
+      "expect": {},
+      "id": "c5",
+      "kind": "tcp",
+      "level": "minor",
+      "probe": "",
+      "show": true,
+      "target": "example.com:448",
+      "timeout": 5,
+      "title": "C5",
+      "via": "auto"
+     },
+     {
+      "check": true,
+      "expect": {},
+      "id": "c6",
+      "kind": "tcp",
+      "level": "minor",
+      "probe": "",
+      "show": true,
+      "target": "example.com:449",
+      "timeout": 5,
+      "title": "C6",
+      "via": "auto"
+     },
+     {
+      "check": true,
+      "expect": {},
+      "id": "c7",
+      "kind": "tcp",
+      "level": "minor",
+      "probe": "",
+      "show": true,
+      "target": "example.com:450",
+      "timeout": 5,
+      "title": "C7",
+      "via": "auto"
+     },
+     {
+      "check": true,
+      "expect": {},
+      "id": "c8",
+      "kind": "tcp",
+      "level": "minor",
+      "probe": "",
+      "show": true,
+      "target": "example.com:451",
+      "timeout": 5,
+      "title": "C8",
+      "via": "auto"
+     },
+     {
+      "check": true,
+      "expect": {},
+      "id": "c9",
+      "kind": "tcp",
+      "level": "minor",
+      "probe": "",
+      "show": true,
+      "target": "example.com:452",
+      "timeout": 5,
+      "title": "C9",
+      "via": "auto"
+     }
+    ],
+    "name": "too_many_custom",
+    "problems": [
+     "#11 (c10): больше 10 своих проверок",
+     "#12 (c11): больше 10 своих проверок"
+    ]
+   },
+   {
+    "input": [
+     {
+      "id": "x",
+      "kind": "builtin",
+      "probe": "youtube",
+      "timeout": "мусор",
+      "title": "X"
+     }
+    ],
+    "items": [
+     {
+      "check": true,
+      "expect": {},
+      "id": "x",
+      "kind": "builtin",
+      "level": "minor",
+      "probe": "youtube",
+      "show": true,
+      "target": "",
+      "timeout": 5,
+      "title": "X",
+      "via": "auto"
+     }
+    ],
+    "name": "timeout_garbage",
+    "problems": []
+   },
+   {
+    "input": [
+     {
+      "id": "telegram",
+      "kind": "builtin",
+      "level": "critical",
+      "probe": "telegram",
+      "title": "Telegram"
+     }
+    ],
+    "items": [
+     {
+      "check": true,
+      "expect": {},
+      "id": "telegram",
+      "kind": "builtin",
+      "level": "critical",
+      "probe": "telegram",
+      "show": true,
+      "target": "",
+      "timeout": 5,
+      "title": "Telegram",
+      "via": "auto"
+     }
+    ],
+    "name": "level_override",
+    "problems": []
+   }
+  ],
+  "proxied_groups": [
+   {
+    "cfg": {
+     "routing_mode": "all"
+    },
+    "name": "all_mode",
+    "output": [
+     true,
+     true
+    ],
+    "proxy": {}
+   },
+   {
+    "cfg": {},
+    "name": "stream_fallback",
+    "output": [
+     true,
+     true
+    ],
+    "proxy": {
+     "stream": true
+    }
+   },
+   {
+    "cfg": {
+     "youtube_via_vpn": true
+    },
+    "name": "stream_with_youtube_vpn",
+    "output": [
+     true,
+     false
+    ],
+    "proxy": {
+     "stream": true
+    }
+   },
+   {
+    "cfg": {},
+    "name": "youtube_proxy_flag",
+    "output": [
+     true,
+     false
+    ],
+    "proxy": {
+     "youtube_proxy": true
+    }
+   },
+   {
+    "cfg": {},
+    "name": "discord_proxy_flag",
+    "output": [
+     false,
+     true
+    ],
+    "proxy": {
+     "discord_proxy": true
+    }
+   },
+   {
+    "cfg": {},
+    "name": "proxy_routing_mode_all",
+    "output": [
+     true,
+     true
+    ],
+    "proxy": {
+     "routing_mode": "all"
+    }
+   },
+   {
+    "cfg": {},
+    "name": "empty",
+    "output": [
+     false,
+     false
+    ],
+    "proxy": {}
+   },
+   {
+    "cfg": null,
+    "name": "none_cfg",
+    "output": [
+     false,
+     false
+    ],
+    "proxy": null
+   },
+   {
+    "cfg": {},
+    "name": "stream_only_discord",
+    "output": [
+     true,
+     true
+    ],
+    "proxy": {
+     "discord_proxy": true,
+     "stream": true
+    }
+   }
+  ],
+  "valid_https_target": [
+   {
+    "input": "https://example.com",
+    "output": true
+   },
+   {
+    "input": "http://example.com/x",
+    "output": true
+   },
+   {
+    "input": "ftp://example.com",
+    "output": false
+   },
+   {
+    "input": "example.com",
+    "output": false
+   },
+   {
+    "input": "https://",
+    "output": false
+   },
+   {
+    "input": "",
+    "output": false
+   },
+   {
+    "input": "https://[bad",
+    "output": false
+   }
+  ],
+  "valid_tcp_target": [
+   {
+    "input": "example.com:443",
+    "output": true
+   },
+   {
+    "input": "example.com:0",
+    "output": false
+   },
+   {
+    "input": "example.com:65536",
+    "output": false
+   },
+   {
+    "input": "example.com:abc",
+    "output": false
+   },
+   {
+    "input": "example.com",
+    "output": false
+   },
+   {
+    "input": ":443",
+    "output": false
+   },
+   {
+    "input": "host::443",
+    "output": true
+   }
+  ],
+  "verdict": [
+   {
+    "input": [],
+    "name": "empty_list",
+    "output": "warn"
+   },
+   {
+    "input": null,
+    "name": "none",
+    "output": "warn"
+   },
+   {
+    "input": [
+     {
+      "state": "ok"
+     },
+     {
+      "state": "ok"
+     }
+    ],
+    "name": "only_ok",
+    "output": "ok"
+   },
+   {
+    "input": [
+     {
+      "state": "ok"
+     },
+     {
+      "state": "warn"
+     }
+    ],
+    "name": "has_warn",
+    "output": "warn"
+   },
+   {
+    "input": [
+     {
+      "state": "ok"
+     },
+     {
+      "state": "bad"
+     }
+    ],
+    "name": "has_bad",
+    "output": "fail"
+   },
+   {
+    "input": [
+     {
+      "state": "bad"
+     },
+     {
+      "state": "warn"
+     }
+    ],
+    "name": "bad_and_warn",
+    "output": "fail"
+   },
+   {
+    "input": [
+     {
+      "state": "off"
+     }
+    ],
+    "name": "off_only",
+    "output": "ok"
+   },
+   {
+    "input": [
+     "мусор",
+     42,
+     null
+    ],
+    "name": "non_dict_entries",
+    "output": "warn"
+   },
+   {
+    "input": [
+     {
+      "id": "x"
+     },
+     {
+      "state": ""
+     }
+    ],
+    "name": "missing_state",
+    "output": "ok"
+   },
+   {
+    "input": [
+     {
+      "state": "ok"
+     },
+     "мусор",
+     {
+      "state": "warn"
+     }
+    ],
+    "name": "mixed_garbage",
+    "output": "warn"
+   }
+  ],
+  "why": [
+   {
+    "input": {
+     "error": "timeout",
+     "status": 0
+    },
+    "output": "нет ответа (timeout)"
+   },
+   {
+    "input": {
+     "status": 200
+    },
+    "output": "HTTP 200"
+   },
+   {
+    "input": {
+     "status": 403
+    },
+    "output": "HTTP 403"
+   },
+   {
+    "input": {},
+    "output": "HTTP ?"
+   },
+   {
+    "input": {
+     "error": "",
+     "status": "?"
+    },
+    "output": "HTTP ?"
+   },
+   {
+    "input": {
+     "error": null,
+     "status": null
+    },
+    "output": "HTTP ?"
+   }
+  ]
+ }
+}

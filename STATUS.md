@@ -209,6 +209,19 @@
     (добавлены), бессмысленный кейс конфликта (литерал словаря сворачивался
     — заменён), мёртвый импорт (ruff); 6 мутаций + 148 проб — пробелов нет
     (D-031).
+24. **Фаза 4, подшаг 4C: health — чистое ядро вердиктов** — tray-база
+    побайтово (`verdict` агрегация с «пустой отчёт → warn», `health_item`/
+    `why`, `custom_item_state`, `proxied_groups`, нормализация
+    `health_items` — `default_health_items`+`health_*`+`valid_*_target`+
+    `normalise_expect`+`normalise_health_items`+константы `HEALTH_*`) +
+    атом omarchy `liveness_changed`/`LIVENESS_CHANGED_KEYS` (копия omavpn
+    `changed` — сравнение по ключам без времени). Per-service вердикт-
+    машины и пробы (HTTP/TCP/YouTube/TLS/`tun.status()`) — фаза 5
+    (переплетены с I/O; `_check_zapret` не взят — зовёт `_tun_active` →
+    `tun.status()`). Расхождения сторон документированы (D-032: tray —
+    дашборд сервисов, omarchy — состояние VPN/zapret). Golden обеих
+    сторон: корпус 123 кейса (самосвертка) + живое сравнение; 125 тестов.
+    Ядро 632. Проверки: 6 мутаций — все ловятся, пробелов нет.
 
 ## Фазы PLAN.md (§9)
 
@@ -220,7 +233,7 @@
 | 1+ Проверка сборок | ❌ не начата | — | возможна только после внедрения и первой сборки |
 | 2 Листовые модули | ✅ готово (в чистом объёме) | 09.12.2026 | перенесены: secrets, версии, blocked, пресеты (механика), шаблоны — 5 модулей; transfer/links-остаток/слияние пресетов отложены: метод «копирование» неприменим, зависимости — фаза 4/5 (D-023) |
 | 3 Конфиг Xray | ✅ готово | 09.12.2026 | 3A–3E готовы (трансформация D-024; links D-025; генерация D-026; суперсет-аудит D-027; CI xray -test D-028; переключение приложений D-029); E5 (share-парсеры omavpn) — отложение, слияние в фазе 4 |
-| 4 Поведение | 🟡 в работе | 09.12.2026 | 4A (миграция §11, D-030) и 4B (routes, шов 3B №3 закрыт, D-031) готовы; впереди 4C health, 4D guard/panic, 4E updates, 4F transfer, 4G пресеты, 4H wizard, 4I E5-парсеры |
+| 4 Поведение | 🟡 в работе | 09.12.2026 | 4A (миграция §11, D-030), 4B (routes, шов 3B №3, D-031) и 4C (health-ядро, D-032) готовы; впереди 4D guard/panic, 4E updates, 4F transfer, 4G пресеты, 4H wizard, 4I E5-парсеры |
 | 5 Адаптеры | ❌ не начата | — | platforms/windows, platforms/linux |
 | 6 UI-контракт и релизы | ❌ не начата | — | CONTRACT финал, docs/support, подпись |
 
@@ -250,6 +263,7 @@
 | Миграция данных — доменные преобразования (фаза 4, 4A): атомы omarchy (`truthy`/`as_int`/`as_float`/`json_norm`/`norm_domain`/`count_entries`/`route_overrides` — отличия документированы, сверка побайтовая) + `normalise_auto_update_components` (копия tray) + `migrate_auto_update` (таблица решений §12.1: true→переключение с заметкой, false/мусор/нет ключа→False, `already_migrated`→выбор пользователя цел) | `migrate.py` | 501b6fc | test_migrate_domain.py (82: корпуса + живое сравнение с вендоренными оригиналами + таблица auto_update) |
 | Маршрутная доменная логика (фаза 4, 4B, D-031): tray-база побайтово (`clean_domain`/`normalize_user_domain`/`is_valid_domain`/`normalise_routes`/`routes_payload`/`user_routes`/`decide`/`decide_route`/`_is_stream_domain`/`SERVICE_DOMAINS`/`DEFAULT_DOMAINS`) + атомы omarchy отдельными именами (`omarchy_norm_domain`/`omarchy_valid_domain`/`parse_route_overrides`/`DOMAIN_RE`/`ROUTE_PATHS`); расхождения сторон документированы, не унифицированы | `routes.py` | 0824f50 | test_routes_core.py (153: goldens 145 кейсов обеих сторон + живое сравнение + юниты D-031 + wiring) |
 | Нормализация режимов (фаза 4, 4B, D-031): tray-копии `ROUTING_MODES`/`DISCORD_VIA_MODES`/`normalise_routing_mode`/`normalise_discord_via` + атомы omarchy `OMARCHY_ROUTING_MODES`/`omarchy_routing_mode`/`omarchy_discord_via_is_vpn` (словари режимов сторон разные — документировано) | `config.py` | 0824f50 | test_routes_core.py (goldens + юниты расхождений) |
+| Чистое ядро health-вердиктов (фаза 4, 4C, D-032): tray-база побайтово (`verdict`/`health_item`/`why`/`custom_item_state`/`proxied_groups`/нормализация `health_items`) + атом omarchy `liveness_changed`; per-service вердикт-машины и пробы — фаза 5 (I/O-переплетение) | `health.py` | (этот коммит) | test_health_core.py (125: goldens 123 кейса + живое сравнение + юниты D-032) |
 
 ### Ядро — сервисы (`src/bypass_manager/core/services/`)
 

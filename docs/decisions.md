@@ -675,3 +675,46 @@ omarchy — тела побайтово) — находка: докстринг 
 `discord_via` — его ловят замороженные goldens генерации), пробелов нет;
 ④ правила импортов слоёв (6), следы хирургии (чисто), golden генерации
 не изменились, unix-импортов нет; ⑤ пересчёт чисел командами.
+
+## D-032. Фаза 4, подшаг 4C: health — чистое ядро вердиктов (09.12.2026)
+
+PLAN §9 фаза 4: «health-пробы и вердикты (включая «нет стратегии в сети =
+warn», partial)»; «golden-тесты routes/health/wizard из обоих проектов».
+
+**Объём**: чистое ядро health без I/O. Per-service вердикт-машины
+(``_check_youtube/_check_discord/_check_zapret/_check_tun/_check_vpn/
+_check_tgws``/своя проверка) и пробы (HTTP/TCP/YouTube-video/TLS/
+``tun.status()``) **отложены до фазы 5**: они переплетены с живыми пробами;
+пробы через порты Net/Http/Process (адаптеры фазы 5) + внедрение.
+``_check_zapret`` не взят даже при чистой логике — он вызывает
+``_tun_active``, а та опрашивает живой ``tun.status()`` (I/O).
+
+**Расхождения сторон (не унифицированы)**: tray health — дашборд сервисов
+(пункты, вердикты, свои проверки ``health_items``); omarchy liveness —
+наблюдаемое состояние VPN/zapret (процесс-основа, ``/proc``) с детектом
+изменения снапшота. Это разные понятия «health»; ядро несёт чистое ядро
+каждой стороны, слияние — фаза 5.
+
+Доставка:
+- ``core/domain/health.py`` (~337 строк): tray-база побайтово — ``verdict``
+  (агрегация fail/warn/ok, пустой отчёт → warn), ``health_item``/``why``
+  (конструкторы), ``custom_item_state`` (правило своей проверки: отказ —
+  warn, у критичной — bad), ``proxied_groups`` (флаги маршрута YouTube/
+  Discord), нормализация ``health_items`` (``default_health_items`` +
+  ``health_text/bool/timeout/via/level`` + ``valid_https/tcp_target`` +
+  ``normalise_expect`` + ``normalise_health_items`` + константы
+  ``HEALTH_*``); атом omarchy — ``liveness_changed`` (копия omavpn
+  ``changed``: сравнение по ключам состояния без времени ``checked_wall``/
+  ``mono``, чтобы снапшот не рос ``rev`` на каждом тике) +
+  ``LIVENESS_CHANGED_KEYS``. Публичные имена — без ``_``-префикса tray.
+  Зависимость ``proxied_groups`` — ``normalise_routing_mode`` из
+  ``core/domain/config`` (4B), домен→домен.
+- Golden с обеих сторон (паттерн 3C/4B): ``tests/health_corpus.py`` +
+  ``tools/capture_goldens_health.py`` (самосвертка vendored==core) →
+  ``tests/goldens/health_corpus.json`` (123 кейса); ``tests/test_health_core.py``
+  (125 тестов: goldens + живое сравнение tray health/config и omavpn_core.
+  liveness + юниты правил и расхождений D-032).
+- Ядро 632 passed; ruff чисто; приложения на базе (не менялись).
+- Проверки: 6 мутаций health-ядра (вердикт пустого, правило своей
+  проверки, режим all, лимит своих проверок, кламп таймаута, сравнение
+  времени в liveness) — все ловятся golden/живым сравнением, пробелов нет.
