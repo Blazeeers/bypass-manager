@@ -12,11 +12,13 @@ DPI, TUN, элевация, трей). Оба приложения собира�
 
 ## Статус
 
-Фаза 0 — скелет ядра (PLAN.md v2, правки из [issue #1](https://github.com/Blazeeers/bypass-manager/issues/1)
-учтены). Готово: трёхслойная структура (`core/domain` / `core/services` /
-`platforms`), первый модуль `core/domain/links` (разбор vless/vmess/trojan/ss
-и подписок), манифест компонентов с проверенными sha256, валидатор, CI
-(ubuntu + windows, Python 3.10–3.13).
+PLAN.md v2 (правки из [issue #1](https://github.com/Blazeeers/bypass-manager/issues/1)
+учтены). Готово: фазы 0.1 + 0 (скелет: трёхслойная структура
+`core/domain` / `core/services` / `platforms`, `core/domain/links` —
+разбор vless/vmess/trojan/ss и подписок, манифест с проверенными sha256,
+валидатор, CI ubuntu+windows, Python 3.10–3.13) и фаза 1 (загрузчик
+компонентов: `core/services/manifest` — sha256 до публикации, атомарная
+замена, лок-сериализация, бэкапы).
 
 - План подготовки — [PLAN.md](PLAN.md)
 - Контракт API (черновик) — [docs/CONTRACT.md](docs/CONTRACT.md)
