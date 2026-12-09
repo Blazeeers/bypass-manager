@@ -6,6 +6,21 @@
 
 ## [Unreleased]
 
+### Добавлено (фаза 3, подшаг 3B: генерация конфига Xray из tray)
+- `core/domain/xraygeneration.py` (779 строк) — честное извлечение
+  `build_config` (18 параметров: режимы blocked/all, TUN, droute/game/
+  discord/stream-флаги, приоритетные домены, user_routes v1/v2 со своим
+  сервером, blocked_rule, dns_hosts, stats-порт) и его замыкания
+  зависимостей: хелперы, константы доменов/DoH/verify, `BuiltConfig`,
+  копии `routes.clean_domain/normalize_user_domain/normalise_routes/
+  SERVICE_DOMAINS` и `config.normalise_*` (до слияния фазы 4).
+- Метод — механическое извлечение через ast + текстовая сверка 30
+  блоков побайтово (2 формат-нормы 90→88); 4 шва задокументированы
+  (D-026), включая graceful-поведение `servers=None`.
+- Goldens: живое сравнение core и tray `build_config` на корпусе 16
+  кейсов — конфиг и предупреждения совпадают побайтово; + 2
+  структурных + 1 шов-тест (19 всего). Ядро 243 passed.
+
 ### Добавлено (фаза 3, подшаг 3A.2: links — надмножество из монолита)
 - `parse_socks` — формы и дефолтный порт 1080 из `_parse_socks`
   монолита; эквивалентность с ним структурная (4 ссылки побайтово).

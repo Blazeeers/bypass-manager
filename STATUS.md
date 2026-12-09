@@ -110,6 +110,13 @@
     задокументированы (D-025), эквивалентность с tray перепроверена
     (текст ошибки о неподдерживаемых — тип-эквивалентен, скрипт
     обновлён). 19 тестов (ядро 224); сьюты приложений на базе.
+17. **Фаза 3, подшаг 3B: генерация `build_config`** —
+    `core/domain/xraygeneration.py` (779 строк): механическое извлечение
+    через ast (одноразовый скрипт) + текстовая сверка 30 блоков
+    побайтово (2 формат-нормы 90→88) + живое сравнение core и tray
+    `build_config` на корпусе 16 кейсов — выход (конфиг + предупреждения)
+    совпадает; 4 шва задокументированы (D-026), включая graceful-тест
+    шва `servers=None`. 19 тестов (ядро 243); tray-сьют diff 0.
 
 ## Фазы PLAN.md (§9)
 
@@ -120,7 +127,7 @@
 | 1 Манифест и загрузчик | 🟡 в работе | 09.12.2026 | ядро + манифест (0 TODO) готовы; tray: шаги A и B готовы; omarchy: шаг C1 готов (установщики на манифест); **остался C2 — полная бутстрап-цепочка §5.3 после упаковки ядра** |
 | 1+ Проверка сборок | ❌ не начата | — | возможна только после внедрения и первой сборки |
 | 2 Листовые модули | ✅ готово (в чистом объёме) | 09.12.2026 | перенесены: secrets, версии, blocked, пресеты (механика), шаблоны — 5 модулей; transfer/links-остаток/слияние пресетов отложены: метод «копирование» неприменим, зависимости — фаза 4/5 (D-023) |
-| 3 Конфиг Xray | 🟡 в работе | 09.12.2026 | 3A и 3A.2 готовы (xrayconfig-трансформация + golden-механика D-024; links-надмножество D-025); следующий 3B (генерация tray), впереди 3C (суперсет), 3D (CI xray -test), 3E (переключение приложений) |
+| 3 Конфиг Xray | 🟡 в работе | 09.12.2026 | 3A, 3A.2 и 3B готовы (трансформация D-024; links-надмножество D-025; генерация D-026); следующий 3C (суперсет и объединение), впереди 3D (CI xray -test), 3E (переключение приложений) |
 | 4 Поведение | ❌ не начата | — | health/routes/guard/panic/updates + миграции |
 | 5 Адаптеры | ❌ не начата | — | platforms/windows, platforms/linux |
 | 6 UI-контракт и релизы | ❌ не начата | — | CONTRACT финал, docs/support, подпись |
@@ -143,6 +150,7 @@
 | Сценарии настроек (фаза 2, 2C): копия omarchy `presets.py` + явный параметр `defaults` (Defaults приложения — на вызывающем); слияние с tray-семантикой — фаза 4 (D-022) | `presets.py` | 95e882f | test_presets_core.py (13: юнион omarchy + новые на defaults) |
 | Шаблоны профилей (фаза 2, 2C): побайтовая копия tray `profile_templates.py` (10 шаблонов) | `profile_templates.py` | 95e882f | test_profile_templates_core.py (6; validate/create — приложение, фаза 4/5) |
 | Трансформация конфига подписки (фаза 3, 3A): извлечение `build_xray` из монолита — inbounds/telegram-api/bot-api-до-Re:filter/выбор ноды с починкой балансировщика/blackhole fail-closed | `xrayconfig.py` | 8fa841a | test_xrayconfig.py (10: 6 golden + живое сравнение + 3 юнита) |
+| Генерация конфига Xray (фаза 3, 3B): `build_config` + замыкание зависимостей из tray (хелперы, константы доменов/DoH, `BuiltConfig`, копии routes/config до слияния фазы 4); 4 шва (D-026) | `xraygeneration.py` | 00075a5 | test_xraygeneration.py (19: корпус 16 живого сравнения + 2 структурных + шов `servers=None`) |
 | Golden-механика (фаза 3, 3A): захват из вендоренного монолита через importlib+стабы с самосверкой; фиксированный HOME для детерминированного XRAY_LOG | `tools/capture_goldens_xrayconfig.py`, `tests/goldens/xrayconfig_transform.json` | 8fa841a | самосвертка захвата (6 сценариев монолит==ядро) |
 | Links-надмножество (фаза 3, 3A.2): `parse_socks` (эквивалентность монолиту структурная), схемы socks/socks5/shadowsocks, `SHARE_LINK_UNSUPPORTED`, `parse_share_links` с RuntimeError-семантикой | `core/domain/links/parsing.py` | 66a63f6 | test_links_socks.py (19: юниты, конвейер, share_links, эквивалентность socks); эквивалентность с tray перепроверена |
 
@@ -228,7 +236,7 @@
 
 ## Тестирование (состояние на 09.12.2026)
 
-- **Ядро:** `.venv/bin/python -m pytest` — 224 passed (офлайн; +54 от 2A, +19 от 2B, +19 от 2C, +10 от 3A, +19 от 3A.2); `ruff check src tests tools` — чисто; `tools/validate_manifest.py` — валиден, 0 TODO.
+- **Ядро:** `.venv/bin/python -m pytest` — 243 passed (офлайн; +54 от 2A, +19 от 2B, +19 от 2C, +10 от 3A, +19 от 3A.2, +19 от 3B); `ruff check src tests tools` — чисто; `tools/validate_manifest.py` — валиден, 0 TODO.
 - **Эквивалентность links с эталоном:** скрипт сверки против bypass-tray — 0 расхождений (parse_link/links_from_text/parse_input).
 - **omarchy 4.1.2 (Linux):** `pytest tests/` в `apps/bypass-omarchy` — 1527 passed (1511 база + 16 тестов шага C1); на ubuntu-раннере ~86 тестов скипаются (среда), ETXTBSY-тест починен.
 - **tray v2.0.3.1 + интеграция:** 1386 тест на Linux (1360 базовых + 24 manager + 2 blocked); 62 платформозависимых падения идентичны базовому дереву (дифф пуст — новых падений от шагов A/B ноль). Штатный прогон — CI windows-latest (исторически медленный runner).
@@ -271,7 +279,9 @@
   - [x] 3A.2: links socks/socks5 + явная ошибка неподдерживаемых схем
     (`parse_socks`, `parse_share_links` с RuntimeError-семантикой;
     расхождения монолита задокументированы — D-025);
-  - [ ] 3B: генерация tray `build_config` + хелперы;
+  - [x] 3B: генерация tray `build_config` + хелперы
+    (`core/domain/xraygeneration.py`, живое сравнение с tray на корпусе —
+    D-026);
   - [ ] 3C: суперсет и объединение (TUN-правила, DNS-inbound, verify-host,
     geoip:telegram, свои сервера правил v2);
   - [ ] 3D: CI `xray -test` на обеих ОС (xray из манифеста);

@@ -393,3 +393,44 @@ socks — пустой хост монолит принимает (пустой 
 Тесты: 19 (``tests/test_links_socks.py``) — юниты parse_socks, конвейер
 links_from_text/parse_input, семантика parse_share_links, эквивалентность
 socks с монолитом.
+
+## D-026. Фаза 3, подшаг 3B: генерация конфига Xray из tray `build_config` (09.12.2026)
+
+- `core/domain/xraygeneration.py` (779 строк) — честное извлечение
+  `build_config` (340 строк, 18 параметров) и его замыкания зависимостей из
+  bypass-tray v2.0.3.1: хелперы (`_proxy_targets`, `_dns_section`,
+  `_ordered_outbounds`, `_normalise_domains`, `_domain_rule`,
+  `_server_identity/_server_tag/_find_server/_server_outbound`,
+  `_is_ip_like`), константы доменов/DoH/verify (`PROXY_DOMAINS`,
+  `YOUTUBE/DISCORD_STREAM_DOMAINS`, `DISCORD_GROUP`, `VERIFY_HOST`,
+  `DOH_IPS`, `DNS_RU_SERVER`, `DNS_DOH_SERVERS`), `BuiltConfig` (dict +
+  `.warnings`).
+- **Метод — механическое извлечение**: одноразовый скрипт берёт блоки через
+  ast по точным границам узлов (+прилегающие комментарии), швы — явным
+  списком замен. Сверка: 30 блоков побайтово идентичны оригиналам после
+  швов; 2 документированные формат-нормы (перенос `PROXY_DOMAINS`,
+  скобки в `_server_tag` — 90→88 симв.) — семантика не тронута.
+- **Швы** (отличия ядра от tray):
+  1. `_proxy_targets`: `servers=None` → пустой список (в tray — кэш
+     `cached_servers()` приложения); приложение передаёт кэш явно (3E).
+     Поведение шва задокументировано тестом: честный откат на текущий
+     сервер с предупреждением, конфиг собирается.
+  2. `_server_outbound`: `parse_link` — из `core/domain/links` (эквивалентность
+     tray-парсеру проверена в фазе 0).
+  3. Копии tray ДО слияния фазы 4: `routes.clean_domain/
+     normalize_user_domain/normalise_routes/SERVICE_DOMAINS/_KEEP_PREFIXES/
+     _REGEX_PREFIXES` и `config.ROUTING_MODES/DISCORD_VIA_MODES/
+     normalise_routing_mode/normalise_discord_via` — в фазе 4 маршруты
+     объединяются по golden-тестам обеих сторон; копия tray — база
+     tray-стороны.
+  4. Ленивые `from . import routes` / `config.*`-вызовы → локальные копии
+     того же модуля.
+- **Goldens** (`tests/test_xraygeneration.py`, 19 тестов): живое сравнение
+  core и tray `build_config` на корпусе из 16 кейсов (blocked/all, TUN,
+  youtube/discord/game/stream-флаги, приоритетные домены, dns_hosts,
+  кастомные порты, аудит-домены, user_routes v1/v2/пусто/неизвестный
+  сервер, сервер из ссылки — разбор через parse_link, blocked_rule) +
+  2 структурных (порядок geoip:telegram выше geoip:ru; первый outbound —
+  маршрут по умолчанию) + 1 шов-тест. Выход (конфиг + предупреждения)
+  совпадает побайтово.
+- Приложения не менялись (переключение — 3E); ядро 243 passed.
