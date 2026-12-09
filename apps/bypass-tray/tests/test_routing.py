@@ -99,6 +99,37 @@ class BuildConfigTests(unittest.TestCase):
             self.assertNotIn("youtube", joined)
 
 
+class ServersSeamTests(unittest.TestCase):
+    """Шов ``servers=None → cached_servers()`` (D-026 №1, D-029).
+
+    Ядро — чистая функция (``servers=None`` → пустой список); обёртка tray
+    подставляет кэш приложения. Мутационная проверка цикла 3 ревью: без
+    этого теста удаление шва не роняло ни одного теста сьютa.
+    """
+
+    SERVER_NL = {"name": "NL", "host": "nl.example.com", "port": 8443,
+                 "outbound": {"tag": "proxy-nl", "protocol": "vless",
+                              "settings": {}}}
+
+    def test_servers_none_uses_cache(self) -> None:
+        with mock.patch.object(xray, "cached_servers",
+                               return_value=[self.SERVER_NL]):
+            built = xray.build_config(
+                SERVER, 10899,
+                user_routes={"rule.example.com": {"route": "proxy",
+                                                  "server": "NL"}})
+        tags = [item.get("tag", "") for item in built["outbounds"]]
+        self.assertTrue(any(tag.startswith("proxy-nl") for tag in tags),
+                        f"кэш не подставлен: {tags}")
+
+    def test_explicit_servers_skip_cache(self) -> None:
+        # Явный список проходит как есть: кэш не consulted.
+        with mock.patch.object(xray, "cached_servers",
+                               side_effect=AssertionError("кэш не звать")):
+            built = xray.build_config(SERVER, 10899, servers=[])
+        self.assertEqual(built["outbounds"][0]["tag"], "direct")
+
+
 class StatusTests(unittest.TestCase):
     """``status.collect`` отдаёт режим и состояние системного прокси."""
 
