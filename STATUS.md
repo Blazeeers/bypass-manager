@@ -245,9 +245,9 @@
 | Шаг C1: хелпер чтения пинов манифеста для установщиков (rc 0/1/2/3; явный --arch не откатывается на uname) | `apps/bypass-omarchy/bin/manifest-read.py` | 2ea3ba3 |
 | Шаг C1: install.sh и tgwsproxy/install.sh читают версии/хеши/имена ассетов из манифеста (env > манифест > фолбэк; guard SB_ASSET по совпадению версии; фолбэки + тест дрейфа) | `apps/bypass-omarchy/install.sh`, `apps/bypass-omarchy/tgwsproxy/install.sh` | 2ea3ba3 |
 | Шаг C1: 16 тестов хелпера (архитектуры, отказы, env-override, eval под set -eu, дрейф фолбэков) | `apps/bypass-omarchy/tests/test_manifest_read.py` | 2ea3ba3 |
-| 3E: tray `build_config`/links/`blocked._parse` на ядро (обёртки-делегаты; швы `servers=None`, `_warn_once` vless-flow сохранены; −665 строк мёртвого кода; эквивалентность корпусом 38+10) | `apps/bypass-tray/src/bypass_tray/xray.py`, `blocked.py` | (этот коммит) |
-| 3E: omavpn `build_xray` на ядро (края: граница профиля, `nodes()`→теги, `warn`, `XRAY_LOG`; −194 строки мёртвого кластера; `import copy` удалён) | `apps/bypass-omarchy/bin/omavpn` | (этот коммит) |
-| 3E: CI apps-omarchy ставит ядро (`pip install -e .` — ленивый импорт в build_xray) | `.github/workflows/ci.yml` | (этот коммит) |
+| 3E: tray `build_config`/links/`blocked._parse` на ядро (обёртки-делегаты; швы `servers=None`, `_warn_once` vless-flow сохранены; −665 строк мёртвого кода; эквивалентность корпусом 38+10) | `apps/bypass-tray/src/bypass_tray/xray.py`, `blocked.py` | 52ab60a |
+| 3E: omavpn `build_xray` на ядро (края: граница профиля, `nodes()`→теги, `warn`, `XRAY_LOG`; −194 строки мёртвого кластера; `import copy` удалён) | `apps/bypass-omarchy/bin/omavpn` | 52ab60a |
+| 3E: CI apps-omarchy ставит ядро (`pip install -e .` — ленивый импорт в build_xray) | `.github/workflows/ci.yml` | 52ab60a |
 
 ### Документация
 
