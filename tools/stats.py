@@ -27,6 +27,16 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 
+def _utf8_stdout() -> None:
+    """Консоль Windows может быть не-UTF-8 (cp1252): русский вывод не должен
+    ронять инструмент (UnicodeEncodeError на кириллице)."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
+
+
 def _count_tests(directory: Path) -> tuple[int, int]:
     """(файлов тестов, тест-функций) в каталоге tests/."""
     files = sorted(directory.glob("test_*.py"))
@@ -104,4 +114,5 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
+    _utf8_stdout()
     sys.exit(main(sys.argv))

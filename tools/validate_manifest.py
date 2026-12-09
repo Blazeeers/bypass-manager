@@ -23,6 +23,16 @@ import re
 import sys
 from pathlib import Path
 
+
+def _utf8_stdout() -> None:
+    """Консоль Windows может быть не-UTF-8 (cp1252): русский вывод в логах
+    CI не должен ронять инструмент (UnicodeEncodeError на «§» и кириллице)."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
+
 DEFAULT_MANIFEST = (Path(__file__).resolve().parent.parent
                     / "manifest" / "components.json")
 
@@ -172,4 +182,5 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
+    _utf8_stdout()
     sys.exit(main(sys.argv))
