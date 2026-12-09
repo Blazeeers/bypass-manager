@@ -92,6 +92,15 @@ def test_latest_pinned_forbidden() -> None:
     assert any("latest-checked" in e for e in errors)
 
 
+def test_missing_pinned_is_error_not_silent_pass() -> None:
+    # Аудит 09.12.2026: без pinned компонент формы assets/file проходил
+    # валидацию молча — это ошибка.
+    manifest = minimal_manifest()
+    del manifest["components"]["xray"]["pinned"]
+    errors, _ = validate(manifest)
+    assert any("нет pinned" in e for e in errors)
+
+
 def test_unknown_component_form() -> None:
     manifest = minimal_manifest()
     manifest["components"]["weird"] = {"repo": "a/b", "pinned": "1.0"}

@@ -149,6 +149,12 @@ def validate(manifest: dict) -> tuple[list[str], list[str]]:
             errors.append(f"components.{name}: неизвестная форма — нужна "
                           f"assets, windows/linux или file")
             continue
+        # Для форм assets/file pinned обязателен (у платформенной формы он
+        # внутри windows/linux); отсутствие ключа — ошибка, а не молчаливый
+        # пропуск (нашёл аудит 09.12.2026).
+        if ("assets" in component or "file" in component) \
+                and "pinned" not in component:
+            errors.append(f"components.{name}: нет pinned")
         pinned = str(component.get("pinned") or "")
         if "pinned" in component:
             if pinned in _FORBIDDEN_PINNED:
