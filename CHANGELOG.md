@@ -6,6 +6,39 @@
 
 ## [Unreleased]
 
+### Добавлено (фаза 4, подшаг 4F: transfer — чистое ядро переноса)
+- Отложение D-022/D-023 закрыто в чистом объёме: зависимости
+  (`config`/`routes`/`secrets`) теперь в ядре (2A/4B), поэтому чистое ядро
+  переносится. Оркестрация export/import и I/O — фаза 5.
+- `core/domain/transfer.py`: tray-база — `settings_from` (шов
+  `known_keys`: tray итерирует `config.DEFAULTS` — схема приложения, ядро
+  принимает ключи параметром), `routes_payload` (через ядерные
+  `routes.normalise_routes`/`routes.routes_payload` 4B), `routes_for_export`
+  (safe — без имён серверов), `coerce_setting` (списки настроек — СТРОКИ),
+  `mode_setting` (через ядерный `config.normalise_routing_mode`) +
+  `SECRET_KEYS`/`ROUTES_KEY`/`FORMAT_VERSION`; атомы omarchy — `decode`
+  (лимит `MAX_BYTES`), `count_links` (`LINK_RE`), `coerce` (списки
+  переноса — СЛОВАРИ), `profile_map`, `routing_signature`,
+  `enabled_routing_conflicts`, `fail` + `MAX_BYTES`/`MAX_LINKS`/
+  `OMARCHY_SECRET_KEYS`/`META_KEYS` (D-035).
+- **Расхождения сторон** (не унифицированы): tray — «safe/full + coerce»
+  (списки строк); omarchy — «canonical + лимиты + сигнатуры» (списки
+  словарей). Ядро несёт чистое ядро каждой стороны под своими именами;
+  слияние семантик export/import — фаза 5.
+- **Отложено** (зависимости, фаза 5): `coerce_subscription`/
+  `canonical_subscription` (`vpn.valid_subscription_url`), `coerce_profiles`
+  (`profiles.validate_import_profile`), оркестрация export/import (файлы/
+  бэкап/применение), состояние подписки, сети (`_networks_for_export`).
+- Golden с обеих сторон (паттерн 3C/4B/4C/4D/4E): `tests/transfer_corpus.py`
+  + `tools/capture_goldens_transfer.py` (самосвертка; `known_keys` в
+  golden — тест самодостаточен; bytes/huge/object() — юнит-тесты, вне
+  golden: не JSON) → `tests/goldens/transfer_corpus.json` (78 кейсов);
+  `tests/test_transfer_core.py` (86 тестов: goldens + живое сравнение +
+  юниты шва/bytes/huge/расхождений).
+- Ядро 899 passed; ruff чисто; приложения на базе. Проверки: 6 мутаций
+  (kept-строки/kept-словари, регистр сигнатуры, enabled-проверка, лимит
+  decode, рекурсия count_links) — все ловятся, пробелов нет.
+
 ### Добавлено (фаза 4, подшаг 4E: updates — чистое ядро версий/релиза/URL)
 - `core/domain/updates.py`: tray-база — `version_tuple`/`is_newer`
   (версии приложения; ОТЛИЧНЫЙ алгоритм от `versions.version_key`:

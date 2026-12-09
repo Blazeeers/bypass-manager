@@ -1,0 +1,1320 @@
+{
+ "omarchy": {
+  "coerce": [
+   {
+    "input": [
+     "flag",
+     true,
+     true
+    ],
+    "output": [
+     true,
+     true,
+     "",
+     0
+    ]
+   },
+   {
+    "input": [
+     "flag",
+     "false",
+     true
+    ],
+    "output": [
+     true,
+     false,
+     "",
+     0
+    ]
+   },
+   {
+    "input": [
+     "flag",
+     "мусор",
+     true
+    ],
+    "output": [
+     false,
+     null,
+     "ожидалось true/false",
+     0
+    ]
+   },
+   {
+    "input": [
+     "num",
+     5,
+     0
+    ],
+    "output": [
+     true,
+     5,
+     "",
+     0
+    ]
+   },
+   {
+    "input": [
+     "num",
+     "5",
+     0
+    ],
+    "output": [
+     true,
+     5,
+     "",
+     0
+    ]
+   },
+   {
+    "input": [
+     "num",
+     true,
+     0
+    ],
+    "output": [
+     false,
+     null,
+     "ожидалось целое число",
+     0
+    ]
+   },
+   {
+    "input": [
+     "str",
+     "  x  ",
+     ""
+    ],
+    "output": [
+     true,
+     "x",
+     "",
+     0
+    ]
+   },
+   {
+    "input": [
+     "str",
+     42,
+     ""
+    ],
+    "output": [
+     false,
+     null,
+     "ожидалось строковое значение",
+     0
+    ]
+   },
+   {
+    "input": [
+     "profiles",
+     [
+      {
+       "id": "p1"
+      },
+      "мусор",
+      42
+     ],
+     []
+    ],
+    "output": [
+     true,
+     [
+      {
+       "id": "p1"
+      }
+     ],
+     "",
+     2
+    ]
+   },
+   {
+    "input": [
+     "profiles",
+     [
+      "Office"
+     ],
+     []
+    ],
+    "output": [
+     false,
+     null,
+     "в списке нет ни одного объекта",
+     0
+    ]
+   },
+   {
+    "input": [
+     "profiles",
+     [],
+     []
+    ],
+    "output": [
+     true,
+     [],
+     "",
+     0
+    ]
+   },
+   {
+    "input": [
+     "profiles",
+     "не список",
+     []
+    ],
+    "output": [
+     false,
+     null,
+     "ожидался список",
+     0
+    ]
+   },
+   {
+    "input": [
+     "mtu",
+     null,
+     null
+    ],
+    "output": [
+     true,
+     null,
+     "",
+     0
+    ]
+   }
+  ],
+  "count_links": [
+   {
+    "input": "vless://u@h:443#A",
+    "output": 1
+   },
+   {
+    "input": {
+     "links": [
+      "vless://u@h:443",
+      "vmess://x"
+     ]
+    },
+    "output": 2
+   },
+   {
+    "input": {
+     "a": {
+      "b": [
+       "trojan://p@h:443",
+       "ss://YWJj"
+      ]
+     },
+     "c": "hysteria2://y"
+    },
+    "output": 3
+   },
+   {
+    "input": "без ссылок",
+    "output": 0
+   },
+   {
+    "input": [],
+    "output": 0
+   },
+   {
+    "input": null,
+    "output": 0
+   },
+   {
+    "input": {
+     "nested": {
+      "deep": {
+       "deeper": [
+        "tuic://z"
+       ]
+      }
+     }
+    },
+    "output": 1
+   }
+  ],
+  "decode": [
+   {
+    "input": {
+     "settings": {
+      "a": 1
+     }
+    },
+    "name": "valid_dict",
+    "output": [
+     {
+      "settings": {
+       "a": 1
+      }
+     },
+     22,
+     ""
+    ]
+   },
+   {
+    "input": "{\"settings\": {\"a\": 1}}",
+    "name": "valid_json_str",
+    "output": [
+     {
+      "settings": {
+       "a": 1
+      }
+     },
+     22,
+     ""
+    ]
+   },
+   {
+    "input": "{битый",
+    "name": "invalid_json",
+    "output": [
+     null,
+     11,
+     "invalid_json"
+    ]
+   },
+   {
+    "input": "[1, 2, 3]",
+    "name": "non_dict_json",
+    "output": [
+     null,
+     9,
+     "invalid_payload"
+    ]
+   },
+   {
+    "input": "мусор",
+    "name": "non_dict_str",
+    "output": [
+     null,
+     10,
+     "invalid_json"
+    ]
+   },
+   {
+    "input": 42,
+    "name": "int_payload",
+    "output": [
+     null,
+     0,
+     "invalid_payload"
+    ]
+   },
+   {
+    "input": null,
+    "name": "none_payload",
+    "output": [
+     null,
+     0,
+     "invalid_payload"
+    ]
+   },
+   {
+    "input": {},
+    "name": "empty_dict",
+    "output": [
+     {},
+     2,
+     ""
+    ]
+   }
+  ],
+  "enabled_routing_conflicts": [
+   {
+    "name": "same",
+    "new": [
+     {
+      "domains": [
+       "a.com"
+      ],
+      "enabled": true,
+      "id": "p1",
+      "path": "direct"
+     }
+    ],
+    "old": [
+     {
+      "domains": [
+       "a.com"
+      ],
+      "enabled": true,
+      "id": "p1",
+      "path": "direct"
+     }
+    ],
+    "output": []
+   },
+   {
+    "name": "domains_changed",
+    "new": [
+     {
+      "domains": [
+       "b.com"
+      ],
+      "enabled": true,
+      "id": "p1",
+      "path": "direct"
+     }
+    ],
+    "old": [
+     {
+      "domains": [
+       "a.com"
+      ],
+      "enabled": true,
+      "id": "p1",
+      "path": "direct"
+     }
+    ],
+    "output": [
+     "p1"
+    ]
+   },
+   {
+    "name": "path_changed",
+    "new": [
+     {
+      "domains": [
+       "a.com"
+      ],
+      "enabled": true,
+      "id": "p1",
+      "path": "proxy"
+     }
+    ],
+    "old": [
+     {
+      "domains": [
+       "a.com"
+      ],
+      "enabled": true,
+      "id": "p1",
+      "path": "direct"
+     }
+    ],
+    "output": [
+     "p1"
+    ]
+   },
+   {
+    "name": "disabled_old",
+    "new": [
+     {
+      "domains": [
+       "b.com"
+      ],
+      "enabled": true,
+      "id": "p1",
+      "path": "direct"
+     }
+    ],
+    "old": [
+     {
+      "domains": [
+       "a.com"
+      ],
+      "enabled": false,
+      "id": "p1",
+      "path": "direct"
+     }
+    ],
+    "output": []
+   },
+   {
+    "name": "removed_in_new",
+    "new": [
+     {
+      "domains": [
+       "a.com"
+      ],
+      "enabled": true,
+      "id": "p2",
+      "path": "direct"
+     }
+    ],
+    "old": [
+     {
+      "domains": [
+       "a.com"
+      ],
+      "enabled": true,
+      "id": "p1",
+      "path": "direct"
+     }
+    ],
+    "output": []
+   },
+   {
+    "name": "order_insensitive",
+    "new": [
+     {
+      "domains": [
+       "a.com",
+       "b.com"
+      ],
+      "enabled": true,
+      "id": "p1",
+      "path": "DIRECT"
+     }
+    ],
+    "old": [
+     {
+      "domains": [
+       "b.com",
+       "a.com"
+      ],
+      "enabled": true,
+      "id": "p1",
+      "path": "direct"
+     }
+    ],
+    "output": []
+   }
+  ],
+  "fail": [
+   {
+    "input": [
+     "простой отказ",
+     {}
+    ],
+    "output": {
+     "applied": [],
+     "backup": "",
+     "dropped": [],
+     "error": "простой отказ",
+     "ok": false,
+     "secrets_included": false,
+     "skipped": [],
+     "skipped_reasons": {}
+    }
+   },
+   {
+    "input": [
+     "с extra",
+     {
+      "applied": [
+       "a"
+      ],
+      "backup": "/x"
+     }
+    ],
+    "output": {
+     "applied": [
+      "a"
+     ],
+     "backup": "/x",
+     "dropped": [],
+     "error": "с extra",
+     "ok": false,
+     "secrets_included": false,
+     "skipped": [],
+     "skipped_reasons": {}
+    }
+   }
+  ],
+  "profile_map": [
+   {
+    "input": [
+     {
+      "domains": [
+       "a.com"
+      ],
+      "id": "p1"
+     },
+     {
+      "id": "p2"
+     },
+     "мусор",
+     {
+      "no_id": 1
+     }
+    ],
+    "output": {
+     "p1": {
+      "domains": [
+       "a.com"
+      ],
+      "id": "p1"
+     },
+     "p2": {
+      "id": "p2"
+     }
+    }
+   },
+   {
+    "input": "не список",
+    "output": {}
+   },
+   {
+    "input": [
+     {
+      "id": "  "
+     }
+    ],
+    "output": {}
+   },
+   {
+    "input": null,
+    "output": {}
+   }
+  ],
+  "routing_signature": [
+   {
+    "input": {
+     "domains": [
+      "B.com",
+      "a.com",
+      "A.COM"
+     ],
+     "path": "DIRECT"
+    },
+    "output": [
+     [
+      "a.com",
+      "b.com"
+     ],
+     "direct"
+    ]
+   },
+   {
+    "input": {
+     "domains": "не список",
+     "path": "proxy"
+    },
+    "output": [
+     [],
+     "proxy"
+    ]
+   },
+   {
+    "input": "не профиль",
+    "output": [
+     [],
+     ""
+    ]
+   },
+   {
+    "input": {},
+    "output": [
+     [],
+     ""
+    ]
+   },
+   {
+    "input": {
+     "domains": [
+      "x.com"
+     ]
+    },
+    "output": [
+     [
+      "x.com"
+     ],
+     ""
+    ]
+   }
+  ]
+ },
+ "tray": {
+  "coerce_setting": [
+   {
+    "input": [
+     "flag",
+     true,
+     true
+    ],
+    "output": [
+     true,
+     true,
+     "",
+     0
+    ]
+   },
+   {
+    "input": [
+     "flag",
+     "true",
+     true
+    ],
+    "output": [
+     true,
+     true,
+     "",
+     0
+    ]
+   },
+   {
+    "input": [
+     "flag",
+     1,
+     true
+    ],
+    "output": [
+     true,
+     true,
+     "",
+     0
+    ]
+   },
+   {
+    "input": [
+     "flag",
+     "мусор",
+     true
+    ],
+    "output": [
+     false,
+     null,
+     "ожидалось true/false",
+     0
+    ]
+   },
+   {
+    "input": [
+     "flag",
+     null,
+     true
+    ],
+    "output": [
+     false,
+     null,
+     "ожидалось true/false",
+     0
+    ]
+   },
+   {
+    "input": [
+     "port",
+     10808,
+     8080
+    ],
+    "output": [
+     true,
+     10808,
+     "",
+     0
+    ]
+   },
+   {
+    "input": [
+     "port",
+     "10808",
+     8080
+    ],
+    "output": [
+     true,
+     10808,
+     "",
+     0
+    ]
+   },
+   {
+    "input": [
+     "port",
+     true,
+     8080
+    ],
+    "output": [
+     false,
+     null,
+     "ожидалось целое число",
+     0
+    ]
+   },
+   {
+    "input": [
+     "port",
+     "abc",
+     8080
+    ],
+    "output": [
+     false,
+     null,
+     "ожидалось целое число",
+     0
+    ]
+   },
+   {
+    "input": [
+     "name",
+     "  x  ",
+     ""
+    ],
+    "output": [
+     true,
+     "  x  ",
+     "",
+     0
+    ]
+   },
+   {
+    "input": [
+     "name",
+     42,
+     ""
+    ],
+    "output": [
+     false,
+     null,
+     "ожидалось строковое значение",
+     0
+    ]
+   },
+   {
+    "input": [
+     "list",
+     [
+      "a",
+      "b",
+      1,
+      2
+     ],
+     []
+    ],
+    "output": [
+     true,
+     [
+      "a",
+      "b"
+     ],
+     "",
+     2
+    ]
+   },
+   {
+    "input": [
+     "list",
+     "не список",
+     []
+    ],
+    "output": [
+     false,
+     null,
+     "ожидался список строк",
+     0
+    ]
+   },
+   {
+    "input": [
+     "list",
+     [],
+     []
+    ],
+    "output": [
+     true,
+     [],
+     "",
+     0
+    ]
+   }
+  ],
+  "mode_setting": [
+   {
+    "input": "blocked",
+    "output": "blocked"
+   },
+   {
+    "input": "all",
+    "output": "all"
+   },
+   {
+    "input": " BLOCKED ",
+    "output": "blocked"
+   },
+   {
+    "input": "normal",
+    "output": ""
+   },
+   {
+    "input": "мусор",
+    "output": ""
+   },
+   {
+    "input": "",
+    "output": ""
+   },
+   {
+    "input": null,
+    "output": ""
+   },
+   {
+    "input": 42,
+    "output": ""
+   }
+  ],
+  "routes": [
+   {
+    "full": {
+     "ads.example.com": "direct",
+     "games.example.com": "proxy"
+    },
+    "input": {
+     "xray_routes": {
+      "ads.example.com": "direct",
+      "games.example.com": "proxy"
+     }
+    },
+    "name": "v1_strings",
+    "payload": {
+     "ads.example.com": "direct",
+     "games.example.com": "proxy"
+    },
+    "safe": {
+     "ads.example.com": "direct",
+     "games.example.com": "proxy"
+    }
+   },
+   {
+    "full": {
+     "games.example.com": {
+      "route": "proxy",
+      "server": "NL"
+     }
+    },
+    "input": {
+     "xray_routes": {
+      "games.example.com": {
+       "route": "proxy",
+       "server": "NL"
+      }
+     }
+    },
+    "name": "v2_objects",
+    "payload": {
+     "games.example.com": {
+      "route": "proxy",
+      "server": "NL"
+     }
+    },
+    "safe": {
+     "games.example.com": "proxy"
+    }
+   },
+   {
+    "full": {},
+    "input": {},
+    "name": "empty",
+    "payload": {},
+    "safe": {}
+   },
+   {
+    "full": {},
+    "input": null,
+    "name": "none",
+    "payload": {},
+    "safe": {}
+   },
+   {
+    "full": {
+     "a.example.com": "direct",
+     "b.example.com": {
+      "route": "proxy",
+      "server": "DE"
+     }
+    },
+    "input": {
+     "xray_routes": {
+      "a.example.com": "direct",
+      "b.example.com": {
+       "route": "proxy",
+       "server": "DE"
+      }
+     }
+    },
+    "name": "mixed",
+    "payload": {
+     "a.example.com": "direct",
+     "b.example.com": {
+      "route": "proxy",
+      "server": "DE"
+     }
+    },
+    "safe": {
+     "a.example.com": "direct",
+     "b.example.com": "proxy"
+    }
+   }
+  ],
+  "settings_from": [
+   {
+    "input": [
+     {},
+     false
+    ],
+    "known_keys": [
+     "zapret_dir",
+     "zapret_bat",
+     "youtube_ws_mode",
+     "game_filter_mode",
+     "game_filter_tcp",
+     "game_filter_udp",
+     "tgws_exe",
+     "tgws_port",
+     "telegram_mode",
+     "tgws_manual_off",
+     "refresh_seconds",
+     "update_check_hours",
+     "theme_mode",
+     "xray_subscription",
+     "xray_links",
+     "xray_exe",
+     "xray_port",
+     "xray_stats_port",
+     "xray_system_proxy",
+     "routing_mode",
+     "xray_extra_domains",
+     "xray_direct_domains",
+     "xray_stream_fallback",
+     "quiet_icon",
+     "guard_enabled",
+     "auto_update_components",
+     "guard_minutes",
+     "health_minutes",
+     "route_audit_minutes",
+     "autoconnect",
+     "youtube_via_vpn",
+     "discord_via",
+     "discord_switch_on_zapret",
+     "droute_enabled",
+     "droute_branch",
+     "droute_socks_port",
+     "droute_game_enabled",
+     "game_exe",
+     "tun_enabled",
+     "tun_engine",
+     "tun_dns",
+     "tun_bypass_subnets",
+     "activity_hours",
+     "blocked_list_enabled",
+     "health_items",
+     "ui_engine",
+     "scenario_id",
+     "scenario_snapshot",
+     "profiles",
+     "profile_routes"
+    ],
+    "output": {}
+   },
+   {
+    "input": [
+     {
+      "routing_mode": "blocked",
+      "xray_port": 10808
+     },
+     false
+    ],
+    "known_keys": [
+     "zapret_dir",
+     "zapret_bat",
+     "youtube_ws_mode",
+     "game_filter_mode",
+     "game_filter_tcp",
+     "game_filter_udp",
+     "tgws_exe",
+     "tgws_port",
+     "telegram_mode",
+     "tgws_manual_off",
+     "refresh_seconds",
+     "update_check_hours",
+     "theme_mode",
+     "xray_subscription",
+     "xray_links",
+     "xray_exe",
+     "xray_port",
+     "xray_stats_port",
+     "xray_system_proxy",
+     "routing_mode",
+     "xray_extra_domains",
+     "xray_direct_domains",
+     "xray_stream_fallback",
+     "quiet_icon",
+     "guard_enabled",
+     "auto_update_components",
+     "guard_minutes",
+     "health_minutes",
+     "route_audit_minutes",
+     "autoconnect",
+     "youtube_via_vpn",
+     "discord_via",
+     "discord_switch_on_zapret",
+     "droute_enabled",
+     "droute_branch",
+     "droute_socks_port",
+     "droute_game_enabled",
+     "game_exe",
+     "tun_enabled",
+     "tun_engine",
+     "tun_dns",
+     "tun_bypass_subnets",
+     "activity_hours",
+     "blocked_list_enabled",
+     "health_items",
+     "ui_engine",
+     "scenario_id",
+     "scenario_snapshot",
+     "profiles",
+     "profile_routes"
+    ],
+    "output": {
+     "routing_mode": "blocked",
+     "xray_port": 10808
+    }
+   },
+   {
+    "input": [
+     {
+      "xray_links": "vless://u@h:443",
+      "xray_subscription": "https://sub"
+     },
+     false
+    ],
+    "known_keys": [
+     "zapret_dir",
+     "zapret_bat",
+     "youtube_ws_mode",
+     "game_filter_mode",
+     "game_filter_tcp",
+     "game_filter_udp",
+     "tgws_exe",
+     "tgws_port",
+     "telegram_mode",
+     "tgws_manual_off",
+     "refresh_seconds",
+     "update_check_hours",
+     "theme_mode",
+     "xray_subscription",
+     "xray_links",
+     "xray_exe",
+     "xray_port",
+     "xray_stats_port",
+     "xray_system_proxy",
+     "routing_mode",
+     "xray_extra_domains",
+     "xray_direct_domains",
+     "xray_stream_fallback",
+     "quiet_icon",
+     "guard_enabled",
+     "auto_update_components",
+     "guard_minutes",
+     "health_minutes",
+     "route_audit_minutes",
+     "autoconnect",
+     "youtube_via_vpn",
+     "discord_via",
+     "discord_switch_on_zapret",
+     "droute_enabled",
+     "droute_branch",
+     "droute_socks_port",
+     "droute_game_enabled",
+     "game_exe",
+     "tun_enabled",
+     "tun_engine",
+     "tun_dns",
+     "tun_bypass_subnets",
+     "activity_hours",
+     "blocked_list_enabled",
+     "health_items",
+     "ui_engine",
+     "scenario_id",
+     "scenario_snapshot",
+     "profiles",
+     "profile_routes"
+    ],
+    "output": {}
+   },
+   {
+    "input": [
+     {
+      "xray_links": "vless://u@h:443",
+      "xray_subscription": "https://sub"
+     },
+     true
+    ],
+    "known_keys": [
+     "zapret_dir",
+     "zapret_bat",
+     "youtube_ws_mode",
+     "game_filter_mode",
+     "game_filter_tcp",
+     "game_filter_udp",
+     "tgws_exe",
+     "tgws_port",
+     "telegram_mode",
+     "tgws_manual_off",
+     "refresh_seconds",
+     "update_check_hours",
+     "theme_mode",
+     "xray_subscription",
+     "xray_links",
+     "xray_exe",
+     "xray_port",
+     "xray_stats_port",
+     "xray_system_proxy",
+     "routing_mode",
+     "xray_extra_domains",
+     "xray_direct_domains",
+     "xray_stream_fallback",
+     "quiet_icon",
+     "guard_enabled",
+     "auto_update_components",
+     "guard_minutes",
+     "health_minutes",
+     "route_audit_minutes",
+     "autoconnect",
+     "youtube_via_vpn",
+     "discord_via",
+     "discord_switch_on_zapret",
+     "droute_enabled",
+     "droute_branch",
+     "droute_socks_port",
+     "droute_game_enabled",
+     "game_exe",
+     "tun_enabled",
+     "tun_engine",
+     "tun_dns",
+     "tun_bypass_subnets",
+     "activity_hours",
+     "blocked_list_enabled",
+     "health_items",
+     "ui_engine",
+     "scenario_id",
+     "scenario_snapshot",
+     "profiles",
+     "profile_routes"
+    ],
+    "output": {
+     "xray_links": "vless://u@h:443",
+     "xray_subscription": "https://sub"
+    }
+   },
+   {
+    "input": [
+     {
+      "xray_routes": {
+       "a.example.com": "direct"
+      }
+     },
+     false
+    ],
+    "known_keys": [
+     "zapret_dir",
+     "zapret_bat",
+     "youtube_ws_mode",
+     "game_filter_mode",
+     "game_filter_tcp",
+     "game_filter_udp",
+     "tgws_exe",
+     "tgws_port",
+     "telegram_mode",
+     "tgws_manual_off",
+     "refresh_seconds",
+     "update_check_hours",
+     "theme_mode",
+     "xray_subscription",
+     "xray_links",
+     "xray_exe",
+     "xray_port",
+     "xray_stats_port",
+     "xray_system_proxy",
+     "routing_mode",
+     "xray_extra_domains",
+     "xray_direct_domains",
+     "xray_stream_fallback",
+     "quiet_icon",
+     "guard_enabled",
+     "auto_update_components",
+     "guard_minutes",
+     "health_minutes",
+     "route_audit_minutes",
+     "autoconnect",
+     "youtube_via_vpn",
+     "discord_via",
+     "discord_switch_on_zapret",
+     "droute_enabled",
+     "droute_branch",
+     "droute_socks_port",
+     "droute_game_enabled",
+     "game_exe",
+     "tun_enabled",
+     "tun_engine",
+     "tun_dns",
+     "tun_bypass_subnets",
+     "activity_hours",
+     "blocked_list_enabled",
+     "health_items",
+     "ui_engine",
+     "scenario_id",
+     "scenario_snapshot",
+     "profiles",
+     "profile_routes"
+    ],
+    "output": {}
+   },
+   {
+    "input": [
+     {
+      "routing_mode": "all",
+      "unknown_key": 1
+     },
+     false
+    ],
+    "known_keys": [
+     "zapret_dir",
+     "zapret_bat",
+     "youtube_ws_mode",
+     "game_filter_mode",
+     "game_filter_tcp",
+     "game_filter_udp",
+     "tgws_exe",
+     "tgws_port",
+     "telegram_mode",
+     "tgws_manual_off",
+     "refresh_seconds",
+     "update_check_hours",
+     "theme_mode",
+     "xray_subscription",
+     "xray_links",
+     "xray_exe",
+     "xray_port",
+     "xray_stats_port",
+     "xray_system_proxy",
+     "routing_mode",
+     "xray_extra_domains",
+     "xray_direct_domains",
+     "xray_stream_fallback",
+     "quiet_icon",
+     "guard_enabled",
+     "auto_update_components",
+     "guard_minutes",
+     "health_minutes",
+     "route_audit_minutes",
+     "autoconnect",
+     "youtube_via_vpn",
+     "discord_via",
+     "discord_switch_on_zapret",
+     "droute_enabled",
+     "droute_branch",
+     "droute_socks_port",
+     "droute_game_enabled",
+     "game_exe",
+     "tun_enabled",
+     "tun_engine",
+     "tun_dns",
+     "tun_bypass_subnets",
+     "activity_hours",
+     "blocked_list_enabled",
+     "health_items",
+     "ui_engine",
+     "scenario_id",
+     "scenario_snapshot",
+     "profiles",
+     "profile_routes"
+    ],
+    "output": {
+     "routing_mode": "all"
+    }
+   }
+  ]
+ }
+}

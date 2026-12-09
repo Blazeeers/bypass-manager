@@ -253,6 +253,21 @@
     — фаза 5. Golden: корпус 88 кейсов (самосвертка) + живое сравнение;
     96 тестов (tuple-функции нормализуют кортеж→список для JSON). Ядро
     813. Проверки: 6 мутаций — все ловятся (D-034).
+27. **Фаза 4, подшаг 4F: transfer — чистое ядро переноса** — отложение
+    D-022/D-023 закрыто в чистом объёме (зависимости config/routes/secrets
+    теперь в ядре). `core/domain/transfer.py`: tray-база (`settings_from`
+    с швом `known_keys` — ядро не знает схему настроек приложения;
+    `routes_payload` через ядерные routes 4B; `routes_for_export`;
+    `coerce_setting` — списки СТРОК; `mode_setting` через ядерный config) +
+    атомы omarchy (`decode` с лимитом MAX_BYTES; `count_links`; `coerce` —
+    списки СЛОВАРЕЙ; `profile_map`; `routing_signature`;
+    `enabled_routing_conflicts`; `fail`). Расхождения сторон документированы
+    (D-035: разные модели переноса). Отложено (зависимости vpn/profiles):
+    `coerce_subscription`/`canonical_subscription`/`coerce_profiles`,
+    оркестрация export/import, состояние подписки, сети — фаза 5. Golden:
+    корпус 78 кейсов (самосвертка; known_keys в golden; bytes/huge/object()
+    — юнит-тесты, вне golden — не JSON) + живое сравнение; 86 тестов.
+    Ядро 899. Проверки: 6 мутаций — все ловятся.
 
 ## Фазы PLAN.md (§9)
 
@@ -264,7 +279,7 @@
 | 1+ Проверка сборок | ❌ не начата | — | возможна только после внедрения и первой сборки |
 | 2 Листовые модули | ✅ готово (в чистом объёме) | 09.12.2026 | перенесены: secrets, версии, blocked, пресеты (механика), шаблоны — 5 модулей; transfer/links-остаток/слияние пресетов отложены: метод «копирование» неприменим, зависимости — фаза 4/5 (D-023) |
 | 3 Конфиг Xray | ✅ готово | 09.12.2026 | 3A–3E готовы (трансформация D-024; links D-025; генерация D-026; суперсет-аудит D-027; CI xray -test D-028; переключение приложений D-029); E5 (share-парсеры omavpn) — отложение, слияние в фазе 4 |
-| 4 Поведение | 🟡 в работе | 09.12.2026 | 4A–4E готовы (миграция §11 D-030; routes D-031; health D-032; guard/panic D-033; updates D-034); впереди 4F transfer, 4G пресеты, 4H wizard, 4I E5-парсеры |
+| 4 Поведение | 🟡 в работе | 09.12.2026 | 4A–4F готовы (миграция §11 D-030; routes D-031; health D-032; guard/panic D-033; updates D-034; transfer D-035); впереди 4G пресеты, 4H wizard, 4I E5-парсеры |
 | 5 Адаптеры | ❌ не начата | — | platforms/windows, platforms/linux |
 | 6 UI-контракт и релизы | ❌ не начата | — | CONTRACT финал, docs/support, подпись |
 
@@ -295,9 +310,10 @@
 | Маршрутная доменная логика (фаза 4, 4B, D-031): tray-база побайтово (`clean_domain`/`normalize_user_domain`/`is_valid_domain`/`normalise_routes`/`routes_payload`/`user_routes`/`decide`/`decide_route`/`_is_stream_domain`/`SERVICE_DOMAINS`/`DEFAULT_DOMAINS`) + атомы omarchy отдельными именами (`omarchy_norm_domain`/`omarchy_valid_domain`/`parse_route_overrides`/`DOMAIN_RE`/`ROUTE_PATHS`); расхождения сторон документированы, не унифицированы | `routes.py` | 0824f50 | test_routes_core.py (153: goldens 145 кейсов обеих сторон + живое сравнение + юниты D-031 + wiring) |
 | Нормализация режимов (фаза 4, 4B, D-031): tray-копии `ROUTING_MODES`/`DISCORD_VIA_MODES`/`normalise_routing_mode`/`normalise_discord_via` + атомы omarchy `OMARCHY_ROUTING_MODES`/`omarchy_routing_mode`/`omarchy_discord_via_is_vpn` (словари режимов сторон разные — документировано) | `config.py` | 0824f50 | test_routes_core.py (goldens + юниты расхождений) |
 | Чистое ядро health-вердиктов (фаза 4, 4C, D-032): tray-база побайтово (`verdict`/`health_item`/`why`/`custom_item_state`/`proxied_groups`/нормализация `health_items`) + атом omarchy `liveness_changed`; per-service вердикт-машины и пробы — фаза 5 (I/O-переплетение) | `health.py` | 0fe207d | test_health_core.py (125: goldens 123 кейса + живое сравнение + юниты D-032) |
-| Чистая политика guard/эскалации (фаза 4, 4D, D-033): `VPN_MAX_SERVERS`/`VPN_BACKOFFS` 15/30/60/`vpn_backoff`/`overdue` (шов Clock `now`)/`server_ids`/`broken_services`/`escalation_snapshot` от состояния-параметров; I/O-механизмы (heal/`_escalate_override`/глобалы) — фаза 5 | `guard.py` | (этот коммит) | test_guard_core.py (85: goldens 76 кейсов + живое сравнение + юниты D-033) |
+| Чистая политика guard/эскалации (фаза 4, 4D, D-033): `VPN_MAX_SERVERS`/`VPN_BACKOFFS` 15/30/60/`vpn_backoff`/`overdue` (шов Clock `now`)/`server_ids`/`broken_services`/`escalation_snapshot` от состояния-параметров; I/O-механизмы (heal/`_escalate_override`/глобалы) — фаза 5 | `guard.py` | 9632f25 | test_guard_core.py (85: goldens 76 кейсов + живое сравнение + юниты D-033) |
 | Чистое правило владения системным прокси panic (фаза 4, 4D, D-033): `has_port`/`split_proxy_endpoint`/`proxy_server_is_ours`/`proxy_pac_is_ours` + константы; kill по точному пути — контракт порта Process (`kill_exact_path`, суперсет «по имени») | `panic.py` | 9632f25 | test_guard_core.py (goldens + живое сравнение + юниты) |
-| Чистое ядро updates (фаза 4, 4E, D-034): tray-база (`version_tuple`/`is_newer` — отдельный алгоритм от `versions.version_key`; `release_from`; `safe_url`; `parse_release`) + атомы omarchy (`strip_v`/`package_key`/`package_compare`/`is_outdated`; непакетный путь — `versions.version_key`); I/O и сценарии — фаза 5 | `updates.py` | (этот коммит) | test_updates_core.py (96: goldens 88 кейсов + живое сравнение + юниты D-034) |
+| Чистое ядро updates (фаза 4, 4E, D-034): tray-база (`version_tuple`/`is_newer` — отдельный алгоритм от `versions.version_key`; `release_from`; `safe_url`; `parse_release`) + атомы omarchy (`strip_v`/`package_key`/`package_compare`/`is_outdated`; непакетный путь — `versions.version_key`); I/O и сценарии — фаза 5 | `updates.py` | 53951c0 | test_updates_core.py (96: goldens 88 кейсов + живое сравнение + юниты D-034) |
+| Чистое ядро transfer (фаза 4, 4F, D-035): tray-база (`settings_from` шов `known_keys`; `routes_payload` через routes 4B; `routes_for_export`; `coerce_setting` списки-строки; `mode_setting`) + атомы omarchy (`decode`/`count_links`/`coerce` списки-словари/`profile_map`/`routing_signature`/`enabled_routing_conflicts`/`fail`); оркестрация и зависимые (vpn/profiles) — фаза 5 | `transfer.py` | (этот коммит) | test_transfer_core.py (86: goldens 78 кейсов + живое сравнение + юниты D-035) |
 
 ### Ядро — сервисы (`src/bypass_manager/core/services/`)
 
@@ -334,7 +350,8 @@
 | Захват golden routes с обеих сторон (фаза 4, 4B): tray routes + omavpn-атомы, самосвертка vendored==core, заметки omarchy — префикс файла отбрасывается | `tools/capture_goldens_routes.py`, `tests/routes_corpus.py`, `tests/goldens/routes_corpus.json` (145 кейсов) | 0824f50 |
 | Захват golden health (фаза 4, 4C): tray health/config + omavpn_core.liveness, самосвертка vendored==core | `tools/capture_goldens_health.py`, `tests/health_corpus.py`, `tests/goldens/health_corpus.json` (123 кейса) | 0fe207d |
 | Захват golden guard/panic (фаза 4, 4D): tray guard/panic, самосвертка; глобалы эскалации tray устанавливались на время захвата, `overdue` — с mock `time.time` | `tools/capture_goldens_guard.py`, `tests/guard_corpus.py`, `tests/goldens/guard_corpus.json` (76 кейсов) | 9632f25 |
-| Захват golden updates (фаза 4, 4E): tray app_update/updates + omavpn_core.updater, самосвертка vendored==core | `tools/capture_goldens_updates.py`, `tests/updates_corpus.py`, `tests/goldens/updates_corpus.json` (88 кейсов) | (этот коммит) |
+| Захват golden updates (фаза 4, 4E): tray app_update/updates + omavpn_core.updater, самосвертка vendored==core | `tools/capture_goldens_updates.py`, `tests/updates_corpus.py`, `tests/goldens/updates_corpus.json` (88 кейсов) | 53951c0 |
+| Захват golden transfer (фаза 4, 4F): tray transfer + omavpn_core.transfer, самосвертка; `known_keys` в golden; bytes/huge/object() — юнит-тесты (вне golden — не JSON) | `tools/capture_goldens_transfer.py`, `tests/transfer_corpus.py`, `tests/goldens/transfer_corpus.json` (78 кейсов) | (этот коммит) |
 | CI ядра: pytest-матрица ubuntu+windows × Python 3.10–3.13, ruff, валидатор | `.github/workflows/ci.yml` | 5235d90 |
 | CI приложений: apps-tray (windows, unittest -v, timeout 60), apps-omarchy (ubuntu, pytest, timeout 15) | `.github/workflows/ci.yml` | b8a250e, 6c4f94d |
 
@@ -480,7 +497,9 @@
   - [x] 4E: updates — чистое ядро версий/релиза/URL (golden 88 кейсов;
     96 тестов; I/O-механизмы и сценарии partial/UAC/публикация — фаза 5;
     D-034).
-  - [ ] 4F transfer, 4G пресеты, 4H wizard, 4I E5-парсеры.
+  - [x] 4F: transfer — чистое ядро переноса (golden 78 кейсов; 86 тестов;
+    оркестрация и зависимые vpn/profiles — фаза 5; D-035).
+  - [ ] 4G пресеты, 4H wizard, 4I E5-парсеры.
   - [ ] 4A.2 (фаза 5): внедрение механизма миграции в приложения —
     omarchy `migrate_legacy` и tray `load_config` на ядро (golden-сверка
     с оригиналами, по образцу 3E).
