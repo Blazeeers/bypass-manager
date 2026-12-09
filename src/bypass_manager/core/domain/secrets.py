@@ -11,7 +11,7 @@
 
 Происхождение (PLAN.md §4): база — реализация bypass-omarchy 4.1.2
 (суперсет tray: маскировка ссылок подписок в свободном тексте); юнион
-тестов с bypass-tray — в ``tests/test_secrets.py`` ядра.
+тестов — ``tests/test_secrets_tray.py`` и ``tests/test_secrets_omarchy.py``.
 """
 
 from __future__ import annotations
