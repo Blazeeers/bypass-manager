@@ -58,6 +58,13 @@
     (29/10/15/19/176), батареи обоих приложений и эквивалентность
     links — зелёные. Найдено и исправлено: неточность имён тест-файлов
     в докстринге secrets.py.
+12. **Фаза 2, подшаг 2C: пресеты и шаблоны профилей** — обнаружено
+    расхождение семантик apply/active (tray: новый словарь + matching;
+    omarchy: мутация + scenario_snapshot) → слияние отложено в фазу 4
+    по golden-тестам (D-022). В ядро: `presets.py` (копия omarchy +
+    параметр `defaults`; юнион 10+3 теста) и `profile_templates.py`
+    (побайтовая копия tray, 10 шаблонов; 6 тестов). Найден и исправлен
+    собственный тест с неверным ожиданием (defaults vs «max»).
 
 ## Фазы PLAN.md (§9)
 
@@ -67,7 +74,7 @@
 | 0 Скелет | ✅ готово | 09.12.2026 | см. реестр ниже; CI зелёный на обеих ОС |
 | 1 Манифест и загрузчик | 🟡 в работе | 09.12.2026 | ядро + манифест (0 TODO) готовы; tray: шаги A и B готовы; omarchy: шаг C1 готов (установщики на манифест); **остался C2 — полная бутстрап-цепочка §5.3 после упаковки ядра** |
 | 1+ Проверка сборок | ❌ не начата | — | возможна только после внедрения и первой сборки |
-| 2 Листовые модули | 🟡 в работе | 09.12.2026 | 2A (secrets+версии) и 2B (blocked-валидация) готовы; впереди 2C presets-данные, 2D transfer, 2E links-остаток |
+| 2 Листовые модули | 🟡 в работе | 09.12.2026 | 2A, 2B готовы; 2C (пресеты+шаблоны) готов, слияние семантик пресетов — фаза 4 по golden-тестам (D-022); впереди 2D transfer, 2E links-остаток |
 | 3 Конфиг Xray | ❌ не начата | — | выделение из bin/omavpn |
 | 4 Поведение | ❌ не начата | — | health/routes/guard/panic/updates + миграции |
 | 5 Адаптеры | ❌ не начата | — | platforms/windows, platforms/linux |
@@ -88,6 +95,8 @@
 | Маскирование секретов (фаза 2, 2A): ссылки/параметры/структуры + ссылки подписок в тексте — копия omarchy 4.1.2 (суперсет tray) | `secrets.py` | b9784db | test_secrets_tray.py (29, юнион) + test_secrets_omarchy.py (10) |
 | Сравнение версий (фаза 2, 2A): `version_key` (алгоритм omarchy — суперсет) + `version_gt` | `versions.py` | b9784db | test_versions.py (15: юнион tray+omarchy кейсов) |
 | Валидация geosite Re:filter (фаза 2, 2B): protobuf-разбор GeoSiteList + `is_valid` с явными порогами — копия tray без переписывания | `blocked.py` | 4a744c1 | test_blocked.py (19: синтетика + сценарии smoke); сверка с реальным dat-файлом — идентично |
+| Сценарии настроек (фаза 2, 2C): копия omarchy `presets.py` + явный параметр `defaults` (Defaults приложения — на вызывающем); слияние с tray-семантикой — фаза 4 (D-022) | `presets.py` | 95e882f | test_presets_core.py (13: юнион omarchy + новые на defaults) |
+| Шаблоны профилей (фаза 2, 2C): побайтовая копия tray `profile_templates.py` (10 шаблонов) | `profile_templates.py` | 95e882f | test_profile_templates_core.py (6; validate/create — приложение, фаза 4/5) |
 
 ### Ядро — сервисы (`src/bypass_manager/core/services/`)
 
@@ -170,7 +179,7 @@
 
 ## Тестирование (состояние на 09.12.2026)
 
-- **Ядро:** `.venv/bin/python -m pytest` — 176 passed (офлайн; +54 от 2A, +19 от 2B); `ruff check src tests tools` — чисто; `tools/validate_manifest.py` — валиден, 0 TODO.
+- **Ядро:** `.venv/bin/python -m pytest` — 195 passed (офлайн; +54 от 2A, +19 от 2B, +19 от 2C); `ruff check src tests tools` — чисто; `tools/validate_manifest.py` — валиден, 0 TODO.
 - **Эквивалентность links с эталоном:** скрипт сверки против bypass-tray — 0 расхождений (parse_link/links_from_text/parse_input).
 - **omarchy 4.1.2 (Linux):** `pytest tests/` в `apps/bypass-omarchy` — 1527 passed (1511 база + 16 тестов шага C1); на ubuntu-раннере ~86 тестов скипаются (среда), ETXTBSY-тест починен.
 - **tray v2.0.3.1 + интеграция:** 1386 тест на Linux (1360 базовых + 24 manager + 2 blocked); 62 платформозависимых падения идентичны базовому дереву (дифф пуст — новых падений от шагов A/B ноль). Штатный прогон — CI windows-latest (исторически медленный runner).
