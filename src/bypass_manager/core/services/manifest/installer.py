@@ -34,6 +34,10 @@ _PLATFORM_FORMS = {
 #: что и цель: rename атомарен только в пределах одной ФС (§5.4).
 _PART_SUFFIX = ".part"
 
+#: Потолок размера ассета: дефолт порта Http (512 КБ) рассчитан на
+#: подписки, а архивы компонентов — десятки мегабайт.
+MAX_ASSET_BYTES = 256 * 1024 * 1024
+
 
 class ComponentInstaller:
     """Ставит один компонент манифеста через порты Http/Fs/Locks."""
@@ -96,7 +100,8 @@ class ComponentInstaller:
         staging = target / (file_name + _PART_SUFFIX)
         final = target / file_name
         try:
-            code, data = self._http.get(url, timeout=120.0)
+            code, data = self._http.get(url, timeout=120.0,
+                                        max_bytes=MAX_ASSET_BYTES)
         except OSError as exc:
             raise ManifestError(f"не удалось скачать {url}: {exc}") from exc
         if code != 200:

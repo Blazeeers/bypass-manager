@@ -59,10 +59,12 @@ class FakeHttp:
     def __init__(self, responses: dict[str, tuple[int, bytes]] | None = None):
         self.responses = responses or {}
         self.requests: list[str] = []
+        self.kwargs: list[dict] = []
 
     def get(self, url: str, *, timeout: float = 25.0,
             max_bytes: int = 512 * 1024) -> tuple[int, bytes]:
         self.requests.append(url)
+        self.kwargs.append({"timeout": timeout, "max_bytes": max_bytes})
         return self.responses.get(url, (404, b""))
 
 
@@ -228,6 +230,12 @@ class TestInstall:
         env["http"].responses.pop(URL)
         with pytest.raises(ManifestError, match="HTTP 404"):
             env["installer"].install("tgws", "linux/amd64", env["target"])
+
+    def test_asset_download_uses_large_max_bytes(self, env) -> None:
+        # Дефолт порта Http (512 КБ) — для подписок; архивы компонентов
+        # десятки мегабайт, установщик обязан передать свой потолок.
+        env["installer"].install("tgws", "linux/amd64", env["target"])
+        assert env["http"].kwargs[0]["max_bytes"] > 1024 * 1024
 
 
 class TestConcurrencyAndInterruption:
