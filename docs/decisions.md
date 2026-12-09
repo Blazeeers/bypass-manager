@@ -922,3 +922,49 @@ golden-тестам обеих сторон).
   matching→первый пресет, нормализация routing_mode, snapshot, strip в
   ``tray_get``) — все ловятся (пробел strip-кейса закрыт: добавлен
   ``" zapret "``), пробелов нет.
+
+## D-037. Фаза 4, подшаг 4H: wizard — чистый FSM мастера (09.12.2026)
+
+PLAN §9 фаза 4: «golden-тесты routes/health/wizard из обоих проектов»;
+PLAN §3: ``core/domain/wizard`` — «FSM-мастер».
+
+**Расхождение сторон (не унифицировано)**: omarchy-мастер — функциональный
+FSM над состоянием ``{needed, step, done[], skipped[], done_at,
+snooze_until}``; tray-мастер — класс ``Wizard`` с ДРУГОЙ моделью состояния
+(``{schema, step, done_at, skipped[], results{}, notes{}}`` — без
+``needed``/``done[]``/``snooze_until``) и прикладным ``needs_run``
+(проверка установки компонентов — I/O). Общий словарь шагов
+(``STEPS``/``SKIPPABLE`` — 8 шагов онбординга: transfer/components/vpn/
+telegram/profiles/strategy/verify/autostart; strategy нельзя пропустить).
+Ядро несёт канонический omarchy-FSM (PLAN §3 — «FSM-мастер»); tray-сторона
+— чистый хелпер ``tray_is_done``; унификация API/модели и tray-переходы
+(``current_step``/``can_back``/``can_next`` — требуют tray-нормализации) —
+фаза 5+.
+
+**Шов Clock**: omarchy ``_advance``/``finish`` ставят ``done_at =
+time.time()``; ядро принимает ``now`` параметром (порт Clock; ``later``/
+``needs_run`` шов уже имели в оригинале). При ``now=None`` — ``time.time()``
+(поведение оригинала).
+
+**Отложено (фаза 5+)**: tray-класс ``Wizard`` (модель состояния иная),
+tray-переходы ``current_step``/``can_back``/``can_next`` (требуют
+tray-нормализации ``schema/results/notes`` + ``failed:<step>``),
+прикладной tray ``needs_run`` (проверка установки компонентов — I/O).
+
+Доставка:
+- ``core/domain/wizard.py``: канонический omarchy-FSM (публичные имена) —
+  ``STEPS``/``SKIPPABLE``/``SNOOZE_SECONDS``/``WizardError``/``blank``/
+  ``normalise``/``report``/``status``/``next``/``back``/``skip``/``finish``/
+  ``later``/``reset``/``configured``/``needs_run`` (шов ``now`` у
+  ``next``/``skip``/``finish``) + tray-хелпер ``tray_is_done``.
+- Golden с обеих сторон (паттерн 3C/…/4G): ``tests/wizard_corpus.py`` +
+  ``tools/capture_goldens_wizard.py`` (самосвертка; vendored-FSM с
+  замоканным ``time.time``, core — с швом ``now``; ошибки по типу+тексту
+  ``WizardError``; tray ``is_done``) → ``tests/goldens/wizard_corpus.json``
+  (58 кейсов); ``tests/test_wizard_core.py`` (71 тест: goldens + живое
+  сравнение + юниты переходов/шов Clock/правил ``needs_run``/
+  ``configured``/tray-хелпера).
+- Ядро 1030 passed; ruff чисто; приложения на базе (не менялись).
+- Проверки: 6 мутаций FSM (последний шаг не ставит done, skip стратегии,
+  back с первого шага, игнор сна в needs_run, vpn-on в configured, done_at
+  в finish) — все ловятся, пробелов нет.

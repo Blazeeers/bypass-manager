@@ -6,6 +6,32 @@
 
 ## [Unreleased]
 
+### Добавлено (фаза 4, подшаг 4H: wizard — чистый FSM мастера)
+- `core/domain/wizard.py`: канонический omarchy-FSM мастера настройки
+  (PLAN §3 — «FSM-мастер»; PLAN §9 — «golden-тесты routes/health/wizard
+  из обоих проектов»): `STEPS`/`SKIPPABLE` (8 шагов онбординга — общий
+  словарь сторон; strategy пропустить нельзя), `blank`/`normalise`/
+  `report`/`status`/`next`/`back`/`skip`/`finish`/`later`/`reset`/
+  `configured`/`needs_run` + **шов Clock** `now` (omarchy `_advance`/
+  `finish` зовут `time.time()`; ядро принимает `now` параметром, при
+  `None` — поведение оригинала) + tray-хелпер `tray_is_done` (D-037).
+- **Расхождение сторон** (не унифицировано): tray-мастер — класс `Wizard`
+  с ДРУГОЙ моделью состояния (`schema/results/notes`, без
+  `needed`/`done[]`/`snooze_until`) и прикладным `needs_run` (проверка
+  установки компонентов — I/O). Ядро несёт канонический omarchy-FSM;
+  tray-переходы (`current_step`/`can_back`/`can_next` — требуют
+  tray-нормализации) и унификация API — фаза 5+.
+- Golden с обеих сторон (паттерн 3C/…/4G): `tests/wizard_corpus.py` +
+  `tools/capture_goldens_wizard.py` (самосвертка; vendored-FSM с
+  замоканным `time.time`, core — с швом `now`; ошибки по типу+тексту
+  `WizardError`) → `tests/goldens/wizard_corpus.json` (58 кейсов);
+  `tests/test_wizard_core.py` (71 тест: goldens + живое сравнение +
+  юниты переходов/шов Clock/правил needs_run/configured/tray-хелпера).
+- Ядро 1030 passed; ruff чисто; приложения на базе. Проверки: 6 мутаций
+  FSM (последний шаг не ставит done, skip стратегии, back с первого шага,
+  игнор сна в needs_run, vpn-on в configured, done_at в finish) — все
+  ловятся, пробелов нет.
+
 ### Добавлено (фаза 4, подшаг 4G: пресеты — tray-каталог + matching-семантика)
 - Отложение D-022 закрыто: контракты apply/active сторон **несовместимы**
   (tray: новый словарь + matching-active; omarchy: мутация + snapshot +

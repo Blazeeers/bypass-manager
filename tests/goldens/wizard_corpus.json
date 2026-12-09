@@ -1,0 +1,1535 @@
+{
+ "omarchy": {
+  "configured": [
+   {
+    "name": "profile_enabled",
+    "output": true,
+    "settings": {
+     "profiles": [
+      {
+       "enabled": true
+      }
+     ]
+    },
+    "state": {}
+   },
+   {
+    "name": "profile_disabled",
+    "output": false,
+    "settings": {
+     "profiles": [
+      {
+       "enabled": false
+      }
+     ]
+    },
+    "state": {}
+   },
+   {
+    "name": "vpn_state_on",
+    "output": true,
+    "settings": {},
+    "state": {
+     "vpn": {
+      "state": "on"
+     }
+    }
+   },
+   {
+    "name": "vpn_profile_name",
+    "output": true,
+    "settings": {},
+    "state": {
+     "vpn": {
+      "profile_name": "x"
+     }
+    }
+   },
+   {
+    "name": "vpn_state_off",
+    "output": false,
+    "settings": {},
+    "state": {
+     "vpn": {
+      "state": "off"
+     }
+    }
+   },
+   {
+    "name": "nothing",
+    "output": false,
+    "settings": {},
+    "state": {}
+   },
+   {
+    "name": "settings_not_dict",
+    "output": false,
+    "settings": "мусор",
+    "state": {}
+   },
+   {
+    "name": "state_not_dict",
+    "output": false,
+    "settings": {},
+    "state": "мусор"
+   }
+  ],
+  "needs_run": [
+   {
+    "name": "no_wizard_state",
+    "output": true,
+    "settings": {},
+    "state": {}
+   },
+   {
+    "name": "no_state_at_all",
+    "output": true,
+    "settings": null,
+    "state": {}
+   },
+   {
+    "name": "snoozed",
+    "output": false,
+    "settings": {},
+    "state": {
+     "wizard": {
+      "snooze_until": 1100.0,
+      "step": "transfer"
+     }
+    }
+   },
+   {
+    "name": "snooze_expired",
+    "output": true,
+    "settings": {},
+    "state": {
+     "wizard": {
+      "snooze_until": 900.0,
+      "step": "transfer"
+     }
+    }
+   },
+   {
+    "name": "done_not_needed_empty_settings",
+    "output": true,
+    "settings": null,
+    "state": {
+     "wizard": {
+      "needed": false,
+      "step": "done"
+     }
+    }
+   },
+   {
+    "name": "done_not_needed_with_settings",
+    "output": false,
+    "settings": {
+     "profiles": [
+      {
+       "enabled": true
+      }
+     ]
+    },
+    "state": {
+     "wizard": {
+      "needed": false,
+      "step": "done"
+     }
+    }
+   },
+   {
+    "name": "configured_profile_enabled",
+    "output": false,
+    "settings": {
+     "profiles": [
+      {
+       "enabled": true
+      }
+     ]
+    },
+    "state": {
+     "wizard": {
+      "step": "transfer"
+     }
+    }
+   },
+   {
+    "name": "configured_vpn_on",
+    "output": false,
+    "settings": {},
+    "state": {
+     "vpn": {
+      "state": "on"
+     },
+     "wizard": {
+      "step": "transfer"
+     }
+    }
+   },
+   {
+    "name": "configured_vpn_profile_name",
+    "output": false,
+    "settings": {},
+    "state": {
+     "vpn": {
+      "profile_name": "my"
+     },
+     "wizard": {
+      "step": "transfer"
+     }
+    }
+   },
+   {
+    "name": "not_configured",
+    "output": true,
+    "settings": {},
+    "state": {
+     "wizard": {
+      "step": "transfer"
+     }
+    }
+   },
+   {
+    "name": "empty_settings_dict",
+    "output": true,
+    "settings": {},
+    "state": {
+     "wizard": {
+      "step": "vpn"
+     }
+    }
+   }
+  ],
+  "normalise": [
+   {
+    "input": {},
+    "output": {
+     "done": [],
+     "done_at": 0.0,
+     "needed": true,
+     "skipped": [],
+     "snooze_until": 0.0,
+     "step": "transfer"
+    }
+   },
+   {
+    "input": {
+     "step": "vpn"
+    },
+    "output": {
+     "done": [],
+     "done_at": 0.0,
+     "needed": true,
+     "skipped": [],
+     "snooze_until": 0.0,
+     "step": "vpn"
+    }
+   },
+   {
+    "input": {
+     "step": "done"
+    },
+    "output": {
+     "done": [],
+     "done_at": 0.0,
+     "needed": true,
+     "skipped": [],
+     "snooze_until": 0.0,
+     "step": "done"
+    }
+   },
+   {
+    "input": {
+     "step": "мусор"
+    },
+    "output": {
+     "done": [],
+     "done_at": 0.0,
+     "needed": true,
+     "skipped": [],
+     "snooze_until": 0.0,
+     "step": "transfer"
+    }
+   },
+   {
+    "input": {
+     "done": [
+      "transfer",
+      "transfer",
+      "components"
+     ],
+     "done_at": 5,
+     "needed": false,
+     "skipped": [
+      "telegram",
+      "telegram",
+      "strategy"
+     ],
+     "snooze_until": "10",
+     "step": "vpn"
+    },
+    "output": {
+     "done": [
+      "transfer",
+      "components"
+     ],
+     "done_at": 5.0,
+     "needed": false,
+     "skipped": [
+      "telegram"
+     ],
+     "snooze_until": 10.0,
+     "step": "vpn"
+    }
+   },
+   {
+    "input": {
+     "done": "не список",
+     "step": "vpn"
+    },
+    "output": {
+     "done": [],
+     "done_at": 0.0,
+     "needed": true,
+     "skipped": [],
+     "snooze_until": 0.0,
+     "step": "vpn"
+    }
+   },
+   {
+    "input": "не словарь",
+    "output": {
+     "done": [],
+     "done_at": 0,
+     "needed": true,
+     "skipped": [],
+     "snooze_until": 0,
+     "step": "transfer"
+    }
+   },
+   {
+    "input": null,
+    "output": {
+     "done": [],
+     "done_at": 0,
+     "needed": true,
+     "skipped": [],
+     "snooze_until": 0,
+     "step": "transfer"
+    }
+   },
+   {
+    "input": {
+     "needed": "не bool"
+    },
+    "output": {
+     "done": [],
+     "done_at": 0.0,
+     "needed": true,
+     "skipped": [],
+     "snooze_until": 0.0,
+     "step": "transfer"
+    }
+   }
+  ],
+  "transitions": [
+   {
+    "kwargs": {},
+    "mutated": {
+     "wizard": {
+      "done": [],
+      "done_at": 0,
+      "needed": true,
+      "skipped": [],
+      "snooze_until": 0,
+      "step": "transfer"
+     }
+    },
+    "name": "status_initial",
+    "op": "status",
+    "output": [
+     "ok",
+     {
+      "can_back": false,
+      "can_next": true,
+      "done": [],
+      "done_at": 0,
+      "finished": false,
+      "index": 0,
+      "needed": true,
+      "ok": true,
+      "skipped": [],
+      "snooze_until": 0,
+      "step": "transfer",
+      "steps": [
+       "transfer",
+       "components",
+       "vpn",
+       "telegram",
+       "profiles",
+       "strategy",
+       "verify",
+       "autostart"
+      ],
+      "total": 8,
+      "wizard": {
+       "done": [],
+       "done_at": 0,
+       "needed": true,
+       "skipped": [],
+       "snooze_until": 0,
+       "step": "transfer"
+      }
+     }
+    ],
+    "state": {}
+   },
+   {
+    "kwargs": {},
+    "mutated": {
+     "wizard": {
+      "done": [],
+      "done_at": 0.0,
+      "needed": true,
+      "skipped": [],
+      "snooze_until": 0.0,
+      "step": "vpn"
+     }
+    },
+    "name": "status_after_next",
+    "op": "status",
+    "output": [
+     "ok",
+     {
+      "can_back": true,
+      "can_next": true,
+      "done": [],
+      "done_at": 0.0,
+      "finished": false,
+      "index": 2,
+      "needed": true,
+      "ok": true,
+      "skipped": [],
+      "snooze_until": 0.0,
+      "step": "vpn",
+      "steps": [
+       "transfer",
+       "components",
+       "vpn",
+       "telegram",
+       "profiles",
+       "strategy",
+       "verify",
+       "autostart"
+      ],
+      "total": 8,
+      "wizard": {
+       "done": [],
+       "done_at": 0.0,
+       "needed": true,
+       "skipped": [],
+       "snooze_until": 0.0,
+       "step": "vpn"
+      }
+     }
+    ],
+    "state": {
+     "wizard": {
+      "step": "vpn"
+     }
+    }
+   },
+   {
+    "kwargs": {},
+    "mutated": {
+     "wizard": {
+      "done": [],
+      "done_at": 0.0,
+      "needed": false,
+      "skipped": [],
+      "snooze_until": 0.0,
+      "step": "done"
+     }
+    },
+    "name": "status_done",
+    "op": "status",
+    "output": [
+     "ok",
+     {
+      "can_back": false,
+      "can_next": false,
+      "done": [],
+      "done_at": 0.0,
+      "finished": true,
+      "index": 8,
+      "needed": false,
+      "ok": true,
+      "skipped": [],
+      "snooze_until": 0.0,
+      "step": "done",
+      "steps": [
+       "transfer",
+       "components",
+       "vpn",
+       "telegram",
+       "profiles",
+       "strategy",
+       "verify",
+       "autostart"
+      ],
+      "total": 8,
+      "wizard": {
+       "done": [],
+       "done_at": 0.0,
+       "needed": false,
+       "skipped": [],
+       "snooze_until": 0.0,
+       "step": "done"
+      }
+     }
+    ],
+    "state": {
+     "wizard": {
+      "needed": false,
+      "step": "done"
+     }
+    }
+   },
+   {
+    "kwargs": {
+     "now": 1000.0
+    },
+    "mutated": {
+     "wizard": {
+      "done": [
+       "transfer"
+      ],
+      "done_at": 0,
+      "needed": true,
+      "skipped": [],
+      "snooze_until": 0.0,
+      "step": "components"
+     }
+    },
+    "name": "next_from_first",
+    "op": "next",
+    "output": [
+     "ok",
+     {
+      "can_back": true,
+      "can_next": true,
+      "done": [
+       "transfer"
+      ],
+      "done_at": 0,
+      "finished": false,
+      "index": 1,
+      "needed": true,
+      "ok": true,
+      "skipped": [],
+      "snooze_until": 0.0,
+      "step": "components",
+      "steps": [
+       "transfer",
+       "components",
+       "vpn",
+       "telegram",
+       "profiles",
+       "strategy",
+       "verify",
+       "autostart"
+      ],
+      "total": 8,
+      "wizard": {
+       "done": [
+        "transfer"
+       ],
+       "done_at": 0,
+       "needed": true,
+       "skipped": [],
+       "snooze_until": 0.0,
+       "step": "components"
+      }
+     }
+    ],
+    "state": {}
+   },
+   {
+    "kwargs": {
+     "now": 1000.0
+    },
+    "mutated": {
+     "wizard": {
+      "done": [
+       "vpn"
+      ],
+      "done_at": 0.0,
+      "needed": true,
+      "skipped": [],
+      "snooze_until": 0.0,
+      "step": "telegram"
+     }
+    },
+    "name": "next_from_vpn",
+    "op": "next",
+    "output": [
+     "ok",
+     {
+      "can_back": true,
+      "can_next": true,
+      "done": [
+       "vpn"
+      ],
+      "done_at": 0.0,
+      "finished": false,
+      "index": 3,
+      "needed": true,
+      "ok": true,
+      "skipped": [],
+      "snooze_until": 0.0,
+      "step": "telegram",
+      "steps": [
+       "transfer",
+       "components",
+       "vpn",
+       "telegram",
+       "profiles",
+       "strategy",
+       "verify",
+       "autostart"
+      ],
+      "total": 8,
+      "wizard": {
+       "done": [
+        "vpn"
+       ],
+       "done_at": 0.0,
+       "needed": true,
+       "skipped": [],
+       "snooze_until": 0.0,
+       "step": "telegram"
+      }
+     }
+    ],
+    "state": {
+     "wizard": {
+      "step": "vpn"
+     }
+    }
+   },
+   {
+    "kwargs": {
+     "now": 1000.0
+    },
+    "mutated": {
+     "wizard": {
+      "done": [
+       "autostart"
+      ],
+      "done_at": 1000.0,
+      "needed": false,
+      "skipped": [],
+      "snooze_until": 0.0,
+      "step": "done"
+     }
+    },
+    "name": "next_last_to_done",
+    "op": "next",
+    "output": [
+     "ok",
+     {
+      "can_back": false,
+      "can_next": false,
+      "done": [
+       "autostart"
+      ],
+      "done_at": 1000.0,
+      "finished": true,
+      "index": 8,
+      "needed": false,
+      "ok": true,
+      "skipped": [],
+      "snooze_until": 0.0,
+      "step": "done",
+      "steps": [
+       "transfer",
+       "components",
+       "vpn",
+       "telegram",
+       "profiles",
+       "strategy",
+       "verify",
+       "autostart"
+      ],
+      "total": 8,
+      "wizard": {
+       "done": [
+        "autostart"
+       ],
+       "done_at": 1000.0,
+       "needed": false,
+       "skipped": [],
+       "snooze_until": 0.0,
+       "step": "done"
+      }
+     }
+    ],
+    "state": {
+     "wizard": {
+      "step": "autostart"
+     }
+    }
+   },
+   {
+    "kwargs": {
+     "now": 1000.0
+    },
+    "mutated": {
+     "wizard": {
+      "done": [],
+      "done_at": 0.0,
+      "needed": false,
+      "skipped": [],
+      "snooze_until": 0.0,
+      "step": "done"
+     }
+    },
+    "name": "next_on_done_noop",
+    "op": "next",
+    "output": [
+     "ok",
+     {
+      "can_back": false,
+      "can_next": false,
+      "done": [],
+      "done_at": 0.0,
+      "finished": true,
+      "index": 8,
+      "needed": false,
+      "ok": true,
+      "skipped": [],
+      "snooze_until": 0.0,
+      "step": "done",
+      "steps": [
+       "transfer",
+       "components",
+       "vpn",
+       "telegram",
+       "profiles",
+       "strategy",
+       "verify",
+       "autostart"
+      ],
+      "total": 8,
+      "wizard": {
+       "done": [],
+       "done_at": 0.0,
+       "needed": false,
+       "skipped": [],
+       "snooze_until": 0.0,
+       "step": "done"
+      }
+     }
+    ],
+    "state": {
+     "wizard": {
+      "needed": false,
+      "step": "done"
+     }
+    }
+   },
+   {
+    "kwargs": {
+     "now": 1000.0,
+     "step": "telegram"
+    },
+    "mutated": {
+     "wizard": {
+      "done": [],
+      "done_at": 0.0,
+      "needed": true,
+      "skipped": [],
+      "snooze_until": 0.0,
+      "step": "vpn"
+     }
+    },
+    "name": "next_wrong_step_error",
+    "op": "next",
+    "output": [
+     "err",
+     "WizardError",
+     "сейчас шаг «vpn», а не «telegram»"
+    ],
+    "state": {
+     "wizard": {
+      "step": "vpn"
+     }
+    }
+   },
+   {
+    "kwargs": {
+     "now": 1000.0
+    },
+    "mutated": {
+     "wizard": {
+      "done": [
+       "transfer"
+      ],
+      "done_at": 0.0,
+      "needed": true,
+      "skipped": [],
+      "snooze_until": 0.0,
+      "step": "components"
+     }
+    },
+    "name": "next_unknown_step_reset",
+    "op": "next",
+    "output": [
+     "ok",
+     {
+      "can_back": true,
+      "can_next": true,
+      "done": [
+       "transfer"
+      ],
+      "done_at": 0.0,
+      "finished": false,
+      "index": 1,
+      "needed": true,
+      "ok": true,
+      "skipped": [],
+      "snooze_until": 0.0,
+      "step": "components",
+      "steps": [
+       "transfer",
+       "components",
+       "vpn",
+       "telegram",
+       "profiles",
+       "strategy",
+       "verify",
+       "autostart"
+      ],
+      "total": 8,
+      "wizard": {
+       "done": [
+        "transfer"
+       ],
+       "done_at": 0.0,
+       "needed": true,
+       "skipped": [],
+       "snooze_until": 0.0,
+       "step": "components"
+      }
+     }
+    ],
+    "state": {
+     "wizard": {
+      "step": "мусор"
+     }
+    }
+   },
+   {
+    "kwargs": {},
+    "mutated": {
+     "wizard": {
+      "done": [],
+      "done_at": 0.0,
+      "needed": true,
+      "skipped": [],
+      "snooze_until": 0.0,
+      "step": "components"
+     }
+    },
+    "name": "back_from_vpn",
+    "op": "back",
+    "output": [
+     "ok",
+     {
+      "can_back": true,
+      "can_next": true,
+      "done": [],
+      "done_at": 0.0,
+      "finished": false,
+      "index": 1,
+      "needed": true,
+      "ok": true,
+      "skipped": [],
+      "snooze_until": 0.0,
+      "step": "components",
+      "steps": [
+       "transfer",
+       "components",
+       "vpn",
+       "telegram",
+       "profiles",
+       "strategy",
+       "verify",
+       "autostart"
+      ],
+      "total": 8,
+      "wizard": {
+       "done": [],
+       "done_at": 0.0,
+       "needed": true,
+       "skipped": [],
+       "snooze_until": 0.0,
+       "step": "components"
+      }
+     }
+    ],
+    "state": {
+     "wizard": {
+      "step": "vpn"
+     }
+    }
+   },
+   {
+    "kwargs": {},
+    "mutated": {
+     "wizard": {
+      "done": [],
+      "done_at": 0,
+      "needed": true,
+      "skipped": [],
+      "snooze_until": 0.0,
+      "step": "transfer"
+     }
+    },
+    "name": "back_from_first_error",
+    "op": "back",
+    "output": [
+     "err",
+     "WizardError",
+     "это первый шаг мастера"
+    ],
+    "state": {}
+   },
+   {
+    "kwargs": {},
+    "mutated": {
+     "wizard": {
+      "done": [],
+      "done_at": 0.0,
+      "needed": true,
+      "skipped": [],
+      "snooze_until": 0.0,
+      "step": "done"
+     }
+    },
+    "name": "back_from_done_error",
+    "op": "back",
+    "output": [
+     "err",
+     "WizardError",
+     "мастер уже завершён"
+    ],
+    "state": {
+     "wizard": {
+      "step": "done"
+     }
+    }
+   },
+   {
+    "kwargs": {
+     "step": "telegram"
+    },
+    "mutated": {
+     "wizard": {
+      "done": [],
+      "done_at": 0.0,
+      "needed": true,
+      "skipped": [],
+      "snooze_until": 0.0,
+      "step": "vpn"
+     }
+    },
+    "name": "back_wrong_step_error",
+    "op": "back",
+    "output": [
+     "err",
+     "WizardError",
+     "сейчас шаг «vpn», а не «telegram»"
+    ],
+    "state": {
+     "wizard": {
+      "step": "vpn"
+     }
+    }
+   },
+   {
+    "kwargs": {
+     "now": 1000.0
+    },
+    "mutated": {
+     "wizard": {
+      "done": [],
+      "done_at": 0.0,
+      "needed": true,
+      "skipped": [
+       "telegram"
+      ],
+      "snooze_until": 0.0,
+      "step": "profiles"
+     }
+    },
+    "name": "skip_telegram",
+    "op": "skip",
+    "output": [
+     "ok",
+     {
+      "can_back": true,
+      "can_next": true,
+      "done": [],
+      "done_at": 0.0,
+      "finished": false,
+      "index": 4,
+      "needed": true,
+      "ok": true,
+      "skipped": [
+       "telegram"
+      ],
+      "snooze_until": 0.0,
+      "step": "profiles",
+      "steps": [
+       "transfer",
+       "components",
+       "vpn",
+       "telegram",
+       "profiles",
+       "strategy",
+       "verify",
+       "autostart"
+      ],
+      "total": 8,
+      "wizard": {
+       "done": [],
+       "done_at": 0.0,
+       "needed": true,
+       "skipped": [
+        "telegram"
+       ],
+       "snooze_until": 0.0,
+       "step": "profiles"
+      }
+     }
+    ],
+    "state": {
+     "wizard": {
+      "step": "telegram"
+     }
+    }
+   },
+   {
+    "kwargs": {
+     "now": 1000.0
+    },
+    "mutated": {
+     "wizard": {
+      "done": [],
+      "done_at": 0.0,
+      "needed": true,
+      "skipped": [],
+      "snooze_until": 0.0,
+      "step": "strategy"
+     }
+    },
+    "name": "skip_strategy_error",
+    "op": "skip",
+    "output": [
+     "err",
+     "WizardError",
+     "шаг «strategy» пропустить нельзя"
+    ],
+    "state": {
+     "wizard": {
+      "step": "strategy"
+     }
+    }
+   },
+   {
+    "kwargs": {
+     "now": 1000.0,
+     "step": "telegram"
+    },
+    "mutated": {
+     "wizard": {
+      "done": [],
+      "done_at": 0.0,
+      "needed": true,
+      "skipped": [],
+      "snooze_until": 0.0,
+      "step": "vpn"
+     }
+    },
+    "name": "skip_wrong_step_error",
+    "op": "skip",
+    "output": [
+     "err",
+     "WizardError",
+     "сейчас шаг «vpn», а не «telegram»"
+    ],
+    "state": {
+     "wizard": {
+      "step": "vpn"
+     }
+    }
+   },
+   {
+    "kwargs": {
+     "now": 1000.0
+    },
+    "mutated": {
+     "wizard": {
+      "done": [],
+      "done_at": 1000.0,
+      "needed": false,
+      "skipped": [
+       "autostart"
+      ],
+      "snooze_until": 0.0,
+      "step": "done"
+     }
+    },
+    "name": "skip_last_to_done",
+    "op": "skip",
+    "output": [
+     "ok",
+     {
+      "can_back": false,
+      "can_next": false,
+      "done": [],
+      "done_at": 1000.0,
+      "finished": true,
+      "index": 8,
+      "needed": false,
+      "ok": true,
+      "skipped": [
+       "autostart"
+      ],
+      "snooze_until": 0.0,
+      "step": "done",
+      "steps": [
+       "transfer",
+       "components",
+       "vpn",
+       "telegram",
+       "profiles",
+       "strategy",
+       "verify",
+       "autostart"
+      ],
+      "total": 8,
+      "wizard": {
+       "done": [],
+       "done_at": 1000.0,
+       "needed": false,
+       "skipped": [
+        "autostart"
+       ],
+       "snooze_until": 0.0,
+       "step": "done"
+      }
+     }
+    ],
+    "state": {
+     "wizard": {
+      "step": "autostart"
+     }
+    }
+   },
+   {
+    "kwargs": {
+     "now": 1000.0
+    },
+    "mutated": {
+     "wizard": {
+      "done": [],
+      "done_at": 1000.0,
+      "needed": false,
+      "skipped": [],
+      "snooze_until": 0.0,
+      "step": "done"
+     }
+    },
+    "name": "finish_from_mid",
+    "op": "finish",
+    "output": [
+     "ok",
+     {
+      "can_back": false,
+      "can_next": false,
+      "done": [],
+      "done_at": 1000.0,
+      "finished": true,
+      "index": 8,
+      "needed": false,
+      "ok": true,
+      "skipped": [],
+      "snooze_until": 0.0,
+      "step": "done",
+      "steps": [
+       "transfer",
+       "components",
+       "vpn",
+       "telegram",
+       "profiles",
+       "strategy",
+       "verify",
+       "autostart"
+      ],
+      "total": 8,
+      "wizard": {
+       "done": [],
+       "done_at": 1000.0,
+       "needed": false,
+       "skipped": [],
+       "snooze_until": 0.0,
+       "step": "done"
+      }
+     }
+    ],
+    "state": {
+     "wizard": {
+      "step": "vpn"
+     }
+    }
+   },
+   {
+    "kwargs": {
+     "now": 1000.0
+    },
+    "mutated": {
+     "wizard": {
+      "done": [],
+      "done_at": 0,
+      "needed": true,
+      "skipped": [],
+      "snooze_until": 605800.0,
+      "step": "transfer"
+     }
+    },
+    "name": "later_default",
+    "op": "later",
+    "output": [
+     "ok",
+     {
+      "can_back": false,
+      "can_next": true,
+      "done": [],
+      "done_at": 0,
+      "finished": false,
+      "index": 0,
+      "needed": true,
+      "ok": true,
+      "skipped": [],
+      "snooze_until": 605800.0,
+      "step": "transfer",
+      "steps": [
+       "transfer",
+       "components",
+       "vpn",
+       "telegram",
+       "profiles",
+       "strategy",
+       "verify",
+       "autostart"
+      ],
+      "total": 8,
+      "wizard": {
+       "done": [],
+       "done_at": 0,
+       "needed": true,
+       "skipped": [],
+       "snooze_until": 605800.0,
+       "step": "transfer"
+      }
+     }
+    ],
+    "state": {}
+   },
+   {
+    "kwargs": {
+     "now": 1000.0,
+     "seconds": 3600
+    },
+    "mutated": {
+     "wizard": {
+      "done": [],
+      "done_at": 0,
+      "needed": true,
+      "skipped": [],
+      "snooze_until": 4600.0,
+      "step": "transfer"
+     }
+    },
+    "name": "later_custom",
+    "op": "later",
+    "output": [
+     "ok",
+     {
+      "can_back": false,
+      "can_next": true,
+      "done": [],
+      "done_at": 0,
+      "finished": false,
+      "index": 0,
+      "needed": true,
+      "ok": true,
+      "skipped": [],
+      "snooze_until": 4600.0,
+      "step": "transfer",
+      "steps": [
+       "transfer",
+       "components",
+       "vpn",
+       "telegram",
+       "profiles",
+       "strategy",
+       "verify",
+       "autostart"
+      ],
+      "total": 8,
+      "wizard": {
+       "done": [],
+       "done_at": 0,
+       "needed": true,
+       "skipped": [],
+       "snooze_until": 4600.0,
+       "step": "transfer"
+      }
+     }
+    ],
+    "state": {}
+   },
+   {
+    "kwargs": {
+     "now": 1000.0,
+     "seconds": 1
+    },
+    "mutated": {
+     "wizard": {
+      "done": [],
+      "done_at": 0,
+      "needed": true,
+      "skipped": [],
+      "snooze_until": 1060.0,
+      "step": "transfer"
+     }
+    },
+    "name": "later_below_min",
+    "op": "later",
+    "output": [
+     "ok",
+     {
+      "can_back": false,
+      "can_next": true,
+      "done": [],
+      "done_at": 0,
+      "finished": false,
+      "index": 0,
+      "needed": true,
+      "ok": true,
+      "skipped": [],
+      "snooze_until": 1060.0,
+      "step": "transfer",
+      "steps": [
+       "transfer",
+       "components",
+       "vpn",
+       "telegram",
+       "profiles",
+       "strategy",
+       "verify",
+       "autostart"
+      ],
+      "total": 8,
+      "wizard": {
+       "done": [],
+       "done_at": 0,
+       "needed": true,
+       "skipped": [],
+       "snooze_until": 1060.0,
+       "step": "transfer"
+      }
+     }
+    ],
+    "state": {}
+   },
+   {
+    "kwargs": {
+     "now": 1000.0,
+     "seconds": 1000000000
+    },
+    "mutated": {
+     "wizard": {
+      "done": [],
+      "done_at": 0,
+      "needed": true,
+      "skipped": [],
+      "snooze_until": 31537000.0,
+      "step": "transfer"
+     }
+    },
+    "name": "later_above_max",
+    "op": "later",
+    "output": [
+     "ok",
+     {
+      "can_back": false,
+      "can_next": true,
+      "done": [],
+      "done_at": 0,
+      "finished": false,
+      "index": 0,
+      "needed": true,
+      "ok": true,
+      "skipped": [],
+      "snooze_until": 31537000.0,
+      "step": "transfer",
+      "steps": [
+       "transfer",
+       "components",
+       "vpn",
+       "telegram",
+       "profiles",
+       "strategy",
+       "verify",
+       "autostart"
+      ],
+      "total": 8,
+      "wizard": {
+       "done": [],
+       "done_at": 0,
+       "needed": true,
+       "skipped": [],
+       "snooze_until": 31537000.0,
+       "step": "transfer"
+      }
+     }
+    ],
+    "state": {}
+   },
+   {
+    "kwargs": {},
+    "mutated": {},
+    "name": "reset",
+    "op": "reset",
+    "output": [
+     "ok",
+     {
+      "done": [],
+      "done_at": 0,
+      "needed": true,
+      "skipped": [],
+      "snooze_until": 0,
+      "step": "transfer"
+     }
+    ],
+    "state": {}
+   },
+   {
+    "kwargs": {},
+    "mutated": {
+     "wizard": {
+      "done": [],
+      "done_at": 0.0,
+      "needed": false,
+      "skipped": [],
+      "snooze_until": 0.0,
+      "step": "done"
+     }
+    },
+    "name": "status_after_finish",
+    "op": "status",
+    "output": [
+     "ok",
+     {
+      "can_back": false,
+      "can_next": false,
+      "done": [],
+      "done_at": 0.0,
+      "finished": true,
+      "index": 8,
+      "needed": false,
+      "ok": true,
+      "skipped": [],
+      "snooze_until": 0.0,
+      "step": "done",
+      "steps": [
+       "transfer",
+       "components",
+       "vpn",
+       "telegram",
+       "profiles",
+       "strategy",
+       "verify",
+       "autostart"
+      ],
+      "total": 8,
+      "wizard": {
+       "done": [],
+       "done_at": 0.0,
+       "needed": false,
+       "skipped": [],
+       "snooze_until": 0.0,
+       "step": "done"
+      }
+     }
+    ],
+    "state": {
+     "wizard": {
+      "needed": false,
+      "step": "done"
+     }
+    }
+   }
+  ]
+ },
+ "tray": {
+  "tray_is_done": [
+   {
+    "name": "done",
+    "output": true,
+    "state": {
+     "wizard": {
+      "step": "done"
+     }
+    }
+   },
+   {
+    "name": "mid",
+    "output": false,
+    "state": {
+     "wizard": {
+      "step": "vpn"
+     }
+    }
+   },
+   {
+    "name": "failed_step",
+    "output": false,
+    "state": {
+     "wizard": {
+      "step": "failed:components"
+     }
+    }
+   },
+   {
+    "name": "no_wizard",
+    "output": false,
+    "state": {}
+   },
+   {
+    "name": "not_dict",
+    "output": false,
+    "state": "мусор"
+   },
+   {
+    "name": "none",
+    "output": false,
+    "state": null
+   }
+  ]
+ }
+}
