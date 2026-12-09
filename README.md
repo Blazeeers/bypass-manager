@@ -18,7 +18,12 @@ PLAN.md v2 (правки из [issue #1](https://github.com/Blazeeers/bypass-man
 разбор vless/vmess/trojan/ss и подписок, манифест с проверенными sha256,
 валидатор, CI ubuntu+windows, Python 3.10–3.13) и фаза 1 (загрузчик
 компонентов: `core/services/manifest` — sha256 до публикации, атомарная
-замена, лок-сериализация, бэкапы).
+замена, лок-сериализация, бэкапы; манифест закреплён полностью, 0 TODO).
+
+**Монорепо** (решение 09.12.2026, D-016): приложения вендорены в
+`apps/bypass-tray` (v2.0.3.1) и `apps/bypass-omarchy` (v4.1.2); исходные
+репозитории заморожены. Общий CI гоняет все сьюты: ядро (матрица),
+tray (windows), omarchy (ubuntu).
 
 - План подготовки — [PLAN.md](PLAN.md)
 - Контракт API (черновик) — [docs/CONTRACT.md](docs/CONTRACT.md)
