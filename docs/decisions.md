@@ -145,3 +145,28 @@ v4.1.2 (commit 073db4f). История — в исходных репозито
 платформозависима: schtasks XML, winreg, CRLF — на Linux они падают
 закономерно, это не регрессия), omarchy — ubuntu-latest. Заменяет
 модель потребления «пиннутый тег» (D-012) и правит §6/§12 PLAN.md.
+
+## D-017. Шов интеграции bypass-tray с ядром (фаза 1, шаг A, 09.12.2026)
+
+Первое внедрение — путь `xray.ensure_core/_download_core`:
+
+- Точка входа — `apps/bypass-tray/src/bypass_tray/manager.py`:
+  `fetch_verified_asset(component, dest)` со настоящими портами
+  (Http — urllib, Fs — pathlib с `os.replace`, Locks — лок-файл
+  portable); пути манифеста: env `BYPASS_MANAGER_MANIFEST` → PyInstaller
+  bundle (`sys._MEIPASS`) → поиск вверх от модуля (в монорепо находит
+  корневой `manifest/components.json`).
+- Импорт manager в `xray.py` — **ленивый** (внутри функции): tray не
+  ломается, если ядро не установлено; любая неудача загрузки сохраняется
+  по старому контракту (`False` → ensure_core вернёт None).
+- Транспорт оставлен на `urllib` сознательно: моки `urlopen` в сьютe
+  tray продолжают работать.
+- `CORE_URL` в xray.py ВОССТАНОВЛЕН после удаления: `components_auto`
+  (часовая автоустановка, второй путь загрузки) ещё использует его —
+  «по одному модулю за раз»: миграция components_auto/install_zapret/
+  install_tgws/blocked на manager — шаг B фазы 1. Дыра «latest без
+  хеша» через components_auto закрывается там же.
+- CI apps-tray ставит ядро (`pip install -e .`) перед прогоном сьютa.
+- Проверка интеграции: полный tray-сьют 1381 тест, список падений
+  идентичен базовому (62 платформозависимых), новых падений ноль
+  (сверка диффом с оригинальным деревом v2.0.3.1).

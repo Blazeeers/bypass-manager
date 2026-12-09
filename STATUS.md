@@ -21,6 +21,10 @@
    CI-задачи приложений.
 5. **Устойчивость CI** — ETXTBSY-скип для omarchy на раннерах, timeout
    и `-v` для tray; lessons Windows (cp1252, os.replace) зафиксированы.
+6. **Ревью-проход и шаг A интеграции tray** — харденинг имён файлов
+   манифеста, фикс max_bytes, `manager.py` + перевод `xray._download_core`
+   на манифест (дыра «latest без хеша» через ensure_core закрыта;
+   components_auto — шаг B).
 
 ## Фазы PLAN.md (§9)
 
@@ -28,7 +32,7 @@
 |---|---|---|---|
 | 0.1 Инвентаризация и факты | ✅ готово | 09.12.2026 | side-effects.md, stats.py, §4 исправлена, JSON-манифест |
 | 0 Скелет | ✅ готово | 09.12.2026 | см. реестр ниже; CI зелёный на обеих ОС |
-| 1 Манифест и загрузчик | 🟡 ядро готово | 09.12.2026 | загрузчик + манифест (0 TODO) готовы; **внедрение в приложения не сделано** |
+| 1 Манифест и загрузчик | 🟡 в работе | 09.12.2026 | ядро + манифест (0 TODO) готовы; внедрение: tray-путь `ensure_core` — шаг A готов, **шаг B (components_auto/zapret/tgws/refilter + omarchy install.sh) — впереди** |
 | 1+ Проверка сборок | ❌ не начата | — | возможна только после внедрения и первой сборки |
 | 2 Листовые модули | ❌ не начата | — | secrets, версии, presets, transfer, blocked |
 | 3 Конфиг Xray | ❌ не начата | — | выделение из bin/omavpn |
@@ -57,7 +61,7 @@
 | Расширение Fs: read_bytes/write_bytes/mkdir/rename (атомарная замена, Windows-нюанс в докстринге) | `ports.py` | 7e435b1, 389fcdf | test_ports_contract.py |
 | Порт Locks — сериализация обновлений (§5.4.2, D-013) | `ports.py` | 7e435b1 | test_ports_contract.py |
 | Загрузчик манифеста через Fs-порт | `manifest/loader.py` | 7e435b1 | test_manifest_installer.py::TestLoader |
-| Установщик компонента: загрузка → sha256 ДО публикации → staging → атомарный rename → бэкап (лимит 3) → отказ при занятом файле (§5.4, D-014) | `manifest/installer.py` | 7e435b1 | test_manifest_installer.py: хеш/отказы/прерывание/конкурентный запуск |
+| Установщик компонента: загрузка → sha256 ДО публикации → staging → атомарный rename → бэкап (лимит 3) → отказ при занятом файле (§5.4, D-014); `max_bytes=256 МБ` для ассетов | `manifest/installer.py` | 7e435b1, 8997014 | test_manifest_installer.py: хеш/отказы/прерывание/конкурентный запуск/max_bytes |
 
 ### Платформы
 
@@ -90,6 +94,9 @@
 | Вендор apps/bypass-tray v2.0.3.1 (def3d8b) — снапшот; исходный репозиторий заморожен | `apps/bypass-tray/` | 1cc4cd2 |
 | Вендор apps/bypass-omarchy v4.1.2 (073db4f) — снапшот; исходный репозиторий заморожен | `apps/bypass-omarchy/` | 1cc4cd2 |
 | Починен ETXTBSY-тест omarchy: среды без этого поведения ядра скипаются честно (Linux-поведение не изменено) | `apps/bypass-omarchy/tests/test_install_atomic_binaries.py` | 6c4f94d |
+| Интеграция tray с ядром (шаг A, D-017): порты (urllib/pathlib/лок-файл), поиск манифеста, `fetch_verified_asset` | `apps/bypass-tray/src/bypass_tray/manager.py` | d3a2926 |
+| Путь `xray.ensure_core` на манифест: pinned-тег + sha256 до распаковки; ленивый импорт; контракт `False` сохранён | `apps/bypass-tray/src/bypass_tray/xray.py::_download_core` | d3a2926 |
+| 21 офлайн-тест интеграции tray (порты, лок stale-отбор, бэкап-ротация, распаковка/уборка) | `apps/bypass-tray/tests/test_manager.py` | d3a2926 |
 
 ### Документация
 
@@ -112,19 +119,28 @@
 | ETXTBSY отсутствует на ubuntu-раннерах | честный скип в вендоренном тесте | 6c4f94d |
 | Ревью-проход: поле `file` манифеста не проверялось как имя файла (путь «../» уводил бы запись из целевого каталога) | `is_safe_file_name` в домене; проверка в установщике (до сети и лока) и в валидаторе; +4 теста | ea08afa |
 | Ревью-проход: `apps/bypass-tray/packaging/bypass-tray.ico` не попал в git (вендоренный .gitignore игнорирует, а в исходном репозитории файл ТРЕКАБИСЬ) | force-add — верность вендору v2.0.3.1 | 5798ed0 |
+| Шаг A: установщик звал `http.get` без `max_bytes` — дефолт порта 512 КБ не годится для архивов (xray ~20 МБ) | `MAX_ASSET_BYTES=256 МБ` + тест | 8997014 |
+| Шаг A: удаление `CORE_URL` сломало `components_auto` (второй путь часовой автоустановки) — поймано диффом сьютa с базой | константа восстановлена с честным комментарием; миграция components_auto — шаг B | d3a2926 |
 
 ## Тестирование (состояние на 09.12.2026)
 
-- **Ядро:** `.venv/bin/python -m pytest` — 98 passed (офлайн); `ruff check src tests tools` — чисто; `tools/validate_manifest.py` — валиден, 0 TODO.
+- **Ядро:** `.venv/bin/python -m pytest` — 99 passed (офлайн); `ruff check src tests tools` — чисто; `tools/validate_manifest.py` — валиден, 0 TODO.
 - **Эквивалентность links с эталоном:** скрипт сверки против bypass-tray — 0 расхождений (parse_link/links_from_text/parse_input).
 - **omarchy 4.1.2 (Linux):** `pytest tests/` в `apps/bypass-omarchy` — 1511 passed; на ubuntu-раннере ~86 тестов скипаются (среда), ETXTBSY-тест починен.
-- **tray v2.0.3.1:** сьют windows-шный (1360 собрано на Linux; 62 падения платформозависимы — schtasks/winreg/CRLF — норма). Штатный прогон — CI windows-latest (исторически медленный runner).
+- **tray v2.0.3.1 + интеграция:** 1381 тест на Linux (1360 базовых + 21 новый test_manager — все зелёные); 62 платформозависимых падения идентичны базовому дереву (дифф пуст — новых падений от интеграции ноль). Штатный прогон — CI windows-latest (исторически медленный runner).
 - **CI на GitHub:** ядро 8/8 зелёный; apps-omarchy зелёный после фикса; apps-tray — прогон 48311711722 в процессе на момент записи этого файла.
 
 ## Не сделано (отслеживать отсюда)
 
 - [ ] Дождаться зелёного apps-tray в прогоне 48311711722 (или разобрать зависание по `-v` логу).
-- [ ] **Внедрение загрузчика в приложения (хвост фазы 1):** apps/bypass-tray (`components.py`, `xray.py::_download_core` — на `ComponentInstaller`; закрытие дыры releases/latest без хешей); apps/bypass-omarchy (`install.sh` — чтение манифеста + бутстрап-цепочка §5.3).
+- [ ] **Внедрение загрузчика в приложения (хвост фазы 1):**
+  - [x] шаг A: `xray.ensure_core/_download_core` на манифест (сделано, D-017);
+  - [ ] шаг B: `components_auto` (часовая автоустановка: `_install_xray`,
+    zapret/tgws) + `blocked.py` (refilter) на `manager.fetch_verified_asset`;
+    перепривязка их тестов (моки `_download`/`latest_asset`) — дыра
+    releases/latest через автоустановку закроется там;
+  - [ ] apps/bypass-omarchy: `install.sh` — чтение манифеста +
+    бутстрап-цепочка §5.3.
 - [ ] Фаза 1+: smoke-тест готовых Windows/Linux-сборок в чистой среде (нужна первая сборка с ядром).
 - [ ] Фаза 2: листовые модули — secrets, сравнение версий, presets-данные, transfer, blocked-валидация (копирование + переименование импортов; сьюты приложений зелёные без правок).
 - [ ] Фаза 3: выделение parse_share_links/build_xray из `bin/omavpn` + golden-конфиги + `xray -test`.
