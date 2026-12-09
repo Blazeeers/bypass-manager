@@ -37,9 +37,19 @@ class Fs(Protocol):
         """Прочитать файл целиком; OSError/ValueError — на усмотрение вызывающего."""
         ...
 
+    def read_bytes(self, path: Path) -> bytes:
+        """Прочитать файл как байты (скачанные ассеты)."""
+        ...
+
     def write_text(self, path: Path, text: str, *,
                    atomic: bool = True) -> None:
         """Записать файл; при ``atomic`` — временный файл + rename (§5.4)."""
+        ...
+
+    def write_bytes(self, path: Path, data: bytes, *,
+                    atomic: bool = True) -> None:
+        """Записать байты; при ``atomic`` — временный файл + rename: обрыв
+        записи не оставляет полуправого файла (§9, фаза 1)."""
         ...
 
     def exists(self, path: Path) -> bool:
@@ -48,6 +58,15 @@ class Fs(Protocol):
 
     def remove(self, path: Path, *, missing_ok: bool = True) -> None:
         """Удалить файл; ``missing_ok`` — не ронять при отсутствии."""
+        ...
+
+    def mkdir(self, path: Path, *, parents: bool = True) -> None:
+        """Создать каталог; существующий — не ошибка."""
+        ...
+
+    def rename(self, src: Path, dst: Path) -> None:
+        """Атомарное переименование/замена в пределах одной ФС (файл или
+        каталог); разные ФС — ошибка."""
         ...
 
     def listdir(self, path: Path) -> list[Path]:
@@ -142,4 +161,20 @@ class Notify(Protocol):
         ...
 
     def warn(self, text: str) -> None:
+        ...
+
+
+@runtime_checkable
+class Locks(Protocol):
+    """Сериализация обновлений одного компонента (PLAN.md §5.4.2).
+
+    Механика платформенная: flock (Linux) / мьютекс или лок-файл (Windows);
+    реализация — в адаптерах. Ядро использует только acquire/release.
+    """
+
+    def acquire(self, key: str, timeout: float = 10.0) -> bool:
+        """Занять лок; False — не удалось (уже занят / истёк timeout)."""
+        ...
+
+    def release(self, key: str) -> None:
         ...

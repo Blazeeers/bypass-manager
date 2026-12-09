@@ -1,0 +1,34 @@
+"""Чтение манифеста компонентов через порт ``Fs`` (PLAN.md §5.5).
+
+Схема и правила — в ``core/domain/manifest.py`` (единый источник правды);
+здесь только I/O: прочитать, разобрать JSON, провалидировать.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from bypass_manager.core.domain.manifest import validate
+from bypass_manager.core.services.ports import Fs
+
+from .errors import ManifestError
+
+
+def load_manifest(fs: Fs, path: Path) -> dict:
+    """Прочитать манифест; битый JSON или невалидная схема — ManifestError."""
+    try:
+        text = fs.read_text(path)
+    except OSError as exc:
+        raise ManifestError(
+            f"не удалось прочитать манифест {path}: {exc}") from exc
+    try:
+        data = json.loads(text)
+    except ValueError as exc:
+        raise ManifestError(f"манифест {path} — битый JSON: {exc}") from exc
+    if not isinstance(data, dict):
+        raise ManifestError("манифест должен быть JSON-объектом")
+    errors, _todos = validate(data)
+    if errors:
+        raise ManifestError("манифест невалиден: " + "; ".join(errors))
+    return data

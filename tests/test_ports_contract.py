@@ -28,13 +28,21 @@ class FakeClock:
 class FakeFs:
     def __init__(self) -> None:
         self.files: dict[Path, str] = {}
+        self.dirs: set[Path] = set()
 
     def read_text(self, path: Path) -> str:
         return self.files[path]
 
+    def read_bytes(self, path: Path) -> bytes:
+        return self.files[path].encode("utf-8")
+
     def write_text(self, path: Path, text: str, *,
                    atomic: bool = True) -> None:
         self.files[path] = text
+
+    def write_bytes(self, path: Path, data: bytes, *,
+                    atomic: bool = True) -> None:
+        self.files[path] = data.decode("utf-8")
 
     def exists(self, path: Path) -> bool:
         return path in self.files
@@ -42,11 +50,33 @@ class FakeFs:
     def remove(self, path: Path, *, missing_ok: bool = True) -> None:
         self.files.pop(path, None)
 
+    def mkdir(self, path: Path, *, parents: bool = True) -> None:
+        self.dirs.add(path)
+
+    def rename(self, src: Path, dst: Path) -> None:
+        self.files[dst] = self.files.pop(src)
+
     def listdir(self, path: Path) -> list[Path]:
         return [p for p in self.files if p.parent == path]
 
     def backup(self, path: Path, *, limit: int = 3) -> None:
         pass
+
+
+class FakeLocks:
+    def __init__(self, busy: set[str] | None = None) -> None:
+        self.busy = set(busy or ())
+        self.acquired: list[str] = []
+        self.released: list[str] = []
+
+    def acquire(self, key: str, timeout: float = 10.0) -> bool:
+        if key in self.busy:
+            return False
+        self.acquired.append(key)
+        return True
+
+    def release(self, key: str) -> None:
+        self.released.append(key)
 
 
 class FakeHttp:
@@ -123,7 +153,7 @@ class FakeNotify:
 class TestPortsContract:
     def test_expected_ports_exist(self) -> None:
         expected = {"Clock", "Fs", "Http", "Net", "Process", "Paths",
-                    "SecretsStore", "Notify"}
+                    "SecretsStore", "Notify", "Locks"}
         assert expected <= set(dir(ports))
 
     def test_fakes_satisfy_protocols(self) -> None:
@@ -135,6 +165,7 @@ class TestPortsContract:
         assert isinstance(FakePaths(), ports.Paths)
         assert isinstance(FakeSecretsStore(), ports.SecretsStore)
         assert isinstance(FakeNotify(), ports.Notify)
+        assert isinstance(FakeLocks(), ports.Locks)
 
     def test_fakes_work_as_ports(self) -> None:
         clock = FakeClock()
