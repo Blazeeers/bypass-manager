@@ -5,6 +5,15 @@ on:
     branches: [main]
   pull_request:
 
+# apps-tray на windows-latest штатно идёт ~2.5ч; при частых пушах
+# вытесненные прогоны копятся в очереди windows-раннеров (наблюдено
+# 09.12.2026: 6 прогонов × 5 windows-задач). Отменяем вытесненные:
+# tray-код между пушами обычно не менялся, а результат последнего
+# прогона покрывает и предыдущие коммиты.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     runs-on: ${{ matrix.os }}
