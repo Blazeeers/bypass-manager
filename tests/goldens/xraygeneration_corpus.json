@@ -98,6 +98,7 @@
                 "port": 443,
                 "users": [
                   {
+                    "encryption": "none",
                     "id": "u-DE"
                   }
                 ]
@@ -115,6 +116,7 @@
                 "port": 443,
                 "users": [
                   {
+                    "encryption": "none",
                     "id": "u-NL"
                   }
                 ]
@@ -309,6 +311,7 @@
                 "port": 443,
                 "users": [
                   {
+                    "encryption": "none",
                     "id": "u-DE"
                   }
                 ]
@@ -334,6 +337,7 @@
                   "port": 443,
                   "users": [
                     {
+                      "encryption": "none",
                       "id": "u-DE"
                     }
                   ]
@@ -356,6 +360,7 @@
                   "port": 443,
                   "users": [
                     {
+                      "encryption": "none",
                       "id": "u-NL"
                     }
                   ]
@@ -389,6 +394,7 @@
               "port": 443,
               "users": [
                 {
+                  "encryption": "none",
                   "id": "u-DE"
                 }
               ]
@@ -480,6 +486,7 @@
                 "port": 443,
                 "users": [
                   {
+                    "encryption": "none",
                     "id": "u-DE"
                   }
                 ]
@@ -501,6 +508,7 @@
                 "port": 443,
                 "users": [
                   {
+                    "encryption": "none",
                     "id": "u-NL"
                   }
                 ]
@@ -674,6 +682,7 @@
                 "port": 443,
                 "users": [
                   {
+                    "encryption": "none",
                     "id": "u-DE"
                   }
                 ]
@@ -699,6 +708,7 @@
                   "port": 443,
                   "users": [
                     {
+                      "encryption": "none",
                       "id": "u-DE"
                     }
                   ]
@@ -721,6 +731,7 @@
                   "port": 443,
                   "users": [
                     {
+                      "encryption": "none",
                       "id": "u-NL"
                     }
                   ]
@@ -754,6 +765,7 @@
               "port": 443,
               "users": [
                 {
+                  "encryption": "none",
                   "id": "u-DE"
                 }
               ]
@@ -844,6 +856,7 @@
                 "port": 443,
                 "users": [
                   {
+                    "encryption": "none",
                     "id": "u-DE"
                   }
                 ]
@@ -865,6 +878,7 @@
                 "port": 443,
                 "users": [
                   {
+                    "encryption": "none",
                     "id": "u-NL"
                   }
                 ]
@@ -1034,6 +1048,7 @@
                 "port": 443,
                 "users": [
                   {
+                    "encryption": "none",
                     "id": "u-DE"
                   }
                 ]
@@ -1059,6 +1074,7 @@
                   "port": 443,
                   "users": [
                     {
+                      "encryption": "none",
                       "id": "u-DE"
                     }
                   ]
@@ -1081,6 +1097,7 @@
                   "port": 443,
                   "users": [
                     {
+                      "encryption": "none",
                       "id": "u-NL"
                     }
                   ]
@@ -1115,6 +1132,7 @@
               "port": 443,
               "users": [
                 {
+                  "encryption": "none",
                   "id": "u-DE"
                 }
               ]
@@ -1218,6 +1236,7 @@
                 "port": 443,
                 "users": [
                   {
+                    "encryption": "none",
                     "id": "u-DE"
                   }
                 ]
@@ -1235,6 +1254,7 @@
                 "port": 443,
                 "users": [
                   {
+                    "encryption": "none",
                     "id": "u-NL"
                   }
                 ]
@@ -1429,6 +1449,7 @@
                 "port": 443,
                 "users": [
                   {
+                    "encryption": "none",
                     "id": "u-DE"
                   }
                 ]
@@ -1454,6 +1475,7 @@
                   "port": 443,
                   "users": [
                     {
+                      "encryption": "none",
                       "id": "u-DE"
                     }
                   ]
@@ -1476,6 +1498,7 @@
                   "port": 443,
                   "users": [
                     {
+                      "encryption": "none",
                       "id": "u-NL"
                     }
                   ]
@@ -1510,6 +1533,7 @@
               "port": 443,
               "users": [
                 {
+                  "encryption": "none",
                   "id": "u-DE"
                 }
               ]
@@ -1612,6 +1636,7 @@
                 "port": 443,
                 "users": [
                   {
+                    "encryption": "none",
                     "id": "u-DE"
                   }
                 ]
@@ -1629,6 +1654,7 @@
                 "port": 443,
                 "users": [
                   {
+                    "encryption": "none",
                     "id": "u-NL"
                   }
                 ]
@@ -1823,6 +1849,7 @@
                 "port": 443,
                 "users": [
                   {
+                    "encryption": "none",
                     "id": "u-DE"
                   }
                 ]
@@ -1849,6 +1876,7 @@
                   "port": 443,
                   "users": [
                     {
+                      "encryption": "none",
                       "id": "u-DE"
                     }
                   ]
@@ -1871,6 +1899,7 @@
                   "port": 443,
                   "users": [
                     {
+                      "encryption": "none",
                       "id": "u-NL"
                     }
                   ]
@@ -1904,6 +1933,7 @@
               "port": 443,
               "users": [
                 {
+                  "encryption": "none",
                   "id": "u-DE"
                 }
               ]
@@ -2006,6 +2036,7 @@
                 "port": 443,
                 "users": [
                   {
+                    "encryption": "none",
                     "id": "u-DE"
                   }
                 ]
@@ -2023,6 +2054,7 @@
                 "port": 443,
                 "users": [
                   {
+                    "encryption": "none",
                     "id": "u-NL"
                   }
                 ]
@@ -2217,6 +2249,7 @@
                 "port": 443,
                 "users": [
                   {
+                    "encryption": "none",
                     "id": "u-DE"
                   }
                 ]
@@ -2244,6 +2277,7 @@
                   "port": 443,
                   "users": [
                     {
+                      "encryption": "none",
                       "id": "u-DE"
                     }
                   ]
@@ -2266,6 +2300,7 @@
                   "port": 443,
                   "users": [
                     {
+                      "encryption": "none",
                       "id": "u-NL"
                     }
                   ]
@@ -2299,6 +2334,7 @@
               "port": 443,
               "users": [
                 {
+                  "encryption": "none",
                   "id": "u-DE"
                 }
               ]
@@ -2409,6 +2445,7 @@
                 "port": 443,
                 "users": [
                   {
+                    "encryption": "none",
                     "id": "u-DE"
                   }
                 ]
@@ -2426,6 +2463,7 @@
                 "port": 443,
                 "users": [
                   {
+                    "encryption": "none",
                     "id": "u-NL"
                   }
                 ]
@@ -2620,6 +2658,7 @@
                 "port": 443,
                 "users": [
                   {
+                    "encryption": "none",
                     "id": "u-DE"
                   }
                 ]
@@ -2646,6 +2685,7 @@
                   "port": 443,
                   "users": [
                     {
+                      "encryption": "none",
                       "id": "u-DE"
                     }
                   ]
@@ -2668,6 +2708,7 @@
                   "port": 443,
                   "users": [
                     {
+                      "encryption": "none",
                       "id": "u-NL"
                     }
                   ]
@@ -2701,6 +2742,7 @@
               "port": 443,
               "users": [
                 {
+                  "encryption": "none",
                   "id": "u-DE"
                 }
               ]
@@ -2796,6 +2838,7 @@
                 "port": 443,
                 "users": [
                   {
+                    "encryption": "none",
                     "id": "u-DE"
                   }
                 ]
@@ -2813,6 +2856,7 @@
                 "port": 443,
                 "users": [
                   {
+                    "encryption": "none",
                     "id": "u-NL"
                   }
                 ]
@@ -3001,6 +3045,7 @@
                 "port": 443,
                 "users": [
                   {
+                    "encryption": "none",
                     "id": "u-DE"
                   }
                 ]
@@ -3026,6 +3071,7 @@
                   "port": 443,
                   "users": [
                     {
+                      "encryption": "none",
                       "id": "u-DE"
                     }
                   ]
@@ -3048,6 +3094,7 @@
                   "port": 443,
                   "users": [
                     {
+                      "encryption": "none",
                       "id": "u-NL"
                     }
                   ]
@@ -3082,6 +3129,7 @@
               "port": 443,
               "users": [
                 {
+                  "encryption": "none",
                   "id": "u-DE"
                 }
               ]
@@ -3192,6 +3240,7 @@
                 "port": 443,
                 "users": [
                   {
+                    "encryption": "none",
                     "id": "u-DE"
                   }
                 ]
@@ -3209,6 +3258,7 @@
                 "port": 443,
                 "users": [
                   {
+                    "encryption": "none",
                     "id": "u-NL"
                   }
                 ]
@@ -3410,6 +3460,7 @@
                 "port": 443,
                 "users": [
                   {
+                    "encryption": "none",
                     "id": "u-DE"
                   }
                 ]
@@ -3438,6 +3489,7 @@
                   "port": 443,
                   "users": [
                     {
+                      "encryption": "none",
                       "id": "u-DE"
                     }
                   ]
@@ -3460,6 +3512,7 @@
                   "port": 443,
                   "users": [
                     {
+                      "encryption": "none",
                       "id": "u-NL"
                     }
                   ]
@@ -3493,6 +3546,7 @@
               "port": 443,
               "users": [
                 {
+                  "encryption": "none",
                   "id": "u-DE"
                 }
               ]
@@ -3607,6 +3661,7 @@
                 "port": 443,
                 "users": [
                   {
+                    "encryption": "none",
                     "id": "u-DE"
                   }
                 ]
@@ -3624,6 +3679,7 @@
                 "port": 443,
                 "users": [
                   {
+                    "encryption": "none",
                     "id": "u-NL"
                   }
                 ]
@@ -3818,6 +3874,7 @@
                 "port": 443,
                 "users": [
                   {
+                    "encryption": "none",
                     "id": "u-DE"
                   }
                 ]
@@ -3848,6 +3905,7 @@
                   "port": 443,
                   "users": [
                     {
+                      "encryption": "none",
                       "id": "u-DE"
                     }
                   ]
@@ -3870,6 +3928,7 @@
                   "port": 443,
                   "users": [
                     {
+                      "encryption": "none",
                       "id": "u-NL"
                     }
                   ]
@@ -3903,6 +3962,7 @@
               "port": 443,
               "users": [
                 {
+                  "encryption": "none",
                   "id": "u-DE"
                 }
               ]
@@ -4013,6 +4073,7 @@
                 "port": 443,
                 "users": [
                   {
+                    "encryption": "none",
                     "id": "u-DE"
                   }
                 ]
@@ -4030,6 +4091,7 @@
                 "port": 443,
                 "users": [
                   {
+                    "encryption": "none",
                     "id": "u-NL"
                   }
                 ]
@@ -4224,6 +4286,7 @@
                 "port": 443,
                 "users": [
                   {
+                    "encryption": "none",
                     "id": "u-DE"
                   }
                 ]
@@ -4250,6 +4313,7 @@
                   "port": 443,
                   "users": [
                     {
+                      "encryption": "none",
                       "id": "u-DE"
                     }
                   ]
@@ -4272,6 +4336,7 @@
                   "port": 443,
                   "users": [
                     {
+                      "encryption": "none",
                       "id": "u-NL"
                     }
                   ]
@@ -4305,6 +4370,7 @@
               "port": 443,
               "users": [
                 {
+                  "encryption": "none",
                   "id": "u-DE"
                 }
               ]
@@ -4416,6 +4482,7 @@
                 "port": 443,
                 "users": [
                   {
+                    "encryption": "none",
                     "id": "u-DE"
                   }
                 ]
@@ -4433,6 +4500,7 @@
                 "port": 443,
                 "users": [
                   {
+                    "encryption": "none",
                     "id": "u-NL"
                   }
                 ]
@@ -4634,6 +4702,7 @@
                 "port": 443,
                 "users": [
                   {
+                    "encryption": "none",
                     "id": "u-DE"
                   }
                 ]
@@ -4663,6 +4732,7 @@
                   "port": 443,
                   "users": [
                     {
+                      "encryption": "none",
                       "id": "u-DE"
                     }
                   ]
@@ -4685,6 +4755,7 @@
                   "port": 443,
                   "users": [
                     {
+                      "encryption": "none",
                       "id": "u-NL"
                     }
                   ]
@@ -4718,6 +4789,7 @@
               "port": 443,
               "users": [
                 {
+                  "encryption": "none",
                   "id": "u-DE"
                 }
               ]
@@ -4828,6 +4900,7 @@
                 "port": 443,
                 "users": [
                   {
+                    "encryption": "none",
                     "id": "u-DE"
                   }
                 ]
@@ -4845,6 +4918,7 @@
                 "port": 443,
                 "users": [
                   {
+                    "encryption": "none",
                     "id": "u-NL"
                   }
                 ]
@@ -5040,6 +5114,7 @@
                 "port": 443,
                 "users": [
                   {
+                    "encryption": "none",
                     "id": "u-DE"
                   }
                 ]
@@ -5068,6 +5143,7 @@
                   "port": 443,
                   "users": [
                     {
+                      "encryption": "none",
                       "id": "u-DE"
                     }
                   ]
@@ -5090,6 +5166,7 @@
                   "port": 443,
                   "users": [
                     {
+                      "encryption": "none",
                       "id": "u-NL"
                     }
                   ]
@@ -5123,6 +5200,7 @@
               "port": 443,
               "users": [
                 {
+                  "encryption": "none",
                   "id": "u-DE"
                 }
               ]
@@ -5232,6 +5310,7 @@
                 "port": 443,
                 "users": [
                   {
+                    "encryption": "none",
                     "id": "u-DE"
                   }
                 ]
@@ -5412,6 +5491,7 @@
                 "port": 443,
                 "users": [
                   {
+                    "encryption": "none",
                     "id": "u-DE"
                   }
                 ]
@@ -5437,6 +5517,7 @@
                   "port": 443,
                   "users": [
                     {
+                      "encryption": "none",
                       "id": "u-DE"
                     }
                   ]
@@ -5459,6 +5540,7 @@
                   "port": 443,
                   "users": [
                     {
+                      "encryption": "none",
                       "id": "u-NL"
                     }
                   ]
@@ -5486,6 +5568,7 @@
               "port": 443,
               "users": [
                 {
+                  "encryption": "none",
                   "id": "u-DE"
                 }
               ]
@@ -5595,6 +5678,7 @@
                 "port": 443,
                 "users": [
                   {
+                    "encryption": "none",
                     "id": "u-DE"
                   }
                 ]
@@ -5784,6 +5868,7 @@
                 "port": 443,
                 "users": [
                   {
+                    "encryption": "none",
                     "id": "u-DE"
                   }
                 ]
@@ -5809,6 +5894,7 @@
                   "port": 443,
                   "users": [
                     {
+                      "encryption": "none",
                       "id": "u-DE"
                     }
                   ]
@@ -5831,6 +5917,7 @@
                   "port": 443,
                   "users": [
                     {
+                      "encryption": "none",
                       "id": "u-NL"
                     }
                   ]
@@ -5863,6 +5950,7 @@
               "port": 443,
               "users": [
                 {
+                  "encryption": "none",
                   "id": "u-DE"
                 }
               ]
@@ -5972,6 +6060,7 @@
                 "port": 443,
                 "users": [
                   {
+                    "encryption": "none",
                     "id": "u-DE"
                   }
                 ]
@@ -5999,9 +6088,9 @@
           },
           "streamSettings": {
             "network": "tcp",
-            "security": "tcp"
+            "security": "none"
           },
-          "tag": "proxy-nl2-289aaa"
+          "tag": "proxy-nl2-b3bfe7"
         },
         {
           "protocol": "blackhole",
@@ -6055,7 +6144,7 @@
             "domain": [
               "domain:games2.example.com"
             ],
-            "outboundTag": "proxy-nl2-289aaa",
+            "outboundTag": "proxy-nl2-b3bfe7",
             "type": "field"
           },
           {
@@ -6182,6 +6271,7 @@
                 "port": 443,
                 "users": [
                   {
+                    "encryption": "none",
                     "id": "u-DE"
                   }
                 ]
@@ -6207,6 +6297,7 @@
                   "port": 443,
                   "users": [
                     {
+                      "encryption": "none",
                       "id": "u-DE"
                     }
                   ]
@@ -6219,7 +6310,7 @@
         },
         {
           "host": "nl2.example.com",
-          "link": "vless://u@nl2.example.com:443?type=tcp&security=tcp#NL2",
+          "link": "vless://u@nl2.example.com:443?type=tcp#NL2",
           "name": "NL2",
           "port": 443
         }
@@ -6245,6 +6336,7 @@
               "port": 443,
               "users": [
                 {
+                  "encryption": "none",
                   "id": "u-DE"
                 }
               ]

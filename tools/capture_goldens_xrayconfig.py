@@ -31,9 +31,12 @@ GOLDEN_HOME = "/golden-home"  # фиксированный HOME — детерм
 
 
 def _vless_outbound(tag: str, address: str) -> dict:
+    # encryption="none" — требует живое xray -test (3D): у реальных
+    # vless-ссылок поле всегда есть (parse_link его проставляет).
     return {"tag": tag, "protocol": "vless",
             "settings": {"vnext": [{"address": address, "port": 443,
-                                    "users": [{"id": "u-" + tag}]}]}}
+                                    "users": [{"id": "u-" + tag,
+                                               "encryption": "none"}]}]}}
 
 
 def _base_cfg(*, telegram_conflict: bool = False, blackhole: bool = True,
@@ -59,9 +62,11 @@ def _base_cfg(*, telegram_conflict: bool = False, blackhole: bool = True,
     ]
     routing: dict = {"rules": rules}
     if balancer:
+        # tag="auto" — на него ссылается правило balancerTag; живое
+        # xray -test (3D) отвергает балансировщик без тега.
         routing["balancers"] = [
-            {"selector": list(selector), "fallbackTag": fallback,
-             "strategy": {"type": "leastPing"}}]
+            {"tag": "auto", "selector": list(selector),
+             "fallbackTag": fallback, "strategy": {"type": "leastPing"}}]
     if balancer_rule:
         rules.insert(0, {"inboundTag": ["in-socks"], "balancerTag": "auto"})
     cfg = {"inbounds": inbounds, "outbounds": outbounds, "routing": routing}

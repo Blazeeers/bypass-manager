@@ -72,3 +72,24 @@ jobs:
       - name: pytest (офлайн)
         working-directory: apps/bypass-omarchy
         run: python -m pytest tests/ -q
+
+  # Фаза 3, подшаг 3D (PLAN.md §9): xray -test по golden-конфигам на обеих
+  # ОС. xray ставится ИЗ МАНИФЕСТА (закреплённый тег + sha256 до распаковки,
+  # механизмы ядра) — «битый/чужой ассет» роняет установку; golden:
+  # трансформация (3A, 6 кейсов) + генерация (3C, 16 кейсов).
+  xray-test:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Установка xray из манифеста
+        run: python tools/ci_xray_goldens.py install
+      - name: xray -test golden-конфигов
+        run: python tools/ci_xray_goldens.py test

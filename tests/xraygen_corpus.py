@@ -10,11 +10,14 @@ from __future__ import annotations
 
 def _server(name: str = "DE", host: str = "de.example.com",
             link: str | None = None) -> dict:
+    # encryption="none" — требует живое xray -test (3D): у реальных
+    # vless-ссылок поле всегда есть (parse_link его проставляет).
+    user = {"id": "u-" + name, "encryption": "none"}
     server = {"name": name, "host": host, "port": 443,
               "outbound": {"tag": "proxy", "protocol": "vless",
                            "settings": {"vnext": [{"address": host,
                                                    "port": 443,
-                                                   "users": [{"id": "u-" + name}]}]}}}
+                                                   "users": [user]}]}}}
     if link is not None:
         server["link"] = link
     return server
@@ -64,9 +67,11 @@ def case_inputs(name: str, overrides: dict) -> tuple[dict, dict]:
         # Сервер БЕЗ готового outbound в списке — _server_outbound вынужден
         # разбирать ссылку (ядро: core parse_link; tray: свой — эквивалентность
         # фазы 0). Правило указывает на этот сервер.
+        # security=tcp в ссылке не бывает (у Xray security — none/tls/
+        # reality; живое xray -test в 3D это подтвердил) — как в жизни.
         link_server = _server("NL2", "nl2.example.com",
                               link="vless://u@nl2.example.com:443"
-                                   "?type=tcp&security=tcp#NL2")
+                                   "?type=tcp#NL2")
         del link_server["outbound"]
         kwargs.update({"servers": [SERVER, link_server],
                        "user_routes": {"games2.example.com": {

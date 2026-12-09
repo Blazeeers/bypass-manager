@@ -34,6 +34,7 @@
                 "port": 443,
                 "users": [
                   {
+                    "encryption": "none",
                     "id": "u-proxy-de"
                   }
                 ]
@@ -51,6 +52,7 @@
                 "port": 443,
                 "users": [
                   {
+                    "encryption": "none",
                     "id": "u-proxy-nl"
                   }
                 ]
@@ -73,7 +75,8 @@
             ],
             "strategy": {
               "type": "leastPing"
-            }
+            },
+            "tag": "auto"
           }
         ],
         "rules": [
@@ -131,6 +134,7 @@
                 "port": 443,
                 "users": [
                   {
+                    "encryption": "none",
                     "id": "u-proxy-de"
                   }
                 ]
@@ -148,6 +152,7 @@
                 "port": 443,
                 "users": [
                   {
+                    "encryption": "none",
                     "id": "u-proxy-nl"
                   }
                 ]
@@ -241,6 +246,7 @@
                 "port": 443,
                 "users": [
                   {
+                    "encryption": "none",
                     "id": "u-proxy-de"
                   }
                 ]
@@ -258,6 +264,7 @@
                 "port": 443,
                 "users": [
                   {
+                    "encryption": "none",
                     "id": "u-proxy-nl"
                   }
                 ]
@@ -280,7 +287,8 @@
             ],
             "strategy": {
               "type": "leastPing"
-            }
+            },
+            "tag": "auto"
           }
         ],
         "rules": [
@@ -344,6 +352,7 @@
                 "port": 443,
                 "users": [
                   {
+                    "encryption": "none",
                     "id": "u-proxy-de"
                   }
                 ]
@@ -361,6 +370,7 @@
                 "port": 443,
                 "users": [
                   {
+                    "encryption": "none",
                     "id": "u-proxy-nl"
                   }
                 ]
@@ -383,7 +393,8 @@
             ],
             "strategy": {
               "type": "leastPing"
-            }
+            },
+            "tag": "auto"
           }
         ],
         "rules": [
@@ -467,6 +478,7 @@
                 "port": 443,
                 "users": [
                   {
+                    "encryption": "none",
                     "id": "u-proxy-de"
                   }
                 ]
@@ -484,6 +496,7 @@
                 "port": 443,
                 "users": [
                   {
+                    "encryption": "none",
                     "id": "u-proxy-nl"
                   }
                 ]
@@ -506,7 +519,8 @@
             ],
             "strategy": {
               "type": "leastPing"
-            }
+            },
+            "tag": "auto"
           }
         ],
         "rules": [
@@ -564,6 +578,7 @@
                 "port": 443,
                 "users": [
                   {
+                    "encryption": "none",
                     "id": "u-proxy-de"
                   }
                 ]
@@ -581,6 +596,7 @@
                 "port": 443,
                 "users": [
                   {
+                    "encryption": "none",
                     "id": "u-proxy-nl"
                   }
                 ]
@@ -670,6 +686,7 @@
                 "port": 443,
                 "users": [
                   {
+                    "encryption": "none",
                     "id": "u-proxy-de"
                   }
                 ]
@@ -687,6 +704,7 @@
                 "port": 443,
                 "users": [
                   {
+                    "encryption": "none",
                     "id": "u-proxy-nl"
                   }
                 ]
@@ -756,6 +774,7 @@
                 "port": 443,
                 "users": [
                   {
+                    "encryption": "none",
                     "id": "u-proxy-de"
                   }
                 ]
@@ -773,6 +792,7 @@
                 "port": 443,
                 "users": [
                   {
+                    "encryption": "none",
                     "id": "u-proxy-nl"
                   }
                 ]
@@ -866,6 +886,7 @@
                 "port": 443,
                 "users": [
                   {
+                    "encryption": "none",
                     "id": "u-proxy-de"
                   }
                 ]
@@ -883,6 +904,7 @@
                 "port": 443,
                 "users": [
                   {
+                    "encryption": "none",
                     "id": "u-proxy-nl"
                   }
                 ]
@@ -905,7 +927,8 @@
             ],
             "strategy": {
               "type": "leastPing"
-            }
+            },
+            "tag": "auto"
           }
         ],
         "rules": [
@@ -969,6 +992,7 @@
                 "port": 443,
                 "users": [
                   {
+                    "encryption": "none",
                     "id": "u-proxy-de"
                   }
                 ]
@@ -986,6 +1010,7 @@
                 "port": 443,
                 "users": [
                   {
+                    "encryption": "none",
                     "id": "u-proxy-nl"
                   }
                 ]
@@ -1008,7 +1033,8 @@
             ],
             "strategy": {
               "type": "leastPing"
-            }
+            },
+            "tag": "auto"
           }
         ],
         "rules": [
@@ -1081,6 +1107,7 @@
                 "port": 443,
                 "users": [
                   {
+                    "encryption": "none",
                     "id": "u-proxy-de"
                   }
                 ]
@@ -1098,6 +1125,7 @@
                 "port": 443,
                 "users": [
                   {
+                    "encryption": "none",
                     "id": "u-proxy-nl"
                   }
                 ]
@@ -1157,6 +1185,7 @@
                 "port": 443,
                 "users": [
                   {
+                    "encryption": "none",
                     "id": "u-proxy-de"
                   }
                 ]
@@ -1174,6 +1203,7 @@
                 "port": 443,
                 "users": [
                   {
+                    "encryption": "none",
                     "id": "u-proxy-nl"
                   }
                 ]
