@@ -77,7 +77,10 @@ SWITCH_VERIFY_LIMIT = 3
 
 #: Файлы ядра, которые держим рядом с приложением.
 CORE_FILES = ("xray.exe", "geoip.dat", "geosite.dat")
-#: Официальный релиз Xray-core для Windows x64 — если своих файлов нет.
+#: Официальный релиз Xray-core для Windows x64. Путь ``xray.py`` на него
+#: БОЛЬШЕ не смотрит — он переведён на манифест bypass-manager (фаза 1);
+#: константа осталась для ``components_auto`` (часовая автоустановка),
+#: миграция которого на манифест — следующий шаг фазы 1.
 CORE_URL = ("https://github.com/XTLS/Xray-core/releases/latest/download/"
             "Xray-windows-64.zip")
 
@@ -179,21 +182,22 @@ def ensure_core(force: bool = False) -> Path | None:
 def _download_core(target: Path, timeout: int = 120) -> bool:
     """Скачивает Xray-windows-64.zip и раскладывает ядро в ``bin``.
 
-    Сначала скачивается временный zip, проверяется его целостность, потом файлы
-    пишутся в ``.part`` и только затем заменяют рабочие. При обрыве сети или
+    Источник — манифест bypass-manager (фаза 1): тег закреплён в манифесте,
+    sha256 сверяется до публикации — «latest без хеша» больше нет.
+    ``timeout`` сохранён для совместимости API: у манифест-установщика
+    свой фиксированный 120 секунд. При обрыве сети, несовпадении хеша или
     битом архиве старые файлы остаются нетронутыми.
     """
-    archive = target / f"core-{os.getpid()}.zip.part"
+    workdir = target / f"core-{os.getpid()}"
     staged: dict[str, Path] = {}
     try:
-        request = urllib.request.Request(CORE_URL, headers={"User-Agent": "bypass-tray"})
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            with open(archive, "wb") as handle:
-                while True:
-                    chunk = response.read(262144)
-                    if not chunk:
-                        break
-                    handle.write(chunk)
+        workdir.mkdir(parents=True, exist_ok=True)
+        try:
+            # Ленивый импорт: tray не ломается, если ядро не установлено.
+            from . import manager
+            archive = manager.fetch_verified_asset("xray", workdir)
+        except Exception:  # noqa: BLE001 - старый контракт: любая неудача = False
+            return False
         wanted = {name.lower(): name for name in CORE_FILES}
         with zipfile.ZipFile(archive) as bundle:
             members: dict[str, str] = {}
@@ -222,10 +226,7 @@ def _download_core(target: Path, timeout: int = 120) -> bool:
                 part.unlink(missing_ok=True)
             except OSError:
                 pass
-        try:
-            archive.unlink(missing_ok=True)
-        except OSError:
-            pass
+        shutil.rmtree(workdir, ignore_errors=True)
 
 
 # ---- ссылки: подписка и свои конфиги --------------------------------------

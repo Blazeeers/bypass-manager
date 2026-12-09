@@ -1,0 +1,248 @@
+"""Интеграция bypass-manager в bypass-tray (фаза 1, шаг A).
+
+Загрузки компонентов идут через общее ядро ``bypass_manager``: pinned-манифест,
+sha256-сверка до публикации, сериализация локом. Модуль даёт настоящие порты
+(Http — urllib, Fs — pathlib, Locks — лок-файл) и точку входа
+``fetch_verified_asset()``. Другие модули tray вызывают её ленивым
+импортом (см. ``xray._download_core``) — приложение не ломается, если
+ядро не установлено.
+
+Транспорт оставлен на urllib сознательно: моки ``urlopen`` в существующих
+тестах tray продолжают работать (docs/decisions.md, D-017).
+"""
+
+from __future__ import annotations
+
+import os
+import platform
+import re
+import shutil
+import struct
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+from bypass_manager.core.domain.manifest import detect_platform
+from bypass_manager.core.services.manifest import (
+    ComponentInstaller,
+    ManifestError,
+    load_manifest,
+)
+
+#: User-Agent всех загрузок приложения.
+USER_AGENT = "bypass-tray"
+#: Переопределение пути к манифесту (для тестов и нестандартных сборок).
+MANIFEST_ENV = "BYPASS_MANAGER_MANIFEST"
+#: Каталог лок-файлов: стабильный на пользователя, не зависит от workdir.
+LOCK_DIR_NAME = "bypass-manager-locks"
+#: Лок-файл старше этого времени считается брошенным мёртвым процессом.
+LOCK_STALE_SECONDS = 300.0
+
+
+class UrllibHttp:
+    """Порт Http на urllib: HTTPError → ``(code, пустое тело)``.
+
+    Сетевые ошибки (URLError и производные — потомки OSError) подымаются
+    наверх: ядровой обвязке они видны как «сеть недоступна».
+    """
+
+    def get(self, url: str, *, timeout: float = 25.0,
+            max_bytes: int = 512 * 1024) -> tuple[int, bytes]:
+        request = urllib.request.Request(
+            url, headers={"User-Agent": USER_AGENT})
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                data = response.read(max_bytes + 1)
+        except urllib.error.HTTPError as exc:
+            return exc.code, b""
+        if len(data) > max_bytes:
+            raise OSError(
+                f"ответ больше {max_bytes} байт: {url}")
+        return 200, data
+
+
+class LocalFs:
+    """Порт Fs на pathlib. Атомарная запись — временный файл + ``os.replace``
+    (на Windows ``Path.rename`` существующую цель НЕ заменяет — WinError 183)."""
+
+    def read_text(self, path: Path) -> str:
+        return path.read_text(encoding="utf-8")
+
+    def read_bytes(self, path: Path) -> bytes:
+        return path.read_bytes()
+
+    def write_text(self, path: Path, text: str, *,
+                   atomic: bool = True) -> None:
+        self._write(path, text.encode("utf-8"), atomic)
+
+    def write_bytes(self, path: Path, data: bytes, *,
+                    atomic: bool = True) -> None:
+        self._write(path, data, atomic)
+
+    def _write(self, path: Path, data: bytes, atomic: bool) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if not atomic:
+            path.write_bytes(data)
+            return
+        temp = path.with_name(path.name + f".tmp-{os.getpid()}")
+        try:
+            temp.write_bytes(data)
+            os.replace(temp, path)
+        finally:
+            try:
+                temp.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    def exists(self, path: Path) -> bool:
+        return path.exists()
+
+    def remove(self, path: Path, *, missing_ok: bool = True) -> None:
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            if not missing_ok:
+                raise
+
+    def mkdir(self, path: Path, *, parents: bool = True) -> None:
+        path.mkdir(parents=parents, exist_ok=True)
+
+    def rename(self, src: Path, dst: Path) -> None:
+        os.replace(src, dst)
+
+    def listdir(self, path: Path) -> list[Path]:
+        return sorted(path.iterdir())
+
+    def backup(self, path: Path, *, limit: int = 3) -> None:
+        """Копии ``<файл>.bak1`` (свежайшая) … ``<файл>.bak<limit>``."""
+        if not path.is_file():
+            return
+        for index in range(limit, 1, -1):
+            older = path.with_name(f"{path.name}.bak{index - 1}")
+            newer = path.with_name(f"{path.name}.bak{index}")
+            if older.is_file():
+                os.replace(older, newer)
+        shutil.copy2(path, path.with_name(f"{path.name}.bak1"))
+
+
+class LockFileLocks:
+    """Порт Locks: лок-файл в стабильном каталоге, ожидание до timeout.
+
+    Лок-файл старше ``LOCK_STALE_SECONDS`` считается брошенным мёртвым
+    процессом и отбирается. Механика portable (O_CREAT|O_EXCL) — работает
+    и на Windows, и на Linux без fcntl/msvcrt.
+    """
+
+    def __init__(self, lock_dir: Path | None = None) -> None:
+        self._dir = lock_dir or (
+            Path(tempfile.gettempdir()) / LOCK_DIR_NAME)
+
+    def _path(self, key: str) -> Path:
+        safe = re.sub(r"[^A-Za-z0-9._-]+", "_", key)
+        return self._dir / f"{safe}.lock"
+
+    def acquire(self, key: str, timeout: float = 10.0) -> bool:
+        path = self._path(key)
+        deadline = time.monotonic() + max(float(timeout), 0.0)
+        try:
+            self._dir.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            return False
+        while True:
+            try:
+                descriptor = os.open(
+                    path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            except FileExistsError:
+                try:
+                    age = time.time() - path.stat().st_mtime
+                except OSError:
+                    age = 0.0
+                if age > LOCK_STALE_SECONDS:
+                    try:
+                        path.unlink()
+                        continue
+                    except OSError:
+                        pass
+                if time.monotonic() >= deadline:
+                    return False
+                time.sleep(0.05)
+                continue
+            except OSError:
+                return False
+            try:
+                os.write(descriptor, f"{os.getpid()}\n".encode("utf-8"))
+            finally:
+                os.close(descriptor)
+            return True
+
+    def release(self, key: str) -> None:
+        try:
+            self._path(key).unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def find_manifest_path() -> Path:
+    """Манифест: переменная окружения → сборка PyInstaller → поиск вверх.
+
+    В исходном дереве монорепо поиск от ``__file__`` находит корневой
+    ``manifest/components.json``; в собранном приложении манифест кладётся
+    в bundle (``sys._MEIPASS``) — см. packaging (шаг C фазы 1).
+    """
+    env = os.environ.get(MANIFEST_ENV, "").strip()
+    if env:
+        return Path(env)
+    frozen = getattr(sys, "_MEIPASS", None)
+    if frozen:
+        candidate = Path(frozen) / "manifest" / "components.json"
+        if candidate.is_file():
+            return candidate
+    for parent in Path(__file__).resolve().parents:
+        candidate = parent / "manifest" / "components.json"
+        if candidate.is_file():
+            return candidate
+    raise ManifestError(
+        "manifest/components.json не найден — укажите путь в "
+        f"переменной {MANIFEST_ENV}")
+
+
+def current_platform_key() -> str | None:
+    """Ключ «os/arch» для манифеста: sys.platform + машина + разрядность.
+
+    Неизвестная связка — None: ядро честно откажется ставить (PLAN §5.5.1).
+    """
+    exe64 = struct.calcsize("P") == 8
+    return detect_platform(sys.platform, platform.machine(), exe64=exe64)
+
+
+def fetch_verified_asset(component: str, dest: Path, *,
+                         http: UrllibHttp | None = None,
+                         fs: LocalFs | None = None,
+                         locks: LockFileLocks | None = None,
+                         manifest_path: Path | None = None,
+                         platform_key: str | None = None) -> Path:
+    """Скачать ассет компонента с проверкой sha256; путь к опубликованному
+    файлу — в ``dest`` (имя из манифеста).
+
+    ``ManifestError`` — любая причина (нет закреплённой версии, не совпал
+    хеш, лок занят, платформа не поддерживается); вызывающий решает, как
+    показать. Порты подставляются в тестах; в бою — настоящие выше.
+    """
+    path = manifest_path or find_manifest_path()
+    manifest = load_manifest(fs or LocalFs(), path)
+    key = platform_key or current_platform_key()
+    if key is None:
+        raise ManifestError(
+            f"платформа {sys.platform}/{platform.machine()} не поддерживается "
+            f"манифестом")
+    installer = ComponentInstaller(
+        manifest,
+        http=http or UrllibHttp(),
+        fs=fs or LocalFs(),
+        locks=locks or LockFileLocks(),
+    )
+    result = installer.install(component, key, dest)
+    return Path(result["file"])
