@@ -26,9 +26,15 @@ PAYLOAD = b"test-binary-payload" * 100
 PAYLOAD_SHA = hashlib.sha256(PAYLOAD).hexdigest()
 URL = ("https://github.com/Flowseal/tg-ws-proxy"
        "/releases/download/v1.10.4/TgWsProxy_linux_amd64")
+ZAPRET_URL = ("https://github.com/Flowseal/zapret-discord-youtube"
+              "/releases/download/2.0.0/zapret-discord-youtube-2.0.0.zip")
+REFILTER_URL = ("https://github.com/1andrevich/Re-filter-lists"
+                "/releases/download/25112026/geosite.dat")
 
 
 def manifest_dict(pinned: str = "1.10.4", sha: str = PAYLOAD_SHA) -> dict:
+    # Форма повторяет реальный манифест после сплита zapret (D-018):
+    # assets (tgws, zapret), file (refilter), платформенная (legacy).
     return {
         "schema_version": 1,
         "components": {
@@ -43,13 +49,26 @@ def manifest_dict(pinned: str = "1.10.4", sha: str = PAYLOAD_SHA) -> dict:
                 },
             },
             "zapret": {
-                "windows": {"repo": "a/b", "pinned": "TODO"},
-                "linux": {"repo": "c/d", "mode": "manual", "pinned": "TODO"},
+                "repo": "Flowseal/zapret-discord-youtube",
+                "pinned": "2.0.0",
+                "release_tag": "2.0.0",
+                "assets": {
+                    "windows/amd64": {
+                        "file": "zapret-discord-youtube-2.0.0.zip",
+                        "sha256": sha,
+                    },
+                },
             },
             "refilter": {
                 "repo": "1andrevich/Re-filter-lists",
-                "file": "geosite-refilter.dat",
-                "pinned": "TODO",
+                "pinned": "25112026",
+                "release_tag": "25112026",
+                "file": "geosite.dat",
+                "sha256": sha,
+            },
+            "legacy": {
+                "windows": {"repo": "a/b", "pinned": "1.0"},
+                "linux": {"repo": "c/d", "mode": "manual", "pinned": "1.0"},
             },
         },
     }
@@ -218,13 +237,53 @@ class TestInstall:
         assert http.requests == []
         assert locks.acquired == []
 
-    def test_platform_forms_are_adapter_job(self, env) -> None:
-        with pytest.raises(ManifestError, match="платформенная установка"):
-            env["installer"].install("zapret", "linux/amd64",
-                                     env["target"])
-        with pytest.raises(ManifestError, match="платформенная установка"):
-            env["installer"].install("refilter", "linux/amd64",
-                                     env["target"])
+    def test_platform_form_refused(self, env) -> None:
+        # Платформенная форма (windows/linux-подсловари) ядром не ставится.
+        with pytest.raises(ManifestError, match="платформенная"):
+            env["installer"].install("legacy", "linux/amd64", env["target"])
+
+    def test_zapret_assets_form(self, tmp_path) -> None:
+        # Шаг B (D-018): zapret — форма assets, тег числовой (release_tag).
+        http = FakeHttp({ZAPRET_URL: (200, PAYLOAD)})
+        installer = ComponentInstaller(
+            manifest_dict(), http=http, fs=RecordingFs(tmp_path),
+            locks=FakeLocks())
+        result = installer.install("zapret", "windows/amd64", tmp_path)
+        assert result["ok"]
+        assert (tmp_path / "zapret-discord-youtube-2.0.0.zip") \
+            .read_bytes() == PAYLOAD
+
+    def test_file_form_happy_path(self, tmp_path) -> None:
+        # Шаг B: форма file (refilter) — одиночный файл релиза.
+        http = FakeHttp({REFILTER_URL: (200, PAYLOAD)})
+        installer = ComponentInstaller(
+            manifest_dict(), http=http, fs=RecordingFs(tmp_path),
+            locks=FakeLocks())
+        result = installer.install("refilter", "linux/amd64", tmp_path)
+        assert result["ok"]
+        assert (tmp_path / "geosite.dat").read_bytes() == PAYLOAD
+
+    def test_file_form_empty_name_refused(self, tmp_path) -> None:
+        # Цикл 1: пустое file не должно просачиваться голым ValueError
+        # из asset_url — отказ обязан быть ManifestError с контекстом.
+        bad = manifest_dict()
+        bad["components"]["refilter"]["file"] = ""
+        installer = ComponentInstaller(
+            bad, http=FakeHttp(), fs=RecordingFs(tmp_path),
+            locks=FakeLocks())
+        with pytest.raises(ManifestError) as caught:
+            installer.install("refilter", "linux/amd64", tmp_path)
+        assert "небезопасное имя" in str(caught.value)
+
+    def test_file_form_sha_mismatch_refuses(self, tmp_path) -> None:
+        bad = manifest_dict()
+        bad["components"]["refilter"]["sha256"] = "0" * 64
+        http = FakeHttp({REFILTER_URL: (200, PAYLOAD)})
+        installer = ComponentInstaller(
+            bad, http=http, fs=RecordingFs(tmp_path), locks=FakeLocks())
+        with pytest.raises(ManifestError, match="sha256 не совпал"):
+            installer.install("refilter", "linux/amd64", tmp_path)
+        assert not (tmp_path / "geosite.dat").exists()
 
     def test_http_404(self, env) -> None:
         env["http"].responses.pop(URL)

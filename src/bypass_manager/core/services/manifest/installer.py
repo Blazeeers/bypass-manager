@@ -23,12 +23,11 @@ from bypass_manager.core.services.ports import Fs, Http, Locks
 
 from .errors import ManifestError
 
-#: Формы компонентов, которые ядровым загрузчиком не ставятся: их
-#: установка платформенная (фаза 5), ядро честно об этом сообщает.
-_PLATFORM_FORMS = {
-    "zapret": "платформенная установка (юнит zapret2 / служба winws2)",
-    "refilter": "платформенная установка (файл из репозитория)",
-}
+#: Сообщение для компонентов, которые ядровым загрузчиком не ставятся
+#: (форма windows/linux-подсловарей): установка платформенная (фаза 5).
+#: С шага B ядро ставит формы ``assets`` и ``file`` (zapret, zapret2,
+#: refilter — D-018); платформенная форма остаётся для будущего.
+_PLATFORM_FORM_MESSAGE = "установка платформенная — ядро ставит только файлы релизов"
 
 #: Суффикс временного файла публикации. Стaging живёт В ТОМ ЖЕ каталоге,
 #: что и цель: rename атомарен только в пределах одной ФС (§5.4).
@@ -58,32 +57,41 @@ class ComponentInstaller:
         if component is None:
             raise ManifestError(
                 f"компонент «{name}» не найден в манифесте")
-        if "assets" not in component:
-            reason = _PLATFORM_FORMS.get(
-                name, "неизвестная форма — установка платформенная")
-            raise ManifestError(f"компонент «{name}»: {reason}")
+        if "assets" in component:
+            asset = (component.get("assets") or {}).get(platform_key)
+            if asset is None:
+                raise ManifestError(
+                    f"компонент «{name}»: нет ассета для "
+                    f"«{platform_key}»")
+            # Имя файла и хеш проверяем ДО сети и до построения URL:
+            # подменённый манифест не должен уводить запись за пределы
+            # целевого каталога, а голый ValueError из asset_url —
+            # просочиться наружу вместо ManifestError с контекстом.
+            file_name = str(asset.get("file") or "").strip()
+            expected = str(asset.get("sha256") or "").strip()
+            url_source = asset
+        elif "file" in component:
+            # Одиночный файл релиза (шаг B: refilter, zapret2).
+            file_name = str(component.get("file") or "").strip()
+            expected = str(component.get("sha256") or "").strip()
+            url_source = {"file": file_name}
+        else:
+            raise ManifestError(
+                f"компонент «{name}»: {_PLATFORM_FORM_MESSAGE}")
         pinned = str(component.get("pinned") or "").strip()
         if not pinned or pinned == "TODO":
             raise ManifestError(
                 f"компонент «{name}» недоступен: версия не закреплена "
                 f"в манифесте (§5.2)")
-        asset = (component.get("assets") or {}).get(platform_key)
-        if asset is None:
-            raise ManifestError(
-                f"компонент «{name}»: нет ассета для «{platform_key}»")
-        # Имя файла проверяем ДО сети и лока: подменённый манифест не
-        # должен уводить запись за пределы целевого каталога.
-        file_name = str(asset.get("file") or "").strip()
         if not is_safe_file_name(file_name):
             raise ManifestError(
                 f"компонент «{name}»: небезопасное имя файла "
                 f"«{file_name}» в манифесте — нужно простое имя без пути")
-        expected = str(asset.get("sha256") or "").strip()
         if not expected or expected == "TODO":
             raise ManifestError(
                 f"компонент «{name}» недоступен: sha256 не сверен "
                 f"(чек-лист §5.2.1)")
-        url = asset_url(component, asset)
+        url = asset_url(component, url_source)
 
         lock_key = f"manifest:{name}"
         if not self._locks.acquire(lock_key):

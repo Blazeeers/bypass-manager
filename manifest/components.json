@@ -96,23 +96,25 @@
       "fallback": "build-from-source"
     },
     "zapret": {
-      "note": "платформенно-разные: Windows — winws2-служба из релиза; Linux — zapret2 без автоустановки (только проверка+хеш); теги БЕЗ префикса v у zapret-discord-youtube (числовой тег) — release_tag фиксирует точный тег",
-      "windows": {
-        "repo": "Flowseal/zapret-discord-youtube",
-        "pinned": "2.0.0",
-        "release_tag": "2.0.0",
-        "file": "zapret-discord-youtube-2.0.0.zip",
-        "sha256": "d684dd566ff286a4c4fc5615e06455058859f01e98142e2853468a9509ac3d70"
-      },
-      "linux": {
-        "repo": "bol-van/zapret2",
-        "mode": "manual",
-        "pinned": "v1.0.8",
-        "release_tag": "v1.0.8",
-        "file": "zapret2-v1.0.8.tar.gz",
-        "sha256": "fbd2c39941eea436dce5df4ab51fd19163f31d6b6b49131195400cc552fe77ff",
-        "note": "upstream публикует sha256sum.txt хешей бинарников внутри архива; сверка linux-x86_64/nfqws2 09.12.2026 — совпал"
+      "repo": "Flowseal/zapret-discord-youtube",
+      "pinned": "2.0.0",
+      "release_tag": "2.0.0",
+      "note": "Windows: winws2-служба из архива релиза; тег числовой — release_tag фиксирует точный тег (D-018)",
+      "assets": {
+        "windows/amd64": {
+          "file": "zapret-discord-youtube-2.0.0.zip",
+          "sha256": "d684dd566ff286a4c4fc5615e06455058859f01e98142e2853468a9509ac3d70"
+        }
       }
+    },
+    "zapret2": {
+      "repo": "bol-van/zapret2",
+      "pinned": "v1.0.8",
+      "release_tag": "v1.0.8",
+      "file": "zapret2-v1.0.8.tar.gz",
+      "sha256": "fbd2c39941eea436dce5df4ab51fd19163f31d6b6b49131195400cc552fe77ff",
+      "mode": "manual",
+      "note": "Linux: автоустановки нет (omarchy — только проверка+хеш); upstream публикует sha256sum.txt хешей бинарников внутри архива, сверка linux-x86_64/nfqws2 09.12.2026 — совпал (D-018)"
     },
     "refilter": {
       "repo": "1andrevich/Re-filter-lists",
