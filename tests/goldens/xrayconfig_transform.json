@@ -1,0 +1,1216 @@
+[
+  {
+    "cfg": {
+      "inbounds": [
+        {
+          "port": 10811,
+          "protocol": "http",
+          "tag": "telegram-api"
+        },
+        {
+          "port": 9901,
+          "protocol": "socks",
+          "tag": "in-socks"
+        },
+        {
+          "port": 9902,
+          "protocol": "http",
+          "tag": "in-http"
+        }
+      ],
+      "observatory": {
+        "probeInterval": "30s",
+        "subjectSelector": [
+          "proxy"
+        ]
+      },
+      "outbounds": [
+        {
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "de.example.com",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "u-proxy-de"
+                  }
+                ]
+              }
+            ]
+          },
+          "tag": "proxy-de"
+        },
+        {
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "nl.example.com",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "u-proxy-nl"
+                  }
+                ]
+              }
+            ]
+          },
+          "tag": "proxy-nl"
+        },
+        {
+          "protocol": "blackhole",
+          "tag": "block"
+        }
+      ],
+      "routing": {
+        "balancers": [
+          {
+            "fallbackTag": "direct",
+            "selector": [
+              "proxy"
+            ],
+            "strategy": {
+              "type": "leastPing"
+            }
+          }
+        ],
+        "rules": [
+          {
+            "balancerTag": "auto",
+            "inboundTag": [
+              "in-socks"
+            ]
+          },
+          {
+            "domain": [
+              "geosite:category-ads-all"
+            ],
+            "inboundTag": [
+              "in-socks"
+            ],
+            "outboundTag": "block"
+          }
+        ]
+      }
+    },
+    "expected_cfg": {
+      "inbounds": [
+        {
+          "listen": "127.0.0.1",
+          "port": 10808,
+          "protocol": "socks",
+          "tag": "in-socks"
+        },
+        {
+          "listen": "127.0.0.1",
+          "port": 10809,
+          "protocol": "http",
+          "tag": "in-http"
+        },
+        {
+          "listen": "127.0.0.1",
+          "port": 10810,
+          "protocol": "http",
+          "tag": "telegram-api"
+        }
+      ],
+      "log": {
+        "access": "none",
+        "error": "/golden-home/.local/state/omavpn/xray.log",
+        "loglevel": "warning"
+      },
+      "outbounds": [
+        {
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "de.example.com",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "u-proxy-de"
+                  }
+                ]
+              }
+            ]
+          },
+          "tag": "proxy-de"
+        },
+        {
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "nl.example.com",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "u-proxy-nl"
+                  }
+                ]
+              }
+            ]
+          },
+          "tag": "proxy-nl"
+        },
+        {
+          "protocol": "blackhole",
+          "tag": "block"
+        }
+      ],
+      "routing": {
+        "rules": [
+          {
+            "domain": [
+              "api.telegram.org"
+            ],
+            "inboundTag": [
+              "telegram-api"
+            ],
+            "outboundTag": "proxy-de"
+          },
+          {
+            "inboundTag": [
+              "telegram-api"
+            ],
+            "outboundTag": "block"
+          },
+          {
+            "domain": [
+              "api.telegram.org"
+            ],
+            "outboundTag": "proxy-de"
+          },
+          {
+            "inboundTag": [
+              "in-socks"
+            ],
+            "outboundTag": "proxy-de"
+          },
+          {
+            "domain": [
+              "geosite:category-ads-all"
+            ],
+            "inboundTag": [
+              "in-socks"
+            ],
+            "outboundTag": "block"
+          }
+        ]
+      }
+    },
+    "expected_warnings": [],
+    "name": "explicit_node0_with_conflict",
+    "node_index": 0,
+    "node_tags": [
+      "proxy-de",
+      "proxy-nl"
+    ],
+    "xray_log": "/golden-home/.local/state/omavpn/xray.log"
+  },
+  {
+    "cfg": {
+      "inbounds": [
+        {
+          "port": 9901,
+          "protocol": "socks",
+          "tag": "in-socks"
+        },
+        {
+          "port": 9902,
+          "protocol": "http",
+          "tag": "in-http"
+        }
+      ],
+      "observatory": {
+        "probeInterval": "30s",
+        "subjectSelector": [
+          "proxy"
+        ]
+      },
+      "outbounds": [
+        {
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "de.example.com",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "u-proxy-de"
+                  }
+                ]
+              }
+            ]
+          },
+          "tag": "proxy-de"
+        },
+        {
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "nl.example.com",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "u-proxy-nl"
+                  }
+                ]
+              }
+            ]
+          },
+          "tag": "proxy-nl"
+        },
+        {
+          "protocol": "blackhole",
+          "tag": "block"
+        }
+      ],
+      "routing": {
+        "balancers": [
+          {
+            "fallbackTag": "direct",
+            "selector": [
+              "proxy"
+            ],
+            "strategy": {
+              "type": "leastPing"
+            }
+          }
+        ],
+        "rules": [
+          {
+            "balancerTag": "auto",
+            "inboundTag": [
+              "in-socks"
+            ]
+          },
+          {
+            "domain": [
+              "geosite:category-ads-all"
+            ],
+            "inboundTag": [
+              "in-socks"
+            ],
+            "outboundTag": "block"
+          }
+        ]
+      }
+    },
+    "expected_cfg": {
+      "inbounds": [
+        {
+          "listen": "127.0.0.1",
+          "port": 10808,
+          "protocol": "socks",
+          "tag": "in-socks"
+        },
+        {
+          "listen": "127.0.0.1",
+          "port": 10809,
+          "protocol": "http",
+          "tag": "in-http"
+        },
+        {
+          "listen": "127.0.0.1",
+          "port": 10810,
+          "protocol": "http",
+          "tag": "telegram-api"
+        }
+      ],
+      "log": {
+        "access": "none",
+        "error": "/golden-home/.local/state/omavpn/xray.log",
+        "loglevel": "warning"
+      },
+      "observatory": {
+        "probeInterval": "30s",
+        "subjectSelector": [
+          "proxy"
+        ]
+      },
+      "outbounds": [
+        {
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "de.example.com",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "u-proxy-de"
+                  }
+                ]
+              }
+            ]
+          },
+          "tag": "proxy-de"
+        },
+        {
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "nl.example.com",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "u-proxy-nl"
+                  }
+                ]
+              }
+            ]
+          },
+          "tag": "proxy-nl"
+        },
+        {
+          "protocol": "blackhole",
+          "tag": "block"
+        }
+      ],
+      "routing": {
+        "balancers": [
+          {
+            "fallbackTag": "proxy-de",
+            "selector": [
+              "proxy"
+            ],
+            "strategy": {
+              "type": "leastPing"
+            }
+          }
+        ],
+        "rules": [
+          {
+            "balancerTag": "auto",
+            "domain": [
+              "api.telegram.org"
+            ],
+            "inboundTag": [
+              "telegram-api"
+            ]
+          },
+          {
+            "inboundTag": [
+              "telegram-api"
+            ],
+            "outboundTag": "block"
+          },
+          {
+            "balancerTag": "auto",
+            "domain": [
+              "api.telegram.org"
+            ]
+          },
+          {
+            "balancerTag": "auto",
+            "inboundTag": [
+              "in-socks"
+            ]
+          },
+          {
+            "domain": [
+              "geosite:category-ads-all"
+            ],
+            "inboundTag": [
+              "in-socks"
+            ],
+            "outboundTag": "block"
+          }
+        ]
+      }
+    },
+    "expected_warnings": [
+      "fallbackTag балансировщика указывал не на ноду (direct) — заменяю на первую ноду «proxy-de», иначе при пустом наборе трафик шёл бы мимо туннеля"
+    ],
+    "name": "auto_balancer_covers_fallback_fixed",
+    "node_index": -1,
+    "node_tags": [
+      "proxy-de",
+      "proxy-nl"
+    ],
+    "xray_log": "/golden-home/.local/state/omavpn/xray.log"
+  },
+  {
+    "cfg": {
+      "inbounds": [
+        {
+          "port": 9901,
+          "protocol": "socks",
+          "tag": "in-socks"
+        },
+        {
+          "port": 9902,
+          "protocol": "http",
+          "tag": "in-http"
+        }
+      ],
+      "observatory": {
+        "probeInterval": "30s",
+        "subjectSelector": [
+          "nl-only"
+        ]
+      },
+      "outbounds": [
+        {
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "de.example.com",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "u-proxy-de"
+                  }
+                ]
+              }
+            ]
+          },
+          "tag": "proxy-de"
+        },
+        {
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "nl.example.com",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "u-proxy-nl"
+                  }
+                ]
+              }
+            ]
+          },
+          "tag": "proxy-nl"
+        },
+        {
+          "protocol": "blackhole",
+          "tag": "block"
+        }
+      ],
+      "routing": {
+        "balancers": [
+          {
+            "fallbackTag": "direct",
+            "selector": [
+              "nl-only"
+            ],
+            "strategy": {
+              "type": "leastPing"
+            }
+          }
+        ],
+        "rules": [
+          {
+            "balancerTag": "auto",
+            "inboundTag": [
+              "in-socks"
+            ]
+          },
+          {
+            "domain": [
+              "geosite:category-ads-all"
+            ],
+            "inboundTag": [
+              "in-socks"
+            ],
+            "outboundTag": "block"
+          }
+        ]
+      }
+    },
+    "expected_cfg": {
+      "inbounds": [
+        {
+          "listen": "127.0.0.1",
+          "port": 10808,
+          "protocol": "socks",
+          "tag": "in-socks"
+        },
+        {
+          "listen": "127.0.0.1",
+          "port": 10809,
+          "protocol": "http",
+          "tag": "in-http"
+        },
+        {
+          "listen": "127.0.0.1",
+          "port": 10810,
+          "protocol": "http",
+          "tag": "telegram-api"
+        }
+      ],
+      "log": {
+        "access": "none",
+        "error": "/golden-home/.local/state/omavpn/xray.log",
+        "loglevel": "warning"
+      },
+      "outbounds": [
+        {
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "de.example.com",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "u-proxy-de"
+                  }
+                ]
+              }
+            ]
+          },
+          "tag": "proxy-de"
+        },
+        {
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "nl.example.com",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "u-proxy-nl"
+                  }
+                ]
+              }
+            ]
+          },
+          "tag": "proxy-nl"
+        },
+        {
+          "protocol": "blackhole",
+          "tag": "block"
+        }
+      ],
+      "routing": {
+        "rules": [
+          {
+            "domain": [
+              "api.telegram.org"
+            ],
+            "inboundTag": [
+              "telegram-api"
+            ],
+            "outboundTag": "proxy-de"
+          },
+          {
+            "inboundTag": [
+              "telegram-api"
+            ],
+            "outboundTag": "block"
+          },
+          {
+            "domain": [
+              "api.telegram.org"
+            ],
+            "outboundTag": "proxy-de"
+          },
+          {
+            "inboundTag": [
+              "in-socks"
+            ],
+            "outboundTag": "proxy-de"
+          },
+          {
+            "domain": [
+              "geosite:category-ads-all"
+            ],
+            "inboundTag": [
+              "in-socks"
+            ],
+            "outboundTag": "block"
+          }
+        ]
+      }
+    },
+    "expected_warnings": [
+      "селектор балансировщика не совпал ни с одной нодой — режим «Авто» переключаю на первую ноду"
+    ],
+    "name": "auto_balancer_uncovered_falls_to_first",
+    "node_index": -1,
+    "node_tags": [
+      "proxy-de",
+      "proxy-nl"
+    ],
+    "xray_log": "/golden-home/.local/state/omavpn/xray.log"
+  },
+  {
+    "cfg": {
+      "inbounds": [
+        {
+          "port": 9901,
+          "protocol": "socks",
+          "tag": "in-socks"
+        },
+        {
+          "port": 9902,
+          "protocol": "http",
+          "tag": "in-http"
+        }
+      ],
+      "outbounds": [
+        {
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "de.example.com",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "u-proxy-de"
+                  }
+                ]
+              }
+            ]
+          },
+          "tag": "proxy-de"
+        },
+        {
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "nl.example.com",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "u-proxy-nl"
+                  }
+                ]
+              }
+            ]
+          },
+          "tag": "proxy-nl"
+        },
+        {
+          "protocol": "blackhole",
+          "tag": "block"
+        }
+      ],
+      "routing": {
+        "rules": [
+          {
+            "balancerTag": "auto",
+            "inboundTag": [
+              "in-socks"
+            ]
+          },
+          {
+            "domain": [
+              "geosite:category-ads-all"
+            ],
+            "inboundTag": [
+              "in-socks"
+            ],
+            "outboundTag": "block"
+          }
+        ]
+      }
+    },
+    "expected_cfg": {
+      "inbounds": [
+        {
+          "listen": "127.0.0.1",
+          "port": 10808,
+          "protocol": "socks",
+          "tag": "in-socks"
+        },
+        {
+          "listen": "127.0.0.1",
+          "port": 10809,
+          "protocol": "http",
+          "tag": "in-http"
+        },
+        {
+          "listen": "127.0.0.1",
+          "port": 10810,
+          "protocol": "http",
+          "tag": "telegram-api"
+        }
+      ],
+      "log": {
+        "access": "none",
+        "error": "/golden-home/.local/state/omavpn/xray.log",
+        "loglevel": "warning"
+      },
+      "outbounds": [
+        {
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "de.example.com",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "u-proxy-de"
+                  }
+                ]
+              }
+            ]
+          },
+          "tag": "proxy-de"
+        },
+        {
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "nl.example.com",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "u-proxy-nl"
+                  }
+                ]
+              }
+            ]
+          },
+          "tag": "proxy-nl"
+        },
+        {
+          "protocol": "blackhole",
+          "tag": "block"
+        }
+      ],
+      "routing": {
+        "rules": [
+          {
+            "domain": [
+              "api.telegram.org"
+            ],
+            "inboundTag": [
+              "telegram-api"
+            ],
+            "outboundTag": "proxy-de"
+          },
+          {
+            "inboundTag": [
+              "telegram-api"
+            ],
+            "outboundTag": "block"
+          },
+          {
+            "domain": [
+              "api.telegram.org"
+            ],
+            "outboundTag": "proxy-de"
+          },
+          {
+            "inboundTag": [
+              "in-socks"
+            ],
+            "outboundTag": "proxy-de"
+          },
+          {
+            "domain": [
+              "geosite:category-ads-all"
+            ],
+            "inboundTag": [
+              "in-socks"
+            ],
+            "outboundTag": "block"
+          }
+        ]
+      }
+    },
+    "expected_warnings": [],
+    "name": "balancer_rule_without_balancers",
+    "node_index": -1,
+    "node_tags": [
+      "proxy-de",
+      "proxy-nl"
+    ],
+    "xray_log": "/golden-home/.local/state/omavpn/xray.log"
+  },
+  {
+    "cfg": {
+      "inbounds": [
+        {
+          "port": 9901,
+          "protocol": "socks",
+          "tag": "in-socks"
+        },
+        {
+          "port": 9902,
+          "protocol": "http",
+          "tag": "in-http"
+        }
+      ],
+      "observatory": {
+        "probeInterval": "30s",
+        "subjectSelector": [
+          "proxy"
+        ]
+      },
+      "outbounds": [
+        {
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "de.example.com",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "u-proxy-de"
+                  }
+                ]
+              }
+            ]
+          },
+          "tag": "proxy-de"
+        },
+        {
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "nl.example.com",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "u-proxy-nl"
+                  }
+                ]
+              }
+            ]
+          },
+          "tag": "proxy-nl"
+        },
+        {
+          "protocol": "blackhole",
+          "tag": "block"
+        }
+      ],
+      "routing": {
+        "balancers": [
+          {
+            "fallbackTag": "direct",
+            "selector": [
+              "proxy"
+            ],
+            "strategy": {
+              "type": "leastPing"
+            }
+          }
+        ],
+        "rules": [
+          {
+            "balancerTag": "auto",
+            "inboundTag": [
+              "in-socks"
+            ]
+          },
+          {
+            "domain": [
+              "geosite:category-ads-all"
+            ],
+            "inboundTag": [
+              "in-socks"
+            ],
+            "outboundTag": "block"
+          }
+        ]
+      }
+    },
+    "expected_cfg": {
+      "inbounds": [
+        {
+          "listen": "127.0.0.1",
+          "port": 10808,
+          "protocol": "socks",
+          "tag": "in-socks"
+        },
+        {
+          "listen": "127.0.0.1",
+          "port": 10809,
+          "protocol": "http",
+          "tag": "in-http"
+        },
+        {
+          "listen": "127.0.0.1",
+          "port": 10810,
+          "protocol": "http",
+          "tag": "telegram-api"
+        }
+      ],
+      "log": {
+        "access": "none",
+        "error": "/golden-home/.local/state/omavpn/xray.log",
+        "loglevel": "warning"
+      },
+      "observatory": {
+        "probeInterval": "30s",
+        "subjectSelector": [
+          "proxy"
+        ]
+      },
+      "outbounds": [
+        {
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "de.example.com",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "u-proxy-de"
+                  }
+                ]
+              }
+            ]
+          },
+          "tag": "proxy-de"
+        },
+        {
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "nl.example.com",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "u-proxy-nl"
+                  }
+                ]
+              }
+            ]
+          },
+          "tag": "proxy-nl"
+        },
+        {
+          "protocol": "blackhole",
+          "tag": "block"
+        }
+      ],
+      "routing": {
+        "balancers": [
+          {
+            "fallbackTag": "direct",
+            "selector": [
+              "proxy"
+            ],
+            "strategy": {
+              "type": "leastPing"
+            }
+          }
+        ],
+        "rules": [
+          {
+            "balancerTag": "auto",
+            "domain": [
+              "api.telegram.org"
+            ],
+            "inboundTag": [
+              "telegram-api"
+            ]
+          },
+          {
+            "inboundTag": [
+              "telegram-api"
+            ],
+            "outboundTag": "block"
+          },
+          {
+            "balancerTag": "auto",
+            "domain": [
+              "api.telegram.org"
+            ]
+          },
+          {
+            "balancerTag": "auto",
+            "inboundTag": [
+              "in-socks"
+            ]
+          },
+          {
+            "domain": [
+              "geosite:category-ads-all"
+            ],
+            "inboundTag": [
+              "in-socks"
+            ],
+            "outboundTag": "block"
+          }
+        ]
+      }
+    },
+    "expected_warnings": [],
+    "name": "no_nodes_balancer_rule",
+    "node_index": 0,
+    "node_tags": [],
+    "xray_log": "/golden-home/.local/state/omavpn/xray.log"
+  },
+  {
+    "cfg": {
+      "inbounds": [
+        {
+          "port": 9901,
+          "protocol": "socks",
+          "tag": "in-socks"
+        },
+        {
+          "port": 9902,
+          "protocol": "http",
+          "tag": "in-http"
+        }
+      ],
+      "outbounds": [
+        {
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "de.example.com",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "u-proxy-de"
+                  }
+                ]
+              }
+            ]
+          },
+          "tag": "proxy-de"
+        },
+        {
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "nl.example.com",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "u-proxy-nl"
+                  }
+                ]
+              }
+            ]
+          },
+          "tag": "proxy-nl"
+        }
+      ],
+      "routing": {
+        "rules": [
+          {
+            "domain": [
+              "geosite:category-ads-all"
+            ],
+            "inboundTag": [
+              "in-socks"
+            ],
+            "outboundTag": "block"
+          }
+        ]
+      }
+    },
+    "expected_cfg": {
+      "inbounds": [
+        {
+          "listen": "127.0.0.1",
+          "port": 10808,
+          "protocol": "socks",
+          "tag": "in-socks"
+        },
+        {
+          "listen": "127.0.0.1",
+          "port": 10809,
+          "protocol": "http",
+          "tag": "in-http"
+        },
+        {
+          "listen": "127.0.0.1",
+          "port": 10810,
+          "protocol": "http",
+          "tag": "telegram-api"
+        }
+      ],
+      "log": {
+        "access": "none",
+        "error": "/golden-home/.local/state/omavpn/xray.log",
+        "loglevel": "warning"
+      },
+      "outbounds": [
+        {
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "de.example.com",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "u-proxy-de"
+                  }
+                ]
+              }
+            ]
+          },
+          "tag": "proxy-de"
+        },
+        {
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "nl.example.com",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "u-proxy-nl"
+                  }
+                ]
+              }
+            ]
+          },
+          "tag": "proxy-nl"
+        },
+        {
+          "protocol": "blackhole",
+          "tag": "telegram-api-block"
+        }
+      ],
+      "routing": {
+        "rules": [
+          {
+            "inboundTag": [
+              "telegram-api"
+            ],
+            "outboundTag": "telegram-api-block"
+          },
+          {
+            "domain": [
+              "geosite:category-ads-all"
+            ],
+            "inboundTag": [
+              "in-socks"
+            ],
+            "outboundTag": "block"
+          }
+        ]
+      }
+    },
+    "expected_warnings": [],
+    "name": "no_nodes_no_balancer_block_only",
+    "node_index": -1,
+    "node_tags": [],
+    "xray_log": "/golden-home/.local/state/omavpn/xray.log"
+  }
+]
