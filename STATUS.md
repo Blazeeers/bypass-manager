@@ -30,6 +30,13 @@
    blocked.update); форма `file` в ядре; сплит zapret/zapret2; пройдены
    5 независимых циклов «тесты — ревью — кодер» по новой структуре
    разработки (D-018).
+8. **Шаг C1: установщики omarchy на манифест** — хелпер
+   bin/manifest-read.py; install.sh и tgwsproxy/install.sh читают версии
+   и хеши xray/sing-box/tgws из манифеста (фолбэки сохранены + тест
+   дрейфа); C2 (полная бутстрап-цепочка §5.3) — после упаковки ядра
+   (D-019). Опять 5 циклов: найдены откат --arch на uname (rc 2),
+   404-имя ассета при env-переопределении SB_VER, опечатка ожидаемого
+   значения в тесте.
 
 ## Фазы PLAN.md (§9)
 
@@ -37,7 +44,7 @@
 |---|---|---|---|
 | 0.1 Инвентаризация и факты | ✅ готово | 09.12.2026 | side-effects.md, stats.py, §4 исправлена, JSON-манифест |
 | 0 Скелет | ✅ готово | 09.12.2026 | см. реестр ниже; CI зелёный на обеих ОС |
-| 1 Манифест и загрузчик | 🟡 в работе | 09.12.2026 | ядро + манифест (0 TODO) готовы; tray: шаги A и B готовы — все пути установки на манифест; **остался шаг C: omarchy install.sh (бутстрап-цепочка §5.3)** |
+| 1 Манифест и загрузчик | 🟡 в работе | 09.12.2026 | ядро + манифест (0 TODO) готовы; tray: шаги A и B готовы; omarchy: шаг C1 готов (установщики на манифест); **остался C2 — полная бутстрап-цепочка §5.3 после упаковки ядра** |
 | 1+ Проверка сборок | ❌ не начата | — | возможна только после внедрения и первой сборки |
 | 2 Листовые модули | ❌ не начата | — | secrets, версии, presets, transfer, blocked |
 | 3 Конфиг Xray | ❌ не начата | — | выделение из bin/omavpn |
@@ -106,6 +113,9 @@
 | Шаг B: сплит zapret (assets, windows/amd64) + zapret2 (file, linux, manual) | `manifest/components.json` | 45528b6 |
 | Шаг B: все пути загрузок tray на манифест — install_zapret/install_tgws/update_zapret/_install_xray (часовая автоустановка)/blocked.update; швы `_fetch_verified`/`_pinned_version`; удалены CORE_URL/SOURCE_URL/_download | `apps/bypass-tray/src/bypass_tray/*.py` | dd054d1 |
 | Шаг B: перепривязка моков в 4 тест-файлах + новые test_blocked_update (2) и pinned_version (3) | `apps/bypass-tray/tests/` | dd054d1 |
+| Шаг C1: хелпер чтения пинов манифеста для установщиков (rc 0/1/2/3; явный --arch не откатывается на uname) | `apps/bypass-omarchy/bin/manifest-read.py` | 2ea3ba3 |
+| Шаг C1: install.sh и tgwsproxy/install.sh читают версии/хеши/имена ассетов из манифеста (env > манифест > фолбэк; guard SB_ASSET по совпадению версии; фолбэки + тест дрейфа) | `apps/bypass-omarchy/install.sh`, `apps/bypass-omarchy/tgwsproxy/install.sh` | 2ea3ba3 |
+| Шаг C1: 16 тестов хелпера (архитектуры, отказы, env-override, eval под set -eu, дрейф фолбэков) | `apps/bypass-omarchy/tests/test_manifest_read.py` | 2ea3ba3 |
 
 ### Документация
 
@@ -132,13 +142,13 @@
 | Шаг A: удаление `CORE_URL` сломало `components_auto` (второй путь часовой автоустановки) — поймано диффом сьютa с базой | константа восстановлена с честным комментарием; миграция components_auto — шаг B | d3a2926 |
 | Шаг B, цикл 1: пустой `file` просачивал голый ValueError из asset_url вместо ManifestError | порядок проверок: URL строится последним; +тест | 45528b6 |
 | Шаг B, цикл 3-5: байтовые литералы с кириллицей в новом тесте (тот же урок, что записан в память) и W292 | `.encode("utf-8")`, ruff --fix | dd054d1 |
-| CI apps-tray: timeout 60 мин был занижен — сьют tray на windows-latest штатно идёт ~2ч15м (база: шаг «Тесты» оригинального CI 06.12.2026); «зависания» — это нормальная длительность | timeout-minutes: 180 + точный комментарий | (этот проход) |
+| CI apps-tray: timeout 60 мин был занижен — сьют tray на windows-latest штатно идёт ~2ч15м (база: шаг «Тесты» оригинального CI 06.12.2026); «зависания» — это нормальная длительность | timeout-minutes: 180 + точный комментарий | 2ea3ba3 |
 
 ## Тестирование (состояние на 09.12.2026)
 
 - **Ядро:** `.venv/bin/python -m pytest` — 103 passed (офлайн); `ruff check src tests tools` — чисто; `tools/validate_manifest.py` — валиден, 0 TODO.
 - **Эквивалентность links с эталоном:** скрипт сверки против bypass-tray — 0 расхождений (parse_link/links_from_text/parse_input).
-- **omarchy 4.1.2 (Linux):** `pytest tests/` в `apps/bypass-omarchy` — 1511 passed; на ubuntu-раннере ~86 тестов скипаются (среда), ETXTBSY-тест починен. На шаге B omarchy не менялся.
+- **omarchy 4.1.2 (Linux):** `pytest tests/` в `apps/bypass-omarchy` — 1527 passed (1511 база + 16 тестов шага C1); на ubuntu-раннере ~86 тестов скипаются (среда), ETXTBSY-тест починен.
 - **tray v2.0.3.1 + интеграция:** 1386 тест на Linux (1360 базовых + 24 manager + 2 blocked); 62 платформозависимых падения идентичны базовому дереву (дифф пуст — новых падений от шагов A/B ноль). Штатный прогон — CI windows-latest (исторически медленный runner).
 - **CI на GitHub:** ядро 8/8 зелёный; apps-omarchy зелёный; apps-tray — ожидаем прогон для шага B (прошлые прогоны отменялись вытесняющими пушами до завершения windows-задачи).
 
@@ -151,8 +161,10 @@
   - [x] шаг B: install_zapret/install_tgws/update_zapret + часовая
     автоустановка + blocked.update на манифест (D-018) — дыра
     releases/latest через все пути установки закрыта;
-  - [ ] шаг C: apps/bypass-omarchy `install.sh` — чтение манифеста +
-    бутстрап-цепочка §5.3.
+  - [x] шаг C1: install.sh и tgwsproxy/install.sh — чтение пинов из
+    манифеста (D-019);
+  - [ ] шаг C2: полная бутстрап-цепочка §5.3 (sha256 архива ядра →
+    распаковка → манифест) — после упаковки/релиза ядра.
 - [ ] Известный остаток (сознательный): информационные пути tray
   (`latest_zapret_release`, `_update_zapret_isolated`) остаются на
   `latest_asset` — «latest только как информация» (§5.5.2, D-018).
