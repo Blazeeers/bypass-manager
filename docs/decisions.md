@@ -1,0 +1,99 @@
+# Журнал решений (docs/decisions.md)
+
+Решения по расхождениям двух проектов и по правкам issue #1. Формат:
+решение → обоснование → где Applied.
+
+## D-001. Формат манифеста — JSON (issue #1, P0.3)
+
+YAML тянет PyYAML (нарушает «только stdlib»); TOML через `tomllib` —
+только с 3.11 при заявленных 3.10. Решение: `manifest/components.json`,
+читается stdlib `json`. Applied: manifest/components.json,
+tools/validate_manifest.py.
+
+## D-002. src-layout, пакет `bypass_manager` (issue #1, P0.2)
+
+`core/` и `platforms/` в корне — не устанавливаемый пакет; `import core` —
+слишком общее имя. Решение: src-layout `src/bypass_manager/`, дистрибутив
+`bypass-manager`, SemVer + теги + CHANGELOG. Applied: pyproject.toml,
+модель поставки — PLAN.md §6 (потребление пиннутым тегом; submodule —
+отложенная альтернатива).
+
+## D-003. Трёхслойное ядро: domain / services / platforms (issue #1, P0.1)
+
+«Ядро без системных вызовов» противоречило составу ядра (traffic, updates,
+manifest, health делают I/O). Решение: `core/domain` — чистые функции;
+`core/services` — I/O через порты; `platforms/*` — реализации. Правила
+импортов проверяет tests/test_import_rules.py (AST, не regexp).
+
+## D-004. Эталон links — bypass-tray; linux-парсинг сверяется в фазе 2
+
+`vpn_import.py` + парсинг `xray.py` чище и покрытее (лимиты 512 КБ/500).
+В 4.1.2 парсинг живёт в `bin/omavpn` (`parse_share_links`), а не в
+`vpn.py` (обёртка над `run_omavpn`). Расхождения поведения (в т.ч. linux
+DC-фиксы) фиксируются golden-тестами в фазе 2. Applied:
+core/domain/links (порт), tests/test_links_*.py.
+
+## D-005. Домен не логирует: `_warn_once` убран
+
+В эталоне `parse_vless` предупреждает через `_warn_once` при flow без tcp —
+это I/O (журнал). В чистом домене flow отбрасывается молча; предупреждение
+поднимает слой сервисов (порт Notify/Logging). Поведение для пользователя
+не меняется: ссылка с flow на ws/grpc по-прежнему разбирается без flow.
+Applied: core/domain/links/parsing.py::parse_vless; тест
+test_flow_is_dropped_without_tcp (без mock'а предупреждения).
+
+## D-006. Протокол `Shell` вместо `Tray` (issue #1, P1)
+
+На Linux нет трея — там бар (Quickshell) через события агента. Протокол
+`Shell` описывает оболочку пользователя нейтрально: Windows — pystray-меню,
+Linux — события бара. Applied: platforms/base.py::Shell; тест
+test_tray_replaced_by_shell.
+
+## D-007. tgws: точный тег 1.10.4; имена ассетов исправлены
+
+`latest-checked` исключён (issue #1, P0.3): закреплён тег `v1.10.4` —
+та же версия, что пинит bypass-omarchy (`tgwsproxy/install.sh`). Имена
+ассетов сверены с GitHub (релиз v1.10.4): `TgWsProxy_windows.exe` (в плане
+v1 ошибочно `TgWsProxy_windows_x64.zip`), `TgWsProxy_linux_amd64` — сырой
+бинарь без архива; linux-arm64 ассета у релиза НЕТ — работает
+build-from-source fallback (как в bypass-omarchy 4.1.1). Applied:
+manifest/components.json.
+
+## D-008. Хеши манифеста сверены с GitHub 09.12.2026
+
+Все ассеты xray (5 архитектур), sing-box (4), tun2socks, wintun, tgws (2)
+скачаны из закреплённых релизов, sha256 посчитаны локально
+(`sha256sum`). Закреплённые в install.sh bypass-omarchy хеши (xray
+linux/amd64, sing-box linux/amd64, tgws linux/amd64) — совпали. wintun —
+вне GitHub (wintun.net), хеш посчитан локально, источник помечен в
+манифесте. TODO остались только там, где не закреплена сама версия:
+zapret (windows/linux), refilter. Чек-лист §5.2.1 закрыт для всех
+ассетов текущих закреплённых версий.
+
+## D-009. Строки ядра — «всё по-русски» (issue #1, P2)
+
+Оба проекта русскоязычные; сознательное решение до первого общего модуля
+с пользовательским текстом: русские строки без каталогов переводов. Если
+появится локализация — английские ключи + каталоги; решение пересмотреть
+до фазы 4 (поведение с текстами вердиктов).
+
+## D-010. Линт: line-length 88, UP012 игнорируется
+
+Портированный код из bypass-tray выдерживает максимум 86 символов;
+пероформат эталона нарушил бы правило фазы 2 («копирование без правок»).
+`encode("utf-8")` оставлен явным (UP012) — читаемость. Applied:
+pyproject.toml [tool.ruff].
+
+## D-011. `urllib.parse` разрешён в домене
+
+Запрет для домена — на сетевой I/O (`urllib.request`, `urllib.error`,
+`http.client`), а не на весь `urllib`: `urllib.parse` — чистый синтаксис
+URL, без которого разбор ссылок немыслим. Applied:
+tests/test_import_rules.py::DOMAIN_FORBIDDEN.
+
+## D-012. Потребление ядра приложениями — пиннутый тег (PLAN.md §6)
+
+Первоначально: приложения пинят тег `bypass-manager` (не submodule —
+слишком много трения для двух репозиториев одного автора); рассинхрон
+ловит ночной CI приложений против `bypass-manager@main`. Решение
+пересмотреть, если теги окажутся неудобны к фазе 5.
