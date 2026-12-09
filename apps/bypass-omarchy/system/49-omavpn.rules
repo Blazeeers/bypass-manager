@@ -1,0 +1,23 @@
+// omavpn: {{USER}} may manage DNS and the default route on the TUN interface
+// without a polkit prompt. Exactly four resolve1 actions are allowed — the
+// ones sing-box calls when it turns TUN on and off:
+//   org.freedesktop.resolve1.set-dns-servers
+//   org.freedesktop.resolve1.set-domains
+//   org.freedesktop.resolve1.set-default-route
+//   org.freedesktop.resolve1.revert
+// Every other resolve1 action (DNSSEC, multicast lookup settings, service
+// registration, …) still asks for a password — only the list above is opened.
+// Scope: one user, local and active session, one interface.
+polkit.addRule(function (action, subject) {
+    var allowed = [
+        "org.freedesktop.resolve1.set-dns-servers",
+        "org.freedesktop.resolve1.set-domains",
+        "org.freedesktop.resolve1.set-default-route",
+        "org.freedesktop.resolve1.revert"
+    ];
+    if (subject.user !== "{{USER}}") return polkit.Result.NOT_HANDLED;
+    if (!subject.local || !subject.active) return polkit.Result.NOT_HANDLED;
+    if (action.lookup("interface") !== "omavpn0") return polkit.Result.NOT_HANDLED;
+    if (allowed.indexOf(String(action.id)) >= 0) return polkit.Result.YES;
+    return polkit.Result.NOT_HANDLED;
+});

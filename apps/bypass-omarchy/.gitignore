@@ -1,0 +1,18 @@
+__pycache__/
+*.pyc
+*.bak
+*.bak.*
+# бэкапы вида Panel.qml.bak-2026-11-17 (дефис, а не точка — под *.bak.* не попадают)
+*.bak-*
+.bak-*/
+*.tmp
+.DS_Store
+
+# локальные секреты/состояние (в репозиторий не попадают)
+subscription
+settings.json
+direct_domains.txt
+
+# demo: машинно-специфичные симлинки на модули Omarchy
+shell-plugin/bypass-status/demo/Commons
+shell-plugin/bypass-status/demo/Ui

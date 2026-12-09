@@ -1,0 +1,206 @@
+name: build-windows
+
+# Собирает onedir-сборку «Обходы» и прикрепляет архив к релизу.
+# Запуск: пуш тега вида v0.6.3 (или вручную из вкладки Actions).
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    env:
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: "utf-8"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Проверка синтаксиса
+        run: python -m compileall -q src packaging
+
+      - name: Зависимости
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r requirements-build.txt
+
+      - name: Импорт-проверка
+        env:
+          PYTHONPATH: src
+        run: |
+          python -c "import bypass_tray.app, bypass_tray.health, bypass_tray.routes, bypass_tray.blocked, bypass_tray.guard, bypass_tray.updates, bypass_tray.ui, bypass_tray.settings_ui"
+
+      - name: Подготовка bin (Xray и Re:filter)
+        env:
+          PYTHONPATH: src
+        run: |
+          python -c "from bypass_tray import blocked, xray; blocked.ensure(); assert xray.ensure_core()"
+
+      # tun2socks и wintun приложение само не скачивает, но TUN-режим без них
+      # не работает (tun.py ищет <exe>/bin/tun2socks.exe и wintun.dll рядом).
+      # Версии прибиты: в CI нужен предсказуемый состав, а не latest.
+      - name: Подготовка bin TUN (tun2socks и wintun)
+        shell: pwsh
+        env:
+          TUN2SOCKS_VERSION: "v2.7.0"
+          WINTUN_VERSION: "0.14.1"
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ProgressPreference = "SilentlyContinue"
+
+          $bin = Join-Path $PWD "bin"
+          New-Item -ItemType Directory -Force -Path $bin | Out-Null
+          $tmp = Join-Path $env:RUNNER_TEMP "tun-bin"
+          Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+
+          # Две попытки с таймаутом: сборка и так идёт около часа, зависание
+          # на сети добивать её не должно.
+          function Get-Asset($url, $dst) {
+            for ($i = 1; $i -le 2; $i++) {
+              try {
+                Invoke-WebRequest -Uri $url -OutFile $dst -TimeoutSec 120
+                if ((Get-Item $dst).Length -gt 0) { return }
+              } catch {
+                Write-Host "Попытка $i не удалась: $($_.Exception.Message)"
+              }
+              Start-Sleep -Seconds 5
+            }
+            Write-Error "Не удалось скачать $url за 2 попытки"
+            exit 1
+          }
+
+          $tun2socks = Join-Path $bin "tun2socks.exe"
+          if (-not (Test-Path $tun2socks)) {
+            $zip = Join-Path $tmp "tun2socks.zip"
+            Get-Asset "https://github.com/xjasonlyu/tun2socks/releases/download/$env:TUN2SOCKS_VERSION/tun2socks-windows-amd64.zip" $zip
+            $out = Join-Path $tmp "tun2socks"
+            Expand-Archive -Path $zip -DestinationPath $out -Force
+            # В архиве exe назван tun2socks-windows-amd64.exe — берём и переименовываем.
+            $exe = Get-ChildItem -Path $out -Recurse -Filter *.exe | Select-Object -First 1
+            if (-not $exe -or $exe.Length -le 0) {
+              Write-Error "В архиве tun2socks нет exe или он пустой"
+              exit 1
+            }
+            Copy-Item $exe.FullName $tun2socks -Force
+          }
+
+          $wintun = Join-Path $bin "wintun.dll"
+          if (-not (Test-Path $wintun)) {
+            $zip = Join-Path $tmp "wintun.zip"
+            Get-Asset "https://www.wintun.net/builds/wintun-$($env:WINTUN_VERSION).zip" $zip
+            $out = Join-Path $tmp "wintun"
+            Expand-Archive -Path $zip -DestinationPath $out -Force
+            # В архиве четыре архитектуры — нужна именно amd64.
+            $dll = Get-ChildItem -Path $out -Recurse -Filter wintun.dll |
+              Where-Object { $_.FullName -match '[\\/]amd64[\\/]' } |
+              Select-Object -First 1
+            if (-not $dll -or $dll.Length -le 0) {
+              Write-Error "В архиве wintun нет bin/amd64/wintun.dll или он пустой"
+              exit 1
+            }
+            Copy-Item $dll.FullName $wintun -Force
+          }
+
+          foreach ($path in @($tun2socks, $wintun)) {
+            if (-not (Test-Path $path) -or (Get-Item $path).Length -le 0) {
+              Write-Error "Не подготовлен $path"
+              exit 1
+            }
+            Write-Host "OK: $path ($((Get-Item $path).Length) байт)"
+          }
+
+      - name: Иконка
+        run: python packaging/make_icon.py
+
+      # Тесты сами кладут src в sys.path, PYTHONPATH не нужен.
+      - name: Тесты
+        run: python -m unittest discover -s tests -p "test_*.py"
+
+      - name: Сборка
+        run: pyinstaller --clean --noconfirm packaging/bypass-tray.spec
+
+      # web/ кладётся в корень onedir (contents_directory="."): web_window
+      # ищет <exe>/web. Пустой каталог = интерфейс уйдёт в fallback на Tk.
+      - name: Проверка web-ассетов в сборке
+        shell: pwsh
+        run: |
+          $index = "dist/Обходы/web/index.html"
+          if (-not (Test-Path $index)) {
+            Write-Error "Нет $index — web-интерфейс в сборку не попал"
+            exit 1
+          }
+          Write-Host "OK: $index ($((Get-Item $index).Length) байт)"
+
+      - name: Проверка состава сборки
+        shell: pwsh
+        run: |
+          $required = @(
+            "dist/Обходы/Обходы.exe",
+            "dist/Обходы/web/index.html",
+            "dist/Обходы/bin/tun2socks.exe",
+            "dist/Обходы/bin/wintun.dll"
+          )
+          $missing = @($required | Where-Object { -not (Test-Path $_) })
+          if ($missing.Count -gt 0) {
+            Write-Error ("В сборке нет обязательных файлов: " + ($missing -join ", "))
+            exit 1
+          }
+          Write-Host "OK: состав сборки полный"
+
+      - name: Архив
+        id: archive
+        shell: pwsh
+        run: |
+          $match = Select-String -Path "pyproject.toml" -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
+          if (-not $match) { Write-Error "Не нашёл version в pyproject.toml"; exit 1 }
+          $version = $match.Matches[0].Groups[1].Value
+          if (-not (Test-Path "dist\Обходы")) { Write-Error "Нет dist\Обходы — собирать нечего"; exit 1 }
+          $zip = "dist/obhody-$version.zip"
+          Remove-Item $zip -ErrorAction SilentlyContinue
+          # Без \* в архив попадает сама папка «Обходы» — её и ждёт update.ps1.
+          Compress-Archive -Path "dist\Обходы" -DestinationPath $zip
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $archive = [IO.Compression.ZipFile]::OpenRead((Resolve-Path $zip))
+          try {
+            $entries = @($archive.Entries |
+              ForEach-Object { $_.FullName.Replace('\', '/') })
+          } finally { $archive.Dispose() }
+          $required = @(
+            "Обходы/Обходы.exe",
+            "Обходы/web/index.html",
+            "Обходы/bin/tun2socks.exe",
+            "Обходы/bin/wintun.dll"
+          )
+          $missing = @($required | Where-Object { $entries -notcontains $_ })
+          if ($missing.Count -gt 0) {
+            Write-Error ("В архиве нет обязательных файлов: " + ($missing -join ", "))
+            exit 1
+          }
+          "zip=$zip" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          Write-Host "Архив: $zip; состав полный"
+
+      - name: Артефакт сборки
+        uses: actions/upload-artifact@v4
+        with:
+          name: bypass-tray-windows
+          path: ${{ steps.archive.outputs.zip }}
+          if-no-files-found: error
+
+      - name: Прикрепить к релизу
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ steps.archive.outputs.zip }}
+          generate_release_notes: true

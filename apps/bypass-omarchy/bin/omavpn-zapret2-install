@@ -1,0 +1,554 @@
+#!/usr/bin/env bash
+# omavpn-zapret2-install — поставить zapret2-bin и перевести zapret1 на zapret2.
+#
+# Пользовательский скрипт: вызывается из install.sh в конце установки, а также
+# вручную. Root не требует, а просит его точечно — через sudo -n/pkexec на
+# установку пакета и на миграцию (zapret2-migrate.sh --migrate).
+#
+#   omavpn-zapret2-install              авто: поставить zapret2-bin (в том числе
+#                                       на чистой системе), принять и мигрировать,
+#                                       записать состояние.
+#   omavpn-zapret2-install --plan       только чтение: JSON, что найдено и что
+#                                       будет сделано. Ничего не меняет.
+#   omavpn-zapret2-install --quiet      без прогресса, только итоговая строка.
+#
+# Что не делает:
+#   * пакет zapret2 (сборка из исходников) и zapret2-git не ставит — только
+#     готовый zapret2-bin; уже стоящий zapret2/zapret2-git считает установкой;
+#   * чужой /opt/zapret2 без marker omavpn не трогает: принимает только ту
+#     установку, которую поставил сам, — через zapret2-migrate.sh --fresh;
+#   * расхождение версии AUR с upstream (bol-van/zapret2) установку не блокирует.
+#
+# Коды выхода:
+#   0 — готово или пропуск (уже управляем, чужой установки, cooldown);
+#   3 — отложено: открыли терминал, пользователь ставит пакет сам;
+#   4 — нужен пользователь: нет paru/yay, нет прав, нет терминала;
+#   5 — миграция провалилась (состояние failed, путь бэкапа в сообщении).
+#
+# Все внешние команды — через переменные, чтобы тесты подменяли их PATH'ом:
+# Z2_PACMAN (state-скрипт), Z2_HELPER, Z2_SUDO, Z2_PKEXEC, Z2_TERMINAL,
+# Z2_CURL, Z2_MIGRATE. Состояние пишут только функции zapret2-state.sh и
+# мигратор: своих файлов скрипт не заводит.
+set -euo pipefail
+
+_HERE="$(cd "$(dirname "$0")" && pwd)"
+# Бандл (bin/../zapret) или установленная раскладка: install.sh кладёт скрипты
+# в ~/.local/share/omavpn/zapret, а CLI — в ~/.local/bin, поэтому ../zapret
+# рядом с установленной копией нет. Явный OMAVPN_ZAPRET_SRC — всегда первый.
+ZAPRET_SRC=""
+for _candidate in "${OMAVPN_ZAPRET_SRC:-}" "$_HERE/../zapret" \
+                  "${HOME:-}/.local/share/omavpn/zapret"; do
+  if [ -n "$_candidate" ] && [ -f "$_candidate/zapret-env.sh" ]; then
+    ZAPRET_SRC="$_candidate"
+    break
+  fi
+done
+if [ -z "$ZAPRET_SRC" ]; then
+  printf '[!] не найден zapret-env.sh: ожидался %s/../zapret или ~/.local/share/omavpn/zapret\n' \
+    "$_HERE" >&2
+  exit 4
+fi
+# shellcheck source=/dev/null
+. "$ZAPRET_SRC/zapret-env.sh"
+
+# Здесь всегда zapret2: скрипт ставит именно его. Без этого zapret-env.sh на
+# системе с одним zapret1 подставил бы /opt/zapret/config, и проверка «наш ли
+# конфиг» смотрела бы не туда.
+ZAPRET2_DIR="${ZAPRET2_DIR:-${ZAPRET_DIR_OVERRIDE:-/opt/zapret2}}"
+ZAPRET_CONFIG="$ZAPRET2_DIR/config"
+export ZAPRET2_DIR ZAPRET_CONFIG
+# shellcheck source=/dev/null
+. "$ZAPRET_SRC/zapret2-state.sh"
+
+Z2_PKG="${Z2_PKG:-zapret2-bin}"
+# Сборку из исходников и VCS-пакет не ставим, но и не перебиваем bin-пакетом:
+# это конфликт файлов.
+Z2_ALT_PKGS="${Z2_ALT_PKGS:-zapret2 zapret2-git}"
+Z2_HELPER="${Z2_HELPER:-}"
+Z2_SUDO="${Z2_SUDO:-sudo}"
+Z2_PKEXEC="${Z2_PKEXEC:-pkexec}"
+Z2_TERMINAL="${Z2_TERMINAL:-}"
+Z2_CURL="${Z2_CURL:-curl}"
+Z2_MIGRATE="${Z2_MIGRATE:-${OMAVPN_ZAPRET2_MIGRATE:-$ZAPRET_SRC/zapret2-migrate.sh}}"
+Z2_STRATEGY_INSTALL="${Z2_STRATEGY_INSTALL:-$ZAPRET_SRC/zapret2-strategy-install.sh}"
+Z2_STRATEGY_BIN="${Z2_STRATEGY_BIN:-/usr/local/bin/zapret2-strategy}"
+Z2_UPSTREAM_TIMEOUT="${Z2_UPSTREAM_TIMEOUT:-12}"
+Z2_UPSTREAM_API="${Z2_UPSTREAM_API:-https://api.github.com/repos/bol-van/zapret2/releases/latest}"
+Z2_EUID="${Z2_EUID:-$(id -u 2>/dev/null || echo 1)}"
+Z2_QUIET=0
+
+say() { [ "$Z2_QUIET" = 1 ] || printf '\033[1;36m==>\033[0m %s\n' "$*"; }
+warn() { printf '[!] %s\n' "$*" >&2; }
+# Единственная строка, которую читает install.sh: она печатается всегда, и в
+# quiet-режиме остаётся единственным выводом в stdout.
+note() { printf 'zapret2: %s\n' "$*"; }
+
+json_escape() {
+  local s="$1"
+  s="${s//\\/\\\\}"
+  s="${s//\"/\\\"}"
+  s="${s//$'\n'/ }"
+  printf '%s' "$s"
+}
+
+usage() {
+  sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'
+}
+
+# --- пакет ------------------------------------------------------------------
+
+# Первый найденный пакет из zapret2-bin/zapret2/zapret2-git. Пусто — ничего нет.
+pkg_installed_name() {
+  local p
+  for p in "$Z2_PKG" $Z2_ALT_PKGS; do
+    if z2_pkg_installed "$p"; then printf '%s\n' "$p"; return 0; fi
+  done
+  return 1
+}
+
+repo_has_pkg() { "$Z2_PACMAN" -Si "$Z2_PKG" >/dev/null 2>&1; }
+
+find_helper() {
+  local h
+  if [ -n "$Z2_HELPER" ]; then
+    command -v "$Z2_HELPER" >/dev/null 2>&1 || return 1
+    printf '%s\n' "$Z2_HELPER"
+    return 0
+  fi
+  for h in paru yay; do
+    if command -v "$h" >/dev/null 2>&1; then printf '%s\n' "$h"; return 0; fi
+  done
+  return 1
+}
+
+# Может ли текущий пользователь работать без запроса пароля. AUR-хелпер сам
+# зовёт sudo, и без NOPASSWD он повиснет на приглашении без TTY.
+sudo_can() {
+  if [ "$Z2_EUID" -eq 0 ]; then return 0; fi
+  "$Z2_SUDO" -n true >/dev/null 2>&1
+}
+
+# Под root хелпер нельзя запускать напрямую (makepkg отказывается), только от
+# имени владельца сессии; у него sudo тоже должен проходить без пароля.
+aur_sudo_ok() {
+  local user
+  if [ "$Z2_EUID" -ne 0 ]; then
+    sudo_can
+    return
+  fi
+  user="${SUDO_USER:-}"
+  [ -n "$user" ] && [ "$user" != root ] || return 1
+  "$Z2_SUDO" -u "$user" -n true >/dev/null 2>&1
+}
+
+run_helper() { # $1 — путь/имя хелпера
+  local helper="$1" user
+  if [ "$Z2_EUID" -eq 0 ]; then
+    user="${SUDO_USER:-}"
+    "$Z2_SUDO" -u "$user" "$helper" -S --needed --noconfirm "$Z2_PKG"
+  else
+    "$helper" -S --needed --noconfirm "$Z2_PKG"
+  fi
+}
+
+install_repo_pkg() {
+  if [ "$Z2_EUID" -eq 0 ]; then
+    "$Z2_PACMAN" -S --needed --noconfirm "$Z2_PKG"
+    return
+  fi
+  if "$Z2_SUDO" -n "$Z2_PACMAN" -S --needed --noconfirm "$Z2_PKG"; then
+    return 0
+  fi
+  if command -v "$Z2_PKEXEC" >/dev/null 2>&1 &&
+     "$Z2_PKEXEC" "$Z2_PACMAN" -S --needed --noconfirm "$Z2_PKG"; then
+    return 0
+  fi
+  return 1
+}
+
+# --- терминал ---------------------------------------------------------------
+
+find_terminal() {
+  local c
+  if [ -n "$Z2_TERMINAL" ]; then
+    command -v "$Z2_TERMINAL" >/dev/null 2>&1 || return 1
+    printf '%s\n' "$Z2_TERMINAL"
+    return 0
+  fi
+  for c in omarchy-launch-terminal foot konsole; do
+    if command -v "$c" >/dev/null 2>&1; then printf '%s\n' "$c"; return 0; fi
+  done
+  return 1
+}
+
+# Запуск команды в терминале пользователя, без ожидания: скрипт возвращается,
+# установка идёт отдельно (а migrator подхватит её следующим запуском).
+launch_terminal() { # $1 — shell-команда
+  local term
+  term="$(find_terminal)" || return 1
+  case "${term##*/}" in
+    omarchy-launch-terminal) ( "$term" bash -lc "$1" </dev/null >/dev/null 2>&1 & ) ;;
+    konsole) ( "$term" -e bash -lc "$1" </dev/null >/dev/null 2>&1 & ) ;;
+    *) ( "$term" bash -lc "$1" </dev/null >/dev/null 2>&1 & ) ;;
+  esac
+  return 0
+}
+
+# Отложить установку: терминал открыт — код 3, не открылся — код 4.
+defer_install() { # $1 — причинa, $2 — команда для терминала
+  local reason="$1" cmdline="$2"
+  if launch_terminal "$cmdline"; then
+    z2_state_write pending "deferred-$reason" "" "" "" "" || true
+    z2_user_state_update "deferred=true" "needs_user=true" || true
+    note "отложено: открой терминал и поставь $Z2_PKG"
+    exit 3
+  fi
+  z2_state_write pending "no-terminal-$reason" "" "" "" "" || true
+  z2_user_state_update "deferred=true" "needs_user=true" || true
+  note "нужен пользователь: поставь $Z2_PKG вручную ($reason)"
+  exit 4
+}
+
+# --- upstream ---------------------------------------------------------------
+
+upstream_tag() {
+  local json
+  json="$("$Z2_CURL" -fsS --max-time "$Z2_UPSTREAM_TIMEOUT" "$Z2_UPSTREAM_API" 2>/dev/null)" || return 1
+  printf '%s\n' "$json" |
+    sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n1
+}
+
+norm_pkg_version() {
+  local v="$1"
+  v="${v#*:}"   # epoch
+  v="${v%-*}"   # pkgrel
+  v="${v#v}"
+  printf '%s\n' "$v"
+}
+
+# current — пакет не старше upstream, outdated — старше, unknown — не разобрать.
+version_status() { # $1 — версия пакета, $2 — тег
+  local have want
+  have="$(norm_pkg_version "$1")"
+  want="${2#v}"
+  case "$have" in ''|*[!0-9.]*) printf 'unknown\n'; return 0 ;; esac
+  case "$want" in ''|*[!0-9.]*) printf 'unknown\n'; return 0 ;; esac
+  if [ "$(printf '%s\n%s\n' "$have" "$want" | sort -V | head -n1)" = "$have" ]; then
+    printf 'current\n'
+  else
+    printf 'outdated\n'
+  fi
+}
+
+# Расхождение не блокирует установку: пишем в пользовательский кэш состояния,
+# оттуда его прочитает health. Ошибка сети — upstream неизвестен.
+record_upstream() { # $1 — версия пакета
+  local tag status
+  tag="$(upstream_tag 2>/dev/null || true)"
+  if [ -z "$tag" ]; then
+    z2_user_state_update "upstream_version=unknown" "upstream_status=unknown" || true
+    return 0
+  fi
+  status="$(version_status "$1" "$tag")"
+  z2_user_state_update "upstream_version=$tag" "upstream_status=$status" \
+    "upstream_checked_at=$(z2_now)" || true
+  if [ "$status" = outdated ]; then
+    say "upstream свежее пакета: $tag против $1 — установку не блокирует"
+  fi
+}
+
+# --- миграция ---------------------------------------------------------------
+
+# Мигратор требует root. Если sudo/pkexec нет, пакет ставим, а миграцию
+# откладываем до ручного запуска.
+run_migrator() { # $@ — дополнительные флаги мигратору (например, --fresh)
+  local extra=("$@")
+  if [ "$Z2_EUID" -eq 0 ]; then
+    bash "$Z2_MIGRATE" --migrate "${extra[@]}"
+    return
+  fi
+  if "$Z2_SUDO" -n true >/dev/null 2>&1; then
+    "$Z2_SUDO" -n bash "$Z2_MIGRATE" --migrate "${extra[@]}"
+    return
+  fi
+  if command -v "$Z2_PKEXEC" >/dev/null 2>&1; then
+    "$Z2_PKEXEC" bash "$Z2_MIGRATE" --migrate "${extra[@]}"
+    return
+  fi
+  return 99
+}
+
+# Обновление штатной системной копии zapret2-strategy без миграции: только
+# файлы, без запуска подбора и без изменения состояния таймера. Права — те же,
+# что у мигратора; 99 — root недоступен.
+run_strategy_update() {
+  if [ "$Z2_EUID" -eq 0 ]; then
+    bash "$Z2_STRATEGY_INSTALL" --update
+    return
+  fi
+  if "$Z2_SUDO" -n true >/dev/null 2>&1; then
+    "$Z2_SUDO" -n bash "$Z2_STRATEGY_INSTALL" --update
+    return
+  fi
+  if command -v "$Z2_PKEXEC" >/dev/null 2>&1; then
+    "$Z2_PKEXEC" bash "$Z2_STRATEGY_INSTALL" --update
+    return
+  fi
+  return 99
+}
+
+# --- авто-режим -------------------------------------------------------------
+
+# Прерванная fresh-установка: пакет поставили мы, /opt/zapret2 на месте, а
+# marker не появился — мигратор не дошёл до конца. Отметку pending ставим сами
+# перед вызовом мигратора, поэтому чужой кэш (без неё) сюда не попадает.
+z2_fresh_retry() {
+  [ "$(z2_user_state_get install_phase 2>/dev/null)" = pending ] || return 1
+  [ "$(z2_user_state_get fresh 2>/dev/null)" = 1 ] || return 1
+  z2_has_marker && return 1
+  z2_zapret2_dir || return 1
+  z2_pkg_installed "$Z2_PKG" || return 1
+  return 0
+}
+
+cmd_run() {
+  local pkg="" ver="" helper="" rc=0 phase backup rollback user
+  local repo=0 fresh=0 retry=0
+
+  if z2_managed_config; then
+    rollback="$(z2_state_get rollback 2>/dev/null || true)"
+    if [ "$rollback" = failed ]; then
+      backup="$(z2_state_get backup 2>/dev/null || true)"
+      # install.sh --quiet берёт итог из stdout, а не из stderr.
+      note "провал миграции, откат НЕ удался; бэкап: ${backup:-не сохранён}"
+      exit 5
+    fi
+    z2_user_note_success || true
+    # Управляемый zapret2 уже настроен — миграцию и подбор не повторяем, но
+    # системную копию скрипта обновляем: иначе после апгрейда /usr/local/bin
+    # остаётся от прошлой версии (так и терялась команда status в 4.0.6).
+    if [ ! -f "$Z2_STRATEGY_INSTALL" ] || [ ! -f "$ZAPRET_SRC/zapret2-strategy.sh" ]; then
+      note "уже под управлением omavpn; нет установщика стратегии для обновления"
+      exit 0
+    fi
+    # --update идемпотентен: обновляет только изменившиеся файлы. Раньше здесь
+    # был ранний выход по совпадению одного zapret2-strategy.sh, и env/wan,
+    # юниты и NM-хук оставались от прошлой версии (или не появлялись вовсе).
+    # Поэтому установщик стратегии зовём всегда, когда установка управляемая.
+    urc=0
+    run_strategy_update || urc=$?
+    case "$urc" in
+      0) note "уже под управлением omavpn; системные файлы zapret2-strategy синхронизированы" ;;
+      2) note "уже под управлением omavpn; zapret2-strategy изменён вручную — не трогал" ;;
+      99) note "уже под управлением omavpn; нужен root для обновления zapret2-strategy" ;;
+      *) note "уже под управлением omavpn; zapret2-strategy не обновлён (код $urc)" ;;
+    esac
+    exit 0
+  fi
+  if z2_foreign; then
+    if z2_fresh_retry; then
+      retry=1
+    else
+      z2_state_write foreign "unmanaged-zapret2" "" "" "" "" || true
+      note "пропущен: чужой zapret2 без метки omavpn"
+      exit 0
+    fi
+  fi
+  if ! z2_user_may_attempt; then
+    note "пропущен: cooldown после неудачной попытки"
+    exit 0
+  fi
+  if ! [ -f "$Z2_MIGRATE" ]; then
+    warn "нет мигратора: $Z2_MIGRATE"
+    note "пропущен: нет zapret2-migrate.sh"
+    exit 4
+  fi
+
+  pkg="$(pkg_installed_name 2>/dev/null || true)"
+  if [ -z "$pkg" ]; then
+    z2_user_note_attempt || true
+    repo=0
+    if repo_has_pkg; then repo=1; fi
+    if [ "$repo" = 1 ]; then
+      say "пакет $Z2_PKG есть в репозиториях — ставлю"
+      install_repo_pkg || warn "из репозитория поставить не удалось"
+      pkg="$(pkg_installed_name 2>/dev/null || true)"
+    fi
+    if [ -z "$pkg" ]; then
+      helper="$(find_helper 2>/dev/null || true)"
+      if [ -n "$helper" ]; then
+        if aur_sudo_ok; then
+          say "ставлю $Z2_PKG из AUR через $helper"
+          run_helper "$helper" || warn "$helper завершился с ошибкой"
+          pkg="$(pkg_installed_name 2>/dev/null || true)"
+        else
+          defer_install "aur-password" \
+            "$helper -S --needed $Z2_PKG; read -rp 'Готово, нажми Enter…'"
+        fi
+      fi
+    fi
+    if [ -z "$pkg" ]; then
+      if [ "$repo" = 1 ]; then
+        defer_install "repo-password" \
+          "$Z2_SUDO $Z2_PACMAN -S --needed $Z2_PKG; read -rp 'Готово, нажми Enter…'"
+      fi
+      z2_state_write pending "no_helper" "" "" "" "" || true
+      z2_user_state_update "needs_user=true" || true
+      note "пропущен: нет $Z2_PKG в репозиториях и нет paru/yay"
+      exit 4
+    fi
+    say "пакет $Z2_PKG установлен"
+    fresh=1
+  fi
+
+  ver="$(z2_pkg_version "$pkg" 2>/dev/null || true)"
+  # phase=installed фиксируем сами только когда можем писать в /etc/omavpn
+  # (root). Без root состояние запишет мигратор после принятия.
+  if [ "$Z2_EUID" -eq 0 ]; then
+    z2_state_write installed "package-installed" "$pkg" "$ver" "" "" || true
+  fi
+
+  if [ "$fresh" = 1 ] || [ "$retry" = 1 ]; then
+    # Только что поставленный (или недопринятый) пакет ещё не наш: разрешаем
+    # мигратору принять /opt/zapret2 без marker именно в этом явном режиме.
+    if [ "$retry" = 1 ]; then
+      say "повторяю прерванную установку zapret2"
+    else
+      say "принимаю свежеустановленный zapret2"
+    fi
+    # Отметка ДО мигратора: если процесс прервётся между пакетом и marker,
+    # следующий запуск повторит приём, а не сочтёт установку чужой.
+    z2_user_state_update "install_phase=pending" "fresh=1" || true
+    # Признак установщика для мигратора: --fresh сам по себе не право трогать
+    # чужой /opt/zapret2. Выставляем только на время этого вызова и снимаем
+    # сразу после, чтобы переменную не унаследовали команды вне миграции.
+    export Z2_FRESH_OK=1
+    run_migrator --fresh || rc=$?
+    unset Z2_FRESH_OK
+  else
+    say "мигрирую zapret1 → zapret2"
+    run_migrator || rc=$?
+  fi
+  phase="$(z2_state_phase)"
+
+  # Отметка прерванной установки живёт до конца попытки: мигратор уже записал
+  # фазу (включая failed с откатом), и второй автоматический повтор не нужен.
+  case "$phase" in
+    migrated|adopted|pending|failed)
+      z2_user_state_update "install_phase=done" "fresh=0" || true ;;
+  esac
+
+  if [ "$phase" = migrated ] || [ "$phase" = adopted ] || [ "$phase" = pending ]; then
+    record_upstream "$ver"
+    z2_user_note_success || true
+  fi
+  case "$phase" in
+    migrated)
+      note "установлен и мигрирован"
+      exit 0 ;;
+    adopted)
+      if [ "$fresh" = 1 ]; then
+        note "установлен: zapret2 принят под управление omavpn"
+      else
+        note "установлен: zapret2 уже под управлением omavpn"
+      fi
+      exit 0 ;;
+    pending)
+      note "установлен; WAN не найден — привязку доделает check-wan при старте"
+      exit 0 ;;
+    failed)
+      backup="$(z2_state_get backup 2>/dev/null || true)"
+      rollback="$(z2_state_get rollback 2>/dev/null || true)"
+      if [ "$rollback" = failed ]; then
+        note "провал миграции, откат НЕ удался; бэкап: ${backup:-не сохранён}"
+      else
+        note "провал миграции, откат выполнен; бэкап: ${backup:-не сохранён}"
+      fi
+      exit 5 ;;
+  esac
+
+  if [ "$rc" -eq 0 ]; then
+    note "установлен: мигрировать нечего"
+    exit 0
+  fi
+  if [ "$rc" -eq 99 ]; then
+    z2_state_write pending "needs-root-migration" "$pkg" "$ver" "" "" || true
+    z2_user_state_update "needs_user=true" || true
+    note "установлен; миграции нужен root — запусти install.sh из терминала"
+    exit 4
+  fi
+  note "провал миграции (код $rc)"
+  exit 5
+}
+
+# --- план -------------------------------------------------------------------
+
+cmd_plan() {
+  local action="skip" reason="" pkg="" ver="" repo=false helper="" sudo_ok=false
+  local terminal="" tag="" status="unknown" legacy=false cooldown=false
+
+  if z2_legacy_any; then legacy=true; fi
+  if ! z2_user_may_attempt; then cooldown=true; fi
+  pkg="$(pkg_installed_name 2>/dev/null || true)"
+  if [ -n "$pkg" ]; then ver="$(z2_pkg_version "$pkg" 2>/dev/null || true)"; fi
+  if repo_has_pkg; then repo=true; fi
+  helper="$(find_helper 2>/dev/null || true)"
+  if sudo_can; then sudo_ok=true; fi
+  terminal="$(find_terminal 2>/dev/null || true)"
+  tag="$(upstream_tag 2>/dev/null || true)"
+  if [ -n "$tag" ] && [ -n "$ver" ]; then
+    status="$(version_status "$ver" "$tag")"
+  fi
+
+  if z2_managed_config; then
+    action=skip; reason=managed
+  elif z2_foreign; then
+    action=skip; reason=foreign
+  elif [ "$cooldown" = true ]; then
+    action=skip; reason=cooldown
+  elif [ -n "$pkg" ]; then
+    action=migrate; reason=package-installed
+  elif [ "$repo" = true ]; then
+    if [ "$sudo_ok" = true ] || [ "$Z2_EUID" -eq 0 ]; then
+      action=install; reason=repo
+    elif [ -n "$terminal" ] || [ -n "$helper" ]; then
+      action=defer; reason=repo-password
+    else
+      action=need_user; reason=no-terminal
+    fi
+  elif [ -n "$helper" ]; then
+    if [ "$sudo_ok" = true ]; then
+      action=install; reason=aur
+    else
+      action=defer; reason=aur-password
+    fi
+  else
+    action=need_user; reason=no_helper
+  fi
+
+  printf '{"action":"%s","reason":"%s","legacy":%s,"cooldown":%s,' \
+    "$action" "$(json_escape "$reason")" "$legacy" "$cooldown"
+  printf '"package":{"name":"%s","version":"%s","repo":%s},' \
+    "$(json_escape "$pkg")" "$(json_escape "$ver")" "$repo"
+  printf '"helper":"%s","sudo":%s,"terminal":"%s",' \
+    "$(json_escape "$helper")" "$sudo_ok" "$(json_escape "$terminal")"
+  printf '"upstream":{"tag":"%s","status":"%s"}}\n' \
+    "$(json_escape "$tag")" "$status"
+}
+
+# --- вход -------------------------------------------------------------------
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --plan) CMD=plan ;;
+    --quiet) Z2_QUIET=1 ;;
+    -h|--help) usage; exit 0 ;;
+    *) printf 'Неизвестный аргумент: %s\n\n' "$1" >&2; usage >&2; exit 2 ;;
+  esac
+  shift
+done
+
+case "${CMD:-run}" in
+  plan) cmd_plan ;;
+  run) cmd_run ;;
+esac

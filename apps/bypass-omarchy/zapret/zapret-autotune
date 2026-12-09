@@ -1,0 +1,989 @@
+#!/usr/bin/env bash
+# zapret-autotune — автоматический подбор и применение стратегии обхода zapret
+# под текущую сеть. Для каждой сети стратегия кэшируется. Если ни одна не
+# работает — Discord/YouTube убираются из direct-списка omavpn и идут через VPN.
+#
+# Команды:
+#   zapret-autotune run      — применить/подобрать для текущей сети (по умолчанию)
+#   zapret-autotune rescan   — принудительно переподобрать для текущей сети
+#   zapret-autotune show     — показать кэш сетей
+#   zapret-autotune tune-wan — только выставить IFACE_WAN под текущую сеть
+#
+# Устанавливается установщиком zapret-autotune-install.sh. Запускается от root
+# сервисом zapret-autotune.service (по смене сети и по таймеру).
+set -uo pipefail
+_HERE="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=/dev/null
+[ -f "$_HERE/zapret-env.sh" ] && . "$_HERE/zapret-env.sh"
+
+CONF=/etc/zapret-autotune.conf
+CACHE=/var/lib/zapret-autotune
+LOG=/var/log/zapret-autotune.log
+CFG="${ZAPRET_CONFIG:-/opt/zapret/config}"
+F="${ZAPRET_FAKE:-/opt/zapret/files/fake}"
+GOOGLE="${ZAPRET_GOOGLE:-/opt/zapret/ipset/list-google.txt}"
+ULIST="${ZAPRET_ULIST:-/opt/zapret/ipset/zapret-hosts-user.txt}"
+LOCK=/run/zapret-autotune.lock
+
+# --- конфиг установки -------------------------------------------------------
+if [ -f "$CONF" ]; then . "$CONF"; fi
+USER_NAME="${USER_NAME:-}"
+USER_HOME="${USER_HOME:-}"
+AUTO_VPN="${AUTO_VPN:-1}"
+UID_N=""
+[ -n "$USER_NAME" ] && UID_N="$(id -u "$USER_NAME" 2>/dev/null || echo)"
+OMAVPN="$USER_HOME/.local/bin/omavpn"
+DIRECT_FILE="$USER_HOME/.config/omavpn/direct_domains.txt"
+DIRECT_CHANGED=0
+
+# Изолированный пробник: отдельный системный пользователь, чей трафик уходит
+# напрямую (ip rule uidrange -> main). Боевой трафик при этом не трогается:
+# пока идёт подбор, Discord/YouTube держим в VPN, а кандидатов проверяем
+# только трафиком probe-пользователя.
+PROBE_USER="${PROBE_USER:-zapret-probe}"
+PROBE_RULE_PREF="${PROBE_RULE_PREF:-100}"
+PROBE_UID=""
+PROBE_ACTIVE=0
+CURL_BIN="$(command -v curl 2>/dev/null || echo /usr/bin/curl)"
+PROBE_STATE="$CACHE/probe.json"
+# Как часто в режиме vpn перепроверять, не появился ли рабочий обход (сек).
+RETRY_SECONDS="${RETRY_SECONDS:-1800}"
+# Если сеть не менялась и обход так и не нашёлся, полный перебор 28 стратегий
+# (5-8 минут + возможные перезапуски VPN) каждые полчаса — бессмысленная
+# нагрузка. Поэтому интервал растёт вдвое за каждую подряд неудачу
+# (1800 -> 3600 -> 7200 -> 14400), но не больше потолка. Счётчик сбрасывается,
+# как только перебор дал рабочую стратегию (или сеть сменилась — ключ другой).
+RETRY_CAP_SECONDS="${RETRY_CAP_SECONDS:-21600}"   # 6 часов
+FAILS_MAX="${FAILS_MAX:-5}"
+# Значения могут прийти из /etc/zapret-autotune.conf: мусор не должен ронять
+# арифметику в retry_interval (с ним перепроверка перестала бы работать вовсе).
+case "$RETRY_CAP_SECONDS" in ''|*[!0-9]*|0) RETRY_CAP_SECONDS=21600 ;; esac
+case "$FAILS_MAX" in ''|*[!0-9]*) FAILS_MAX=5 ;; esac
+
+# Глубокая проверка YouTube: страница + реальная скорость видео с googlevideo
+# (иначе «страница открывается, а видео не грузится»). yt-dlp — опционально.
+YTDLP_BIN="$(command -v yt-dlp 2>/dev/null || true)"
+# Big Buck Bunny: dQw4w9WgXcQ отдаётся с троттлингом, проверка ложно падала
+YT_TEST_URL="https://www.youtube.com/watch?v=aqz-KE-bpKQ"
+YT_MIN_BYTES=131072   # минимум скачанных байт
+YT_MIN_KBPS=100       # минимальная скорость, КиБ/с
+YT_DL_SECONDS=10      # бюджет на загрузку куска видео
+YT_PROBE_URL=""       # кэш ссылки на видео (трафик пробника)
+YT_HOST_URL=""        # кэш ссылки на видео (боевой трафик)
+YT_URL_FAILS=0        # сколько раз не удалось получить ссылку через yt-dlp
+YT_DL_CODE=0; YT_DL_SIZE=0; YT_DL_SECS=0; YT_DL_KBPS=0
+
+# Ротация лога: раньше он рос бесконечно (208 КБ за сутки при живой работе —
+# это ~75 МБ в год, да ещё и в /var/log). При превышении 2 МиБ оставляем
+# последние 2000 строк: этого хватает на несколько суток разбора, а файл
+# остаётся читаемым для tail/grep.
+LOG_MAX_BYTES="${LOG_MAX_BYTES:-2097152}"
+LOG_KEEP_LINES="${LOG_KEEP_LINES:-2000}"
+log() {
+  echo "$(date '+%F %T') $*" | tee -a "$LOG" 2>/dev/null
+  local size
+  size=$(stat -c %s "$LOG" 2>/dev/null || echo 0)
+  if [ "${size:-0}" -gt "$LOG_MAX_BYTES" ]; then
+    tail -n "$LOG_KEEP_LINES" "$LOG" > "$LOG.tmp" 2>/dev/null && mv -f "$LOG.tmp" "$LOG" 2>/dev/null
+  fi
+}
+
+# --- списки доменов ---------------------------------------------------------
+write_lists() {
+  cat > "$GOOGLE" <<'EOF'
+youtube.com
+youtu.be
+ytimg.com
+googlevideo.com
+youtube-nocookie.com
+youtubekids.com
+youtubegaming.com
+youtubeeducation.com
+youtubemusic.com
+ytstatic.com
+youtube.googleapis.com
+youtubei.googleapis.com
+EOF
+  cat > "$ULIST" <<'EOF'
+discord.com
+discord.gg
+discordapp.com
+discordapp.net
+discord.co
+discord.dev
+discord.new
+discord.media
+discordmerch.com
+discordstatus.com
+discord-activities.com
+discordactivities.com
+discordpartygames.com
+discordapp.io
+discordcdn.com
+EOF
+  chmod 644 "$GOOGLE" "$ULIST"
+}
+
+# --- сеть -------------------------------------------------------------------
+wan_iface() {
+  ip -o route show default 2>/dev/null | awk '{
+    d="";
+    for (i=1;i<=NF;i++) if ($i=="dev") d=$(i+1);
+    if (d!="" && d!="omavpn0" && d!="tailscale0" && d !~ /^tun/) { print d; exit }
+  }'
+}
+
+netkey() {
+  local iface ssid gw mac key
+  iface="$(wan_iface)"
+  [ -n "$iface" ] || iface="unknown"
+  ssid=""
+  case "$iface" in
+    wl*|wlan*|wlp*) ssid="$(iwgetid -r "$iface" 2>/dev/null || true)" ;;
+  esac
+  [ -n "$ssid" ] || ssid="$(nmcli -t -f GENERAL.CONNECTION device show "$iface" 2>/dev/null | cut -d: -f2-)"
+  if [ -n "$ssid" ] && [ "$iface" != "unknown" ]; then
+    key="wifi-${ssid}"
+  else
+    gw="$(ip route show default 2>/dev/null | awk '/default/{print $3; exit}')"
+    mac="$(ip neigh show "$gw" 2>/dev/null | awk '/lladdr/{print $5; exit}')"
+    key="net-${iface}-${mac:-$gw}"
+  fi
+  printf '%s' "$key" | tr -c 'A-Za-z0-9._-' '_'
+}
+
+set_wan() {
+  local w; w="$(wan_iface)"
+  [ -n "$w" ] || return 1
+  python3 - "$CFG" "$w" <<'PY'
+import re, sys
+cfg, wan = sys.argv[1], sys.argv[2]
+t = open(cfg).read()
+if re.search(r'^#?\s*IFACE_WAN=', t, re.M):
+    t = re.sub(r'^#?\s*IFACE_WAN=.*$', f'IFACE_WAN="{wan}"', t, count=1, flags=re.M)
+else:
+    t += f'\nIFACE_WAN="{wan}"\n'
+open(cfg, 'w').write(t)
+PY
+  log "WAN=$w"
+}
+
+# --- проверки ---------------------------------------------------------------
+ok_url() {
+  local code
+  for _ in 1 2; do
+    code="$(curl -4 -s -o /dev/null -w '%{http_code}' --max-time 8 "$1" 2>/dev/null)"
+    case "$code" in 2??|3??) return 0 ;; esac
+  done
+  return 1
+}
+test_targets() { ok_url https://www.youtube.com/ && yt_video_check host && ok_url https://discord.com/; }
+
+# --- изолированный пробник --------------------------------------------------
+probe_uid() {
+  [ -n "$PROBE_UID" ] || PROBE_UID="$(id -u "$PROBE_USER" 2>/dev/null || true)"
+  printf '%s' "$PROBE_UID"
+}
+probe_setup() {
+  local uid; uid="$(probe_uid)"
+  [ -n "$uid" ] || return 1
+  if ! ip rule show 2>/dev/null | grep -q "uidrange $uid-$uid"; then
+    ip rule add uidrange "$uid-$uid" lookup main pref "$PROBE_RULE_PREF" 2>/dev/null || return 1
+  fi
+  PROBE_ACTIVE=1
+  return 0
+}
+probe_teardown() {
+  [ "$PROBE_ACTIVE" = 1 ] || return 0
+  local uid; uid="$(probe_uid)"
+  [ -n "$uid" ] && ip rule del uidrange "$uid-$uid" lookup main pref "$PROBE_RULE_PREF" 2>/dev/null || true
+  PROBE_ACTIVE=0
+}
+probe_ok_url() {
+  local code
+  for _ in 1 2; do
+    code="$(runuser -u "$PROBE_USER" -- env HOME=/tmp "$CURL_BIN" -4 -s -o /dev/null \
+      -w '%{http_code}' --max-time 8 "$1" 2>/dev/null)"
+    case "$code" in 2??|3??) return 0 ;; esac
+  done
+  return 1
+}
+probe_test_targets() { probe_ok_url https://www.youtube.com/ && probe_ok_url https://discord.com/; }
+probe_any_url() {
+  local code
+  for _ in 1 2; do
+    code="$(runuser -u "$PROBE_USER" -- env HOME=/tmp "$CURL_BIN" -4 -s -o /dev/null \
+      -w '%{http_code}' --max-time 8 "$1" 2>/dev/null)"
+    [ -n "$code" ] && [ "$code" != "000" ] && return 0
+  done
+  return 1
+}
+
+# --- глубокая проверка видео YouTube ----------------------------------------
+yt_dl_stats() { # $1 url, $2 runner (probe|host) -> "code size secs"
+  if [ "$2" = probe ]; then
+    runuser -u "$PROBE_USER" -- env HOME=/tmp "$CURL_BIN" -4 -sL -o /dev/null \
+      -r "0-$((YT_MIN_BYTES * 2 - 1))" --max-time "$YT_DL_SECONDS" \
+      -w '%{http_code} %{size_download} %{time_total}' "$1" 2>/dev/null
+  else
+    env HOME=/tmp "$CURL_BIN" -4 -sL -o /dev/null \
+      -r "0-$((YT_MIN_BYTES * 2 - 1))" --max-time "$YT_DL_SECONDS" \
+      -w '%{http_code} %{size_download} %{time_total}' "$1" 2>/dev/null
+  fi
+}
+yt_dl_ok() { # $1 = "code size secs"; заполняет YT_DL_*
+  YT_DL_CODE=0; YT_DL_SIZE=0; YT_DL_SECS=0; YT_DL_KBPS=0
+  set -- $1
+  YT_DL_CODE="${1:-0}"; YT_DL_SIZE="${2:-0}"; YT_DL_SECS="${3:-0}"
+  case "$YT_DL_CODE" in 200|206) ;; *) return 1 ;; esac
+  [ "${YT_DL_SIZE%.*}" -ge "$YT_MIN_BYTES" ] 2>/dev/null || return 1
+  YT_DL_KBPS="$(awk -v b="$YT_DL_SIZE" -v s="$YT_DL_SECS" \
+    'BEGIN { if (s <= 0) s = 0.001; printf "%d", (b / 1024) / s }')"
+  [ "$YT_DL_KBPS" -ge "$YT_MIN_KBPS" ] 2>/dev/null
+}
+yt_extract_url() { # $1 runner (probe|host); кэширует ссылку в YT_PROBE_URL/YT_HOST_URL
+  local u=""
+  [ -n "$YTDLP_BIN" ] || return 1
+  if [ "$1" = probe ]; then
+    u="$(timeout 45 runuser -u "$PROBE_USER" -- env HOME=/tmp "$YTDLP_BIN" \
+      --no-cache-dir -q --no-warnings -f worst -g "$YT_TEST_URL" 2>/dev/null | head -n1)"
+    [ -n "$u" ] || return 1
+    YT_PROBE_URL="$u"
+  else
+    u="$(timeout 45 "$YTDLP_BIN" --no-cache-dir -q --no-warnings -f worst -g \
+      "$YT_TEST_URL" 2>/dev/null | head -n1)"
+    [ -n "$u" ] || return 1
+    YT_HOST_URL="$u"
+  fi
+  YT_URL_FAILS=0
+  return 0
+}
+yt_video_check() { # $1 runner (probe|host); 0 = видео реально качается
+  local url
+  if [ -z "$YTDLP_BIN" ]; then
+    if [ "$1" = probe ]; then probe_any_url https://redirector.googlevideo.com/
+    else ok_url https://redirector.googlevideo.com/; fi
+    return
+  fi
+  if [ "$1" = probe ]; then url="$YT_PROBE_URL"; else url="$YT_HOST_URL"; fi
+  if [ -z "$url" ]; then
+    if [ "$YT_URL_FAILS" -ge 2 ] || ! yt_extract_url "$1"; then
+      YT_URL_FAILS=$((YT_URL_FAILS + 1))
+      [ "$YT_URL_FAILS" -eq 2 ] && log "yt-dlp не смог получить ссылку на видео — проверяю YouTube без скорости"
+      if [ "$1" = probe ]; then probe_any_url https://redirector.googlevideo.com/
+      else ok_url https://redirector.googlevideo.com/; fi
+      return
+    fi
+    if [ "$1" = probe ]; then url="$YT_PROBE_URL"; else url="$YT_HOST_URL"; fi
+  fi
+  yt_dl_ok "$(yt_dl_stats "$url" "$1")"
+}
+
+# YouTube считается работающим напрямую только если открывается страница И
+# реально качается кусок видео (googlevideo) — иначе «страница грузится, а
+# видео нет».
+probe_youtube_direct() { probe_ok_url https://www.youtube.com/ && yt_video_check probe; }
+probe_discord_direct() { probe_ok_url https://discord.com/; }
+probe_show_ips() {
+  local host_ip probe_ip
+  host_ip="$(curl -s --max-time 12 https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null | sed -n 's/^ip=//p')"
+  probe_ip="$(runuser -u "$PROBE_USER" -- env HOME=/tmp "$CURL_BIN" -s --max-time 12 \
+    https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null | sed -n 's/^ip=//p')"
+  echo "host  IP: ${host_ip:-?}   (VPN)"
+  echo "probe IP: ${probe_ip:-?}   (напрямую)"
+  if [ -n "$host_ip" ] && [ -n "$probe_ip" ] && [ "$host_ip" != "$probe_ip" ]; then
+    echo "изоляция: OK (адреса различаются)"
+  else
+    echo "изоляция: НЕ подтверждена (проверь правила/маршрут)"
+  fi
+}
+
+# Состояние подбора для виджета: <кэш>/probe.json (читает bypass-status).
+probe_state_write() { # $1 индекс, $2 всего, $3 стратегия, $4 изолированно(1/0), $5 текст
+  python3 - "$PROBE_STATE" "$1" "$2" "$3" "$4" "${5:-}" <<'PY' 2>/dev/null || true
+import json, sys, time
+path, index, total, strategy, isolated, text = sys.argv[1:7]
+json.dump({"active": True, "index": int(index), "total": int(total),
+           "strategy": strategy, "isolated": isolated == "1", "text": text,
+           "updated": time.time()}, open(path, "w"), ensure_ascii=False)
+PY
+  chmod 644 "$PROBE_STATE" 2>/dev/null || true
+}
+probe_state_clear() { rm -f "$PROBE_STATE" 2>/dev/null || true; }
+
+# Периодическая перепроверка обхода в режиме vpn.
+
+# Счётчик подряд неудачных переборов в режиме vpn: <кэш>/<сеть>.fails.
+# Битый или отсутствующий файл — 0 (иначе одна опечатка в кэше навсегда
+# отодвинула бы перепроверку на сутки).
+fails_get() { # $1 ключ сети -> число 0..FAILS_MAX
+  local n
+  n="$(cat "$CACHE/$1.fails" 2>/dev/null || true)"
+  case "$n" in ''|*[!0-9]*) n=0 ;; esac
+  [ "$n" -le "$FAILS_MAX" ] || n="$FAILS_MAX"
+  printf '%s' "$n"
+}
+fails_set() { # $1 ключ сети, $2 значение; атомарная запись, как у .lastscan
+  local tmp
+  tmp="$(mktemp "$CACHE/.$1.fails.XXXXXX" 2>/dev/null)" || return 0
+  if printf '%s\n' "$2" > "$tmp" 2>/dev/null && chmod 644 "$tmp" 2>/dev/null; then
+    mv -f "$tmp" "$CACHE/$1.fails" 2>/dev/null || rm -f "$tmp"
+  else
+    rm -f "$tmp"
+  fi
+  return 0
+}
+
+# Интервал перепроверки: RETRY_SECONDS * 2^fails, не больше RETRY_CAP_SECONDS.
+retry_interval() { # $1 = fails
+  local n="${1:-0}" iv retry i=0
+  case "$n" in ''|*[!0-9]*) n=0 ;; esac
+  [ "$n" -le "$FAILS_MAX" ] || n="$FAILS_MAX"
+  case "$RETRY_SECONDS" in ''|*[!0-9]*|0) retry=1800 ;; *) retry="$RETRY_SECONDS" ;; esac
+  iv="$retry"
+  while [ "$i" -lt "$n" ] && [ "$iv" -lt "$RETRY_CAP_SECONDS" ]; do
+    iv=$(( iv * 2 ))
+    i=$(( i + 1 ))
+  done
+  [ "$iv" -gt "$RETRY_CAP_SECONDS" ] && iv="$RETRY_CAP_SECONDS"
+  printf '%s' "$iv"
+}
+
+# Сколько минут осталось до перепроверки (0 — пора).
+scan_wait_min() { # $1 ключ сети
+  local f="$CACHE/$1.lastscan" now last left
+  now="$(date +%s)"
+  last="$(cat "$f" 2>/dev/null || echo 0)"
+  case "$last" in ''|*[!0-9]*) last=0 ;; esac
+  left=$(( last + $(retry_interval "$(fails_get "$1")") - now ))
+  [ "$left" -gt 0 ] || left=0
+  printf '%s' $(( (left + 59) / 60 ))
+}
+
+scan_due() { # $1 ключ сети; 0 = пора перепроверять
+  [ "$(scan_wait_min "$1")" = 0 ]
+}
+mark_scan() { # $1 ключ сети
+  local tmp
+  # Атомарно, как и счётчик: иначе оборванная запись оставила бы пустой файл,
+  # и следующая проверка увидела бы «сканов не было» (last=0 -> сразу пора).
+  tmp="$(mktemp "$CACHE/.$1.lastscan.XXXXXX" 2>/dev/null)" || return 0
+  if date +%s > "$tmp" 2>/dev/null && chmod 644 "$tmp" 2>/dev/null; then
+    mv -f "$tmp" "$CACHE/$1.lastscan" 2>/dev/null || rm -f "$tmp"
+  else
+    rm -f "$tmp"
+  fi
+  return 0
+}
+
+# --- zapret -----------------------------------------------------------------
+hosts_for() { # $1 сервисы -> "--hostlist=... --hostlist=..."
+  local h=""
+  case "$1" in *youtube*) h="$h --hostlist=$GOOGLE" ;; esac
+  case "$1" in *discord*) h="$h --hostlist=$ULIST" ;; esac
+  printf '%s' "$h"
+}
+build_opt() { # $1 кандидат, $2 сервисы ("youtube discord" | "youtube" | "discord")
+  local h; h="$(hosts_for "$2")"
+  cat <<EOF
+--filter-tcp=443 $h $1 --new
+--filter-tcp=80 --dpi-desync=fake,multisplit --dpi-desync-split-pos=method+2 --dpi-desync-fooling=md5sig $h --new
+--filter-udp=443 $h --dpi-desync=fake --dpi-desync-repeats=6 --dpi-desync-fake-quic=$F/quic_initial_www_google_com.bin
+EOF
+}
+
+# set_opt <полный NFQWS_OPT>
+#   0 — записано (стратегия изменилась)
+#   1 — уже так, менять нечего
+#   2 — записать НЕ удалось (нет прав, диск, исключение)
+# Раньше запись шла прямо в конфиг, а сбоем считался только код 3: любое
+# исключение (нет прав на /opt/zapret/config, полный диск) выглядело как
+# «изменено». Дальше activate поднимал zapret со СТАРОЙ стратегией, проверка
+# проходила — и в кэш сети писался индекс стратегии, которая на самом деле не
+# применялась. Плюс обрыв записи оставлял обрезанный конфиг без бэкапа.
+# Теперь: одна копия $CFG.bak.autotune перед первой правкой и атомарная замена
+# через временный файл рядом с целью (os.replace — в пределах одной ФС).
+set_opt() {
+  local optf rc
+  optf="$(mktemp "${TMPDIR:-/tmp}/zapret-autotune.opt.XXXXXX")" || {
+    log "не удалось создать временный файл для NFQWS_OPT"
+    return 2
+  }
+  if ! printf '%s\n' "$1" > "$optf"; then
+    rm -f "$optf"
+    log "не удалось записать временный файл NFQWS_OPT"
+    return 2
+  fi
+  python3 - "$CFG" "$optf" <<'PY'
+import os, re, shutil, stat, sys, tempfile
+cfg, optf = sys.argv[1], sys.argv[2]
+with open(optf, encoding="utf-8") as fh:
+    opt = fh.read().strip()
+try:
+    with open(cfg, encoding="utf-8") as fh:
+        t = fh.read()
+except OSError as exc:
+    print(f"не читается {cfg}: {exc}", file=sys.stderr)
+    sys.exit(4)
+key = os.environ.get('ZAPRET_OPT_VAR', 'NFQWS_OPT')
+m = re.search(re.escape(key) + r'="(.*?)"', t, re.S)
+cur = m.group(1).strip() if m else ""
+if cur == opt:
+    sys.exit(3)
+if m:
+    t = t[:m.start()] + key + '="' + opt + '"' + t[m.end():]
+else:
+    t = t.rstrip() + '\n' + key + '="' + opt + '"\n'
+
+dst_dir = os.path.dirname(cfg) or "."
+tmp = None
+try:
+    bak = cfg + ".bak.autotune"
+    if not os.path.exists(bak):
+        shutil.copy2(cfg, bak)
+    mode = stat.S_IMODE(os.stat(cfg).st_mode)
+    fd, tmp = tempfile.mkstemp(prefix=".config.", suffix=".tmp", dir=dst_dir)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(t)
+    os.chmod(tmp, mode)
+    os.replace(tmp, cfg)
+except OSError as exc:
+    if tmp:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+    print(f"запись {cfg} не удалась: {exc}", file=sys.stderr)
+    sys.exit(4)
+PY
+  rc=$?
+  rm -f "$optf"
+  case "$rc" in
+    0) return 0 ;;
+    3) return 1 ;;
+    *) log "запись NFQWS_OPT не удалась (код $rc)"; return 2 ;;
+  esac
+}
+
+# apply_opt <полный NFQWS_OPT> — записать и применить.
+#   0 — применено изменённое, 1 — конфиг уже был таким (просто включаем zapret),
+#   2 — запись не удалась: вызывающий обязан НЕ писать индекс в кэш сети,
+#       иначе кэш начнёт врать про стратегию, которой в конфиге нет.
+apply_opt() {
+  local rc
+  set_opt "$1"; rc=$?
+  case "$rc" in
+    0) activate; return 0 ;;
+    1) ensure_zapret_on; return 1 ;;
+    *) return 2 ;;
+  esac
+}
+
+activate() {
+  systemctl restart "$ZAPRET_SERVICE" >/dev/null 2>&1
+  sleep 2
+  systemctl is-active --quiet "$ZAPRET_SERVICE"
+}
+
+ensure_zapret_on() {
+  systemctl is-active --quiet "$ZAPRET_SERVICE" || activate
+}
+
+zapret_off() { systemctl stop "$ZAPRET_SERVICE" >/dev/null 2>&1 || true; }
+
+# --- omavpn -----------------------------------------------------------------
+# Возвращает встроенный direct-список omavpn. rc ≠ 0 — импорт не удался
+# (нет пользователя, упал python, сломан CLI): пустой вывод при этом НЕ значит
+# «список пуст», и стирать по нему файл пользователя нельзя.
+full_direct() {
+  [ -n "$USER_NAME" ] || return 1
+  runuser -u "$USER_NAME" -- env HOME="$USER_HOME" python3 - "$OMAVPN" <<'PY' 2>/dev/null
+import importlib.machinery, importlib.util, sys
+p = sys.argv[1]
+loader = importlib.machinery.SourceFileLoader("omavpn", p)
+spec = importlib.util.spec_from_loader("omavpn", loader)
+m = importlib.util.module_from_spec(spec); loader.exec_module(m)
+print("\n".join(m.DEFAULT_DIRECT_DOMAINS))
+PY
+}
+
+# Запись в файл пользователя выполняется от его UID (runuser): root не должен
+# следовать по пользовательской симлинк-ссылке и менять владельца её цели.
+# Пишем атомарно (mktemp рядом с целью + mv), как это делает guard: запись
+# через `tee` в сам файл оставляла его обрезанным, если процесс убивали посередине.
+user_write() { # stdin -> файл $1, от имени $USER_NAME
+  [ -n "$USER_NAME" ] || return 1
+  local target="$1" dir tmp
+  dir="$(dirname "$target")"
+  runuser -u "$USER_NAME" -- mkdir -p "$dir" 2>/dev/null || return 1
+  tmp="$(runuser -u "$USER_NAME" -- mktemp "$dir/.$(basename "$target").XXXXXX" 2>/dev/null)" || return 1
+  [ -n "$tmp" ] || return 1
+  if runuser -u "$USER_NAME" -- tee "$tmp" >/dev/null 2>&1; then
+    if runuser -u "$USER_NAME" -- mv -f "$tmp" "$target" 2>/dev/null; then
+      return 0
+    fi
+  fi
+  runuser -u "$USER_NAME" -- rm -f "$tmp" 2>/dev/null || true
+  return 1
+}
+
+# ensure_direct <содержимое>; ставит DIRECT_CHANGED
+ensure_direct() {
+  local content="$1" cur=""
+  [ -n "$USER_NAME" ] || return 0
+  cur="$(runuser -u "$USER_NAME" -- cat "$DIRECT_FILE" 2>/dev/null)"
+  if [ "$cur" = "$content" ]; then DIRECT_CHANGED=0; return 0; fi
+  if printf '%s\n' "$content" | user_write "$DIRECT_FILE"; then
+    DIRECT_CHANGED=1
+    return 0
+  fi
+  log "не удалось записать $DIRECT_FILE — оставил как есть"
+  DIRECT_CHANGED=0
+  return 1
+}
+# Полный встроенный список: им перезаписывается direct_domains.txt пользователя.
+# Делаем это ТОЛЬКО при явно удачном импорте: раньше упавший импорт давал пустой
+# вывод, и рабочий direct-список молча затирался пустотой — YouTube уезжал в VPN,
+# где видео не идёт.
+ensure_direct_all() {
+  local content rc
+  if [ -z "$USER_NAME" ]; then
+    log "USER_NAME не задан — direct_domains.txt не трогаю"
+    DIRECT_CHANGED=0
+    return 1
+  fi
+  content="$(full_direct)"; rc=$?
+  if [ "$rc" -ne 0 ] || [ -z "$content" ]; then
+    log "импорт встроенного direct-списка не удался (код $rc) — файл пользователя не трогаю"
+    DIRECT_CHANGED=0
+    return 1
+  fi
+  ensure_direct "$content"
+}
+ensure_direct_min() { ensure_direct "max.ru"; }
+
+# Какие сервисы выводим напрямую: "youtube" и/или "discord".
+direct_domains_for() {
+  local out="max.ru"
+  case "$1" in *youtube*) out="$out
+$(cat "$GOOGLE" 2>/dev/null)";; esac
+  case "$1" in *discord*) out="$out
+$(cat "$ULIST" 2>/dev/null)";; esac
+  printf '%s\n' "$out"
+}
+set_direct() { ensure_direct "$(direct_domains_for "$1")"; }
+
+# Кэш: стратегия + какие сервисы обрабатывает zapret + какие идут напрямую.
+cache_set() { # $1 ключ, $2 стратегия, $3 сервисы zapret, $4 сервисы напрямую
+  printf '%s\n' "$2" > "$CACHE/$1.strategy"
+  printf '%s\n' "$3" > "$CACHE/$1.services"
+  printf '%s\n' "$4" > "$CACHE/$1.direct"
+  chmod 644 "$CACHE/$1.strategy" "$CACHE/$1.services" "$CACHE/$1.direct" 2>/dev/null || true
+}
+cache_services() { cat "$CACHE/$1.services" 2>/dev/null || echo "youtube discord"; }
+cache_direct() {
+  local f="$CACHE/$1.direct"
+  if [ -f "$f" ]; then cat "$f"
+  elif [ "$(cat "$CACHE/$1.strategy" 2>/dev/null)" = "vpn" ]; then echo ""
+  else echo "youtube discord"; fi
+}
+
+# Класс режима по значению кэша: vpn (обход не тянет, всё в туннель) |
+# bypass (число: обход подобран) | other (off/custom/пусто — перезапуск не нужен).
+strategy_class() {
+  case "${1:-}" in
+    "") echo other ;;
+    vpn) echo vpn ;;
+    *[!0-9]*) echo other ;;
+    *) echo bypass ;;
+  esac
+}
+
+# Смена режима между vpn и числом (в любую сторону) — единственный случай, когда
+# конфиг VPN обязан пересобраться сам по себе: в режиме vpn видео-домены уходят в
+# туннель, а с рабочим обходом — напрямую (так решает zapret_active() в omavpn).
+# Без перезапуска VPN конфиг остаётся от прежнего режима.
+mode_switch_needs_restart() { # $1 прежняя стратегия, $2 новая
+  local a b
+  a="$(strategy_class "${1:-}")"; b="$(strategy_class "${2:-}")"
+  { [ "$a" = vpn ] && [ "$b" = bypass ]; } || { [ "$a" = bypass ] && [ "$b" = vpn ]; }
+}
+
+# Применение direct-списка + пересборка конфига VPN при смене режима vpn <-> число
+# (в этот момент новая стратегия уже записана в кэш, см. cache_set). Один
+# перезапуск на вызов: если direct-список уже изменился, apply_direct_change
+# перезапустит сам, и второй раз дёргать нечего.
+apply_direct_or_mode() { # $1 прежняя стратегия, $2 новая
+  local need=0
+  [ "$DIRECT_CHANGED" = 1 ] && need=1
+  if mode_switch_needs_restart "${1:-}" "${2:-}"; then need=1; fi
+  if [ "$need" = 1 ] && omavpn_running; then omavpn_restart; fi
+  return 0
+}
+
+omavpn_running() {
+  [ -n "$USER_NAME" ] && [ -x "$OMAVPN" ] || return 1
+  runuser -u "$USER_NAME" -- env HOME="$USER_HOME" XDG_RUNTIME_DIR="/run/user/$UID_N" \
+    "$OMAVPN" --json status 2>/dev/null | grep -q '"running": *true'
+}
+omavpn_restart() {
+  [ -n "$USER_NAME" ] && [ -x "$OMAVPN" ] || return 0
+  runuser -u "$USER_NAME" -- env HOME="$USER_HOME" XDG_RUNTIME_DIR="/run/user/$UID_N" \
+    "$OMAVPN" restart >/dev/null 2>&1 || true
+}
+omavpn_start() {
+  [ -n "$USER_NAME" ] && [ -x "$OMAVPN" ] || return 1
+  runuser -u "$USER_NAME" -- env HOME="$USER_HOME" XDG_RUNTIME_DIR="/run/user/$UID_N" \
+    "$OMAVPN" on >/dev/null 2>&1 || true
+}
+omavpn_off() {
+  [ -n "$USER_NAME" ] && [ -x "$OMAVPN" ] || return 0
+  runuser -u "$USER_NAME" -- env HOME="$USER_HOME" XDG_RUNTIME_DIR="/run/user/$UID_N" \
+    "$OMAVPN" off >/dev/null 2>&1 || true
+}
+apply_direct_change() {
+  [ "$DIRECT_CHANGED" = 1 ] && omavpn_running && omavpn_restart
+}
+ensure_vpn() {
+  if omavpn_running; then
+    apply_direct_change
+  elif [ "$AUTO_VPN" = 1 ]; then
+    log "поднимаю VPN (omavpn on)"
+    omavpn_start
+    sleep 5
+  fi
+}
+
+# --- стратегии (порядок = приоритет) ---------------------------------------
+STRATEGIES=(
+  "--dpi-desync=multisplit --dpi-desync-split-pos=sniext+1"
+  "--dpi-desync=multisplit --dpi-desync-split-pos=host+1"
+  "--dpi-desync=multisplit --dpi-desync-split-pos=1"
+  "--dpi-desync=multisplit --dpi-desync-split-pos=midsld"
+  "--dpi-desync=multidisorder --dpi-desync-split-pos=sniext"
+  "--dpi-desync=multidisorder --dpi-desync-split-pos=sniext+3"
+  "--dpi-desync=multidisorder --dpi-desync-split-pos=midsld-1"
+  "--dpi-desync=multidisorder --dpi-desync-split-pos=1,midsld"
+  "--dpi-desync=fake,multisplit --dpi-desync-split-pos=sniext+1 --dpi-desync-fooling=md5sig"
+  "--dpi-desync=fake,multisplit --dpi-desync-split-pos=host+1 --dpi-desync-fooling=md5sig"
+  "--dpi-desync=fake,multisplit --dpi-desync-split-pos=1 --dpi-desync-fooling=md5sig"
+  "--dpi-desync=fake,multidisorder --dpi-desync-split-pos=1,midsld --dpi-desync-fooling=badseq,md5sig"
+  "--dpi-desync=fake,multidisorder --dpi-desync-split-pos=sniext --dpi-desync-fooling=md5sig"
+  "--dpi-desync=hostfakesplit --dpi-desync-hostfakesplit-midhost=midsld"
+  "--dpi-desync=hostfakesplit --dpi-desync-hostfakesplit-mod=altorder=1"
+  "--dpi-desync=fake,hostfakesplit --dpi-desync-hostfakesplit-midhost=midsld --dpi-desync-fooling=md5sig"
+  "--dpi-desync=fake --dpi-desync-ttl=1 --dpi-desync-fooling=md5sig"
+  "--dpi-desync=fake --dpi-desync-ttl=3 --dpi-desync-fooling=md5sig"
+  "--dpi-desync=fake --dpi-desync-ttl=7 --dpi-desync-fooling=md5sig"
+  "--dpi-desync=fake --dpi-desync-fooling=md5sig --dpi-desync-fake-tls=$F/tls_clienthello_www_google_com.bin"
+  "--dpi-desync=fake --dpi-desync-fooling=badseq --dpi-desync-fake-tls=$F/tls_clienthello_www_google_com.bin"
+  "--dpi-desync=fakeddisorder --dpi-desync-fooling=md5sig"
+  "--dpi-desync=fakedsplit --dpi-desync-fooling=md5sig"
+  "--dpi-desync=multisplit --dpi-desync-split-pos=sniext+1 --dpi-desync-split-seqovl=1"
+  "--dpi-desync=multisplit --dpi-desync-split-pos=2 --dpi-desync-split-seqovl=336 --dpi-desync-split-seqovl-pattern=$F/tls_clienthello_iana_org.bin"
+  "--dpi-desync=multidisorder --dpi-desync-split-pos=2 --dpi-desync-split-seqovl=1"
+  "--dpi-desync=multisplit --dpi-desync-split-pos=1 --dpi-desync-split-seqovl=568 --dpi-desync-split-seqovl-pattern=$F/tls_clienthello_www_google_com.bin"
+  "--dpi-desync=multidisorder --dpi-desync-split-pos=1 --dpi-desync-fooling=badseq"
+)
+
+# Все кандидаты не записались (apply_opt вернул 2): перебор продолжать незачем —
+# ни один вариант не попадёт в $CFG. Раньше winner оставался пустым, и дальше
+# шёл обычный «обход не найден»: zapret_off + set_direct "" + VPN + cache_set vpn,
+# хотя настоящая причина — права на конфиг, а не блокировки. Теперь возвращаем 0
+# (значит «сообщил и обработал»), вызывающий обязан выйти с кодом 1, не трогая
+# zapret, VPN и кэш сети.
+all_writes_failed() { # $1 = сколько кандидатов не записалось, $2 = всего
+  [ "${1:-0}" -ge "${2:-1}" ] || return 1
+  log "не удалось записать конфиг $CFG (все $2 кандидатов) — перебор отменён, состояние не меняю"
+  probe_teardown
+  probe_state_clear
+  return 0
+}
+
+run_scan() {
+  local key="$1" cf="$2" i rc use_probe=0 total="${#STRATEGIES[@]}" yt_ok=0 dc_ok=0 winner="" direct="" write_fail=0
+  # Стратегия до перебора (в rescan/force — то, что лежало в кэше): по ней видно,
+  # сменился ли режим vpn <-> число, и нужен ли перезапуск VPN.
+  local old_strat=""
+  [ -s "$cf" ] && old_strat="$(cat "$cf" 2>/dev/null || true)"
+  probe_state_clear
+
+  if probe_setup; then
+    use_probe=1
+    log "пробник: изолированный режим (uidrange $PROBE_USER -> main)"
+  else
+    log "пробник: недоступен ($PROBE_USER / ip rule) — перебор как раньше"
+  fi
+
+  # На время подбора держим сервисы в VPN, чтобы не ломать интернет.
+  set_direct ""
+  apply_direct_change
+  ensure_vpn
+  sleep 1
+
+  if [ "$use_probe" = 1 ]; then
+    probe_state_write 0 0 "проверка сети" 1 ""
+    zapret_off
+    if probe_ok_url https://www.youtube.com/; then
+      if yt_video_check probe; then yt_ok=1
+      else log "страница YouTube открывается, но видео не качается напрямую (${YT_DL_KBPS} КиБ/с); проверю обход"; fi
+    fi
+    probe_discord_direct && dc_ok=1
+    log "прямая проверка: youtube=$yt_ok discord=$dc_ok"
+
+    if [ "$yt_ok" = 1 ] && [ "$dc_ok" = 1 ]; then
+      log "сеть чистая: youtube и discord открываются напрямую -> zapret выключен"
+      cache_set "$key" off "" "youtube discord"
+      set_direct "youtube discord"; apply_direct_or_mode "$old_strat" "off"; probe_teardown; probe_state_clear
+      return 0
+    fi
+
+    if [ "$yt_ok" = 1 ]; then
+      log "youtube работает напрямую; zapret нужен только для discord"
+      set_direct "youtube"; apply_direct_change
+      write_fail=0
+      for i in "${!STRATEGIES[@]}"; do
+        log "пробую[$i] (только discord): ${STRATEGIES[$i]}"
+        probe_state_write "$i" "$total" "${STRATEGIES[$i]}" 1 ""
+        apply_opt "$(build_opt "${STRATEGIES[$i]}" discord)"; rc=$?
+        if [ "$rc" = 2 ]; then
+          log "вариант[$i] не записан (NFQWS_OPT) — пропускаю"
+          write_fail=$((write_fail + 1))
+          continue
+        fi
+        if probe_discord_direct; then winner="$i"; break; fi
+      done
+      if all_writes_failed "$write_fail" "$total"; then return 1; fi
+      if [ -n "$winner" ]; then
+        log "стратегия для discord найдена: индекс $winner"
+        cache_set "$key" "$winner" discord "youtube discord"
+        set_direct "youtube discord"; apply_direct_or_mode "$old_strat" "$winner"
+      else
+        log "для discord стратегия не найдена -> discord через VPN, youtube напрямую"
+        zapret_off
+        cache_set "$key" vpn "" "youtube"
+        set_direct "youtube"; apply_direct_or_mode "$old_strat" "vpn"
+      fi
+      probe_teardown; probe_state_clear
+      return 0
+    fi
+
+    write_fail=0
+    for i in "${!STRATEGIES[@]}"; do
+      log "пробую[$i]: ${STRATEGIES[$i]}"
+      probe_state_write "$i" "$total" "${STRATEGIES[$i]}" 1 ""
+      apply_opt "$(build_opt "${STRATEGIES[$i]}" "youtube discord")"; rc=$?
+      if [ "$rc" = 2 ]; then
+        log "стратегия[$i] не записана (NFQWS_OPT) — пропускаю"
+        write_fail=$((write_fail + 1))
+        continue
+      fi
+      if probe_youtube_direct && probe_discord_direct; then winner="$i"; break; fi
+    done
+    if all_writes_failed "$write_fail" "$total"; then return 1; fi
+    if [ -n "$winner" ]; then
+      log "рабочая стратегия найдена: индекс $winner (${STRATEGIES[$winner]})"
+      cache_set "$key" "$winner" "youtube discord" "youtube discord"
+      set_direct "youtube discord"; apply_direct_or_mode "$old_strat" "$winner"
+    else
+      log "ни одна стратегия не сработала -> обход недоступен"
+      zapret_off
+      direct=""
+      [ "$dc_ok" = 1 ] && direct="discord"
+      cache_set "$key" vpn "" "$direct"
+      set_direct "$direct"; apply_direct_or_mode "$old_strat" "vpn"
+    fi
+    probe_teardown; probe_state_clear
+    return 0
+  fi
+
+  # --- запасной перебор без изоляции (как было) ---
+  ensure_direct_all
+  apply_direct_change
+  probe_state_write 0 0 "проверка сети" 0 ""
+  zapret_off
+  if test_targets; then
+    log "сеть чистая: без обхода всё открывается -> zapret выключен"
+    cache_set "$key" off "" "youtube discord"
+    probe_state_clear
+    return 0
+  fi
+  write_fail=0
+  for i in "${!STRATEGIES[@]}"; do
+    log "пробую[$i]: ${STRATEGIES[$i]}"
+    probe_state_write "$i" "$total" "${STRATEGIES[$i]}" 0 ""
+    apply_opt "$(build_opt "${STRATEGIES[$i]}" "youtube discord")"; rc=$?
+    if [ "$rc" = 2 ]; then
+      log "стратегия[$i] не записана (NFQWS_OPT) — пропускаю"
+      write_fail=$((write_fail + 1))
+      continue
+    fi
+    if test_targets; then
+      log "рабочая стратегия найдена: индекс $i (${STRATEGIES[$i]})"
+      cache_set "$key" "$i" "youtube discord" "youtube discord"
+      # Direct-список в этом режиме уже полный (ensure_direct_all выше), поэтому
+      # проверяем только смену режима: конфиг VPN собирается по zapret_active(),
+      # и после vpn -> число видео-домены должны вернуться в direct.
+      if mode_switch_needs_restart "$old_strat" "$i" && omavpn_running; then
+        omavpn_restart
+      fi
+      probe_state_clear
+      return 0
+    fi
+  done
+  if all_writes_failed "$write_fail" "$total"; then return 1; fi
+  log "ни одна стратегия не сработала -> Discord/YouTube через VPN"
+  zapret_off
+  set_direct ""
+  ensure_vpn
+  if omavpn_running && test_targets; then
+    log "VPN поднят — цели открываются"
+  else
+    log "VPN не поднялся или цели не открылись (проверь профиль/ноду omavpn)"
+  fi
+  cache_set "$key" vpn "" ""
+  # ensure_vpn перезапускал VPN до записи новой стратегии (кэш ещё говорил
+  # «обход есть»), поэтому после записи режим vpn мог остаться не применённым к
+  # конфигу: видео-домены были бы direct при выключенном zapret.
+  if mode_switch_needs_restart "$old_strat" "vpn" && omavpn_running; then
+    omavpn_restart
+  fi
+  probe_state_clear
+  return 0
+}
+
+apply_cached() { # $1 = стратегия из кэша, $2 = ключ сети
+  # 0 — применено и работает, 1 — не работает (нужен перебор), 2 — конфиг не пишется
+  # Перезапуск VPN по смене режима здесь не нужен: стратегия берётся из того же
+  # файла кэша, режим не меняется — конфиг пересобирает только apply_direct_change
+  # (если поменялся direct-список).
+  local strat="$1" key="$2" optf svc direct
+  svc="$(cache_services "$key")"
+  direct="$(cache_direct "$key")"
+  case "$strat" in
+    off)
+      set_direct "$direct"; apply_direct_change; zapret_off; test_targets ;;
+    vpn)
+      zapret_off; set_direct "$direct"; apply_direct_change; ensure_vpn
+      if omavpn_running && test_targets; then log "vpn-режим: цели открываются"; else log "vpn-режим: цели не открылись"; fi
+      return 0 ;;
+    custom)
+      optf="$CACHE/$key.opt"
+      [ -s "$optf" ] || return 1
+      set_direct "$direct"; apply_direct_change
+      # 2 — конфиг не пишется: возвращаем 2 наверх, чтобы не устраивать
+      # много­минутный перебор, который всё равно ничего не запишет.
+      apply_opt "$(cat "$optf")"; [ "$?" = 2 ] && return 2
+      test_targets ;;
+    ''|*[!0-9]*)
+      return 1 ;;
+    *)
+      # Индекс приходит из файла кэша: его могли править руками, а STRATEGIES
+      # между версиями короче. "${STRATEGIES[$strat]}" под set -u — фатальная
+      # ошибка, и autotune (а с ним и весь перебор) умирал молча навсегда.
+      case "$strat" in *[!0-9]*|'') return 1 ;; esac
+      strat=$(( 10#$strat ))
+      [ "$strat" -lt "${#STRATEGIES[@]}" ] || return 1
+      set_direct "$direct"; apply_direct_change
+      apply_opt "$(build_opt "${STRATEGIES[$strat]}" "$svc")"; [ "$?" = 2 ] && return 2
+      test_targets ;;
+  esac
+}
+
+run() {
+  local force="${1:-}" tries=0 rc fails
+  while ! set_wan; do
+    tries=$((tries + 1))
+    if [ "$tries" -ge 3 ]; then
+      log "нет физического WAN — пропуск запуска"
+      return 0
+    fi
+    sleep 3
+  done
+  write_lists
+  mkdir -p "$CACHE"
+  local key cf strat
+  key="$(netkey)"
+  case "$key" in
+    ""|*unknown*) log "ключ сети не определён ($key) — пропуск"; return 0 ;;
+  esac
+  cf="$CACHE/$key.strategy"
+  log "сеть: $key"
+  if [ -s "$cf" ] && [ "$force" != "force" ]; then
+    strat="$(cat "$cf")"
+    log "кэш: strategy=$strat, проверяю"
+    if [ "$strat" = "vpn" ] && scan_due "$key"; then
+      log "vpn-режим: пора перепроверить обход ($(retry_interval "$(fails_get "$key")")s) -> переподбор"
+    else
+      if [ "$strat" = "vpn" ]; then
+        log "vpn-режим: следующая перепроверка через $(scan_wait_min "$key") мин (подряд неудач: $(fails_get "$key"))"
+      fi
+      apply_cached "$strat" "$key"; rc=$?
+      case "$rc" in
+        0) log "кэш работает"; return 0 ;;
+        # 2 — /opt/zapret/config не пишется. Перебор ничего не изменит (каждый
+        # кандидат упадёт так же), а кэш после него соврал бы про стратегию.
+        2) log "конфиг $CFG не пишется — перебор пропущен (проверь права на файл)"
+           return 1 ;;
+        *) log "кэш перестал работать -> переподбор" ;;
+      esac
+    fi
+  fi
+  # run_scan возвращает 1, если конфиг zapret не пишется вовсе: тогда прогон не
+  # считается выполненным (mark_scan и счётчик не трогаем), и код возврата — 1.
+  run_scan "$key" "$cf" || return 1
+  mark_scan "$key"
+  # Итог перебора в кэше: vpn — обход снова не нашёлся, копим неудачи, чтобы
+  # следующая попытка была реже. Число (или off) — сброс и обычный интервал.
+  if [ "$(cat "$cf" 2>/dev/null)" = "vpn" ]; then
+    fails=$(( $(fails_get "$key") + 1 ))
+    [ "$fails" -le "$FAILS_MAX" ] || fails="$FAILS_MAX"
+    fails_set "$key" "$fails"
+    log "обход не найден (подряд: $fails) -> следующая перепроверка реже"
+  elif [ "$(fails_get "$key")" != 0 ]; then
+    fails_set "$key" 0
+    log "обход найден -> счётчик неудачных переборов сброшен"
+  fi
+}
+
+main() {
+  if [ "${ZAPRET_AUTOTUNE_SOURCE:-0}" = 1 ]; then
+    return 0 2>/dev/null || exit 0
+  fi
+  # -h/--help — до проверки root: под обычным пользователем справка обязана
+  # печататься и выходить с кодом 0.
+  case "${1:-}" in
+    -h|--help)
+      sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
+      exit 0 ;;
+  esac
+  if [ "$(id -u)" -ne 0 ]; then
+    echo "zapret-autotune: нужен root (sudo zapret-autotune ${1:-run})" >&2
+    exit 1
+  fi
+  exec 9>"$LOCK" || exit 1
+  flock -n 9 || { log "уже выполняется, пропуск"; exit 0; }
+  trap 'probe_teardown; probe_state_clear' EXIT
+
+  case "${1:-run}" in
+    run)     run normal ;;
+    rescan)  run force ;;
+    # Только записи стратегий: рядом лежат .lastscan/.services/.direct/.fails,
+    # и раньше они печатались пустыми строками как «сети».
+    show)    for f in "$CACHE"/*.strategy; do [ -e "$f" ] || continue; k="$(basename "$f" .strategy)"; printf '%-40s %s\n' "$k" "$(cat "$f" 2>/dev/null)"; done ;;
+    tune-wan) write_lists; set_wan ;;
+    probe-selftest)
+      write_lists
+      if probe_setup; then
+        echo "=== probe self-test: host и probe IP должны отличаться (host — VPN, probe — напрямую) ==="
+        probe_show_ips
+      else
+        echo "probe setup failed: нет пользователя '$PROBE_USER' или не удалось добавить ip rule"
+        exit 1
+      fi
+      ;;
+    *) echo "Использование: zapret-autotune {run|rescan|show|tune-wan|probe-selftest}"; exit 2 ;;
+  esac
+}
+
+main "$@"

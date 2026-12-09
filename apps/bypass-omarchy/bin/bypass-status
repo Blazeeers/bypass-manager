@@ -1,0 +1,3829 @@
+#!/usr/bin/env python3
+"""bypass-status — агрегированный статус всех «обходов» для виджета панели.
+
+Печатает JSON с состоянием: VPN (omavpn/wowvpn), zapret + автотюн,
+tg-ws-proxy и direct-список. Зависимостей нет, root не нужен.
+
+    bypass-status            # JSON
+    bypass-status --check    # JSON + живые проверки доступности (медленнее)
+"""
+from __future__ import annotations
+
+import argparse
+import concurrent.futures
+import fcntl
+import hashlib
+import json
+import os
+import re
+import shlex
+import shutil
+import socket
+import subprocess
+import sys
+import time
+import urllib.parse
+
+def _home() -> str:
+    """Домашний корень для config/state/cache.
+
+    ``OMAVPN_ROOT`` задан — это песочница (тесты, агенты): все файлы живут под
+    ней, настоящий ``$HOME`` не читается и не пишется. Не задан — прежнее
+    поведение: ``os.path.expanduser("~")`` (то есть ``$HOME``).
+    """
+    root = os.environ.get("OMAVPN_ROOT", "").strip()
+    return os.path.abspath(os.path.expanduser(root)) if root else os.path.expanduser("~")
+
+
+HOME = _home()
+# Root-owned бинарники install.sh и bin/omavpn учитывают env одинаково:
+# при переезде из /usr/local/libexec/omavpn обе копии должны видеть новый путь.
+SYSTEM_BIN = os.environ.get("OMAVPN_SYSTEM_BIN", "").strip() or "/usr/local/libexec/omavpn"
+AUTOTUNE_DIR = "/var/lib/zapret-autotune"
+APP_CANDIDATES = ("omavpn", "wowvpn")
+PROXY_PROTOCOLS = {"vless", "vmess", "trojan", "shadowsocks", "hysteria2", "wireguard"}
+
+ZAPRET_REPOS = ("bol-van/zapret",)
+# С 4.0.2 «zapret» — это zapret2 из AUR (пакет zapret2-bin), а исходники живут
+# в bol-van/zapret2. Ветки не смешиваются: наличие /opt/zapret2 решает, чью
+# версию предлагать панели и как обновлять.
+ZAPRET2_REPO = "bol-van/zapret2"
+ZAPRET2_DIR = "/opt/zapret2"
+ZAPRET2_STRATEGY_BIN = "/usr/local/bin/zapret2-strategy"
+# Час с запасом на штатный 30-минутный таймер. Отрицательный итог
+# хранится до следующего полного подбора (штатный NO_STRATEGY_TTL — 6 ч).
+ZAPRET2_STATUS_MAX_AGE = {"ok": 3600, "no-strategy": 21600}
+ZAPRET2_PKG = "zapret2-bin"
+#: Фолбэк-пакеты: zapret2 (сборка из исходников) и zapret2-git — установку
+#: показываем, но ставим всегда bin-пакет (см. Z2_ALT_PKGS установщика).
+ZAPRET2_PKGS = (ZAPRET2_PKG, "zapret2", "zapret2-git")
+ZAPRET2_PHASES = ("pending", "installed", "adopted", "migrated", "failed", "foreign")
+#: Фазы, в которых zapret2 — наш и рабочий; остальные показываем нейтрально.
+ZAPRET2_ACTIVE_PHASES = ("installed", "adopted", "migrated")
+ZAPRET2_STATE_KEYS = ("phase", "reason", "package", "version", "ts", "backup", "rollback")
+TGWS_REPO = "Flowseal/tg-ws-proxy"
+TGWS_VERSION_FILE = os.path.join(HOME, ".local", "share", "tgwsproxy", "version")
+# Юнит автозапуска tg-ws-proxy, который systemd-xdg-autostart-generator делает
+# из ~/.config/autostart/tg-ws-proxy.desktop (дефис в имени экранирован).
+# Имя юнита tg-ws-proxy менялось: до 1.11.x это был автозапуск из .desktop
+# (`app-tg\\x2dws\\x2dproxy@autostart.service`), в 1.11.4 появился системный
+# `tg-ws-proxy.service`. Держим оба: иначе после обновления компонента юнит
+# «мёртв» для проверок и автозапуск не работает.
+TGWS_UNITS = ("tg-ws-proxy.service", "app-tg\\x2dws\\x2dproxy@autostart.service")
+# Накопление ресурсов tg-ws-proxy («churn»). Процесс живёт неделями и на мёртвом
+# пуле Cloudflare копит дескрипторы и сокеты в CLOSE-WAIT (peer соединение
+# закрыл — приложение свой конец нет). Пользовательская проба Telegram при этом
+# проходит: трафик уходит в H2-fallback, поэтому «Telegram работает» ничего не
+# говорит о самом процессе. Метрики дешёвые: /proc, `ss`, хвост лога; в сеть не
+# ходим, чтобы не повторять тот же шторм.
+TGWS_CHURN_WINDOW = 300                  # окно подсчёта ошибок, с (5 минут)
+TGWS_CHURN_TAIL = 1 << 20                # читаем хвост лога (файл ротируется на 5 МБ)
+TGWS_CHURN_LIMITS = {"fd": 300, "close_wait": 40, "syn_sent": 20,
+                     "errors_per_min": 20.0}
+# Проверка смысла моста: tg-ws нужен, чтобы Telegram работал БЕЗ VPN, значит
+# пробуем прямой канал (SO_BINDTODEVICE на физический WAN), а не туннель.
+# Провайдер режет DC Telegram и web.telegram.org — это ровно тот случай, ради
+# которого мост и поднят: прямой недоступен, работа моста не проверена (working=None),
+# «сломан» (working=False) — только когда процесса нет или порт не слушает.
+TGWS_REACH_PORT = 443
+TGWS_REACH_TIMEOUT = 2.0                 # на один TCP-коннект, с
+TGWS_REACH_TTL = 60                     # кэш результата, с
+TGWS_REACH_CACHE = os.path.join(HOME, ".cache", "omavpn", "tgws-reach.json")
+TGWS_WEB_PROBE = "web.telegram.org"
+# DC Telegram по IP: DNS тут не нужен, зато видно обход блокировки по адресам.
+TGWS_DC_PROBES = ("149.154.167.51", "149.154.175.50", "91.108.56.130")
+# Не физический WAN: loopback, туннели, мосты и контейнерные интерфейсы.
+TGWS_WAN_EXCLUDE = ("lo", "tun", "tailscale", "docker", "veth", "br", "omavpn", "vpn")
+# Состояния TCP, которые считаем и показываем: ESTAB — рабочие соединения,
+# CLOSE-WAIT — утечка дескрипторов, SYN-SENT — ретраи на мёртвые узлы,
+# FIN-WAIT — незакрытые полузакрытые соединения.
+TGWS_SOCKET_STATES = ("ESTAB", "CLOSE-WAIT", "SYN-SENT", "FIN-WAIT-1", "FIN-WAIT-2")
+UPDATES_MAX_AGE = 7 * 24 * 3600
+YOUTUBE_CACHE_AGE = 30 * 60
+RESCAN_REQUEST = os.path.join(HOME, ".cache", "zapret-autotune", "rescan.request")
+RESCAN_PATH_UNIT = "zapret-autotune-rescan.path"
+# zapret2: свой запрос и свой path-юнит. Кладём в кэш пользователя, его ловит
+# systemd и запускает `zapret2-strategy rescan` от root.
+ZAPRET2_RESCAN_REQUEST = os.path.join(HOME, ".cache", "omavpn",
+                                      "zapret2-rescan.request")
+ZAPRET2_RESCAN_PATH_UNIT = "zapret2-rescan.path"
+# След брошенного подбора: probe.json с active=true остаётся после падения
+# zapret-autotune, и бар бесконечно показывал «идёт подбор стратегии».
+PROBE_STATE_MAX_AGE = 15 * 60
+# Big Buck Bunny (Blender, официальный, стабилен). Прежний dQw4w9WgXcQ
+# отдаётся с троттлингом (17 КБ/с) — проверка скорости ложно падала.
+YT_TEST_VIDEO = "aqz-KE-bpKQ"
+# Второй ролик — запасной CDN, если первый хост тормозит.
+YT_TEST_VIDEOS = (YT_TEST_VIDEO, "dQw4w9WgXcQ")
+# Файлы прогресса теста серверов (пишет omavpn probe) — читаем первый свежий.
+PROBE_APPS = ("omavpn", "wowvpn")
+PROBE_MAX_AGE = 12 * 3600
+HEALTH_MAX_AGE = 15 * 60
+HEALTH_LOCK = os.path.join(HOME, ".cache", "bypass-status", "health.lock")
+# Не лечить VPN чаще раза в 45 минут: виджет зовёт --health при каждом открытии
+# панели и каждые 5 минут, а heal — это перезапуск туннеля. При «VPN есть,
+# трафик не идёт» выходило 288 рестартов в сутки.
+HEAL_MIN_GAP = 45 * 60
+# Мёртвый туннель («TUN есть, трафика нет»: VPN плох и НИ ОДНА сетевая проба не
+# отвечает) — это полная потеря связи, и 45 минут тишины в нём дорого стоят.
+# Здесь ждём 10 минут. Меньше нельзя: `omavpn heal` сам ограничен min_gap=600 с
+# (bin/omavpn) и на более частый вызов вернёт {"reason": "throttled"}, а
+# mark_heal стоит ДО разбора результата — попытка сгорела бы впустую, и туннель
+# всё равно поднимался бы не чаще раза в 10 минут.
+HEAL_MIN_GAP_SICK = 10 * 60
+# Пробы, по которым видно, что трафик не идёт. zapret и tg-ws-proxy сюда не
+# входят: это местные службы, за проходимость туннеля они не отвечают.
+TRAFFIC_PROBES = ("youtube", "discord", "deepseek", "telegram")
+# Тег локального входа Bot API в xray.json (его ставит CLI, см. build_xray).
+# Отдельная проба не входит в TRAFFIC_PROBES: строка Telegram API бывает idle
+# (VPN выключен), и «мёртвый туннель» из-за неё считать нельзя.
+TELEGRAM_API_TAG = "telegram-api"
+DISCORD_GATEWAY = "https://discord.com/api/v9/gateway"
+DEEPSEEK_URL = "https://api.deepseek.com/"
+
+# --- аудит маршрутов -------------------------------------------------------
+# Домен, недоступный текущим маршрутом, переводится на рабочий: override в
+# ~/.config/<app>/route_overrides.json (его читает omavpn при сборке sing-box).
+ROUTE_AUDIT_MAX_AGE = 30 * 60
+ROUTE_AUDIT_LOCK = os.path.join(HOME, ".cache", "bypass-status", "route-audit.lock")
+ROUTE_AUDIT_REASON = "аудит: direct не отвечает"
+ROUTE_AUDIT_REASON_BACK = "аудит: proxy не отвечает"
+# По этому префиксу аудит узнаёт собственные оверрайды: ручные (`omavpn route
+# set`) не снимаются перепроверкой и не перебиваются аудитом никогда.
+ROUTE_REASON_PREFIX = "аудит"
+# Оверрайды правила «обход не пропускает YouTube»: их ставит omavpn-guard
+# (`yt_group_to_vpn`) или человек командой `omavpn youtube proxy`. Аудит такие
+# решения не трогает ни в одну сторону — ни «залипшими» (фаза 0), ни «обход
+# снова работает» (фаза 0b), ни суточной перепроверкой: возврат делает guard
+# (`yt_maybe_return`) по двум успешным пробам с паузой. Иначе два механизма
+# дёргают путь вразнобой, и группа уезжает на direct ровно там, где обход не
+# работает (15:54:56: youtube.com снят при «не отвечают: www.youtube.com,
+# i.ytimg.com»). Причины начинаются с «аудит», поэтому одного префикса мало —
+# список и проверка живут в _own_override/_guard_override.
+YOUTUBE_GUARD_REASONS = (
+    "аудит: обход не пропускает YouTube",      # ставит omavpn-guard (yt_group_to_vpn)
+    "аудит: обход снова пропускает YouTube",   # причина возврата у guard'а
+    # legacy: так причина называлась в прежней версии guard'а (до правила
+    # «группа доменов»). Такие оверрайды уже стоят на машинах, и снимать их
+    # аудитом — та же ошибка: решение принимал guard, а не он.
+    "аудит: guard — обход не тянет",
+)
+ROUTE_PATHS = ("proxy", "direct")  # допустимые пути оверрайда (как в bin/omavpn)
+ROUTE_RECHECK_AGE = 24 * 3600      # оверрайд proxy старше суток перепроверяем
+ROUTE_RECHECK_GAP = 20 * 3600      # но сам перепроверочный прогон — не чаще раза в 20 ч
+ROUTE_PROBE_TIMEOUT = 10           # больше 10 с на пробу не ждём
+ROUTE_SETTLE = 2.0                 # пауза после перезапуска: TUN перечитывает правила
+# Кулдаун переключений между прогонами (гистерезис). Без него выключенный обход
+# давал по два обрыва трафика каждые 10 минут: аудит уводил домен в direct,
+# проба умирала, он откатывал — и через десять минут всё повторялось. Теперь
+# попытка в каждую сторону не чаще 6 ч × 2^fails (подряд не вышло — ждём
+# дольше, до 48 ч), а удачная попытка сбрасывает счётчик.
+ROUTE_STATE_GAP = 6 * 3600         # базовый интервал между попытками в одну сторону
+ROUTE_STATE_MAX_DOUBLINGS = 3      # 6 ч → 12 → 24 → 48 ч, дальше не растёт
+
+# Домены, которые живут обходом DPI, а не туннелем. Прямой путь у них есть
+# только при работающем zapret с подобранной стратегией: если обход выключен или
+# autotune счёл его нерабочим, «direct не отвечает» ничего не значит, и
+# переводить туда домен нельзя (это и был блокер 2.2.1). Остальные домены
+# (deepseek, telegram) от zapret не зависят — предохранитель к ним не применяем.
+BYPASS_DEPENDENT_DOMAINS = (
+    "discord.com",
+    "discord.gg",
+    "discordapp.com",
+    "discordapp.net",
+    "telegram.org",
+    "t.me",
+)
+
+# Маршруты группы YouTube переключает только guard после прямых проб.
+YOUTUBE_GUARD_DOMAINS = (
+    "youtube.com",
+    "youtu.be",
+    "ytimg.com",
+    "ggpht.com",
+    "googlevideo.com",
+    "youtube-nocookie.com",
+    "youtubekids.com",
+    "youtubegaming.com",
+    "youtubeeducation.com",
+    "youtubemusic.com",
+    "ytstatic.com",
+)
+
+# Пробы маршрутов: домен → URL, способ проверки, что считается успехом.
+# Успех "answer" = получен любой HTTP-код (TLS-соединение и ответ состоялись);
+# 000/таймаут — провал. Это важно для служебных API: 405 на GET — норма.
+# Резервные копии списков «всегда» из bin/omavpn (ALWAYS_DIRECT_DOMAINS /
+# ALWAYS_PROXY_DOMAINS). Нужны, если CLI старый и не отдаёт их в `route list`:
+# без них предохранитель не работает и аудит уводил `api.deepseek.com` в
+# туннель, где он рвётся. При изменении списков в omavpn — обновить и здесь.
+ALWAYS_DIRECT_FALLBACK = (
+    "max.ru", "deepseek.com", "deepseek.ai", "yandex.ru", "ya.ru", "yandex.com",
+    "yandex.net", "yandex-team.ru", "yastatic.net", "tailscale.com",
+    "tailscale.io", "ts.net",
+)
+ALWAYS_PROXY_FALLBACK = (
+    "youtubei.googleapis.com", "youtube.googleapis.com",
+)
+
+ROUTE_PROBES = [
+    {
+        "domain": "www.youtube.com",
+        "url": "https://www.youtube.com/",
+        "expect": "page",
+        "needle": "youtube",       # в теле страницы должно быть слово youtube
+    },
+    {
+        "domain": "youtubei.googleapis.com",
+        "url": "https://youtubei.googleapis.com/youtubei/v1/player",
+        "expect": "answer",        # 405/400 = нормальный ответ, главное не таймаут
+    },
+    {
+        # i.ytimg.com — CDN превью. Проба — generate_204 на его же хосте:
+        # раньше здесь стоял жёсткий id видео (dQw4w9WgXcQ), и если видео
+        # удалят, guard считал бы YouTube сломанным по кругу. generate_204 не
+        # зависит от конкретного видео и проверяет то же самое: DNS + TLS +
+        # ответ CDN (204/200). Отдельная проверка «картинка ли это» осталась в
+        # guard — через favicon.ico (image/*), у которого нет срока жизни.
+        "domain": "i.ytimg.com",
+        "url": "https://i.ytimg.com/generate_204",
+        "expect": "codes",
+        "codes": (200, 204),
+    },
+    {
+        # Вспомогательный домен: периодически не отвечает по 8 секунд, хотя видео
+        # качается (проверено 23.10.2026 — три раза по 204 после ложного провала).
+        # Поэтому провал здесь не делает вердикт bad: показываем, но не тревожим.
+        "domain": "redirector.googlevideo.com",
+        "url": "https://redirector.googlevideo.com/generate_204",
+        "expect": "codes",
+        "codes": (200, 204),
+        "advisory": True,
+    },
+    {
+        "domain": "discord.com",
+        "url": DISCORD_GATEWAY,
+        "expect": "codes",
+        "codes": (200,),
+    },
+    {
+        "domain": "api.telegram.org",
+        "url": "https://api.telegram.org/",
+        "expect": "codes",
+        "codes": (200, 302),
+    },
+    {
+        # Проверено 22.10.2026: напрямую отвечает 401 (нужен ключ) — это норма.
+        # Поэтому успех — любой ответ ниже 500 (5xx = сломан сервис, 000 = нет связи).
+        "domain": "api.deepseek.com",
+        "url": DEEPSEEK_URL,
+        "expect": "below500",
+    },
+]
+
+
+def run(cmd: list[str], timeout: float = 8.0) -> str:
+    """Вывод команды строкой. Ошибки декодирования не фатальны.
+
+    errors="replace" обязателен: CLI и утилиты иногда печатают байты не в UTF-8,
+    а strict-декод ронял весь статус (rc=1, пустой stdout) — виджет молча
+    замирал на старом снимке вместо того, чтобы показать свежие данные.
+    """
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, errors="replace",
+                           timeout=timeout)
+        return (p.stdout or "").strip()
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return ""
+
+
+def _num(value, default: float = 0.0) -> float:
+    """Число из внешнего JSON: str/None/мусор не должны ронять статус."""
+    if isinstance(value, bool):
+        return float(value)
+    if isinstance(value, (int, float)):
+        return float(value)
+    try:
+        return float(str(value).strip())
+    except (TypeError, ValueError):
+        return float(default)
+
+
+def _seconds(value) -> float:
+    """Секунды из числа или строки «1:23:45»/«23:45» (CLI отдаёт по-разному)."""
+    if isinstance(value, str) and ":" in value:
+        total = 0.0
+        for part in value.strip().split(":"):
+            total = total * 60 + _num(part)
+        return total
+    return _num(value)
+
+
+def _d(value) -> dict:
+    """Вложенный объект из внешнего JSON: dict, иначе {}.
+
+    Провайдер подписки вправе отдать `realitySettings`/`tlsSettings`/
+    `xhttpSettings` списком или строкой. `.get` на таком значении ронял
+    `--vpn` (rc=1, пустой stdout), и виджет молча оставался на старом снимке.
+    """
+    return value if isinstance(value, dict) else {}
+
+
+def _read_text(path: str) -> str:
+    """Текст файла; нет файла, нет прав, не UTF-8 — пустая строка."""
+    try:
+        with open(path, encoding="utf-8") as handle:
+            return handle.read()
+    except (OSError, ValueError):
+        return ""
+
+
+def _read_json(path: str):
+    """JSON из файла или None (нет файла, битый файл, не UTF-8).
+
+    Дескриптор закрывается всегда: прежний `json.load(open(...))` оставлял его
+    открытым до сборки мусора.
+    """
+    try:
+        with open(path, encoding="utf-8") as handle:
+            return json.load(handle)
+    except (OSError, ValueError):
+        return None
+
+
+def resolve_cli() -> tuple[str, str]:
+    """(app_name, cli_path). Поддерживает оба имени — omavpn и wowvpn."""
+    for env in ("OMAVPN_CLI", "BYPASS_CLI"):
+        path = os.environ.get(env)
+        if path and os.path.exists(path):
+            return os.path.basename(path), path
+    for name in APP_CANDIDATES:
+        path = shutil.which(name) or os.path.join(HOME, ".local", "bin", name)
+        if os.path.exists(path):
+            return name, path
+    return "", ""
+
+
+def _cache_app() -> str:
+    """Имя приложения для кэша, когда CLI уже не найти (`--route-audit` без CLI).
+
+    Аудит без CLI раньше возвращался до записи кэша, и виджет показывал старый
+    снимок, будто ничего не проверяли. Пишем в существующую папку кэша — там же,
+    откуда кэш потом читается.
+    """
+    for name in APP_CANDIDATES:
+        if os.path.isdir(os.path.join(HOME, ".cache", name)):
+            return name
+    return ""
+
+
+def fmt_uptime(seconds: int) -> str:
+    seconds = max(0, int(seconds))
+    h, m, s = seconds // 3600, (seconds % 3600) // 60, seconds % 60
+    return (f"{h}:{m:02d}:{s:02d}" if h else f"{m:02d}:{s:02d}")
+
+
+def wan_iface() -> str:
+    for line in run(["ip", "-o", "route", "show", "default"]).splitlines():
+        parts = line.split()
+        if "dev" in parts:
+            dev = parts[parts.index("dev") + 1]
+            if "vpn0" in dev or dev.startswith(("tun", "tailscale")):
+                continue
+            return dev
+    return ""
+
+
+def _carrier_up(iface: str) -> bool:
+    """Есть ли линк на интерфейсе (`/sys/class/net/<if>/carrier`)."""
+    return _read_text(os.path.join("/sys/class/net", iface, "carrier")).strip() == "1"
+
+
+def physical_wan_iface() -> str:
+    """Физический WAN (wl*/en*), а не TUN/мост/контейнер. Пусто — не нашли.
+
+    `ip -br link` печатает «имя состояние …»: берём UP с ненулевым carrier и
+    отбрасываем виртуальные (омархи, docker, veth, tailscale, omavpn). Если
+    такого нет — резерв по маршруту по умолчанию, но тоже без туннелей.
+    """
+    for line in run(["ip", "-br", "link"]).splitlines():
+        parts = line.split()
+        if len(parts) < 2:
+            continue
+        name = parts[0].split("@")[0]     # vethN@ifM: хвост не часть имени
+        if parts[1] != "UP" or name.startswith(TGWS_WAN_EXCLUDE):
+            continue
+        if _carrier_up(name):
+            return name
+    for line in run(["ip", "-o", "route", "show", "default"]).splitlines():
+        parts = line.split()
+        if "dev" not in parts:
+            continue
+        name = parts[parts.index("dev") + 1]
+        if not name.startswith(TGWS_WAN_EXCLUDE):
+            return name
+    return ""
+
+
+def _tgws_tcp_probe(host: str, iface: str, timeout: float = TGWS_REACH_TIMEOUT) -> bool:
+    """TCP-коннект к host:443, привязанный к физическому WAN.
+
+    SO_BINDTODEVICE гарантирует, что даже при поднятом VPN коннект уйдёт в
+    физический канал: проверяем именно «работает без туннеля». Ядро без права
+    на опцию — коннект без привязки (результат грубее, но не молчим).
+    """
+    try:
+        infos = socket.getaddrinfo(host, TGWS_REACH_PORT, socket.AF_INET,
+                                   socket.SOCK_STREAM)
+    except OSError:
+        return False
+    for _family, socktype, proto, _canon, addr in infos:
+        sock = socket.socket(socket.AF_INET, socktype, proto)
+        try:
+            sock.settimeout(timeout)
+            try:
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE,
+                                iface.encode())
+            except OSError:
+                pass
+            if sock.connect_ex(addr) == 0:
+                return True
+        except OSError:
+            continue
+        finally:
+            sock.close()
+    return False
+
+
+def _tgws_reach_cache_write(result: dict) -> None:
+    """Записать кэш пробы; нет прав/места — не повод падать."""
+    try:
+        os.makedirs(os.path.dirname(TGWS_REACH_CACHE), exist_ok=True)
+        tmp = TGWS_REACH_CACHE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as handle:
+            json.dump(result, handle, ensure_ascii=False)
+        os.replace(tmp, TGWS_REACH_CACHE)
+    except OSError:
+        return
+
+
+def _tgws_config_dc_hosts() -> tuple:
+    """DC-адреса из конфига моста: он ходит именно к ним.
+
+    Статический TGWS_DC_PROBES перечисляет классические DC, но провайдер режет
+    их выборочно: рабочий адрес из конфига (например, 149.154.167.220) в этот
+    список не попадал, и мост помечался сломанным при живых WS-сессиях.
+    """
+    cfg = _read_json(os.path.join(HOME, ".config", "TgWsProxy", "config.json"))
+    hosts = []
+    if isinstance(cfg, dict):
+        for item in cfg.get("dc_ip") or []:
+            text = str(item).strip()
+            host = text.split(":", 1)[1] if ":" in text else text
+            host = host.strip()
+            if re.fullmatch(r"(?:\d{1,3}\.){3}\d{1,3}", host):
+                hosts.append(host)
+    return tuple(dict.fromkeys(hosts))
+
+
+def tgws_reachable(use_cache: bool = True) -> dict:
+    """Доходит ли tg-ws до Telegram по ПРЯМОМУ каналу (без VPN).
+
+    Возвращает ``{ts, reachable, iface, note}``: ``reachable=None``, если
+    физический WAN не определился — «неизвестно» лучше ложного «сломано».
+    Кэш на ``TGWS_REACH_TTL``, чтобы частый статус не ждал сеть.
+    """
+    if use_cache:
+        cached = _read_json(TGWS_REACH_CACHE)
+        if isinstance(cached, dict) and "reachable" in cached:
+            try:
+                age = time.time() - float(cached.get("ts") or 0)
+            except (TypeError, ValueError):
+                age = TGWS_REACH_TTL + 1
+            if 0 <= age <= TGWS_REACH_TTL:
+                return cached
+    iface = physical_wan_iface()
+    now = int(time.time())
+    if not iface:
+        result = {"ts": now, "reachable": None, "iface": "",
+                  "note": "физический WAN не найден"}
+    else:
+        hosts = (TGWS_WEB_PROBE,) + TGWS_DC_PROBES + _tgws_config_dc_hosts()
+        # Параллельно: на каждый коннект 2 с таймаута.
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(hosts)) as pool:
+            oks = list(pool.map(lambda item: _tgws_tcp_probe(item, iface), hosts))
+        good = sum(1 for ok in oks if ok)
+        result = {"ts": now, "reachable": good > 0, "iface": iface,
+                  "note": f"прямой канал: {good}/{len(hosts)} TCP-коннектов"}
+    _tgws_reach_cache_write(result)
+    return result
+
+
+def net_key(iface: str) -> str:
+    ssid = run(["iwgetid", "-r", iface]) if iface else ""
+    if not ssid:
+        name = run(["nmcli", "-t", "-f", "GENERAL.CONNECTION", "device", "show", iface]) if iface else ""
+        ssid = name.strip().split(":")[-1] if name else ""
+    if ssid:
+        key = f"wifi-{ssid}"
+    else:
+        gw = run(["ip", "route", "show", "default"])
+        gw = gw.split("via ")[1].split()[0] if "via " in gw else ""
+        mac = run(["ip", "neigh", "show", gw]) if gw else ""
+        mac = mac.split("lladdr ")[1].split()[0] if "lladdr " in mac else gw
+        key = f"net-{iface or 'unknown'}-{mac or 'unknown'}"
+    return "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in key)
+
+
+def vpn_status(cli: str) -> dict:
+    if not cli:
+        return {"installed": False, "running": False}
+    raw = run([cli, "--json", "status"], timeout=10)
+    try:
+        d = json.loads(raw)
+    except ValueError:
+        return {"installed": False, "running": False}
+    if not isinstance(d, dict):
+        return {"installed": False, "running": False}
+    uptime = int(_seconds(d.get("uptime")))
+    return {
+        "installed": bool(d.get("installed")),
+        "running": bool(d.get("running")),
+        # Частичная живость: в режиме tun `running` false, если умер ОДИН процесс,
+        # но трафик всё равно уходит в туннель. Без этих полей такой VPN выглядел
+        # как «выключен намеренно», и лечение не запускалось.
+        "xray_alive": d.get("xray_alive"),
+        "sbox_alive": d.get("sbox_alive"),
+        "caps_ok": d.get("caps_ok"),
+        "mode": d.get("mode", ""),
+        "profile": d.get("profile_name", ""),
+        "node": d.get("node_name", ""),
+        "uptime": uptime,
+        "uptime_text": fmt_uptime(uptime),
+        "rx": int(_num(d.get("rx"))),
+        "tx": int(_num(d.get("tx"))),
+        "error": d.get("last_error", ""),
+        # Ошибка чтения settings.json от CLI (`omavpn`). Может отсутствовать
+        # (старые версии) или быть пустой строкой — виджету это полезно, чтобы
+        # показать «настройки битые», а не молчать. str() обязателен: CLI может
+        # положить сюда что угодно, а падать из-за нового поля нельзя.
+        "settings_error": str(d.get("settings_error") or ""),
+        # Фактический путь клиента Telegram (tgws | socks5 | direct | unknown).
+        # Считает CLI по живым соединениям, сети здесь нет. Статус без поля
+        # (старая версия) — пустой словарь, а не ошибка.
+        "telegram_path": d.get("telegram_path")
+                          if isinstance(d.get("telegram_path"), dict) else {},
+    }
+
+
+def autotune_conf_int(name: str, default: int) -> int:
+    """Число из /etc/zapret-autotune.conf; мусор и отсутствие — default."""
+    try:
+        for line in _read_text("/etc/zapret-autotune.conf").splitlines():
+            if line.strip().startswith(f"{name}="):
+                return int((line.split("=", 1)[1].strip() or default))
+    except ValueError:
+        pass
+    return default
+
+
+def autotune_retry_seconds() -> int:
+    return autotune_conf_int("RETRY_SECONDS", 1800)
+
+
+def autotune_retry_interval(key: str) -> int:
+    """Фактический интервал перепроверки: база × 2^неудач, но не больше потолка.
+
+    Автотюн в режиме vpn затухает: чем больше переборов подряд не нашли обход,
+    тем реже он повторяется. `retry_in` без этого врал бы и показывал «пора»
+    раньше времени.
+    """
+    base = autotune_retry_seconds()
+    cap = autotune_conf_int("RETRY_CAP_SECONDS", 21600)
+    try:
+        fails = int(_cache_text(key, "fails") or "0")
+    except ValueError:
+        fails = 0
+    fails = max(0, min(fails, 5))
+    return min(base * (2 ** fails), cap)
+
+
+def _cache_text(key: str, suffix: str) -> str:
+    return _read_text(os.path.join(AUTOTUNE_DIR, f"{key}.{suffix}")).strip()
+
+
+def probe_state() -> dict:
+    """Состояние фонового подбора (пишет zapret-autotune во время сканирования).
+
+    Файл переживает падение сканирования, поэтому смотрим на `updated`: без
+    этой проверки «идёт подбор стратегии» висело в баре сутками.
+    """
+    path = os.path.join(AUTOTUNE_DIR, "probe.json")
+    data = _read_json(path)
+    if not isinstance(data, dict) or not data.get("active"):
+        return {}
+    updated = _num(data.get("updated"))
+    if not updated:
+        try:
+            updated = os.path.getmtime(path)
+        except OSError:
+            updated = 0.0
+    if updated and time.time() - updated > PROBE_STATE_MAX_AGE:
+        return {}      # след брошенного прогона, а не живой подбор
+    return data
+
+
+def strategy_lock_held() -> bool:
+    """Держит ли кто-то flock на /run/zapret2-strategy.lock.
+
+    Сам файл после прогона остаётся (flock снимается при закрытии fd), поэтому
+    проверять существование нельзя — иначе «идёт подбор» висело бы вечно.
+    """
+    path = "/run/zapret2-strategy.lock"
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except OSError:
+        return False
+    try:
+        import fcntl
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return True          # файл залочен живым прогоном
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return False
+    finally:
+        os.close(fd)
+
+
+def agent_vpn_selecting() -> bool:
+    """Идёт ли подбор сервера VPN по данным агента.
+
+    ``bypass-status`` не ходит в сокет агента, но агент пишет снапшот в
+    ``~/.local/state/omavpn/state.json``. ``derive`` кладёт туда
+    ``vpn.selecting``/``vpn_selecting`` по активным задачам vpn.best/vpn.probe.
+    Файл читаем только свежий: иначе убитый посреди задачи агент оставил бы
+    «идёт подбор» навсегда.
+    """
+    path = os.path.join(HOME, ".local", "state", "omavpn", "state.json")
+    try:
+        if time.time() - os.path.getmtime(path) > 90:
+            return False
+    except OSError:
+        return False
+    data = _read_json(path)
+    if not isinstance(data, dict):
+        return False
+    if data.get("vpn_selecting") is True:
+        return True
+    vpn = data.get("vpn")
+    if isinstance(vpn, dict) and (vpn.get("selecting") is True
+                                  or vpn.get("busy_select") is True):
+        return True
+    # Фолбэк: вдруг derive ещё не обновился, а задача уже в списке.
+    jobs = data.get("jobs")
+    if isinstance(jobs, list):
+        kinds = ("vpn.best", "vpn.probe", "vpn.server_select", "server_select")
+        for job in jobs:
+            if (isinstance(job, dict) and job.get("status") == "running"
+                    and str(job.get("type", "")) in kinds):
+                return True
+    return False
+
+
+def zapret_status(iface: str) -> dict:
+    if zapret2_present():
+        service = run(["systemctl", "is-active", "zapret2-strategy.service"]) or "unknown"
+        # Подборщик сам определяет физический WAN и ключ: legacy net_key
+        # расходится на IPv6, именах NM и не-ASCII SSID.
+        info = run([ZAPRET2_STRATEGY_BIN, "status"], timeout=3).split()
+        network = mode = ""
+        if len(info) in (2, 4) and re.fullmatch(r"[A-Za-z0-9._-]{1,15}", info[0]) \
+                and re.fullmatch(r"(?:wifi|net)-[A-Za-z0-9._-]+", info[1]):
+            iface, network = info[:2]
+            if len(info) == 4 and info[2] in ZAPRET2_STATUS_MAX_AGE \
+                    and re.fullmatch(r"[0-9]{1,12}", info[3]):
+                stamp = int(info[3])
+                if stamp > 0 and 0 <= int(time.time()) - stamp <= ZAPRET2_STATUS_MAX_AGE[info[2]]:
+                    mode = info[2]
+        return {
+            "service": run(["systemctl", "is-active", "zapret2.service"]) or "unknown",
+            "autotune": service,
+            "timer": run(["systemctl", "is-active", "zapret2-strategy.timer"]) or "unknown",
+            "strategy_service": service,
+            "iface": iface,
+            "network": network,
+            "mode": mode,
+            "testing": (
+                service in ("active", "activating", "deactivating")
+                or strategy_lock_held()
+            ),
+            "retry_seconds": 0,
+            "retry_in": 0,
+            "services": "",
+            "direct": "",
+        }
+
+    key = net_key(iface)
+    mode = _read_text(os.path.join(AUTOTUNE_DIR, f"{key}.strategy")).strip()
+    st = {
+        "service": run(["systemctl", "is-active", "zapret.service"]) or "unknown",
+        "autotune": run(["systemctl", "is-active", "zapret-autotune.service"]) or "unknown",
+        "timer": run(["systemctl", "is-active", "zapret-autotune.timer"]) or "unknown",
+        "strategy_service": "unknown",
+        "iface": iface,
+        "network": key,
+        "mode": mode,
+        "testing": False,
+    }
+    ps = probe_state()
+    if ps:
+        st["testing"] = True
+        st["tested"] = int(_num(ps.get("index")))
+        st["total"] = int(_num(ps.get("total")))
+        st["strategy"] = ps.get("strategy", "")
+        st["isolated"] = bool(ps.get("isolated"))
+
+    retry = autotune_retry_interval(key)
+    last = 0
+    try:
+        last = int(_read_text(os.path.join(AUTOTUNE_DIR, f"{key}.lastscan")).strip() or "0")
+    except ValueError:
+        last = 0
+    st["retry_seconds"] = retry
+    st["retry_in"] = max(0, retry - (int(time.time()) - last)) if last else 0
+    st["services"] = _cache_text(key, "services")
+    st["direct"] = _cache_text(key, "direct")
+    return st
+
+
+def port_open(port: int) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.settimeout(0.4)
+        return s.connect_ex(("127.0.0.1", port)) == 0
+
+
+def _tgws_pids() -> list[int]:
+    """PID'ы tg-ws-proxy (пусто — не запущен).
+
+    PyInstaller-сборка держит ДВА процесса с одним именем: загрузчик и рабочий.
+    Сокеты и дескрипторы живут у рабочего, поэтому считаем по всем сразу — иначе
+    метрика занижается ровно в том сценарии, ради которого она нужна.
+    """
+    pids = []
+    for line in run(["pgrep", "-x", "tg-ws-proxy"], timeout=3).splitlines():
+        line = line.strip()
+        if line.isdigit():
+            pids.append(int(line))
+    return pids
+
+
+def _tgws_fd_count(pids: list[int]) -> int:
+    """Сколько дескрипторов открыто у процесса (суммарно по его PID'ам)."""
+    total = 0
+    for pid in pids:
+        try:
+            total += len(os.listdir(f"/proc/{pid}/fd"))
+        except OSError:
+            continue          # процесс уже завершился — не повод падать
+    return total
+
+
+def _tgws_sockets(pids: list[int]) -> dict[str, int]:
+    """Счётчики TCP-состояний процесса из одного вызова `ss -tanp`.
+
+    PID ищем подстрокой `pid=<pid>,`: имя процесса в выводе `ss` может быть
+    обрезано, а у PyInstaller их два. Строка состояния — первое поле, поэтому
+    заголовок и прочие строки отсеиваются сами.
+    """
+    counts = {state: 0 for state in TGWS_SOCKET_STATES}
+    if not pids:
+        return counts
+    marks = tuple(f"pid={pid}," for pid in pids)
+    for line in run(["ss", "-tanp"], timeout=4).splitlines():
+        state = line.split(" ", 1)[0]
+        if state not in counts:
+            continue
+        if any(mark in line for mark in marks):
+            counts[state] += 1
+    return counts
+
+
+def _tgws_errors_per_min(log_path: str, window: float = TGWS_CHURN_WINDOW) -> tuple[float, int]:
+    """(ошибок в минуту, сколько «плохих» строк) за последние `window` секунд.
+
+    Плохие строки — «failed» (пул Cloudflare не отвечает) и «no fallback
+    available» (WS-пул пуст и TCP-fallback недоступен: соединение Telegram
+    рвётся, хотя процесс жив). Второе раньше не считалось, и деградация,
+    из-за которой Telegram «тормозит», проходила мимо вердикта.
+
+    Строки лога начинаются с «2026-11-18 11:31:03  WARNING …»: формат фиксированной
+    ширины с нулями, поэтому сравнение строк совпадает с хронологией и `date -d`
+    на каждую строку не нужен. Второй элемент — сырое число строк, оно помогает
+    отличить «20 в минуту» от «2000 в минуту» при разборе жалобы.
+    """
+    if not log_path or not os.path.exists(log_path):
+        return 0.0, 0
+    cutoff = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() - window))
+    try:
+        with open(log_path, "rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            size = handle.tell()
+            handle.seek(max(0, size - TGWS_CHURN_TAIL))
+            raw = handle.read()
+    except OSError:
+        return 0.0, 0
+    lines = 0
+    for line in raw.decode("utf-8", "replace").splitlines():
+        if len(line) < 19 or line[:19] < cutoff:
+            continue
+        if "failed" in line.lower() or "no fallback available" in line.lower():
+            lines += 1
+    return round(lines * 60.0 / window, 1), lines
+
+
+def _tgws_churn(pids: list[int], log_path: str) -> dict:
+    """Метрики деградации и вердикт ok|degraded со списком сработавших условий."""
+    socks = _tgws_sockets(pids)
+    per_min, errors = _tgws_errors_per_min(log_path)
+    churn = {
+        "fd": _tgws_fd_count(pids),
+        "sockets": socks,
+        "close_wait": socks["CLOSE-WAIT"],
+        "syn_sent": socks["SYN-SENT"],
+        "errors": errors,
+        "errors_per_min": per_min,
+        "window": TGWS_CHURN_WINDOW,
+    }
+    limits = TGWS_CHURN_LIMITS
+    reasons = []
+    if churn["fd"] > limits["fd"]:
+        reasons.append(f"fd {churn['fd']} > {limits['fd']}")
+    if churn["close_wait"] > limits["close_wait"]:
+        reasons.append(f"close_wait {churn['close_wait']} > {limits['close_wait']}")
+    if churn["syn_sent"] > limits["syn_sent"]:
+        reasons.append(f"syn_sent {churn['syn_sent']} > {limits['syn_sent']}")
+    if churn["errors_per_min"] > limits["errors_per_min"]:
+        reasons.append(f"ошибок {churn['errors_per_min']}/мин > "
+                       f"{limits['errors_per_min']:g}/мин")
+    churn["verdict"] = "degraded" if reasons else "ok"
+    churn["reason"] = reasons
+    return churn
+
+
+def _omavpn_settings() -> dict:
+    data = _read_json(os.path.join(HOME, ".config", "omavpn", "settings.json"))
+    return data if isinstance(data, dict) else {}
+
+
+def _dpi_via_vpn() -> bool:
+    """Обход не нужен: YouTube и/или Discord ведём через VPN.
+
+    Та же политика, что в legacy-ветке: выключенный zapret — намеренный
+    режим, а не поломка. `routing_mode=all` покрывается отдельной веткой
+    автоподбора (`mode == "vpn"`).
+    """
+    settings = _omavpn_settings()
+    if settings.get("youtube_via_vpn"):
+        return True
+    return str(settings.get("discord_via") or "").strip().lower() == "vpn"
+
+
+def _routing_final() -> str:
+    """Путь sing-box по умолчанию: routing_mode=all → proxy, иначе direct."""
+    mode = str(_omavpn_settings().get("routing_mode") or "").strip().lower()
+    return "proxy" if mode == "all" else "direct"
+
+
+def _effective_path(path: str) -> str:
+    """"default" — это final: direct в normal, proxy в all; остальное как есть."""
+    return _routing_final() if path == "default" else path
+
+
+def _telegram_path_setting() -> str:
+    data = _read_json(os.path.join(HOME, ".config", "omavpn",
+                                   "process_overrides.json"))
+    if isinstance(data, dict):
+        entry = data.get("telegram")
+        if isinstance(entry, dict):
+            return str(entry.get("path") or "auto")
+    return "auto"
+
+
+def tgwsproxy_status(*, tun_running: bool = False) -> dict:
+    pids = _tgws_pids()
+    conf = os.path.join(HOME, ".config", "TgWsProxy", "config.json")
+    port = 1443
+    cfproxy, h2, pool_size = False, False, 0
+    cfg = _read_json(conf)
+    if isinstance(cfg, dict):
+        port = int(_num(cfg.get("port"), 1443)) or 1443
+        cfproxy = bool(cfg.get("cfproxy"))
+        h2 = bool(cfg.get("h2"))
+        pool_size = int(_num(cfg.get("pool_size"), 0))
+    # Путь к логу в конфиге не хранится: proxy.log лежит рядом с config.json.
+    log_path = os.path.join(os.path.dirname(conf), "proxy.log")
+    if not os.path.exists(log_path):
+        log_path = ""
+    listening = port_open(port)
+    reach = tgws_reachable()
+    reachable = reach.get("reachable")
+    # «Слушает» ≠ «работает»: отличаем прямую пробу от непроверенного пути.
+    if not pids or not listening:
+        working, reason = False, "мост не слушает"
+    elif tun_running and _telegram_path_setting() == "proxy":
+        # Настройка маршрута не подтверждает, что мост выходит через TUN.
+        # Прямой TCP-тест тоже ничего не говорит об этом пути.
+        working, reason = None, "работа моста через VPN не проверена"
+    elif reachable is True:
+        working, reason = True, "ok"
+    elif reachable is False:
+        # Мост нужен именно тогда, когда прямой Telegram недоступен. Блокировка
+        # провайдером ничего не говорит о мосте: он слушает — работа не проверена.
+        working, reason = None, "прямой Telegram недоступен — работа моста не проверена"
+    else:
+        working, reason = None, "неизвестно: физический WAN не найден"
+    return {
+        "running": bool(pids),
+        "pid": pids[0] if pids else 0,
+        "port": port,
+        "listening": listening,
+        "cfproxy": cfproxy,
+        "h2": h2,
+        "pool_size": pool_size,
+        "reachable": reachable,
+        "working": working,
+        "reason": reason,
+        "churn": _tgws_churn(pids, log_path),
+    }
+
+
+def direct_status(app: str) -> dict:
+    path = os.path.join(HOME, ".config", app, "direct_domains.txt") if app else ""
+    count, has_file = 0, bool(path and os.path.exists(path))
+    if has_file:
+        count = sum(1 for line in _read_text(path).splitlines()
+                    if line.strip() and not line.startswith("#"))
+    return {"file": path if has_file else "", "count": count}
+
+
+def _http_code(url: str, timeout: int = 12) -> int:
+    out = run(["curl", "-4", "-s", "-L", "-o", "/dev/null", "-w", "%{http_code}",
+               "--max-time", str(timeout), url], timeout=timeout + 3)
+    try:
+        return int(out or 0)
+    except ValueError:
+        return 0
+
+
+YTDLP = shutil.which("yt-dlp")
+# Выборка 32 КБ достаточна, чтобы отличить «качается» от «заглушено»: раньше
+# порог 128 КБ вместе с жёстким 100 КБ/с на выборке 256 КБ давал ложные провалы
+# на живой сети.
+MIN_YT_BYTES = 32768
+MIN_YT_KBPS = 100
+YT_SAMPLE_BYTES = 262144      # сколько просим у googlevideo (-r 0-)
+YTDLP_TIMEOUT = 20            # на одну попытку получить ссылку
+YT_CURL_TIMEOUT = 12          # на скачивание выборки
+YT_BUDGET = 30                # суммарный бюджет пробы видео (было до 90 с)
+
+
+def _yt_reachability(note: str = "", timeout: int = 12) -> dict:
+    """Грубая проверка доступности YouTube/CDN (без измерения скорости)."""
+    page = _http_code(f"https://www.youtube.com/watch?v={YT_TEST_VIDEO}", timeout=timeout)
+    cdn = _http_code("https://redirector.googlevideo.com/", timeout=timeout)
+    res = {"ok": page in (200, 301, 302) and cdn != 0, "page": page, "cdn": cdn,
+           "method": "reachability"}
+    if note:
+        res["note"] = note
+    return res
+
+
+def _yt_video_url(video_id: str, deadline: float) -> str:
+    """Ссылка на поток для одного ролика: android, затем клиент по умолчанию."""
+    if not YTDLP:
+        return ""
+    attempts = (
+        ["--extractor-args", "youtube:player_client=android"],
+        [],
+    )
+    for extra in attempts:
+        left = deadline - time.time()
+        if left < 3:
+            break          # бюджет пробы исчерпан — второй клиент не пробуем
+        try:
+            proc = subprocess.run(
+                [YTDLP, "-q", "--no-warnings", *extra, "-f", "worst", "-g",
+                 f"https://www.youtube.com/watch?v={video_id}"],
+                capture_output=True, text=True, errors="replace",
+                timeout=min(YTDLP_TIMEOUT, left))
+            lines = (proc.stdout or "").strip().splitlines()
+            if lines:
+                return lines[0]
+        except (OSError, subprocess.TimeoutExpired, ValueError):
+            pass
+    return ""
+
+
+def _yt_probe_one(video_id: str, deadline: float) -> dict:
+    """Один ролик: ссылка + выборка 256 КБ. Не трогает состояние здоровья."""
+    url = _yt_video_url(video_id, deadline)
+    if not url:
+        return {"ok": False, "error": "yt-dlp не вернул ссылку",
+                "method": "yt-dlp", "video": video_id}
+    left = int(max(5.0, min(YT_CURL_TIMEOUT, deadline - time.time())))
+    out = run(["curl", "-4", "-sL", "--max-time", str(left), "-o", "/dev/null",
+               "-r", f"0-{YT_SAMPLE_BYTES - 1}",
+               "-w", "%{http_code} %{size_download} %{time_total}",
+               url], timeout=left + 3)
+    parts = out.split()
+    if len(parts) != 3:
+        return {"ok": False, "error": "googlevideo не ответил",
+                "method": "yt-dlp", "video": video_id}
+    code, size, secs = parts
+    try:
+        size_i = int(float(size))
+        secs_f = float(secs) or 0.001
+    except ValueError:
+        return {"ok": False, "error": "googlevideo: непонятный ответ",
+                "method": "yt-dlp", "video": video_id}
+    kbps = round((size_i / 1024) / secs_f)
+    ok = code in ("200", "206") and size_i >= MIN_YT_BYTES and kbps >= MIN_YT_KBPS
+    return {"ok": ok, "code": code, "bytes": size_i, "secs": round(secs_f, 2),
+            "kbps": kbps, "sample": YT_SAMPLE_BYTES, "method": "yt-dlp",
+            "video": video_id}
+
+
+def youtube_video_check() -> dict:
+    """Качает кусок видео с googlevideo.com и меряет скорость — ловит троттлинг.
+
+    Проверяем два ролика, а не один: YouTube раздаёт разные ролики с разных
+    CDN-хостов, и один медленный/недоступный хост (например, rr6... сегодня)
+    красил весь YouTube красным, хотя остальные качались на 10–25 МБ/с.
+    Достаточно одного быстрого ответа.
+
+    Сбой самого инструмента (yt-dlp не дал ссылку) — это не блокировка:
+    тогда откатываемся на проверку доступности страницы и CDN.
+    """
+    deadline = time.time() + YT_BUDGET
+    if not YTDLP:
+        return _yt_reachability()
+    last = {}
+    for video_id in YT_TEST_VIDEOS:
+        if time.time() >= deadline - 3:
+            break
+        last = _yt_probe_one(video_id, deadline)
+        if last.get("ok"):
+            return last
+    if last and last.get("error") == "yt-dlp не вернул ссылку":
+        left = int(max(4.0, min(12.0, deadline - time.time())))
+        return _yt_reachability("yt-dlp не вернул ссылку", timeout=left)
+    return last or _yt_reachability("нет времени на проверку видео",
+                                    timeout=int(max(4.0, min(12.0, deadline - time.time()))))
+
+
+def youtube_status(check_video: bool = True) -> dict:
+    page = _http_code("https://www.youtube.com/")
+    thumb = _http_code(f"https://i.ytimg.com/vi/{YT_TEST_VIDEO}/hqdefault.jpg")
+    video = youtube_video_check() if check_video else {}
+    ok = page in (200, 201, 301, 302) and bool(video.get("ok")) if check_video else page in (200, 201, 301, 302)
+    return {"checked": time.time(), "page": page, "thumb": thumb, "video": video, "ok": bool(ok)}
+
+
+def write_json_cache(app: str, name: str, data: dict) -> None:
+    """Атомарно пишет кэш. Ошибки записи не должны ронять вывод статуса."""
+    if not app:
+        return
+    path = os.path.join(HOME, ".cache", app, name)
+    tmp = path + ".tmp"
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(tmp, "w", encoding="utf-8") as handle:
+            json.dump(data, handle, ensure_ascii=False, default=str)
+        os.replace(tmp, path)
+    except (OSError, TypeError, ValueError):
+        pass
+
+
+def cached_youtube(app: str) -> dict:
+    path = os.path.join(HOME, ".cache", app, "yt.json") if app else ""
+    data = _read_json(path)
+    if not isinstance(data, dict):
+        return {}
+    if time.time() - _num(data.get("checked")) > YOUTUBE_CACHE_AGE:
+        return {}
+    return data
+
+
+def scan_running() -> bool:
+    """Идёт ли прямо сейчас подбор стратегий zapret."""
+    for unit in ("zapret-autotune-rescan.service", "zapret-autotune.service",
+                 "zapret2-rescan.service", "zapret2-strategy.service"):
+        state = run(["systemctl", "is-active", unit]) or ""
+        if state not in ("", "inactive", "failed", "unknown"):
+            return True
+    return False
+
+
+def request_rescan() -> dict:
+    """Просит автоподбор перепроверить стратегии (через systemd path-юнит).
+
+    Для zapret2 — свой запрос и юнит; иначе прежний zapret-autotune. Файл сам
+    ничего не запускает: его ловит path-юнит. Если юнита нет, честнее сказать
+    это, чем вернуть «запрошено» и оставить человека ждать.
+    """
+    if scan_running():
+        return {"ok": False, "reason": "already_running", "message": "перебор уже идёт"}
+    if zapret2_present():
+        unit_name = ZAPRET2_RESCAN_PATH_UNIT
+        request = ZAPRET2_RESCAN_REQUEST
+    else:
+        unit_name = RESCAN_PATH_UNIT
+        request = RESCAN_REQUEST
+    unit = run(["systemctl", "is-active", unit_name]) or ""
+    if unit not in ("active", "activating"):
+        return {"ok": False, "reason": "no_unit",
+                "message": "юнит " + unit_name + " не работает — перебор не запустится"}
+    os.makedirs(os.path.dirname(request), exist_ok=True)
+    try:
+        os.remove(request)  # чтобы path-юнит точно увидел создание файла
+    except OSError:
+        pass
+    with open(request, "w", encoding="utf-8") as handle:
+        handle.write(str(time.time()))
+    return {"ok": True, "request": request,
+            "message": "перебор запрошен — стратегии тестируются"}
+
+
+def read_vpn_test(app: str) -> dict:
+    """Свежие прогресс/результаты теста серверов VPN (или {})."""
+    best = {}
+    for name in (app, *PROBE_APPS):
+        if not name:
+            continue
+        data = _read_json(os.path.join(HOME, ".cache", name, "probe.json"))
+        if isinstance(data, dict) and _num(data.get("updated")) > _num(best.get("updated")):
+            best = data
+    if not best:
+        return {}
+    now = time.time()
+    if best.get("running"):
+        pid = int(_num(best.get("pid")))
+        updated = _num(best.get("updated"))
+        if not (pid > 0 and os.path.exists(f"/proc/{pid}")) and (now - updated) > 30:
+            best["running"] = False
+            best["stale"] = True
+    elif now - (_num(best.get("finished")) or _num(best.get("updated"))) > PROBE_MAX_AGE:
+        return {}
+    return best
+
+
+def start_vpn_test(cli: str) -> dict:
+    """Запускает тест серверов (omavpn probe) фоном; прогресс читается из кэша."""
+    if not cli:
+        return {"ok": False, "error": "VPN CLI не найден"}
+    state = read_vpn_test(os.path.basename(cli))
+    if state.get("running"):
+        return {"ok": False, "reason": "already_running", "message": "тест серверов уже идёт"}
+    return _spawn_probe(cli, ["probe"],
+                        "тест серверов запущен — пробы идут в фоне")
+
+
+def start_optimize(cli: str, keep_profile: bool = False) -> dict:
+    """Тест всех регионов и серверов → применить лучшую пару (фоном).
+
+    `keep_profile=True` — авто-подбор из виджета: регион не меняется (его
+    выбирает человек), ищется лучший сервер в текущем профиле.
+    """
+    if not cli:
+        return {"ok": False, "error": "VPN CLI не найден"}
+    state = read_vpn_test(os.path.basename(cli))
+    if state.get("running"):
+        return {"ok": False, "reason": "already_running", "message": "тест серверов уже идёт"}
+    args = ["best", "--apply"] + (["--keep-profile"] if keep_profile else [])
+    return _spawn_probe(cli, args,
+                        "подбираю лучший сервер — пробы идут в фоне" if keep_profile
+                        else "подбираю лучший регион и сервер — пробы идут в фоне")
+
+
+def _spawn_probe(cli: str, args: list, message: str) -> dict:
+    app = os.path.basename(cli)
+    log = os.path.join(HOME, ".cache", app, "probe.out")
+    try:
+        os.makedirs(os.path.dirname(log), exist_ok=True)
+        handle = open(log, "ab")
+    except OSError as exc:
+        return {"ok": False, "error": f"нет доступа к {log}: {exc}"}
+    try:
+        subprocess.Popen([cli, "--json", *args], stdin=subprocess.DEVNULL,
+                         stdout=handle, stderr=handle, start_new_session=True)
+    except OSError as exc:
+        return {"ok": False, "error": f"не удалось запустить тест: {exc}"}
+    finally:
+        handle.close()
+    return {"ok": True, "started": True, "message": message}
+
+
+def live_checks() -> dict:
+    def code(url: str) -> int:
+        out = run(["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "12", url], timeout=15)
+        try:
+            return int(out or 0)
+        except ValueError:
+            return 0
+
+    return {
+        "yandex": code("https://yandex.ru/"),
+        "telegram_api": code("https://api.telegram.org/"),
+        "youtube": code("https://www.youtube.com/"),
+        "discord": code("https://discord.com/"),
+    }
+
+
+# --------------------------------------------------------------------------- #
+# комплексная проверка текущей конфигурации (монитор работоспособности)
+# --------------------------------------------------------------------------- #
+
+def _http(url: str, timeout: float = 10.0, proxy: str = "",
+          follow: bool = True) -> tuple[int, float, str]:
+    """(код, секунды, тело[для коротких ответов]). proxy — http://host:port.
+
+    follow=False — не идти по редиректам. Профиль API разрешает только
+    api.telegram.org, а 302 уводит на core.telegram.org и блокируется
+    (curl вернул бы 000). Для YouTube/Discord редиректы нужны, умолчание True.
+    """
+    cmd = ["curl", "-4", "-s", "-w", "\n%{http_code} %{time_total}", "--max-time", str(timeout)]
+    if follow:
+        cmd.append("-L")
+    if proxy:
+        # Явный прокси должен использоваться всегда: пустой --noproxy снимает
+        # NO_PROXY из окружения, иначе запрос мог уйти напрямую.
+        cmd += ["--noproxy", "", "--proxy", proxy]
+    cmd.append(url)
+    out = run(cmd, timeout=timeout + 3)
+    if not out:
+        return 0, 0.0, ""
+    body, _, tail = out.rpartition("\n")
+    parts = tail.split()
+    try:
+        code = int(parts[0])
+        secs = float(parts[1]) if len(parts) > 1 else 0.0
+    except (ValueError, IndexError):
+        return 0, 0.0, ""
+    return code, round(secs, 2), body.strip()[:400]
+
+
+def _ok_code(code: int) -> bool:
+    return 200 <= code < 400
+
+
+def _responsive(code: int) -> bool:
+    """Успех для health: любой ответ ниже 500 (5xx — сломанный сервис, 0 — нет связи).
+
+    Раньше здесь стояло `if code:`, и 500/503 считались здоровьем — health был
+    зелёным там, где аудит маршрутов тот же URL считал мёртвым.
+    """
+    return 0 < int(code) < 500
+
+
+def _xray_inbounds(app: str) -> list:
+    """Список inbounds из xray.json приложения; пусто — нет файла/не прочитать."""
+    path = os.path.join(HOME, ".local", "state", app, "xray.json") if app else ""
+    if not path:
+        return []
+    cfg = _read_json(path)
+    if not isinstance(cfg, dict):
+        return []
+    inbounds = cfg.get("inbounds")
+    return inbounds if isinstance(inbounds, list) else []
+
+
+def _inbound_port(app: str, protocol: str) -> int:
+    """Порт входящего прокси из xray.json (inbounds). 0 — нет такого/не прочитать."""
+    for inb in _xray_inbounds(app):
+        if not isinstance(inb, dict) or inb.get("protocol") != protocol:
+            continue
+        port = int(_num(inb.get("port")))
+        if port:
+            return port
+    return 0
+
+
+def _telegram_api_port(app: str) -> int:
+    """Порт локального входа Bot API (тег telegram-api) из xray.json. 0 — входа нет.
+
+    Порт берём из конфига, а не из константы: CLI может его сменить, и проба не
+    должна молча ходить в мёртвый порт. Нет тега — профиль не собран (старый
+    конфиг или Xray не наш), пробы по порту не будет.
+    """
+    for inb in _xray_inbounds(app):
+        if isinstance(inb, dict) and inb.get("tag") == TELEGRAM_API_TAG:
+            return int(_num(inb.get("port")))
+    return 0
+
+
+def _proxy_port(app: str) -> int:
+    """Порт HTTP-прокси VPN из xray.json (http, иначе socks, иначе 10809).
+
+    Health Bot API больше не пробует через общий HTTP-прокси: для этого есть
+    отдельный вход ``telegram-api`` (``_telegram_api_port``). Функция оставлена
+    ради совместимости: её подменяет ``tests/test_pr2_regressions.py``.
+    """
+    return _inbound_port(app, "http") or _inbound_port(app, "socks") or 10809
+
+
+def _version_line(path: str) -> str:
+    """Первая строка вывода ``version`` у бинарника; пусто — нет файла/не отвечает.
+
+    Таймаут короткий: health зовётся каждые 5 минут и при открытии панели, а
+    зависшее ядро не должно задерживать весь свод. В сеть команда не ходит.
+    """
+    if not (os.path.isfile(path) and os.access(path, os.X_OK)):
+        return ""
+    for line in run([path, "version"], timeout=5).splitlines():
+        if line.strip():
+            return line.strip()
+    return ""
+
+
+def _program_version() -> str:
+    """Версия установленного пакета (``~/.local/lib/omavpn_core/__init__.py``)."""
+    text = _read_text(os.path.join(HOME, ".local", "lib", "omavpn_core", "__init__.py"))
+    match = re.search(r'__version__\s*=\s*["\']([^"\']+)["\']', text)
+    return match.group(1) if match else ""
+
+
+def _plugin_version() -> str:
+    """Версия из manifest.json плагина панели; пусто — плагин не установлен."""
+    path = os.path.join(HOME, ".config", "omarchy", "plugins",
+                        "io.github.blazeeers.omavpn", "manifest.json")
+    data = _read_json(path)
+    if isinstance(data, dict):
+        return str(data.get("version") or "").strip()
+    return ""
+
+
+def versions_item() -> dict:
+    """Сверка копий, которые обновляются врозь: CLI, ядро, программа и плагин.
+
+    Рабочее ядро выбирается той же логикой, что у ``bin/omavpn._preferred_bin``:
+    пользовательский ``~/.local/share/omavpn/bin/xray``, если он существует и
+    исполняем; иначе ``SYSTEM_BIN/xray``, если исполняем; иначе ядра нет.
+    Наличие файла без ``X_OK`` рабочим ядром не считается: такой xray не
+    запустится, и статус не должен называть его выбранным. В ``detail`` — путь
+    фактически выбранного бинарника и его версия.
+
+    Legacy root-копия — не рассинхрон. Если рабочим выбран пользовательский
+    бинарник, про неё говорим нейтрально; если пришлось взять системную,
+    прямо объясняем почему (пользовательская копия не исполняема). Сверка CLI
+    и «программа против плагина» остаётся: их по-прежнему обновляют врозь.
+
+    Рассинхрон здесь не ломает обход, поэтому state не бывает ни ``bad``, ни
+    ``warn``: ``health_items()`` даёт ``verdict="warn"`` → :func:`health_level`
+    → ``degraded``, а супервизор лечил бы штатный дрейф. «Сверять нечего»
+    пишем только если не нашлось ни одной проверяемой копии.
+    """
+    diffs: list[str] = []
+    checked: list[str] = []
+    notes: list[str] = []
+
+    local_cli = os.path.join(HOME, ".local", "bin", "omavpn")
+    system_cli = os.path.join(SYSTEM_BIN, "omavpn")
+    if os.path.isfile(local_cli) and os.path.isfile(system_cli):
+        checked.append("CLI")
+        try:
+            same = _sha256_file(local_cli) == _sha256_file(system_cli)
+        except OSError:
+            same = True          # не прочитать — не повод красить строку
+        if not same:
+            diffs.append("CLI: root-копия ≠ ~/.local/bin/omavpn")
+
+    def _runnable(path: str) -> bool:
+        return os.path.isfile(path) and os.access(path, os.X_OK)
+
+    user_xray = os.path.join(HOME, ".local", "share", "omavpn", "bin", "xray")
+    system_xray = os.path.join(SYSTEM_BIN, "xray")
+    user_runs = _runnable(user_xray)
+    system_runs = _runnable(system_xray)
+    kernel = user_xray if user_runs else system_xray if system_runs else ""
+    if kernel:
+        kernel_ver = _version_line(kernel)
+        if kernel_ver:
+            checked.append("ядро")
+        notes.append("ядро: " + kernel
+                     + (" (" + kernel_ver + ")" if kernel_ver else " — не отвечает"))
+        if user_runs:
+            if os.path.isfile(system_xray):
+                notes.append("root-копия " + system_xray + " не используется")
+        elif os.path.isfile(user_xray):
+            notes.append("пользовательская копия " + user_xray
+                         + " не исполняема — используется root-копия")
+        else:
+            notes.append("пользовательской копии нет — используется root-копия")
+    elif os.path.isfile(user_xray) or os.path.isfile(system_xray):
+        notes.append("ядро: ни одна копия xray не исполняема (" + user_xray
+                     + ", " + system_xray + ")")
+
+    program_ver = _program_version()
+    plugin_ver = _plugin_version()
+    if program_ver and plugin_ver:
+        checked.append("программа")
+        if program_ver != plugin_ver:
+            diffs.append("программа: установлено " + program_ver
+                         + ", в плагине " + plugin_ver)
+
+    if diffs:
+        return {"id": "versions", "name": "Версии", "state": "idle",
+                "detail": "; ".join(diffs + notes)}
+    if not checked:
+        # Отдельной подписи о ядре мало: сверять нечего, но и не поломка.
+        detail = "сверять нечего: нет root-копии, ядра или плагина"
+        if notes:
+            detail = "; ".join(notes) + ". " + detail
+        return {"id": "versions", "name": "Версии", "state": "idle",
+                "detail": detail}
+    # «Совпадают» — только про сравнения копий; путь ядра и его версия — в notes.
+    compared = [name for name in checked if name != "ядро"]
+    parts: list[str] = []
+    if compared:
+        parts.append(", ".join(compared) + ": совпадают")
+    parts.extend(notes)
+    return {"id": "versions", "name": "Версии", "state": "ok",
+            "detail": "; ".join(parts)}
+
+
+def health_items(app: str, cli: str) -> tuple[list, dict]:
+    """Все проверки «как есть сейчас» (VPN + zapret + сервисы)."""
+    items: list[dict] = []
+    data: dict = {}
+    v = vpn_status(cli)
+    data["vpn"] = v
+
+    # --- VPN: туннель реально работает? -------------------------------------
+    if not v.get("running") and (v.get("xray_alive") or v.get("sbox_alive")):
+        # Полумёртвый VPN: часть процессов жива, TUN поднят, трафик уходит в
+        # мёртвый socks — это поломка, а не намеренное выключение.
+        items.append({"id": "vpn", "name": "VPN", "state": "bad",
+                      "detail": "сломан: часть процессов жива (xray="
+                                + ("да" if v.get("xray_alive") else "нет")
+                                + ", sing-box=" + ("да" if v.get("sbox_alive") else "нет") + ")"})
+        data["exit_ip"] = ""
+    elif not v.get("running"):
+        items.append({"id": "vpn", "name": "VPN", "state": "idle",
+                      "detail": "выключен — трафик идёт напрямую"})
+        data["exit_ip"] = ""
+    else:
+        trace_code, trace_secs, body = _http("https://www.cloudflare.com/cdn-cgi/trace", 8)
+        exit_ip = ""
+        for line in body.splitlines():
+            if line.startswith("ip="):
+                exit_ip = line[3:].strip()
+        socks_ok = False
+        # Порт SOCKS берём из xray.json: константа 10808 расходилась с конфигом.
+        socks_port_num = socks_port(app)
+        if socks_port_num and port_open(socks_port_num):
+            socks = run(["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "8",
+                         "--socks5-hostname", f"127.0.0.1:{socks_port_num}",
+                         "https://www.cloudflare.com/cdn-cgi/trace"], timeout=11)
+            socks_ok = int(_num(socks)) == 200
+        data["socks_port"] = socks_port_num
+        data["exit_ip"] = exit_ip or ("нет выхода" if not _ok_code(trace_code) else "")
+        data["socks_ok"] = socks_ok
+        if socks_ok and _ok_code(trace_code):
+            items.append({"id": "vpn", "name": "VPN", "state": "ok",
+                          "detail": (v.get("profile") or "") + " · " + (v.get("node") or "авто")
+                                    + " · выход " + (exit_ip or "?")})
+        else:
+            items.append({"id": "vpn", "name": "VPN", "state": "bad",
+                          "detail": "подключение есть, но трафик не идёт"
+                                    + ("" if socks_ok else " (SOCKS молчит)")})
+
+    # --- zapret: служба и обход DPI -----------------------------------------
+    z = zapret_status(wan_iface())
+    data["zapret"] = z
+    if zapret2_present():
+        # Обходом управляет zapret2, и у него своя строка ниже. Но мёртвый
+        # zapret2 не маскируем: если служба не активна и стратегия не
+        # подбирается, это поломка (bad → FSM лечит), а не намеренная пауза.
+        if z.get("testing"):
+            items.append({"id": "zapret", "name": "zapret", "state": "tuning",
+                          "detail": "идёт подбор стратегии"})
+        elif z.get("service") == "active":
+            items.append({"id": "zapret", "name": "zapret", "state": "idle",
+                          "detail": "обход ведёт zapret2 — отдельная строка ниже"})
+        elif z.get("mode") == "off":
+            items.append({"id": "zapret", "name": "zapret", "state": "idle",
+                          "detail": "сеть чистая, обход не нужен"})
+        elif z.get("mode") == "vpn":
+            # autotune выбрал VPN: zapret2 выключен намеренно, не поломка.
+            items.append({"id": "zapret", "name": "zapret", "state": "idle",
+                          "detail": "в этой сети выбран режим VPN, обход не используется"})
+        elif _dpi_via_vpn():
+            # Как и в legacy-ветке: если YouTube/Discord ведём через VPN,
+            # выключенный обход — намеренный режим, а не сбой.
+            items.append({"id": "zapret", "name": "zapret", "state": "idle",
+                          "detail": "не используется: YouTube/Discord идут через VPN"})
+        elif z.get("mode") == "no-strategy":
+            # Подбор честно отработал и не нашёл стратегию для этой сети.
+            # Это не авария службы: обход здесь невозможен, лечить нечего.
+            items.append({"id": "zapret", "name": "zapret", "state": "warn",
+                          "detail": "в этой сети обход не находится — включите VPN или подберите заново"})
+        else:
+            items.append({"id": "zapret", "name": "zapret", "state": "bad",
+                          "detail": "zapret2 не работает"})
+    elif z.get("testing"):
+        # Не warn: подбор стратегии — штатная работа, а не поломка. Отдельное
+        # состояние не красит бар тревожным цветом и не включает лечение.
+        items.append({"id": "zapret", "name": "zapret", "state": "tuning",
+                      "detail": "идёт подбор стратегии"})
+    elif z.get("mode") == "off":
+        items.append({"id": "zapret", "name": "zapret", "state": "ok",
+                      "detail": "сеть чистая, обход не нужен"})
+    elif z.get("mode") == "vpn":
+        # autotune в этой сети выбрал режим VPN: zapret выключен намеренно.
+        # Это НЕ поломка и не повод лечить: держим состояние нейтральным
+        # (idle), иначе verdict=warn → degraded → FSM зря перезапускает VPN.
+        items.append({"id": "zapret", "name": "zapret", "state": "idle",
+                      "detail": "в этой сети выбран режим VPN, обход не используется"})
+    elif z.get("service") != "active":
+        # Если человек выбрал VPN для YouTube/Discord, выключенный системный
+        # zapret — намеренный режим, а не поломка. Иначе health красит бар
+        # красным и FSM зря лечит.
+        settings = _omavpn_settings()
+        if settings.get("youtube_via_vpn") or str(settings.get("discord_via") or "") == "vpn":
+            items.append({"id": "zapret", "name": "zapret", "state": "idle",
+                          "detail": "не используется: YouTube/Discord идут через VPN"})
+        else:
+            items.append({"id": "zapret", "name": "zapret", "state": "bad",
+                          "detail": "служба zapret не работает"})
+    else:
+        mode = z.get("mode") or "?"
+        items.append({"id": "zapret", "name": "zapret", "state": "ok",
+                      "detail": "стратегия #" + str(mode) + " · служба активна"})
+
+    # --- zapret2: фаза миграции с zapret1 ------------------------------------
+    # Состояние этой строки НИКОГДА не warn/bad. Провал миграции мигратор уже
+    # откатил, обход продолжает работать на zapret1; но warn дал бы
+    # verdict=warn → degraded, и супервизор начал бы лечить VPN из-за
+    # пакетного менеджера. Что случилось и что делать — в detail.
+    z2 = zapret2_status()
+    data["zapret2"] = z2
+    items.append({
+        "id": "zapret2", "name": "zapret2",
+        "state": "ok" if z2["phase"] in ZAPRET2_ACTIVE_PHASES else "idle",
+        "detail": z2["detail"],
+    })
+
+    # --- YouTube: страница + видео (троттлинг) ------------------------------
+    yt = youtube_status(check_video=True)
+    data["youtube"] = yt
+    ytv = yt.get("video") or {}
+    if yt.get("ok"):
+        extra = ""
+        if ytv.get("kbps"):
+            extra = " · видео " + str(round(ytv["kbps"] / 1024, 1)) + " МБ/с"
+        items.append({"id": "youtube", "name": "YouTube", "state": "ok",
+                      "detail": "страница и видео открываются" + extra})
+    elif _ok_code(int(yt.get("page") or 0)):
+        # Страница открывается, но видео-выборка недобрала порог. Это чаще
+        # троттлинг/медленная нода, а не «YouTube не работает»: помечаем как
+        # замечание (warn), чтобы бар не краснел и диагностика не кричала.
+        items.append({"id": "youtube", "name": "YouTube", "state": "warn",
+                      "detail": "страница открывается, видео тормозит"
+                                + (": " + str(ytv.get("error")) if ytv.get("error") else "")})
+    else:
+        items.append({"id": "youtube", "name": "YouTube", "state": "bad",
+                      "detail": "не открывается (HTTP " + str(yt.get("page")) + ")"})
+
+    # --- Discord: страница, шлюз, CDN ---------------------------------------
+    d_page, _, _ = _http("https://discord.com/", 10)
+    d_gw, gw_secs, _ = _http(DISCORD_GATEWAY, 10)
+    d_cdn, _, _ = _http("https://cdn.discordapp.com/", 10)
+    discord_ok = _ok_code(d_page) and _ok_code(d_gw)
+    data["discord"] = {"page": d_page, "gateway": d_gw, "cdn": d_cdn, "secs": gw_secs}
+    if discord_ok:
+        items.append({"id": "discord", "name": "Discord", "state": "ok",
+                      "detail": "страница и шлюз отвечают · " + str(gw_secs) + " с"})
+    else:
+        items.append({"id": "discord", "name": "Discord", "state": "bad",
+                      "detail": "страница " + str(d_page) + ", шлюз " + str(d_gw)})
+
+    # --- DeepSeek API (нужен ассистенту) ------------------------------------
+    ds_code, ds_secs, _ = _http(DEEPSEEK_URL, 12)
+    data["deepseek"] = {"code": ds_code, "secs": ds_secs}
+    if _responsive(ds_code):
+        items.append({"id": "deepseek", "name": "DeepSeek API", "state": "ok",
+                      "detail": "HTTP " + str(ds_code) + " · " + str(ds_secs) + " с"})
+    else:
+        items.append({"id": "deepseek", "name": "DeepSeek API", "state": "bad",
+                      "detail": "нет ответа — ассистент не сможет работать"
+                                if not ds_code else
+                                "HTTP " + str(ds_code) + " — сервис сломан"})
+
+    # --- Telegram: фактический путь клиента --------------------------------
+    # Telegram у пользователя идёт через локальный tg-ws-мост (если он поднят).
+    # Эта строка — про клиент: куда он ходит на самом деле (`client` из
+    # `omavpn --json status`: tgws | socks5 | direct | unknown). Пробу Bot API
+    # делает отдельная строка telegram_api ниже: дублировать сеть незачем.
+    running = bool(v.get("running"))
+    mode = str(v.get("mode") or "")
+    tg = tgwsproxy_status(tun_running=running and mode == "tun")
+    tgws_on = bool(tg.get("listening"))
+    tgws_working = tg.get("working")
+    client = str((v.get("telegram_path") or {}).get("client") or "")
+    data["telegram"] = {"client": client, "mode": mode, "tgws": tgws_on}
+    if client == "tgws":
+        tg_label = "Telegram: мост"
+    elif client == "socks5":
+        tg_label = "Telegram: VPN (fallback)"
+    else:
+        tg_label = "Telegram: напрямую"
+    if tgws_on and tgws_working is not True:
+        # Мост слушает, но работу не подтвердили: idle, не bad — иначе guard
+        # лечил бы неизлечимое (поведение 4.0.12 сохранено).
+        tg_state = "idle"
+        tg_detail = tg_label + " · " + str(tg.get("reason") or "работа моста не проверена")
+    elif client == "tgws":
+        if tgws_on:
+            tg_state, tg_detail = "ok", tg_label + " · порт " + str(tg.get("port"))
+        else:
+            tg_state, tg_detail = "idle", tg_label + " · мост не слушает"
+    elif client == "socks5":
+        tg_state = "ok" if running else "idle"
+        tg_detail = tg_label + (" · туннель поднят" if running else " · VPN выключен")
+    elif client == "direct":
+        # Прямой путь есть всегда; подтверждения из сети эта строка не даёт.
+        tg_state, tg_detail = "idle", tg_label
+    else:
+        # Путь не определён (Telegram не запущен, правило пустое): не судим.
+        tg_state, tg_detail = "idle", tg_label + " · путь не подтверждён"
+    items.append({"id": "telegram", "name": "Telegram",
+                  "state": tg_state, "detail": tg_detail})
+
+    # --- Telegram API (VPN): локальный вход Xray для api.telegram.org ------
+    # Порт живёт, только пока поднят Xray (fail-closed): нет VPN — нет входа.
+    # Порт N берём из xray.json, домен один — api.telegram.org.
+    api_port = _telegram_api_port(app)
+    api_code = 0
+    if not running:
+        api_state = "idle"
+        api_detail = "VPN выключен — профиль не слушает"
+    elif not api_port:
+        # Входа нет в xray.json: профиль собран старым CLI, а VPN ещё не
+        # перезапускали. Туннель при этом жив — это повод перезапустить, а не
+        # поломка, поэтому warn, а не bad.
+        api_state = "warn"
+        api_detail = "профиль старого образца — перезапустите VPN"
+    elif not port_open(api_port):
+        api_state = "bad"
+        api_detail = "профиль API не поднялся (порт " + str(api_port) + ")"
+    else:
+        # follow=False: 302 сам по себе — признак живого входа, а редирект на
+        # core.telegram.org профиль блокирует (получили бы 000 и ложный bad).
+        api_code, api_secs, _ = _http("https://api.telegram.org/", 10,
+                                      proxy=f"http://127.0.0.1:{api_port}",
+                                      follow=False)
+        if _ok_code(api_code) or 400 <= int(api_code) < 500:
+            # 4xx — сервер ответил: вход работает, пусть запрос и отклонён.
+            api_state = "ok"
+            api_detail = "HTTP " + str(api_code) + " · " + str(api_secs) + " с"
+        elif not api_code:
+            api_state = "bad"
+            api_detail = "нет ответа через профиль API (порт " + str(api_port) + ")"
+        else:
+            api_state = "bad"
+            api_detail = "HTTP " + str(api_code) + " — сервис ошибся (порт " + str(api_port) + ")"
+    data["telegram_api"] = {"port": api_port, "code": api_code}
+    items.append({"id": "telegram_api", "name": "Telegram API (VPN)",
+                  "state": api_state, "detail": api_detail})
+
+    # --- tg-ws-proxy (статус уже снят выше) -------------------------------
+    data["tgwsproxy"] = tg
+    churn = tg.get("churn") or {}
+    detail = ("порт " + str(tg.get("port")) + " слушает") if tg.get("listening") \
+        else "не слушает"
+    if tgws_on and tgws_working is not True:
+        detail += "; " + str(tg.get("reason") or "работа не подтверждена")
+    # Деградацию (утечка сокетов, шторм ошибок) показываем в подписи, но
+    # состояние строки не трогаем: Telegram через H2-fallback работает, и
+    # «bad» заставил бы guard лечить то, что пользователю пока не мешает.
+    if churn.get("verdict") == "degraded":
+        detail += "; " + ", ".join(str(r) for r in (churn.get("reason") or []))
+    items.append({"id": "tgwsproxy", "name": "tg-ws-proxy",
+                  "state": ("bad" if not tgws_on else
+                            "ok" if tgws_working is True else "idle"),
+                  "detail": detail})
+
+    # --- Версии: root-копии, ядро, программа против плагина ----------------
+    items.append(versions_item())
+    return items, data
+
+
+def heal_state_path(app: str) -> str:
+    return os.path.join(HOME, ".cache", app, "heal-state.json") if app else ""
+
+
+def tunnel_dead(items: list) -> bool:
+    """VPN плох и все сетевые пробы молчат — «TUN есть, трафика нет».
+
+    Один сломанный сервис сюда не попадает: при выпавшем YouTube, Discord или
+    DeepSeek перезапуск туннеля не помогает, и частый heal рвал бы рабочее
+    соединение. Состояние `idle` у пробы (Telegram при не поднятом VPN) считаем
+    молчанием: ответа нет ровно потому, что трафик не идёт.
+    """
+    if not any(i.get("id") == "vpn" and i.get("state") == "bad" for i in items):
+        return False
+    probes = [i for i in items if i.get("id") in TRAFFIC_PROBES]
+    return bool(probes) and all(i.get("state") in ("bad", "idle") for i in probes)
+
+
+def heal_allowed(app: str, min_gap: float = HEAL_MIN_GAP) -> tuple[bool, float]:
+    """(можно лечить VPN, сколько секунд ещё ждать).
+
+    Формат файла — {"ts": <когда последний раз лечили>}. Отдельный файл, а не
+    health.json: тот перезаписывается каждым прогоном, и кулдаун терялся бы.
+    `min_gap` — окно ожидания: 45 минут обычно и 10 минут для мёртвого туннеля
+    (см. HEAL_MIN_GAP_SICK). Файл и его формат от этого не меняются.
+    """
+    path = heal_state_path(app)
+    if not path:
+        return True, 0.0
+    data = _read_json(path)
+    if not isinstance(data, dict):
+        return True, 0.0
+    last = _num(data.get("ts"))
+    if not last:
+        return True, 0.0
+    left = last + min_gap - time.time()
+    return left <= 0, max(0.0, left)
+
+
+def mark_heal(app: str) -> None:
+    write_json_cache(app, "heal-state.json", {"ts": int(time.time())})
+
+
+def run_health(heal_vpn: bool = True) -> dict:
+    """Комплексный тест текущей конфигурации + попытка самовосстановления VPN."""
+    if os.path.exists(HEALTH_LOCK):
+        try:
+            if time.time() - os.path.getmtime(HEALTH_LOCK) < 180:
+                # Занятый лок — это не «health сломан». Отдаём последний
+                # снимок с busy=true; иначе один параллельный вызов навсегда
+                # оставлял degraded=["bypass_status"] и красный бар.
+                cached = cached_health("omavpn")
+                if cached:
+                    return {**cached, "busy": True}
+                return {"ok": True, "busy": True, "verdict": "unknown",
+                        "checked": time.time(),
+                        "summary": "проверка уже идёт", "items": [],
+                        "reason": "already_running"}
+        except OSError:
+            pass
+    os.makedirs(os.path.dirname(HEALTH_LOCK), exist_ok=True)
+    try:
+        with open(HEALTH_LOCK, "w", encoding="utf-8") as handle:
+            handle.write(str(os.getpid()))
+    except OSError:
+        pass
+    started = time.time()
+    app, cli = resolve_cli()
+    result: dict = {"ok": True, "checked": 0}
+    try:
+        items, data = health_items(app, cli)
+        heal_info = {}
+        # VPN подключён, но не работает → пробуем вылечить (с ограничением частоты)
+        vpn_item = next((i for i in items if i["id"] == "vpn"), None)
+        if heal_vpn and cli and vpn_item and vpn_item["state"] == "bad":
+            # Мёртвый туннель — 10 минут, «отвалился один сервис» — 45 как было.
+            gap = HEAL_MIN_GAP_SICK if tunnel_dead(items) else HEAL_MIN_GAP
+            allowed, wait = heal_allowed(app, gap)
+            if not allowed:
+                # Перезапуск туннеля — тяжёлая операция, а --health зовётся
+                # каждые 5 минут и при каждом открытии панели.
+                heal_info = {"skipped": "лечили недавно — следующая попытка через "
+                                        + _fmt_cooldown(wait),
+                             "wait": int(wait)}
+            else:
+                try:
+                    raw = run([cli, "--json", "heal"], timeout=180)
+                    heal_info = json.loads(raw) if raw else {}
+                except ValueError:
+                    heal_info = {}
+                if not isinstance(heal_info, dict):
+                    heal_info = {}
+                # Отметку ставим до разбора результата: неудачный heal тоже
+                # стоит ограничения, иначе мёртвый туннель рестартится каждые 5 мин.
+                mark_heal(app)
+                if heal_info.get("ok"):
+                    items, data = health_items(app, cli)
+        vpn_idle = bool(vpn_item and vpn_item["state"] == "idle")
+        if vpn_idle:
+            # VPN выключен намеренно: YouTube/Discord без него не обязаны
+            # работать, и красный бар из-за них — ложная тревога.
+            for item in items:
+                if item["id"] in ("youtube", "discord") and item["state"] == "bad":
+                    item["state"] = "warn"
+                    item["detail"] += " · VPN выключен — не в счёт"
+        if bool((data.get("zapret") or {}).get("testing")):
+            # Идёт автоподбор zapret2: обход временно остановлен, поэтому
+            # YouTube/Discord честно не отвечают. Это не поломка — переводим
+            # их в tuning, чтобы вердикт не стал bad и FSM не начал лечение
+            # прямо посреди подбора.
+            for item in items:
+                if item["id"] in ("youtube", "discord") and item["state"] == "bad":
+                    item["state"] = "tuning"
+                    item["detail"] = "идёт подбор стратегии — временно не в счёт"
+        bad = [i["name"] for i in items if i["state"] == "bad"]
+        warn = [i["name"] for i in items if i["state"] == "warn"]
+        tuning = [i["name"] for i in items if i["state"] == "tuning"]
+        # state "idle" — не поломка (VPN намеренно выключен), в вердикт не идёт.
+        # tuning — штатный подбор стратегии: не warn и не повод лечить.
+        verdict = "bad" if bad else ("warn" if warn else ("tuning" if tuning else "ok"))
+        if verdict == "ok":
+            ok_names = [i["name"] for i in items if i["state"] == "ok"]
+            summary = "работает: " + ", ".join(ok_names) if ok_names else "нет подтверждённых проверок"
+        elif verdict == "warn":
+            summary = "работает, но есть замечания · " + ", ".join(warn)
+            if vpn_idle:
+                summary = "VPN выключен · " + summary
+        elif verdict == "tuning":
+            summary = "идёт подбор стратегии: " + ", ".join(tuning)
+        else:
+            summary = "не работает: " + ", ".join(bad)
+        result = {
+            "ok": verdict != "bad",
+            "checked": time.time(),
+            "verdict": verdict,
+            "summary": summary,
+            "items": items,
+            "heal": heal_info,
+            "vpn_idle": vpn_idle,
+            "secs": round(time.time() - started, 1),
+            **{k: v for k, v in data.items() if k in ("exit_ip", "socks_ok", "socks_port")},
+        }
+    except Exception as exc:  # noqa: BLE001
+        result = {"ok": False, "checked": time.time(), "verdict": "bad",
+                  "summary": "проверка прервалась: " + str(exc), "items": [], "error": str(exc)}
+    finally:
+        try:
+            os.remove(HEALTH_LOCK)
+        except OSError:
+            pass
+    if app:
+        write_json_cache(app, "health.json", result)
+    return result
+
+
+def cached_health(app: str) -> dict:
+    path = os.path.join(HOME, ".cache", app, "health.json") if app else ""
+    data = _read_json(path)
+    if not isinstance(data, dict):
+        return {}
+    checked = _num(data.get("checked"))
+    data["age"] = int(max(0.0, time.time() - checked)) if checked else 0
+    # Непонятная/отсутствующая отметка = данные неизвестной давности: показываем
+    # 0 вместо «499000 ч назад» и честно помечаем снимок устаревшим.
+    data["stale"] = (not checked) or data["age"] > HEALTH_MAX_AGE
+    return data
+
+
+def cli_json(cli: str, *args) -> dict:
+    raw = run([cli, "--json", *args], timeout=15)
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+# --------------------------------------------------------------------------- #
+# аудит маршрутов: домен, недоступный текущим путём, уходит на рабочий
+# --------------------------------------------------------------------------- #
+
+def audit_lock(path: str) -> tuple[int, str]:
+    """Эксклюзивный flock на прогон аудита. (fd, "") либо (-1, причина).
+
+    Именно flock, а не файл с pid/mtime: старую схему («лок устарел, если
+    старше 600 с») ломает любой долгий прогон — второй процесс забирал лок, а
+    потом `finally` первого снимал уже чужой. С flock лок держится, пока жив
+    процесс, и снимается ядром даже при его падении.
+    """
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    except OSError as exc:
+        return -1, "не открыть лок " + path + ": " + str(exc)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        return -1, "busy"
+    try:
+        os.ftruncate(fd, 0)
+        os.write(fd, f"{os.getpid()}\n".encode())
+    except OSError:
+        pass
+    return fd, ""
+
+
+def audit_unlock(fd: int) -> None:
+    if fd is None or fd < 0:
+        return
+    try:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+    except OSError:
+        pass
+    try:
+        os.close(fd)
+    except OSError:
+        pass
+
+
+def socks_port(app: str) -> int:
+    """Порт локального SOCKS из xray.json (inbounds), а не из константы."""
+    return _inbound_port(app, "socks")
+
+
+def _cli_route_rules(cli: str) -> tuple[list, list, list]:
+    """(правила, «только напрямую», «только через VPN») из `route list --json`.
+
+    Путь считает сам CLI — единая логика приоритета, без дублирования. Списки
+    «всегда» нужны аудиту: домен из ALWAYS_DIRECT нельзя уводить в туннель
+    (ему нужен российский IP), а из ALWAYS_PROXY — выпускать напрямую.
+    """
+    if not cli:
+        return [], [], []
+    data = cli_json(cli, "route", "list")
+    routes = data.get("routes")
+    if not isinstance(routes, list) or not routes:
+        return [], [], []
+    proxy, direct = [], []
+    for row in routes:
+        if not isinstance(row, dict) or not row.get("domain"):
+            continue
+        (proxy if row.get("path") == "proxy" else direct).append(str(row["domain"]))
+    rules = data.get("domain_rules")
+    if not isinstance(rules, list) or not rules:
+        rules = [(path, domains) for path, domains in (("proxy", proxy), ("direct", direct))
+                 if domains]
+    always_direct = [str(d) for d in (data.get("always_direct") or []) if d]
+    always_proxy = [str(d) for d in (data.get("always_proxy") or []) if d]
+    if not always_direct and not always_proxy:
+        # CLI без списков «always»: берём их из источника строк таблицы
+        for row in routes:
+            if not isinstance(row, dict) or row.get("source") != "always" or not row.get("domain"):
+                continue
+            (always_proxy if row.get("path") == "proxy" else always_direct).append(str(row["domain"]))
+    return rules, always_direct, always_proxy
+
+
+def _cfg_route_rules(app: str) -> list:
+    """Запасной путь: правила прямо из singbox.json, в их порядке.
+
+    Нужен, если установленный omavpn старее и подкоманды `route` ещё нет.
+    """
+    path = os.path.join(HOME, ".local", "state", app, "singbox.json") if app else ""
+    cfg = _read_json(path)
+    if not isinstance(cfg, dict):
+        return []
+    rules = []
+    for rule in (cfg.get("route") or {}).get("rules") or []:
+        if not isinstance(rule, dict) or rule.get("outbound") not in ("proxy", "direct"):
+            continue
+        doms = rule.get("domain_suffix") or rule.get("domain") or []
+        if isinstance(doms, str):
+            doms = [doms]
+        doms = [str(d) for d in doms if d]
+        if doms:
+            rules.append((str(rule["outbound"]), doms))
+    return rules
+
+
+def route_context(app: str, cli: str) -> dict:
+    """Правила в порядке sing-box + списки «всегда» + признак живого CLI."""
+    rules, always_direct, always_proxy = _cli_route_rules(cli)
+    if not rules:
+        rules = _cfg_route_rules(app)
+    # Старый CLI не отдаёт списки «всегда» — берём резервные, иначе
+    # предохранители (ALWAYS_DIRECT/ALWAYS_PROXY) молча не работают.
+    if not always_direct:
+        always_direct = list(ALWAYS_DIRECT_FALLBACK)
+    if not always_proxy:
+        always_proxy = list(ALWAYS_PROXY_FALLBACK)
+    return {"rules": rules, "always_direct": always_direct, "always_proxy": always_proxy}
+
+
+def _domain_hit(dom: str, cand: str) -> bool:
+    """Совпадение домена с правилом так, как это делает sing-box.
+
+    `domain_suffix` — «домен или его поддомен **по границе метки**», поэтому
+    `notyoutube.com` под правило `youtube.com` не попадает. Голый `endswith`
+    давал ложное совпадение и расходился с конфигом (проверено `rule-set match`).
+    """
+    return bool(cand) and (dom == cand or dom.endswith("." + cand))
+
+
+def route_path(domain: str, rules: list) -> str:
+    """Текущий путь домена: proxy / direct / default (final, см. _effective_path).
+
+    Сравнение — по суффиксу с границей метки, как domain_suffix в sing-box;
+    правила просматриваются сверху вниз, первое совпадение и решает.
+    """
+    dom = (domain or "").strip().lower()
+    for path, domains in rules:
+        for cand in domains:
+            if _domain_hit(dom, cand.strip().lower()):
+                return path
+    return "default"
+
+
+def in_list(domain: str, domains: list) -> bool:
+    """Попадает ли домен в список по тем же правилам суффикса, что и sing-box."""
+    dom = (domain or "").strip().lower()
+    return any(_domain_hit(dom, str(cand).strip().lower()) for cand in domains)
+
+
+def _run_bytes(cmd: list[str], timeout: float) -> tuple[int, str]:
+    """Как run(), но читает вывод байтами: тело ответа может быть двоичным (JPEG)."""
+    try:
+        p = subprocess.run(cmd, capture_output=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired):
+        return 1, ""
+    return p.returncode, (p.stdout or b"").decode("utf-8", "replace")
+
+
+def http_probe(url: str, socks: int = 0, timeout: float = ROUTE_PROBE_TIMEOUT) -> dict:
+    """GET-проба. socks>0 — через локальный SOCKS (путь VPN)."""
+    cmd = ["curl", "-4", "-s", "-L", "--max-time", str(timeout),
+           "-w", "\n%{http_code}\t%{content_type}\t%{size_download}\t%{time_total}"]
+    if socks:
+        cmd += ["--socks5-hostname", f"127.0.0.1:{socks}"]
+    cmd.append(url)
+    rc, raw = _run_bytes(cmd, timeout=timeout + 3)
+    body, _, tail = raw.rpartition("\n")
+    fields = tail.split("\t")
+    code, ctype, size, secs = 0, "", 0, 0.0
+    try:
+        code = int(fields[0])
+        ctype = fields[1] if len(fields) > 1 else ""
+        size = int(float(fields[2])) if len(fields) > 2 else 0
+        secs = float(fields[3]) if len(fields) > 3 else 0.0
+    except (ValueError, IndexError):
+        code = 0
+    return {"code": code, "ctype": ctype, "size": size, "secs": round(secs, 2),
+            "body": body[:200000], "rc": rc}
+
+
+def probe_verdict(probe: dict, res: dict) -> tuple[bool, str]:
+    """(успех, пояснение) для одной пробы."""
+    code = int(res.get("code") or 0)
+    if code == 0:
+        return False, "нет ответа (таймаут/обрыв)"
+    kind = probe.get("expect")
+    if kind == "answer":
+        return True, "HTTP " + str(code) + " · " + str(res.get("secs")) + " с"
+    if kind == "codes":
+        ok = code in probe["codes"]
+        want = "/".join(str(c) for c in probe["codes"])
+        return ok, "HTTP " + str(code) + ("" if ok else " (ждали " + want + ")")
+    if kind == "below500":
+        return code < 500, "HTTP " + str(code) + ("" if code < 500 else " — сервер ответил ошибкой")
+    if kind == "page":
+        # Тот же набор, что у _yt_reachability (200/301/302): раньше здесь был
+        # только 200, и две проверки одного и того же YouTube расходились —
+        # health считал прямой путь живым, аудит писал «не отвечает».
+        needle = str(probe.get("needle") or "").lower()
+        if code in (301, 302):
+            return True, "HTTP " + str(code) + " (редирект)"
+        ok = code == 200 and (not needle or needle in str(res.get("body") or "").lower())
+        return ok, "HTTP " + str(code) + ("" if ok else " (в теле нет «" + needle + "»)")
+    return False, "неизвестный тип проверки"
+
+
+def probe_for(domain: str) -> dict:
+    for probe in ROUTE_PROBES:
+        if probe["domain"] == domain:
+            return probe
+    # домен без заранее описанной пробы: успех — любой HTTP-ответ
+    return {"domain": domain, "url": "https://" + domain + "/", "expect": "answer"}
+
+
+def cli_json_slow(cli: str, *args, timeout: float = 150) -> dict:
+    """Вызов CLI, который может перезапускать VPN (`route set/unset`).
+
+    CLI может напечатать перед JSON человеческую строку («Подключено · …»),
+    поэтому берём последнюю строку, которая начинается с «{»: раньше
+    json.loads на всём выводе возвращал {} — и аудит считал любой рестарт
+    неудачным, то есть не мог применить ни одного исправления.
+    """
+    raw = run([cli, "--json", *args], timeout=timeout)
+    text = (raw or "").strip()
+    if not text:
+        return {}
+    for line in reversed(text.splitlines()):
+        line = line.strip()
+        if line.startswith("{"):
+            try:
+                return json.loads(line)
+            except ValueError:
+                continue
+    try:
+        return json.loads(text)
+    except ValueError:
+        return {}
+
+
+def route_audit_path(app: str) -> str:
+    return os.path.join(HOME, ".config", app, "route_overrides.json") if app else ""
+
+
+def read_route_overrides(app: str) -> dict:
+    """Оверрайды маршрутов в том же виде, в каком их читает `bin/omavpn`.
+
+    Файл допускает две формы записи: полную `{"домен": {"path": "proxy",
+    "reason": "...", "ts": ...}}` и короткую `{"домен": "proxy"}` (её понимает
+    `route_overrides()` в omavpn). Короткая форма раньше отбрасывалась как «не
+    словарь», и `_own_override` не видел ручного закрепления — аудит мог
+    перебить решение человека. Теперь оба вида приводятся к канону, а мусор
+    (неизвестный путь, не строка и не объект) пропускается.
+    """
+    path = route_audit_path(app)
+    data = _read_json(path)
+    if not isinstance(data, dict):
+        return {}
+    clean: dict = {}
+    for key, value in data.items():
+        dom = str(key).strip().strip(".").lower()
+        if not dom:
+            continue
+        if isinstance(value, str):        # короткая форма: {"домен": "proxy"}
+            value = {"path": value}
+        if not isinstance(value, dict):
+            continue
+        out = str(value.get("path") or "").strip().lower()
+        if out not in ROUTE_PATHS:
+            continue
+        try:
+            ts = int(value.get("ts") or 0)
+        except (TypeError, ValueError):
+            ts = 0
+        clean[dom] = {"path": out,
+                      "reason": str(value.get("reason") or "").strip(),
+                      "ts": ts}
+    return clean
+
+
+def _audit_summary(probes: list, actions: list) -> str:
+    """Строка для виджета: что проверили, что исправили, что откатили, что лежит."""
+    fixed = [a for a in actions if a.get("ok")]
+    rolled = [a for a in actions if a.get("rollback")]
+    kept = [a for a in actions if a.get("kept") and not a.get("ok")]
+    # not_applied — правило записано в файл, но VPN не перезапустился: это не
+    # «домен не отвечает», а «переключение не применено». Разные строки, потому
+    # что лечатся по-разному (рестарт против маршрута).
+    pending = [p["domain"] for p in probes if p.get("not_applied")]
+    bad = [p["domain"] for p in probes
+           if not p.get("after") and not p.get("advisory") and not p.get("not_applied")]
+    slow = [p["domain"] for p in probes
+            if not p.get("after") and p.get("advisory")]
+    parts = []
+    if probes:
+        parts.append("проверено " + str(len(probes)))
+    if fixed:
+        parts.append("исправлено " + str(len(fixed)))
+    if rolled:
+        parts.append("откатил: " + ", ".join(str(a.get("domain")) for a in rolled))
+    if kept:
+        parts.append("оставил в VPN: " + ", ".join(str(a.get("domain")) for a in kept))
+    if pending:
+        parts.append("не применено (VPN не перезапустился): " + ", ".join(pending))
+    if bad:
+        parts.append("не отвечают: " + ", ".join(bad))
+    if slow:
+        parts.append("не ответил вспомогательный: " + ", ".join(slow))
+    return "; ".join(parts) if parts else "маршруты в порядке"
+
+
+def _probe_once(probe: dict, socks: int = 0) -> tuple[bool, dict, str]:
+    """Проба с подтверждением: (успех, результат, пояснение).
+
+    Одиночный обрыв на живой сети — не повод менять маршрут, поэтому провал
+    обязательно проверяется второй попыткой.
+    """
+    timeout = float(probe.get("timeout", ROUTE_PROBE_TIMEOUT))
+    res = http_probe(probe["url"], socks=socks, timeout=timeout)
+    ok, detail = probe_verdict(probe, res)
+    if ok:
+        return True, res, detail
+    again = http_probe(probe["url"], socks=socks, timeout=timeout)
+    ok2, detail2 = probe_verdict(probe, again)
+    if ok2:
+        return True, again, detail2 + " (со второй попытки)"
+    return False, again, detail2 + " (две попытки)"
+
+
+def _path_socks(path: str, socks: int) -> int:
+    """Транспорт для пробы: proxy или default с учётом режима — через SOCKS, direct — «как есть».
+
+    Без этого в режиме `omavpn mode proxy` (без TUN) проба шла напрямую, хотя
+    домен живёт в туннеле: аудит видел ложные провалы и дёргал маршруты с
+    перезапусками.
+    """
+    return socks if (socks and _effective_path(path) != "direct") else 0
+
+
+def _vpn_socks(app: str) -> int:
+    """Порт локального SOCKS, если VPN действительно поднят. Иначе 0.
+
+    Проверяем не только конфиг, но и живой порт: при выключенном VPN проба
+    «через VPN» всегда упрётся в мёртвый порт, и аудит начал бы переключать
+    маршруты из-за собственной ошибки.
+    """
+    socks = socks_port(app)
+    return socks if socks and port_open(socks) else 0
+
+
+def bypass_viable() -> tuple[bool, str]:
+    """Существует ли сейчас прямой путь в обход TUN: (годен, причина отказа).
+
+    «Direct не отвечает» бывает по трём разным причинам: (а) домен реально
+    заблокирован, (б) обход выключен или autotune не подобрал стратегию,
+    (в) обход есть, но не пробивает. Менять маршрут имеет смысл только в первом
+    случае: пока zapret стоит, прямого пути для доменов из
+    BYPASS_DEPENDENT_DOMAINS просто нет, и переключение туда лишь оборвёт живой
+    трафик — дважды (туда и обратно), каждые десять минут.
+
+    Root не нужен: `systemctl is-active` и чтение стратегии из
+    /var/lib/zapret-autotune/<key>.strategy (0444) доступны пользователю.
+    """
+    st = zapret_status(wan_iface())
+    service = str(st.get("service") or "").strip() or "unknown"
+    mode = str(st.get("mode") or "").strip().lower()
+    if service != "active":
+        return False, "zapret: " + service
+    if mode == "vpn":
+        return False, "autotune счёл обход нерабочим"
+    if mode == "no-strategy":
+        # zapret2: активный юнит и отсутствие стратегии — не одно и то же.
+        # Отрицательная сводка подбора запрещает уводить зависимые домены
+        # напрямую: прямого пути для них сейчас нет.
+        return False, "zapret2: стратегия не подобрана (no-strategy)"
+    if mode == "off":
+        return False, "zapret: обход выключен"
+    return True, ""
+
+
+def route_state_path(app: str) -> str:
+    return os.path.join(HOME, ".cache", app, "route-audit-state.json") if app else ""
+
+
+def read_route_state(app: str) -> dict:
+    """Память между прогонами: когда и сколько раз переключали домен в каждую сторону.
+
+    Формат: {"<домен>": {"direct": ts, "direct_fails": n,
+                         "proxy": ts,  "proxy_fails": n}}
+    Нужна, потому что прогон живёт 20–60 с: без файла аудит каждые 10 минут
+    заново «пробует» один и тот же мёртвый путь.
+    """
+    path = route_state_path(app)
+    if not path:
+        return {}
+    data = _read_json(path)
+    if not isinstance(data, dict):
+        return {}
+    clean: dict = {}
+    for dom, ent in data.items():
+        if not isinstance(ent, dict):
+            continue
+        row = {}
+        for key in ("direct", "proxy"):
+            try:
+                row[key] = max(0, int(ent.get(key) or 0))
+            except (TypeError, ValueError):
+                row[key] = 0
+            try:
+                row[key + "_fails"] = max(0, int(ent.get(key + "_fails") or 0))
+            except (TypeError, ValueError):
+                row[key + "_fails"] = 0
+        clean[str(dom)] = row
+    return clean
+
+
+def save_route_state(app: str, state: dict) -> None:
+    if app and state:
+        write_json_cache(app, "route-audit-state.json", state)
+
+
+def route_cooldown(state: dict, dom: str, path: str) -> float:
+    """Сколько секунд ещё нельзя переключать домен в сторону `path` (0 — можно)."""
+    ent = state.get(dom) or {}
+    try:
+        ts = float(ent.get(path) or 0)
+        fails = int(ent.get(path + "_fails") or 0)
+    except (TypeError, ValueError):
+        return 0.0
+    if not ts:
+        return 0.0
+    gap = ROUTE_STATE_GAP * (2 ** min(max(fails, 0), ROUTE_STATE_MAX_DOUBLINGS))
+    return max(0.0, ts + gap - time.time())
+
+
+def route_state_mark(state: dict, dom: str, path: str, ok: bool) -> None:
+    """Отметить попытку переключения: удачная сбрасывает счётчик, неудачная копит."""
+    ent = state.setdefault(dom, {})
+    ent[path] = int(time.time())
+    try:
+        fails = int(ent.get(path + "_fails") or 0)
+    except (TypeError, ValueError):
+        fails = 0
+    ent[path + "_fails"] = 0 if ok else fails + 1
+
+
+def _fmt_cooldown(seconds: float) -> str:
+    minutes = int(seconds // 60) + (1 if seconds % 60 else 0)
+    if minutes < 60:
+        return str(max(1, minutes)) + " мин"
+    hours = minutes / 60
+    return (f"{hours:.1f}".rstrip("0").rstrip(".")) + " ч"
+
+
+def _guard_override(reason) -> bool:
+    """Оверрайд поставлен правилом «обход не пропускает YouTube» (guard).
+
+    Причина такого оверрайда тоже начинается с «аудит», поэтому общий префикс
+    `ROUTE_REASON_PREFIX` его не защищает. Решение о возврате на direct
+    принимает guard (`yt_maybe_return`) по двум успешным пробам с паузой —
+    аудит в это решение не вмешивается.
+    """
+    text = str(reason or "")
+    return any(text.startswith(prefix) for prefix in YOUTUBE_GUARD_REASONS)
+
+
+def _own_override(overrides: dict, dom: str) -> bool:
+    """Можно ли трогать маршрут домена: True, если человек его не закреплял.
+
+    Проверяются все ключи, которые ловят домен по правилам sing-box (точный и
+    суффиксные). Иначе ручной `route set googlevideo.com direct` не защищал
+    `redirector.googlevideo.com`: точного ключа нет, аудит ставил оверрайд на
+    поддомен, а proxy-правило в конфиге ловит его по суффиксу первым — и ручное
+    решение переставало действовать.
+
+    Здесь же единая точка защиты решений guard'а по YouTube (`_guard_override`):
+    такой оверрайд считается не нашим, даже если причина начинается с «аудит».
+    """
+    for key, ent in overrides.items():
+        cand = str(key).strip().lower()
+        if not (dom == cand or dom.endswith("." + cand)):
+            continue
+        reason = str((ent or {}).get("reason") or "")
+        if _guard_override(reason):
+            return False          # возврат решает guard, а не аудит
+        if not reason.startswith(ROUTE_REASON_PREFIX):
+            return False
+    return True
+
+
+def _route_switch(cli: str, dom: str, path: str, reason: str) -> dict:
+    """Ставит оверрайд без перезапуска VPN: рестарт делается один на пачку."""
+    return cli_json_slow(cli, "route", "set", dom, path, "--reason", reason, "--no-restart")
+
+
+def _route_restore(cli: str, dom: str, previous: dict) -> dict:
+    """Возвращает домен к состоянию до прогона (был оверрайд — вернуть его)."""
+    if previous and str(previous.get("path") or "") in ("proxy", "direct"):
+        return cli_json_slow(cli, "route", "set", dom, str(previous["path"]),
+                             "--reason", str(previous.get("reason") or ""), "--no-restart")
+    return cli_json_slow(cli, "route", "unset", dom, "--no-restart")
+
+
+def _restart_vpn(cli: str) -> tuple[bool, str]:
+    """Один перезапуск VPN на весь пакет уже записанных правил.
+
+    Таймаут 150 с, а не 240: за прогон рестартов бывает до четырёх (снятие
+    залипших видео-оверрайдов в фазе 0, прямой путь, обратный путь и откат), и
+    юнит (`TimeoutStartSec=1200`) не должен убивать аудит между переключением и
+    откатом — иначе домен останется на пути, который не проверен.
+    """
+    res = cli_json_slow(cli, "restart", timeout=150)
+    if res.get("ok"):
+        return True, ""
+    return False, str(res.get("error") or "нет ответа CLI")
+
+
+def audit_exit_code(result: dict) -> int:
+    """Код выхода таймерной команды аудита.
+
+    ``verdict=error`` — внутренний сбой (исключение, неопределённое имя):
+    systemd обязан увидеть неуспех, иначе ``omavpn-route-audit.service``
+    рапортует зелёный прогон. Штатный пропуск (``busy``/«недавно проверяли»)
+    и честный «домены не отвечают» успешны: это не сбой службы.
+    """
+    return 1 if str((result or {}).get("verdict") or "") == "error" else 0
+
+
+def run_route_audit() -> dict:
+    """Двусторонний аудит маршрутов.
+
+    Смотрит в обе стороны: домен, которому плохо на текущем пути, проверяется
+    на противоположном.
+
+      * путь direct и проба провалилась → проверяем через SOCKS; хорошо —
+        ставим оверрайд proxy;
+      * путь proxy (включая default при routing_mode=all) и проба провалилась →
+        переводим в direct, перезапускаем, проверяем; плохо и там — возвращаем
+        как было.
+
+    Второе направление — ответ на случай 22.10.2026, когда `zapret-autotune`
+    перевёл сеть в режим vpn и видеотрафик googlevideo ушёл в туннель, где не
+    работает (видео `code=000`, страница при этом 200).
+
+    Два предохранителя, без которых второе направление опаснее болезни:
+
+      * **прямого пути может не быть вовсе.** Домены из BYPASS_DEPENDENT_DOMAINS
+        живут обходом DPI. Если zapret не active или autotune счёл обход
+        нерабочим (стратегия сети = `vpn`), «direct не отвечает» ничего не
+        значит — переводить туда домен нельзя, в detail пишется причина;
+      * **память между прогонами** (`~/.cache/<cli>/route-audit-state.json`).
+        Попытка в одну сторону — не чаще 6 ч × 2^fails (до 48 ч), удачная
+        сбрасывает счётчик. Иначе выключенный обход давал по два обрыва трафика
+        каждые 10 минут: перевёл → проба мертва → откатил.
+
+    Границы: домены из ALWAYS_DIRECT в туннель не переводим (им нужен РФ-IP),
+    из ALWAYS_PROXY — не выпускаем напрямую; ручные оверрайды (включая
+    суффиксные ключи) не трогаем; за прогон домен переключается максимум один
+    раз в одну сторону плюс, при неудаче, один откат. Сначала все пробы (ничего
+    не меняя), потом оверрайды пачкой `--no-restart`, потом один
+    `omavpn restart` на пачку и одна перепроверка.
+    """
+    fd, why = audit_lock(ROUTE_AUDIT_LOCK)
+    if why:
+        if why == "busy":
+            return {"ok": False, "reason": "already_running", "checked": time.time()}
+        return {"ok": False, "reason": "lock_error", "error": why, "checked": time.time()}
+    started = time.time()
+    app, cli = resolve_cli()
+    if not cli:
+        # Без CLI исправлять нечего: семь проб по 10 с с двумя попытками
+        # уходили в пустоту (~23 с), и всё это время виджет ждал ответа.
+        audit_unlock(fd)
+        result = {"ok": False, "checked": time.time(), "verdict": "error",
+                  "summary": "VPN CLI не найден — аудит не запускался",
+                  "count": 0, "fixed": 0, "probes": [], "actions": [],
+                  "reason": "no_cli", "error": "no_cli",
+                  "secs": round(time.time() - started, 1)}
+        # Кэш пишем и здесь: иначе виджет показывал старый снимок, будто
+        # проверку не запускали, и «аудит не выполнился» не появлялось.
+        write_json_cache(app or _cache_app(), "route-audit.json", result)
+        return result
+    state: dict = {}
+    result: dict = {"ok": False, "checked": time.time(), "probes": [], "actions": []}
+    try:
+        ctx = route_context(app, cli)
+        rules = ctx["rules"]
+        # Предохранитель: без правил аудит слеп. `always_direct`/`always_proxy`
+        # приходят только из `route list --json`; если CLI старый, завис или
+        # напечатал мусор, списки пусты — а тогда `in_list(dom,
+        # ctx["always_direct"])` всегда ложь, и домен из ALWAYS_DIRECT
+        # (api.deepseek.com) уезжает в туннель, где рвётся. Ничего не меняем.
+        if not rules:
+            result = {"ok": False, "checked": time.time(), "verdict": "error",
+                      "summary": "не удалось получить правила маршрутов — не переключаю",
+                      "count": 0, "fixed": 0, "probes": [], "actions": [],
+                      "error": "no_rules",
+                      "secs": round(time.time() - started, 1)}
+            write_json_cache(app, "route-audit.json", result)
+            return result
+        socks = _vpn_socks(app)
+        overrides = read_route_overrides(app)
+        state = read_route_state(app)
+        guard_kept = [dom for dom in overrides if in_list(dom, YOUTUBE_GUARD_DOMAINS)]
+        # --- фаза 0b: обход снова работает — возвращаем сервисы напрямую --
+        # Оверрайд "proxy" аудит ставит, когда прямой путь не отвечал. Когда
+        # zapret снова подобрал рабочую стратегию, держать сервис в туннеле
+        # незачем: это лишняя нагрузка и зарубежный выход. Снимаем только свои
+        # оверрайды и только для доменов, у которых есть готовая проба.
+        zp = zapret_status(wan_iface())
+        if (cli and socks and zp.get("service") == "active"
+                and str(zp.get("mode") or "").isdigit()):
+            probe_by_dom = {p["domain"]: p for p in ROUTE_PROBES}
+            freed: list[tuple] = []
+            saved_free: dict = {}
+            for dom in list(overrides):
+                ent = overrides.get(dom) or {}
+                if str(ent.get("path") or "") != "proxy":
+                    continue
+                if _guard_override(ent.get("reason")):
+                    if dom not in guard_kept:
+                        guard_kept.append(dom)
+                    continue
+                if not _own_override(overrides, dom):
+                    continue          # ручной оверрайд — не трогаем никогда
+                if in_list(dom, YOUTUBE_GUARD_DOMAINS) or in_list(dom, ctx["always_proxy"]):
+                    continue
+                probe = probe_by_dom.get(dom)
+                if not probe:
+                    continue
+                if route_cooldown(state, dom, "direct") > 0:
+                    continue
+                ok, _res, detail = _probe_once(probe)
+                if not ok:
+                    # Прямой путь всё ещё мёртв — запоминаем неудачу с кулдауном,
+                    # чтобы не пробовать снова каждые 10 минут.
+                    route_state_mark(state, dom, "direct", False)
+                    continue
+                un = cli_json_slow(cli, "route", "unset", dom, "--no-restart")
+                if not un.get("ok"):
+                    continue
+                saved_free[dom] = ent
+                overrides.pop(dom, None)
+                freed.append((dom, detail))
+            if freed:
+                restarted, why_restart = _restart_vpn(cli)
+                if restarted:
+                    time.sleep(ROUTE_SETTLE)
+                    ctx = route_context(app, cli)
+                    rules = ctx["rules"]
+                    for dom, detail in freed:
+                        result["actions"].append({
+                            "domain": dom, "from": "proxy", "to": "direct",
+                            "reason": "обход снова работает — вернул напрямую",
+                            "ok": True, "detail": detail})
+                else:
+                    for dom, _detail in freed:
+                        prev = saved_free.get(dom) or {"path": "proxy",
+                                                       "reason": ROUTE_AUDIT_REASON}
+                        _route_restore(cli, dom, prev)
+                        overrides[dom] = prev
+                        result["actions"].append({
+                            "domain": dom, "from": "proxy", "to": "proxy",
+                            "reason": "обход работает, но VPN не перезапустился",
+                            "ok": False, "detail": why_restart})
+
+        probes: list[dict] = []
+        actions: list[dict] = []
+        forward: list[dict] = []   # прямому пути плохо → пробуем туннель
+        reverse: list[dict] = []   # туннелю плохо → пробуем напрямую
+        bypass_cache: dict = {}
+
+        def bypass_state() -> tuple[bool, str]:
+            """Состояние обхода один раз на прогон: systemctl + iwgetid не бесплатны."""
+            if "value" not in bypass_cache:
+                bypass_cache["value"] = bypass_viable()
+            return bypass_cache["value"]
+
+        # --- фаза 1: только пробы, ничего не меняем -------------------------
+        for probe in ROUTE_PROBES:
+            dom = probe["domain"]
+            raw = route_path(dom, rules)
+            path = _effective_path(raw)
+            ok, res, detail = _probe_once(probe, socks=_path_socks(path, socks))
+            item = {"domain": dom, "path": path, "before": ok, "after": ok, "action": "",
+                    "detail": detail, "code": res["code"], "secs": res["secs"],
+                    "advisory": bool(probe.get("advisory"))}
+            probes.append(item)
+            if ok:
+                continue
+            job = {"probe": probe, "item": item, "from": path,
+                   "previous": overrides.get(dom) or {}}
+            if in_list(dom, YOUTUBE_GUARD_DOMAINS):
+                item["detail"] = detail + "; смену маршрута YouTube решает guard"
+            elif not _own_override(overrides, dom):
+                item["detail"] = detail + "; ручной оверрайд — не трогаю"
+            elif path == "direct":
+                if in_list(dom, ctx["always_direct"]):
+                    item["detail"] = (detail
+                                      + "; помечен «только напрямую» — не переключаю")
+                elif not socks:
+                    item["detail"] = (detail + "; путь VPN проверить нечем "
+                                      "(VPN выключен или в xray.json нет SOCKS)")
+                elif not cli:
+                    item["detail"] = detail + "; VPN CLI не найден — переключить нечем"
+                else:
+                    vpn_ok, _, vpn_detail = _probe_once(probe, socks=socks)
+                    if vpn_ok:
+                        item["detail"] = "direct: " + detail + "; vpn: " + vpn_detail
+                        forward.append(job)
+                    else:
+                        item["detail"] = ("direct: " + detail + "; vpn: " + vpn_detail
+                                          + "; недоступен обоими путями — не переключаю")
+            else:  # proxy, включая default при all
+                if in_list(dom, ctx["always_proxy"]):
+                    item["detail"] = (detail
+                                      + "; помечен «только через VPN» — в direct не перевожу")
+                elif not socks:
+                    item["detail"] = detail + "; VPN выключен — путь direct так не проверить"
+                elif not cli:
+                    item["detail"] = detail + "; VPN CLI не найден — переключить нечем"
+                else:
+                    viable, why_not = bypass_state()
+                    if not viable and in_list(dom, BYPASS_DEPENDENT_DOMAINS):
+                        item["detail"] = (detail + "; обход выключен (" + why_not + ") — "
+                                          "прямой путь для этого домена сейчас мёртв, "
+                                          "оставляю в VPN")
+                    else:
+                        item["detail"] = detail + "; проверяю напрямую"
+                        reverse.append(job)
+
+        # Предохранитель «лежит всё»: если не ответила ни одна проба (нет сети,
+        # Wi-Fi без интернета), «direct не отвечает» не значит ничего, и любое
+        # переключение — обрыв трафика вслепую. В таком прогоне маршруты не
+        # трогаем; вердикт остаётся bad: домены действительно не отвечают.
+        if probes and not any(p["before"] for p in probes):
+            for item in probes:
+                item["detail"] += ("; сеть недоступна — ни одна проба не ответила, "
+                                   "маршруты не переключаю")
+            forward, reverse = [], []
+
+        # --- фаза 2: direct → proxy, один перезапуск на всю пачку ----------
+        if forward:
+            applied = []
+            for job in forward:
+                dom = job["probe"]["domain"]
+                wait = route_cooldown(state, dom, "proxy")
+                if wait > 0:
+                    job["item"]["detail"] += ("; в туннель не переключаю: пробовали недавно, "
+                                              "следующая попытка через " + _fmt_cooldown(wait))
+                    continue
+                res = _route_switch(cli, dom, "proxy", ROUTE_AUDIT_REASON)
+                if not res.get("ok"):
+                    job["item"]["detail"] += ("; не удалось поставить оверрайд: "
+                                              + str(res.get("error") or "нет ответа CLI"))
+                    continue
+                job["item"]["path"] = "proxy"
+                applied.append(job)
+            restarted, why_restart = _restart_vpn(cli) if applied else (False, "")
+            if applied and not restarted:
+                # Правило легло только в файл: в действующем конфиге путь ещё
+                # прежний. Проба через SOCKS показала бы «работает» на старом
+                # маршруте и дала зелёный вердикт — поэтому after тут только
+                # False, без пробы, и отметка not_applied для сводки. Кулдаун
+                # не трогаем: сломавшийся рестарт — не неудача домена.
+                for job in applied:
+                    job["item"].update({
+                        "after": False, "action": "proxy", "not_applied": True,
+                        "detail": job["item"]["detail"] + "; VPN не перезапустился: "
+                                  + why_restart + " — правило не применено",
+                    })
+            elif applied:
+                time.sleep(ROUTE_SETTLE)
+                for job in applied:
+                    dom = job["probe"]["domain"]
+                    after_ok, after_res, after_detail = _probe_once(
+                        job["probe"], socks=_path_socks(job["item"]["path"], socks))
+                    job["item"].update({
+                        "after": after_ok, "action": "proxy",
+                        "code": after_res["code"], "secs": after_res["secs"],
+                        "detail": job["item"]["detail"] + "; после переключения: " + after_detail,
+                    })
+                    route_state_mark(state, dom, "proxy", after_ok)
+                    if after_ok:
+                        actions.append({"domain": dom, "from": job["from"], "to": "proxy",
+                                        "reason": ROUTE_AUDIT_REASON, "ok": True})
+
+        # --- фаза 3: proxy → direct (обратное направление) ------------------
+        if reverse:
+            applied = []
+            for job in reverse:
+                dom = job["probe"]["domain"]
+                wait = route_cooldown(state, dom, "direct")
+                if wait > 0:
+                    job["item"]["detail"] += ("; в direct не переключаю: пробовали недавно, "
+                                              "следующая попытка через " + _fmt_cooldown(wait))
+                    continue
+                res = _route_switch(cli, dom, "direct", ROUTE_AUDIT_REASON_BACK)
+                if not res.get("ok"):
+                    job["item"]["detail"] += ("; не удалось поставить оверрайд: "
+                                              + str(res.get("error") or "нет ответа CLI"))
+                    continue
+                applied.append(job)
+            restarted, why_restart = _restart_vpn(cli) if applied else (False, "")
+            if not restarted:
+                # без перезапуска правило не применилось — проверять нечего
+                for job in applied:
+                    dom = job["probe"]["domain"]
+                    _route_restore(cli, dom, job["previous"])
+                    job["item"].update({
+                        "after": False, "path": job["from"],
+                        "detail": job["item"]["detail"] + "; VPN не перезапустился: "
+                                  + why_restart + " — оставил как было",
+                    })
+            else:
+                time.sleep(ROUTE_SETTLE)
+                bad = []
+                for job in applied:
+                    dom = job["probe"]["domain"]
+                    after_ok, after_res, after_detail = _probe_once(job["probe"])
+                    job["item"].update({
+                        "after": after_ok, "code": after_res["code"],
+                        "secs": after_res["secs"],
+                        "detail": job["item"]["detail"] + "; direct: " + after_detail,
+                    })
+                    if after_ok:
+                        job["item"].update({"path": "direct", "action": "direct"})
+                        route_state_mark(state, dom, "direct", True)
+                        actions.append({"domain": dom, "from": job["from"], "to": "direct",
+                                        "reason": ROUTE_AUDIT_REASON_BACK, "ok": True})
+                    else:
+                        bad.append(job)
+                if bad:
+                    for job in bad:
+                        dom = job["probe"]["domain"]
+                        _route_restore(cli, dom, job["previous"])
+                        # откат = неудачная попытка в direct: следующий раз не
+                        # раньше 6 ч × 2^fails (12 ч после первой неудачи, потом
+                        # 24 и 48) — трафик не рвём зря
+                        route_state_mark(state, dom, "direct", False)
+                        job["item"].update({
+                            "path": job["from"], "action": "rollback",
+                            "detail": job["item"]["detail"]
+                                      + "; вернул прежний путь — не отвечает ни там, ни там",
+                        })
+                        actions.append({"domain": dom, "from": "direct",
+                                        "to": job["from"],
+                                        "reason": "аудит: proxy и direct не отвечают",
+                                        "ok": False, "rollback": True})
+                    # откат тоже надо применить. Если не вышло — так и пишем:
+                    # «вернул прежний путь» было бы неправдой, домен остался бы
+                    # на мёртвом direct до следующего перезапуска.
+                    back_ok, back_why = _restart_vpn(cli)
+                    if not back_ok:
+                        for job in bad:
+                            job["item"]["detail"] += ("; но VPN не перезапустился: "
+                                                      + back_why + " — откат не применён")
+
+        ok = all(p["after"] for p in probes if not p.get("advisory"))
+        # действия фазы 0b не теряем:
+        # result пересоздаётся ниже, а они уже лежат в старом result["actions"]
+        pre_actions = [a for a in (result.get("actions") or []) if a.get("ok")]
+        all_actions = pre_actions + actions
+        fixed = any(a.get("ok") for a in all_actions)
+        result = {
+            "ok": ok,
+            "checked": time.time(),
+            "verdict": "fixed" if fixed else ("ok" if ok else "bad"),
+            "summary": _audit_summary(probes, all_actions),
+            "count": len(probes),
+            "fixed": len([a for a in all_actions if a.get("ok")]),
+            "socks_port": socks,
+            "probes": probes,
+            "actions": all_actions,
+            # Что аудит сознательно не тронул и почему (решения guard'а по
+            # YouTube). Печатается вместе с остальным JSON — это и есть лог.
+            "notes": [f"{dom}: оверрайд YouTube оставлен решением guard — "
+                      "возврат на прямой путь делает guard двумя успешными пробами"
+                      for dom in guard_kept],
+            "secs": round(time.time() - started, 1),
+        }
+    except Exception as exc:  # noqa: BLE001
+        # verdict "error", а не "bad": сбой самого аудита (исключение, битый
+        # файл) — это не «домены не отвечают», и UI должен уметь отличить.
+        result = {"ok": False, "checked": time.time(), "verdict": "error",
+                  "summary": "аудит маршрутов прервался: " + str(exc),
+                  "count": 0, "fixed": 0, "probes": [], "actions": [],
+                  "error": str(exc),
+                  "secs": round(time.time() - started, 1)}
+    finally:
+        # Состояние пишем один раз в конце (и при падении тоже): кулдаун должен
+        # пережить прогон, иначе следующий через 10 минут снова дёрнет трафик.
+        # Пишем ДО снятия лока: иначе следующий прогон прочитает прежние
+        # счётчики неудачных переключений и не соблюдёт паузу.
+        try:
+            save_route_state(app, state)
+        finally:
+            audit_unlock(fd)
+    if app:
+        write_json_cache(app, "route-audit.json", result)
+    return result
+
+
+def run_route_recheck(force: bool = False) -> dict:
+    """Раз в сутки: снять оверрайды аудита старше суток и проверить direct заново.
+
+    Блокировки снимают, и zapret учат новые домены — тогда домен пора вернуть
+    на прямой путь. Если direct снова не отвечает, оверрайд возвращается.
+
+    Трогаем **только свои** оверрайды (причина начинается с «аудит»): ручной
+    `omavpn route set` — решение человека, и перепроверка его не снимает.
+    """
+    fd, why = audit_lock(ROUTE_AUDIT_LOCK)
+    if why:
+        if why == "busy":
+            return {"ok": False, "reason": "already_running", "checked": time.time()}
+        return {"ok": False, "reason": "lock_error", "error": why, "checked": time.time()}
+    started = time.time()
+    app, cli = resolve_cli()
+    state: dict = {}
+    # Пробы, действия и снятые оверрайды объявлены до try: если прогон упадёт
+    # между снятием правила и его возвратом, except обязан знать, что именно
+    # осталось висеть на прямом пути, и вернуть всю незавершённую пачку.
+    probes: list[dict] = []
+    actions: list[dict] = []
+    stripped: list[dict] = []
+    pending: dict[str, dict] = {}
+    socks = 0
+    result: dict = {"ok": False, "checked": time.time(), "probes": [], "actions": []}
+    try:
+        state_path = os.path.join(HOME, ".cache", app, "route-audit-recheck.json") if app else ""
+        prev: dict = {}
+        if state_path:
+            prev = _read_json(state_path) or {}
+        last = _num(prev.get("checked")) if isinstance(prev, dict) else 0.0
+        if not force and last and (time.time() - last) < ROUTE_RECHECK_GAP:
+            result = {"ok": True, "checked": time.time(), "skipped": "недавно проверяли",
+                      "next_in": int(ROUTE_RECHECK_GAP - (time.time() - last)),
+                      "probes": [], "actions": [],
+                      "secs": round(time.time() - started, 1)}
+            return result
+
+        overrides = read_route_overrides(app)
+        # Память между прогонами — та же, что у аудита: неудачная попытка в
+        # direct должна оставить кулдаун, иначе аудит через 10 минут повторит
+        # тот же опыт (сняла оверрайд → direct мёртв → вернула: два рестарта).
+        state = read_route_state(app)
+        now = time.time()
+        candidates = []
+        for dom, ent in overrides.items():
+            if str(ent.get("path") or "") != "proxy":
+                continue
+            if in_list(dom, YOUTUBE_GUARD_DOMAINS) or in_list(dom, ALWAYS_PROXY_FALLBACK):
+                continue
+            # `_own_override`, а не префикс: он же защищает решения guard'а по
+            # YouTube, у которых причина тоже начинается с «аудит».
+            if not _own_override(overrides, dom):
+                continue          # ручной оверрайд и решение guard — не трогаем
+            if now - _num(ent.get("ts")) > ROUTE_RECHECK_AGE:
+                candidates.append(dom)
+
+        if not candidates:
+            result = {"ok": True, "checked": time.time(), "verdict": "ok",
+                      "summary": "перепроверять нечего", "probes": [], "actions": [],
+                      "secs": round(time.time() - started, 1)}
+        elif not cli:
+            result = {"ok": False, "checked": time.time(), "verdict": "bad",
+                      "summary": "VPN CLI не найден — перепроверка невозможна",
+                      "probes": [], "actions": [],
+                      "secs": round(time.time() - started, 1)}
+        else:
+            socks = _vpn_socks(app)
+            for dom in candidates:
+                # Гистерезис: если в direct уже пробовали недавно и не вышло,
+                # снимать оверрайд нельзя — это ещё два перезапуска и обрыв
+                # трафика впустую. Оверрайд остаётся, домен ждёт кулдаун.
+                wait = route_cooldown(state, dom, "direct")
+                if wait > 0:
+                    probes.append({"domain": dom, "path": "proxy", "before": True,
+                                   "after": True, "action": "",
+                                   "detail": "не проверяю: в direct пробовали недавно, "
+                                             "следующая попытка через " + _fmt_cooldown(wait)})
+                    continue
+                item = {"domain": dom, "path": "proxy", "before": True, "after": True,
+                        "action": "", "detail": "был override proxy"}
+                probes.append(item)
+                res = cli_json_slow(cli, "route", "unset", dom, "--no-restart")
+                if not res.get("ok"):
+                    item["detail"] = ("не удалось снять оверрайд: "
+                                      + str(res.get("error") or "нет ответа CLI"))
+                    continue
+                stripped.append({"domain": dom, "item": item})
+            # Один перезапуск на всю пачку снятых оверрайдов. Без живого туннеля
+            # перезапускать нечего и нельзя: `omavpn restart` поднял бы VPN,
+            # который человек выключил.
+            restarted, why_restart = False, ""
+            if stripped and socks:
+                restarted, why_restart = _restart_vpn(cli)
+                if restarted:
+                    time.sleep(ROUTE_SETTLE)
+                else:
+                    for job in stripped:
+                        job["item"]["detail"] += "; VPN не перезапустился: " + why_restart
+            # Всё, что сняли, но ещё не перевели в окончательное решение. Если
+            # прогон прервётся (исключение, таймаут), except вернёт эти правила.
+            pending = {job["domain"]: job for job in stripped}
+            restored: list[str] = []
+            if stripped and socks and not restarted:
+                # Правило не применилось: проба «напрямую» показала бы старый
+                # маршрут, и оверрайд снялся бы по ложному «direct снова
+                # работает». Возвращаем как было и не трогаем до следующего раза.
+                for job in stripped:
+                    dom = job["domain"]
+                    pending.pop(dom, None)
+                    _route_switch(cli, dom, "proxy", "аудит: direct всё ещё не отвечает")
+                    job["item"].update({
+                        "path": "proxy", "after": True, "action": "keep",
+                        "detail": job["item"]["detail"]
+                                  + "; direct не проверяю: правило не применилось — "
+                                    "оверрайд оставлен",
+                    })
+                    actions.append({"domain": dom, "from": "proxy", "to": "proxy",
+                                    "reason": "VPN не перезапустился", "ok": False})
+            else:
+                for job in stripped:
+                    dom = job["domain"]
+                    item = job["item"]
+                    probe = probe_for(dom)
+                    direct_ok, res, direct_detail = _probe_once(probe)
+                    item.update({"code": res["code"], "secs": res["secs"]})
+                    if direct_ok:
+                        pending.pop(dom, None)
+                        route_state_mark(state, dom, "direct", True)   # кулдаун сброшен
+                        item.update({"path": "direct", "after": True, "action": "direct",
+                                     "detail": "direct снова работает (" + direct_detail
+                                               + ") — оверрайд снят"})
+                        actions.append({"domain": dom, "from": "proxy", "to": "direct",
+                                        "reason": "direct отвечает", "ok": True})
+                        continue
+                    # direct не ожил: это неудачная попытка в его сторону —
+                    # тот же счётчик, что ведёт аудит, иначе следующий прогон
+                    # аудита повторит переключение с двумя рестартами.
+                    route_state_mark(state, dom, "direct", False)
+                    if in_list(dom, BYPASS_DEPENDENT_DOMAINS):
+                        viable, why_not = bypass_viable()
+                        if not viable:
+                            direct_detail += (" (обход выключен: " + why_not
+                                              + " — прямой путь может ожить после включения zapret)")
+                    proxy_ok, proxy_detail = False, "нет SOCKS в xray.json"
+                    if socks:
+                        proxy_ok, _, proxy_detail = _probe_once(probe, socks=socks)
+                    if in_list(dom, YOUTUBE_GUARD_DOMAINS):
+                        # Группа YouTube живёт только прямым путём: в туннеле
+                        # видео не работает. Это та же политика, что у аудита
+                        # (YOUTUBE_GUARD_DOMAINS отсеиваются из кандидатов ещё
+                        # выше); раньше здесь стояло удалённое имя
+                        # NEVER_PROXY_DOMAINS, и NameError убивал прогон до
+                        # возврата снятых правил.
+                        pending.pop(dom, None)
+                        item.update({"path": "direct", "after": False,
+                                     "action": "leave-direct",
+                                     "detail": "direct: " + direct_detail + "; vpn: "
+                                               + proxy_detail
+                                               + "; видео в туннель не возвращаю"})
+                        actions.append({"domain": dom, "from": "proxy", "to": "direct",
+                                        "reason": "видео ходит только напрямую", "ok": False})
+                        continue
+                    restore = _route_switch(cli, dom, "proxy", "аудит: direct всё ещё не отвечает")
+                    pending.pop(dom, None)
+                    back_ok = bool(restore.get("ok"))
+                    if back_ok:
+                        restored.append(dom)
+                    item.update({"path": "proxy", "after": proxy_ok, "action": "restore",
+                                 "kept": True,
+                                 "detail": ("direct: " + direct_detail + "; vpn: " + proxy_detail
+                                            + ("; оверрайд возвращён" if back_ok
+                                               else "; оверрайд вернуть не удалось: "
+                                                  + str(restore.get("error") or "нет ответа CLI")))})
+                    # ok=False и kept=True: домен остался в proxy. Раньше тут
+                    # стояло ok = restore.ok and proxy_ok, и перепроверка
+                    # отчитывалась «исправлено 1» / verdict=fixed, хотя ничего
+                    # не исправлено — оверрайд просто вернули на место.
+                    actions.append({"domain": dom, "from": "direct", "to": "proxy",
+                                    "reason": "direct всё ещё не отвечает",
+                                    "ok": False, "kept": back_ok})
+                if restored and socks:
+                    # вернуть правила в силу. Неудачный рестарт не прячем:
+                    # оверрайд записан, но действует пока старый конфиг.
+                    back_ok, back_why = _restart_vpn(cli)
+                    if not back_ok:
+                        for job in stripped:
+                            if job["domain"] in restored:
+                                job["item"]["detail"] += ("; но VPN не перезапустился: "
+                                                          + back_why + " — оверрайд пока не действует")
+            # Действий «до» в перепроверке не бывает: фазы 0 (снятие залипших
+            # видео-оверрайдов) здесь нет, а оверрайды снимаются в этом же
+            # прогоне и попадают в `actions`. Раньше тут лежал склеенный список
+            # pre_actions + actions — мёртвый код из копипаста аудита.
+            ok = all(p["after"] for p in probes if not p.get("advisory"))
+            result = {
+                "ok": ok,
+                "checked": time.time(),
+                "verdict": "fixed" if any(a.get("ok") for a in actions)
+                           else ("ok" if ok else "bad"),
+                "summary": _audit_summary(probes, actions),
+                "count": len(probes),
+                "fixed": len([a for a in actions if a.get("ok")]),
+                "probes": probes,
+                "actions": actions,
+                "secs": round(time.time() - started, 1),
+            }
+    except Exception as exc:  # noqa: BLE001
+        # Перед отчётом об ошибке возвращаем всё, что успели снять, но не
+        # успели проверить: иначе домен остаётся на прямом пути, который
+        # никто не проверял, и ломается до следующего суточного прогона.
+        rolled: list[str] = []
+        rollback_why = ""
+        if cli and pending:
+            for dom, job in list(pending.items()):
+                res = _route_switch(cli, dom, "proxy", "аудит: перепроверка прервана")
+                back_ok = bool(res.get("ok"))
+                if back_ok:
+                    rolled.append(dom)
+                job["item"].update({
+                    "path": "proxy", "after": back_ok, "action": "restore",
+                    "kept": back_ok,
+                    "detail": job["item"].get("detail", "")
+                              + "; прогон прерван — оверрайд "
+                              + ("возвращён" if back_ok else "вернуть не удалось: "
+                                 + str(res.get("error") or "нет ответа CLI")),
+                })
+                actions.append({"domain": dom, "from": "direct", "to": "proxy",
+                                "reason": "исключение в перепроверке",
+                                "ok": False, "kept": back_ok})
+            pending.clear()
+            if rolled and socks:
+                back_ok, rollback_why = _restart_vpn(cli)
+                if not back_ok:
+                    for dom in rolled:
+                        for job in stripped:
+                            if job["domain"] == dom:
+                                job["item"]["detail"] += ("; но VPN не перезапустился: "
+                                                          + rollback_why
+                                                          + " — оверрайд пока не действует")
+        summary = "перепроверка маршрутов прервалась: " + str(exc)
+        if rolled:
+            summary += "; снятые оверрайды возвращены: " + str(len(rolled))
+            if rollback_why:
+                summary += " (VPN не перезапустился: " + rollback_why + ")"
+        elif pending:
+            summary += "; вернуть снятые оверрайды не удалось"
+        result = {"ok": False, "checked": time.time(), "verdict": "error",
+                  "summary": summary,
+                  "count": len(probes), "fixed": 0,
+                  "probes": probes, "actions": actions,
+                  "error": str(exc),
+                  "secs": round(time.time() - started, 1)}
+    finally:
+        # Сначала состояние, потом лок: следующий прогон, получивший лок,
+        # обязан увидеть свежие счётчики и соблюсти паузу. Раньше лок
+        # снимался первым, и перепроверка читала прежние кулдауны.
+        try:
+            save_route_state(app, state)
+        finally:
+            audit_unlock(fd)
+    if app:
+        write_json_cache(app, "route-audit-recheck.json", result)
+    return result
+
+
+def cached_route_audit(app: str) -> dict:
+    # CLI может исчезнуть (омархи обновился, бинарь переехал), а кэш остался:
+    # без запасного имени приложения виджет показывал пустой раздел.
+    app = app or _cache_app()
+    path = os.path.join(HOME, ".cache", app, "route-audit.json") if app else ""
+    data = _read_json(path)
+    if not isinstance(data, dict):
+        return {}
+    checked = _num(data.get("checked"))
+    data["age"] = int(max(0.0, time.time() - checked)) if checked else 0
+    data["stale"] = (not checked) or data["age"] > ROUTE_AUDIT_MAX_AGE
+    return data
+
+
+def read_sub(app: str) -> list:
+    path = os.path.join(HOME, ".cache", app, "sub.json") if app else ""
+    data = _read_json(path)
+    if isinstance(data, dict):
+        data = data.get("configs")
+    return data if isinstance(data, list) else []
+
+
+def extract_nodes(configs: list, profile_index: int) -> list:
+    if not (0 <= profile_index < len(configs)):
+        return []
+    cfg = configs[profile_index]
+    if not isinstance(cfg, dict):
+        return []
+    outbounds = cfg.get("outbounds")
+    if not isinstance(outbounds, list):
+        return []
+    out = []
+    for o in outbounds:
+        if not isinstance(o, dict) or o.get("protocol") not in PROXY_PROTOCOLS:
+            continue
+        st = _d(o.get("settings"))
+        address, port = "", 0
+        for key in ("vnext", "servers"):
+            seq = st.get(key)
+            if isinstance(seq, list) and seq and isinstance(seq[0], dict):
+                address = str(seq[0].get("address") or seq[0].get("server") or "")
+                port = int(_num(seq[0].get("port")))
+                break
+        # Каждое вложенное поле — через _d: провайдер может отдать
+        # realitySettings/tlsSettings/xhttpSettings списком или строкой, и
+        # `.get` на таком значении давал AttributeError (rc=1, пустой stdout).
+        stream = _d(o.get("streamSettings"))
+        detail = (_d(stream.get("realitySettings")).get("serverName")
+                  or _d(stream.get("tlsSettings")).get("serverName")
+                  or _d(stream.get("xhttpSettings")).get("host")
+                  or address)
+        out.append({"index": len(out), "tag": o.get("tag", "proxy"),
+                    "address": address, "port": port, "detail": str(detail)})
+    return out
+
+
+def tcp_ping(host: str, port: int, timeout: float = 1.5, tries: int = 2):
+    if not host or not port:
+        return None
+    best = None
+    for _ in range(tries):
+        try:
+            start = time.perf_counter()
+            with socket.create_connection((host, port), timeout=timeout):
+                dt = (time.perf_counter() - start) * 1000
+            best = dt if best is None else min(best, dt)
+        except OSError:
+            continue
+    return round(best) if best is not None else None
+
+
+def vpn_info(app: str, cli: str) -> dict:
+    if not cli:
+        return {"ok": False, "error": "VPN CLI не найден"}
+    profiles = cli_json(cli, "profiles").get("profiles")
+    if not isinstance(profiles, list):
+        profiles = []
+    st = cli_json(cli, "status")
+    profile_index = int(_num(st.get("profile_index")))
+    nodes = extract_nodes(read_sub(app), profile_index)
+    if nodes:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+            pings = list(pool.map(lambda n: tcp_ping(n["address"], n["port"]), nodes))
+        for node, ping in zip(nodes, pings):
+            node["ping_ms"] = ping
+    else:
+        nodes = cli_json(cli, "nodes").get("nodes")
+        if not isinstance(nodes, list):
+            nodes = []
+        for node in nodes:
+            if isinstance(node, dict):
+                node.setdefault("ping_ms", None)
+    node_index = st.get("node_index")
+    return {"ok": True, "app": app, "cli": cli,
+            "profile_index": profile_index,
+            "node_index": int(_num(node_index, -1)) if node_index is not None else -1,
+            "profiles": profiles, "nodes": nodes,
+            "updated": time.time()}
+
+
+def _gh_latest_tag(repo: str) -> str:
+    out = run(["curl", "-s", "--max-time", "15", "-H", "Accept: application/vnd.github+json",
+               f"https://api.github.com/repos/{repo}/releases/latest"], timeout=20)
+    try:
+        return str(json.loads(out).get("tag_name") or "").lstrip("v")
+    except ValueError:
+        return ""
+
+
+def _ver_tuple(value: str):
+    parts = re.findall(r"\d+", value or "")
+    return tuple(int(p) for p in parts[:4]) if parts else ()
+
+
+def zapret2_dir() -> str:
+    """Каталог zapret2 или "" — в песочнице настоящий /opt не читаем.
+
+    ``ZAPRET2_DIR_OVERRIDE`` — тот же override, что у ``zapret2-state.sh``:
+    им пользуются установщик, мигратор и тесты.
+    """
+    override = os.environ.get("ZAPRET2_DIR_OVERRIDE", "").strip()
+    if override:
+        return os.path.expanduser(override)
+    if os.environ.get("OMAVPN_ROOT", "").strip():
+        return ""
+    return ZAPRET2_DIR
+
+
+def zapret2_present() -> bool:
+    """Есть ли zapret2 (каталог установки). Пакет мог остаться и без каталога."""
+    path = zapret2_dir()
+    return bool(path) and os.path.isdir(path)
+
+
+def _zapret2_state_file() -> str:
+    """Системный файл фазы миграции (пишут мигратор и установщик под root)."""
+    override = os.environ.get("ZAPRET2_STATE_DIR", "").strip()
+    if override:
+        return os.path.join(os.path.expanduser(override), "zapret2.install-state")
+    if os.environ.get("OMAVPN_ROOT", "").strip():
+        return os.path.join(HOME, "etc", "omavpn", "zapret2.install-state")
+    return "/etc/omavpn/zapret2.install-state"
+
+
+def _zapret2_cache_file() -> str:
+    """Пользовательский кэш попыток. Каталог фиксирован: ``.cache/omavpn``."""
+    if os.environ.get("OMAVPN_ROOT", "").strip():
+        base = os.path.join(HOME, ".cache")
+    else:
+        base = os.path.expanduser(os.environ.get("XDG_CACHE_HOME", "").strip()
+                                  or os.path.join(HOME, ".cache"))
+    return os.path.join(base, "omavpn", "zapret2-install.json")
+
+
+#: Причины из shell-части — по-русски, без машинных имён в панели.
+_ZAPRET2_HINTS = {
+    "no_helper": "нужен AUR-хелпер (paru/yay)",
+    "needs-root-migration": "нужен root: запусти install.sh из терминала",
+    "package-installed": "пакет установлен, миграция не завершена",
+    "unmanaged-zapret2": "чужая установка: не управляется omavpn",
+    "already-managed": "уже под управлением omavpn",
+    "fresh-install-adopted": "свежая установка принята",
+    "migrated-from-zapret1": "zapret1 переведён на zapret2",
+    "manual-rollback": "выполнен ручной откат",
+    "manual-rollback-failed": "ручной откат не удался",
+}
+
+
+def _zapret2_hint(reason: str) -> str:
+    if reason in _ZAPRET2_HINTS:
+        return _ZAPRET2_HINTS[reason]
+    for prefix in ("deferred-aur-", "no-terminal-aur-"):
+        if reason.startswith(prefix):
+            return "нужен пароль: установка через AUR-хелпер"
+    for prefix in ("deferred-repo-", "no-terminal-repo-"):
+        if reason.startswith(prefix):
+            return "нужен пароль: установка пакета из репозитория"
+    return reason
+
+
+def _short_version(value: str) -> str:
+    """``1:1.0.8-1`` → ``1.0.8``: панели нужна версия, а не pkgver."""
+    text = str(value or "").split(":", 1)[-1]
+    return text.rsplit("-", 1)[0] if text.count("-") else text
+
+
+def zapret2_detail(state: dict) -> str:
+    """Строка для health: фаза, причина, бэкап и что сделать."""
+    phase = str(state.get("phase") or "")
+    version = _short_version(str(state.get("version") or ""))
+    with_version = ", " + version if version else ""
+    if phase == "adopted":
+        return "принят под управление omavpn" + with_version
+    if phase == "migrated":
+        return "zapret1 переведён на zapret2" + with_version
+    if phase == "installed":
+        return ("пакет установлен" + with_version
+                + ", миграция не завершена — запусти install.sh из терминала")
+    if phase == "pending":
+        hint = _zapret2_hint(str(state.get("reason") or ""))
+        return ("отложено" + (": " + hint if hint else "")
+                + " — запусти install.sh из терминала")
+    if phase == "failed":
+        backup = str(state.get("backup") or "")
+        text = "провал миграции"
+        if str(state.get("rollback") or "") == "failed":
+            text += ", откат не удался"
+        if backup:
+            text += "; бэкап " + backup
+        return text + " — повтори install.sh из терминала"
+    if phase == "foreign":
+        return "чужой zapret2 без метки omavpn — не управляется, миграция не предлагается"
+    if zapret2_present():
+        return "пакет есть, состояние неизвестно — запусти install.sh из терминала"
+    if state.get("deferred") or state.get("needs_user"):
+        return "не установлен, установка отложена"
+    return "не установлен: zapret1 продолжает работать"
+
+
+def zapret2_status() -> dict:
+    """Фаза миграции zapret2: системный state + пользовательский кэш.
+
+    Читаем сами, без ``omavpn_core``: скрипт ставится одним файлом и не тянет
+    пакет. Битый или отсутствующий файл — пустое состояние, не исключение.
+    """
+    state: dict[str, str] = {}
+    for line in _read_text(_zapret2_state_file()).splitlines():
+        key, sep, value = line.partition("=")
+        if sep and key.strip() in ZAPRET2_STATE_KEYS:
+            state[key.strip()] = value.strip()
+    phase = state.get("phase", "")
+    if phase not in ZAPRET2_PHASES:
+        phase = ""
+    cache = _read_json(_zapret2_cache_file())
+    cache = cache if isinstance(cache, dict) else {}
+    result = {
+        "phase": phase,
+        "reason": state.get("reason", "") if phase else "",
+        "package": state.get("package", ""),
+        "version": state.get("version", ""),
+        "backup": state.get("backup", ""),
+        "rollback": state.get("rollback", ""),
+        "deferred": bool(cache.get("deferred")),
+        "needs_user": bool(cache.get("needs_user")),
+        "upstream_version": str(cache.get("upstream_version") or ""),
+        "upstream_status": str(cache.get("upstream_status") or ""),
+    }
+    result["detail"] = zapret2_detail(result)
+    return result
+
+
+def installed_zapret_name() -> str:
+    """Имя установленного пакета zapret: zapret2-* или legacy zapret(-git)."""
+    packages = ZAPRET2_PKGS if zapret2_present() else ("zapret-git", "zapret")
+    for pkg in packages:
+        if run(["pacman", "-Q", pkg]).split()[:1] == [pkg]:
+            return pkg
+    return ""
+
+
+def installed_zapret_version() -> str:
+    pkg = installed_zapret_name()
+    if not pkg:
+        return ""
+    fields = run(["pacman", "-Q", pkg]).split()
+    return fields[1] if len(fields) > 1 and fields[0] == pkg else ""
+
+
+def installed_tgws_version() -> str:
+    return _read_text(TGWS_VERSION_FILE).strip()
+
+
+def _aur_version(pkg: str) -> str:
+    url = f"https://aur.archlinux.org/rpc/v5/info?arg%5B%5D={pkg}"
+    out = run(["curl", "-s", "--max-time", "15", url], timeout=20)
+    try:
+        results = json.loads(out).get("results") or []
+        return str(results[0].get("Version") or "") if results else ""
+    except (ValueError, IndexError):
+        return ""
+
+
+def _max_ver(*versions: str) -> str:
+    best = ""
+    for value in versions:
+        if value and _ver_tuple(value) > _ver_tuple(best):
+            best = value
+    return best
+
+
+def check_updates() -> dict:
+    def newer(installed, latest):
+        return bool(installed and latest and _ver_tuple(latest) > _ver_tuple(installed))
+
+    zap_installed = installed_zapret_version()
+    if zapret2_present():
+        # zapret2: пакет из AUR и исходники bol-van/zapret2. legacy-пакеты
+        # (zapret-git, bol-van/zapret) не предлагаем — это другая установка,
+        # и «обновление» поставило бы её второй поверх /opt/zapret2.
+        # Версию сверяем по имени установленного пакета: у zapret2-git свой AUR.
+        zap_aur = _aur_version(installed_zapret_name() or ZAPRET2_PKG)
+        zap_gh = _gh_latest_tag(ZAPRET2_REPO)
+    else:
+        zap_aur = _aur_version("zapret-git")
+        zap_gh = _gh_latest_tag(ZAPRET_REPOS[0])
+    zap_latest = _max_ver(zap_aur, zap_gh)
+    tg_installed = installed_tgws_version()
+    tg_latest = _gh_latest_tag(TGWS_REPO)
+    return {
+        "checked": time.time(),
+        "zapret": {"installed": zap_installed, "latest": zap_latest, "aur": zap_aur,
+                   "github": zap_gh, "update": newer(zap_installed, zap_latest)},
+        "tgwsproxy": {"installed": tg_installed, "latest": tg_latest, "update": newer(tg_installed, tg_latest)},
+    }
+
+
+def write_updates(app: str, data: dict) -> None:
+    write_json_cache(app, "updates.json", data)
+
+
+def cached_updates(app: str) -> dict:
+    path = os.path.join(HOME, ".cache", app, "updates.json") if app else ""
+    data = _read_json(path)
+    if not isinstance(data, dict):
+        return {}
+    if time.time() - _num(data.get("checked")) > UPDATES_MAX_AGE:
+        return {}
+    return data
+
+
+def run_rc(cmd: list[str], timeout: float = 900.0) -> tuple[int, str]:
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, errors="replace",
+                           timeout=timeout)
+        return p.returncode, ((p.stdout or "") + (p.stderr or "")).strip()
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return 1, ""
+
+
+def _gh_release_asset(repo: str, asset_name: str) -> dict:
+    out = run(["curl", "-s", "--max-time", "20", "-H", "Accept: application/vnd.github+json",
+               f"https://api.github.com/repos/{repo}/releases/latest"], timeout=25)
+    try:
+        data = json.loads(out)
+    except ValueError:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    for asset in data.get("assets") or []:
+        if isinstance(asset, dict) and asset.get("name") == asset_name:
+            return {"tag": str(data.get("tag_name") or "").lstrip("v"),
+                    "url": asset.get("browser_download_url") or "",
+                    "digest": str(asset.get("digest") or "")}
+    return {}
+
+
+def _sha256_file(path: str) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _launch_in_terminal(command: str) -> bool:
+    term = shutil.which("omarchy-launch-terminal")
+    if not term:
+        return False
+    try:
+        subprocess.Popen([term, "bash", "-lc", command], stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                         start_new_session=True)
+        return True
+    except OSError:
+        return False
+
+
+def tgws_unit() -> str:
+    """Имя существующего юнита tg-ws-proxy (новое системное или старое автозапуска)."""
+    for unit in TGWS_UNITS:
+        rc, _ = run_rc(["systemctl", "--user", "cat", unit], timeout=8)
+        if rc == 0:
+            return unit
+    return TGWS_UNITS[-1]
+
+
+def tgws_unit_active() -> bool:
+    """Запущен ли tg-ws-proxy как юнит, а не как случайный процесс."""
+    rc, _ = run_rc(["systemctl", "--user", "is-active", "--quiet", tgws_unit()],
+                   timeout=8)
+    return rc == 0
+
+
+#: Ассет релиза tg-ws-proxy под архитектуру машины. Официальные сборки есть
+#: только под amd64: на aarch64/armv7 ассета нет, и подменять рабочий прокси
+#: x86-бинарником нельзя — лучше честная ошибка, чем неработающий мост.
+_TGWS_ASSET_ARCH = {
+    "x86_64": "amd64",
+    "amd64": "amd64",
+    "aarch64": "arm64",
+    "arm64": "arm64",
+    "armv7l": "armv7",
+    "armv7": "armv7",
+}
+
+
+def tgws_asset_name() -> str:
+    """``TgWsProxy_linux_<arch>``; пусто, если сборки под эту машину нет."""
+    arch = _TGWS_ASSET_ARCH.get(os.uname().machine.lower(), "")
+    return f"TgWsProxy_linux_{arch}" if arch else ""
+
+
+def update_tgwsproxy() -> dict:
+    """Обновляет tg-ws-proxy из последнего релиза GitHub (sha256-дайджест из API)."""
+    asset_name = tgws_asset_name()
+    if not asset_name:
+        return {"ok": False,
+                "error": f"нет сборки tg-ws-proxy под {os.uname().machine}"}
+    meta = _gh_release_asset(TGWS_REPO, asset_name)
+    if not meta or not meta.get("url"):
+        if os.uname().machine.lower() not in ("x86_64", "amd64"):
+            return {"ok": False,
+                    "error": f"в релизе нет сборки под {os.uname().machine} — "
+                             "обновите из исходников: bash tgwsproxy/install.sh"}
+        return {"ok": False, "error": "не удалось получить релиз с GitHub"}
+    digest = str(meta.get("digest") or "").removeprefix("sha256:")
+    if not digest:
+        return {"ok": False, "error": "в релизе нет sha256-дайджеста — обнови вручную"}
+    version = meta["tag"]
+    tmp = os.path.join(HOME, ".cache", "tgwsproxy", f"{asset_name}-{version}.tmp")
+    os.makedirs(os.path.dirname(tmp), exist_ok=True)
+    rc, _ = run_rc(["curl", "-fL", "--retry", "3", "-sS", "-o", tmp, meta["url"]], timeout=900)
+    if rc != 0 or not os.path.exists(tmp):
+        return {"ok": False, "error": "не удалось скачать релиз"}
+    if _sha256_file(tmp) != digest:
+        os.remove(tmp)
+        return {"ok": False, "error": "sha256 не совпал — обновление отменено"}
+    binary = os.path.join(HOME, ".local", "bin", "tg-ws-proxy")
+    os.makedirs(os.path.dirname(binary), exist_ok=True)
+    unit_active = tgws_unit_active()
+    was_running = bool(run(["pgrep", "-x", "tg-ws-proxy"])) or unit_active
+    if os.path.exists(binary):
+        shutil.copy2(binary, binary + ".bak")
+    try:
+        # shutil.move, а не os.replace: кэш и ~/.local/bin могут лежать на
+        # разных файловых системах, и os.replace падал с EXDEV.
+        shutil.move(tmp, binary)
+    except OSError as exc:
+        return {"ok": False, "error": "не удалось заменить бинарь: " + str(exc)}
+    os.chmod(binary, 0o755)
+    version_file = os.path.join(HOME, ".local", "share", "tgwsproxy", "version")
+    os.makedirs(os.path.dirname(version_file), exist_ok=True)
+    with open(version_file, "w", encoding="utf-8") as handle:
+        handle.write(version + "\n")
+    if was_running:
+        # Если прокси живёт под юнитом автозапуска — перезапускаем юнит, а не
+        # плодим второй экземпляр. Раньше здесь был pkill: он убивал MainPID
+        # юнита, systemd помечал юнит завершённым, а guard следом поднимал его
+        # заново. Второй экземпляр не мог занять 1443, но оставался висеть
+        # с треем — и в системе оказывались два tg-ws-proxy.
+        unit = tgws_unit()
+        if unit_active or run_rc(["systemctl", "--user", "cat", unit],
+                                 timeout=8)[0] == 0:
+            # Юнит есть — работаем только через systemd: иначе процесс
+            # остаётся вне cgroup, `is-active` врёт, а автозапуск после
+            # перезагрузки не поднимает прокси (так и случилось на 1.11.4).
+            rc, _ = run_rc(["systemctl", "--user", "restart", unit], timeout=90)
+            if rc != 0:
+                rc, _ = run_rc(["systemctl", "--user", "enable", "--now", unit],
+                               timeout=90)
+            if rc == 0:
+                return {"ok": True, "version": version, "restarted": True,
+                        "unit": unit}
+        run(["pkill", "-x", "tg-ws-proxy"])
+        time.sleep(0.7)
+        subprocess.Popen([binary], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         stdin=subprocess.DEVNULL, start_new_session=True)
+    return {"ok": True, "version": version, "restarted": was_running}
+
+
+def aur_helper() -> str:
+    """Первый AUR-хелпер из PATH: paru, потом yay — как find_helper установщика."""
+    for name in ("paru", "yay"):
+        path = shutil.which(name)
+        if path:
+            return path
+    return ""
+
+
+def update_zapret() -> dict:
+    """zapret — установленный пакет zapret2-*: repo через pkexec, AUR через терминал.
+
+    Без zapret2 обновление не запускается: перенос zapret1 на zapret2 делает
+    ``omavpn-zapret2-install`` из мастера, с бэкапом и явным подтверждением.
+    Молчаливая миграция по клику «Обновить» недопустима.
+    """
+    if not zapret2_present():
+        return {"ok": False, "manual": True, "component": "zapret",
+                "error": "перенос на zapret2 — только через мастер с подтверждением"}
+
+    # У пользователя может стоять zapret2-git: обновляем тот пакет, что есть,
+    # а не навязываем bin-сборку (пакеты конфликтуют файлами).
+    pkg = installed_zapret_name() or ZAPRET2_PKG
+    helper = aur_helper()
+    term_cmd = ""
+    if helper:
+        term_cmd = (f"{shlex.quote(helper)} -S --noconfirm --needed "
+                    f"{shlex.quote(pkg)}; echo; read -rp 'Готово, нажми Enter…'")
+    manual_hint = f"{shlex.quote(helper) if helper else 'paru/yay'} -S {shlex.quote(pkg)}"
+    if run(["pacman", "-Si", pkg]):
+        # Сначала passwordless sudo: у пользователя может быть NOPASSWD ALL,
+        # а pkexec идёт через polkit и всё равно спрашивает пароль.
+        sudo = shutil.which("sudo")
+        if sudo:
+            rc, _ = run_rc([sudo, "-n", "pacman", "-S", "--noconfirm", "--needed", pkg],
+                           timeout=1800)
+            if rc == 0:
+                return {"ok": True, "package": pkg}
+        pkexec = shutil.which("pkexec")
+        if pkexec:
+            rc, _ = run_rc([pkexec, "pacman", "-S", "--noconfirm", "--needed", pkg], timeout=1800)
+            if rc == 0:
+                return {"ok": True, "package": pkg}
+        if term_cmd and _launch_in_terminal(term_cmd):
+            return {"ok": True, "deferred": True, "package": pkg,
+                    "message": f"обновление {pkg} открыто в терминале — введи пароль"}
+        return {"ok": False, "error": f"обнови {pkg} вручную: {manual_hint}"}
+    if term_cmd and _launch_in_terminal(term_cmd):
+        return {"ok": True, "deferred": True, "package": pkg,
+                "message": f"обновление {pkg} открыто в терминале — введи пароль"}
+    return {"ok": False, "error": f"обнови {pkg} вручную: {manual_hint}"}
+
+
+def zapret2_migrate_script() -> str:
+    """Мигратор: ``bin/../zapret`` (репозиторий) или ``~/.local/share/omavpn/zapret``."""
+    override = os.environ.get("OMAVPN_ZAPRET2_MIGRATE", "").strip()
+    if override:
+        return os.path.expanduser(override)
+    here = os.path.dirname(os.path.abspath(__file__))
+    candidates = (
+        os.path.normpath(os.path.join(here, "..", "zapret", "zapret2-migrate.sh")),
+        os.path.join(HOME, ".local", "share", "omavpn", "zapret", "zapret2-migrate.sh"),
+    )
+    for path in candidates:
+        if os.path.isfile(path):
+            return path
+    return ""
+
+
+def zapret2_migrate(execute: bool = False) -> dict:
+    """План (без root) или выполнение перехода zapret1 → zapret2.
+
+    Вывод — как у остального CLI: один JSON, признак ``ok`` внутри.
+    """
+    script = zapret2_migrate_script()
+    if not script:
+        return {"ok": False,
+                "error": "нет zapret2-migrate.sh: запусти install.sh из репозитория"}
+    if not execute:
+        rc, out = run_rc(["bash", script, "--plan"], timeout=60)
+        try:
+            plan = json.loads(out)
+        except ValueError:
+            return {"ok": False, "error": "мигратор вернул не JSON: "
+                    + (out[:200] or f"код {rc}")}
+        result = {"ok": rc == 0, "plan": plan}
+        if rc != 0:
+            result["error"] = f"zapret2-migrate.sh --plan завершился с кодом {rc}"
+        return result
+
+    sudo = shutil.which("sudo")
+    pkexec = shutil.which("pkexec")
+    via_sudo = False
+    if os.geteuid() == 0:
+        cmd = ["bash", script, "--migrate"]
+    elif sudo:
+        cmd = [sudo, "-n", "bash", script, "--migrate"]
+        via_sudo = True
+    elif pkexec:
+        cmd = [pkexec, "bash", script, "--migrate"]
+    else:
+        return {"ok": False, "error": "нужен root: запусти install.sh из терминала"}
+    rc, out = run_rc(cmd, timeout=1800)
+    if rc != 0 and via_sudo and pkexec:
+        # sudo без NOPASSWD молча отказал — дальше polkit (спросит пароль).
+        rc, out = run_rc([pkexec, "bash", script, "--migrate"], timeout=1800)
+    state = zapret2_status()
+    lines = [line.strip() for line in out.splitlines() if line.strip()]
+    message = lines[-1] if lines else ""
+    result = {"ok": rc == 0, "phase": state["phase"], "detail": state["detail"],
+              "message": message}
+    if rc != 0:
+        result["error"] = message or f"zapret2-migrate.sh завершился с кодом {rc}"
+    return result
+
+
+def update_components(app: str) -> dict:
+    """Обновляет компоненты с доступными обновлениями (клик по строке «Обновления»)."""
+    data = check_updates()
+    results: list[dict] = []
+    messages: list[str] = []
+    if (data.get("tgwsproxy") or {}).get("update"):
+        res = update_tgwsproxy()
+        res["component"] = "tg-ws-proxy"
+        results.append(res)
+        if res.get("ok"):
+            messages.append("tg-ws-proxy обновлён до " + str(res.get("version"))
+                            + (" (перезапущен)" if res.get("restarted") else ""))
+        else:
+            messages.append("tg-ws-proxy: " + str(res.get("error")))
+    if (data.get("zapret") or {}).get("update"):
+        res = update_zapret()
+        res["component"] = "zapret"
+        results.append(res)
+        if res.get("message"):
+            messages.append(str(res["message"]))
+        elif res.get("ok"):
+            messages.append("zapret обновлён")
+        else:
+            messages.append("zapret: " + str(res.get("error")))
+    # Второй поход в сеть нужен только если что-то действительно установилось:
+    # раньше check_updates() звался дважды всегда (8 запросов вместо 4).
+    write_updates(app, check_updates() if any(r.get("ok") for r in results) else data)
+    if not results:
+        return {"ok": True, "results": [], "messages": ["обновлений нет"]}
+    return {"ok": all(r.get("ok") for r in results), "results": results,
+            "messages": messages or ["готово"]}
+
+
+def collect(check: bool) -> dict:
+    """Агрегированный статус. Битый файл/сбой одного раздела не гасит весь JSON.
+
+    Раньше любое исключение (например `yt.json` = `[]`) давало rc=1 и пустой
+    stdout: виджет молча замирал на старом снимке. Теперь сбой раздела пишется
+    в `degraded`, а остальные данные отдаются как обычно.
+    """
+    app, cli = resolve_cli()
+    degraded: list[str] = []
+
+    def safe(name: str, func, default):
+        try:
+            return func()
+        except Exception:  # noqa: BLE001 — раздел не должен ронять весь статус
+            degraded.append(name)
+            return default
+
+    iface = safe("iface", wan_iface, "")
+    vpn = safe("vpn", lambda: vpn_status(cli),
+               {"installed": bool(cli), "running": False})
+    # CLI есть, а статус не прочитался (завис на 10 с, напечатал мусор): без
+    # отметки degraded виджет показывал «VPN не установлен» как факт.
+    if cli and not vpn.get("installed") and "vpn" not in degraded:
+        degraded.append("vpn")
+    # Признак «идёт подбор сервера» — из снапшота агента (задачи vpn.best/
+    # vpn.probe). Нужен бару и графу для своей анимации.
+    vpn["selecting"] = bool(vpn.get("selecting")) or safe(
+        "vpn_selecting", agent_vpn_selecting, False
+    )
+    tun_running = bool(vpn.get("running")) and vpn.get("mode") == "tun"
+    data = {
+        "ok": True,
+        "app": app,
+        "cli": cli,
+        "vpn": vpn,
+        "zapret": safe("zapret", lambda: zapret_status(iface), {}),
+        "tgwsproxy": safe("tgwsproxy", lambda: tgwsproxy_status(tun_running=tun_running), {}),
+        "direct": safe("direct", lambda: direct_status(app), {"file": "", "count": 0}),
+        "updates": safe("updates", lambda: cached_updates(app), {}),
+        "youtube": safe("youtube", lambda: cached_youtube(app), {}),
+        "health": safe("health", lambda: cached_health(app), {}),
+        "route_audit": safe("route_audit", lambda: cached_route_audit(app), {}),
+        "vpn_test": safe("vpn_test", lambda: read_vpn_test(app), {}),
+    }
+    if check:
+        data["checks"] = safe("checks", live_checks, {})
+    if degraded:
+        data["degraded"] = degraded
+    return data
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(prog="bypass-status", description="Статус всех обходов (JSON)")
+    ap.add_argument("--json", action="store_true", help="JSON (по умолчанию)")
+    ap.add_argument("--check", action="store_true", help="живые проверки доступности")
+    ap.add_argument("--vpn", action="store_true", help="профили/серверы подписки + TCP-пинг")
+    ap.add_argument("--updates", action="store_true", help="проверить обновления zapret/tg-ws-proxy")
+    ap.add_argument("--update-components", action="store_true",
+                    help="скачать и установить доступные обновления (zapret/tg-ws-proxy)")
+    ap.add_argument("--zapret2-migrate", action="store_true",
+                    help="переход zapret1 → zapret2: план (JSON); с --migrate — выполнить")
+    ap.add_argument("--migrate", action="store_true",
+                    help="с --zapret2-migrate: выполнить переход (нужен root/pkexec)")
+    ap.add_argument("--yt", action="store_true", help="проверить YouTube (страница + видео с googlevideo)")
+    ap.add_argument("--rescan-request", action="store_true", help="запросить перебор стратегий zapret")
+    ap.add_argument("--vpn-test", action="store_true",
+                    help="запустить тест серверов VPN (omavpn probe) фоном")
+    ap.add_argument("--optimize", action="store_true",
+                    help="подобрать лучший регион и сервер (omavpn best --apply) фоном")
+    ap.add_argument("--keep-profile", action="store_true",
+                    help="с --optimize: не менять регион, только сервер (авто-подбор)")
+    ap.add_argument("--health", action="store_true",
+                    help="комплексный тест текущей конфигурации (+ самовосстановление VPN)")
+    ap.add_argument("--health-json", action="store_true",
+                    help="комплексный тест без самовосстановления")
+    ap.add_argument("--route-audit", action="store_true",
+                    help="аудит маршрутов: нерабочий домен перевести на рабочий путь")
+    ap.add_argument("--route-audit-recheck", action="store_true",
+                    help="перепроверить оверрайды старше суток (вернуть домен на direct)")
+    args = ap.parse_args()
+    # --migrate без плана миграции молча ничего не делал: пользователь думал,
+    # что переход выполнен. Правая пара — только --zapret2-migrate [--migrate].
+    if args.migrate and not args.zapret2_migrate:
+        ap.error("--migrate работает только вместе с --zapret2-migrate")
+    if args.vpn:
+        app, cli = resolve_cli()
+        print(json.dumps(vpn_info(app, cli), ensure_ascii=False))
+        return 0
+    if args.updates:
+        app, _ = resolve_cli()
+        data = check_updates()
+        write_updates(app, data)
+        print(json.dumps(data, ensure_ascii=False))
+        return 0
+    if args.update_components:
+        app, _ = resolve_cli()
+        print(json.dumps(update_components(app), ensure_ascii=False))
+        return 0
+    if args.zapret2_migrate:
+        print(json.dumps(zapret2_migrate(args.migrate), ensure_ascii=False))
+        return 0
+    if args.yt:
+        app, _ = resolve_cli()
+        data = youtube_status()
+        write_json_cache(app, "yt.json", data)
+        print(json.dumps(data, ensure_ascii=False))
+        return 0
+    if args.rescan_request:
+        print(json.dumps(request_rescan(), ensure_ascii=False))
+        return 0
+    if args.vpn_test:
+        _, cli = resolve_cli()
+        print(json.dumps(start_vpn_test(cli), ensure_ascii=False))
+        return 0
+    if args.optimize:
+        _, cli = resolve_cli()
+        print(json.dumps(start_optimize(cli, args.keep_profile), ensure_ascii=False))
+        return 0
+    if args.health or args.health_json:
+        print(json.dumps(run_health(heal_vpn=not args.health_json), ensure_ascii=False))
+        return 0
+    if args.route_audit:
+        result = run_route_audit()
+        print(json.dumps(result, ensure_ascii=False))
+        return audit_exit_code(result)
+    if args.route_audit_recheck:
+        result = run_route_recheck()
+        print(json.dumps(result, ensure_ascii=False))
+        return audit_exit_code(result)
+    print(json.dumps(collect(args.check), ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

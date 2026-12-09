@@ -1,0 +1,187 @@
+#!/usr/bin/env python3
+"""Точка входа агента omavpn (Ф0): supervisor + JSON-RPC на unix-сокете.
+
+Запускается вручную::
+
+    OMAVPN_ROOT=/tmp/omavpn-test ./bin/omavpn-agent --verbose
+
+или через systemd --user (``system/omavpn-agent.service``). Никаких действий
+с сетью и VPN в Ф0 нет: цикл только читает настройки, пишет ``state.json`` и
+отвечает на запросы.
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import os
+import signal
+import sys
+import threading
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+LIB = REPO_ROOT / "lib"
+if str(LIB) not in sys.path:
+    sys.path.insert(0, str(LIB))
+
+from omavpn_core import paths  # noqa: E402
+from omavpn_core.server import AgentServer  # noqa: E402
+from omavpn_core.supervisor import (  # noqa: E402
+    DEFAULT_REFRESH,
+    Supervisor,
+    rotate_log,
+)
+
+log = logging.getLogger("omavpn.agent")
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="omavpn-agent",
+        description="Агент omavpn: состояние и JSON-RPC API на unix-сокете.",
+    )
+    parser.add_argument(
+        "--socket",
+        default=None,
+        help="путь к unix-сокету (по умолчанию <runtime>/omavpn/agent.sock)",
+    )
+    parser.add_argument(
+        "--once",
+        action="store_true",
+        help="выполнить один тик supervisor и выйти (без сокета)",
+    )
+    parser.add_argument(
+        "--refresh",
+        type=float,
+        default=DEFAULT_REFRESH,
+        help=f"период цикла supervisor, секунды (по умолчанию {DEFAULT_REFRESH:g})",
+    )
+    parser.add_argument("--verbose", action="store_true", help="логировать в stderr")
+    parser.add_argument(
+        "--no-status",
+        action="store_true",
+        help="не собирать статус (смоук-прогон без вызова bin/omavpn)",
+    )
+    parser.add_argument(
+        "--no-health",
+        action="store_true",
+        help="не запускать health-пробы (сеть)",
+    )
+    parser.add_argument(
+        "--no-traffic",
+        action="store_true",
+        help="не запускать сэмплер трафика",
+    )
+    parser.add_argument(
+        "--dry-run",
+        "--no-actions",
+        dest="dry_run",
+        action="store_true",
+        default=True,
+        help="FSM только решает, действия не выполняются (по умолчанию)",
+    )
+    parser.add_argument(
+        "--enable-actions",
+        dest="dry_run",
+        action="store_false",
+        help="разрешить реальные действия FSM (осторожно: трогает VPN)",
+    )
+    return parser
+
+
+def setup_logging(verbose: bool) -> Path:
+    """Логи в ``<state>/agent.log``; в stderr — только при ``--verbose``."""
+    state_dir = paths.ensure_dir(paths.state_dir())
+    log_path = state_dir / "agent.log"
+    # G8: лог не растёт бесконечно — старше 256 КБ уходит в agent.log.1.
+    rotate_log(log_path)
+    root = logging.getLogger()
+    root.setLevel(logging.DEBUG if verbose else logging.INFO)
+    for handler in list(root.handlers):
+        root.removeHandler(handler)
+        try:
+            handler.close()
+        except Exception:
+            pass
+    file_handler = logging.FileHandler(log_path, encoding="utf-8")
+    try:
+        os.chmod(log_path, 0o600)
+    except OSError:
+        pass
+    file_handler.setFormatter(
+        logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
+    )
+    root.addHandler(file_handler)
+    if verbose:
+        stream = logging.StreamHandler()
+        stream.setFormatter(logging.Formatter("%(levelname)s %(name)s: %(message)s"))
+        root.addHandler(stream)
+    return log_path
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    log_path = setup_logging(args.verbose)
+    log.info(
+        "старт агента: root=%s сокет=%s once=%s dry_run=%s",
+        paths.root(),
+        args.socket or "<по умолчанию>",
+        args.once,
+        args.dry_run,
+    )
+
+    if args.once:
+        supervisor = Supervisor(
+            refresh=args.refresh,
+            status_enabled=not args.no_status,
+            health_enabled=not args.no_health,
+            traffic_enabled=not args.no_traffic,
+            dry_run=args.dry_run,
+        )
+        try:
+            changed = supervisor.tick()
+        except Exception:
+            log.exception("тик --once упал")
+            return 1
+        print(f"tick ok, changed={str(changed).lower()} log={log_path}")
+        return 0
+
+    stop = threading.Event()
+
+    def handle_signal(signum, _frame):
+        log.info("получен сигнал %s, завершаюсь", signum)
+        stop.set()
+
+    signal.signal(signal.SIGTERM, handle_signal)
+    signal.signal(signal.SIGINT, handle_signal)
+
+    server = AgentServer(
+        socket_path=args.socket,
+        refresh=args.refresh,
+        status_enabled=not args.no_status,
+        health_enabled=not args.no_health,
+        traffic_enabled=not args.no_traffic,
+        dry_run=args.dry_run,
+    )
+    try:
+        server.start()
+    except OSError as exc:
+        log.error("не удалось поднять сокет %s: %s", server.socket_path, exc)
+        print(f"omavpn-agent: не удалось поднять сокет {server.socket_path}: {exc}", file=sys.stderr)
+        return 2
+
+    log.info("агент запущен: pid=%s сокет=%s", os.getpid(), server.socket_path)
+    try:
+        while not stop.wait(0.5):
+            if not server.running:
+                log.warning("API остановился сам — выхожу")
+                break
+    finally:
+        server.stop()
+        log.info("агент остановлен")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

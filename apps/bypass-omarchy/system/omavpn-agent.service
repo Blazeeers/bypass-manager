@@ -1,0 +1,22 @@
+[Unit]
+Description=omavpn agent — состояние VPN и JSON-RPC API
+Documentation=https://github.com/Blazeeers/bypass-omarchy
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/omavpn-agent
+Restart=on-failure
+RestartSec=2
+# xray и sing-box запускаются через setsid, но остаются в cgroup агента.
+# Без KillMode=process перезапуск/обновление агента убивает живой туннель.
+# Guard и route-audit уже используют process по той же причине.
+KillMode=process
+TimeoutStopSec=15
+# WatchdogSec намеренно не задан: sd_notify в Ф0 не реализован. Включим вместе
+# с настоящим циклом проверок (Ф1/Ф4).
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=default.target

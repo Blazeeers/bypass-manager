@@ -1,0 +1,12 @@
+[Unit]
+Description=Rebuild omavpn TUN after a network change or resume
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/omavpn-net-rebuild
+TimeoutStartSec=120
+# xray/sing-box запускаются из этого юнита; после oneshot они должны остаться,
+# иначе туннель умрёт сразу после «успешной» пересборки.
+KillMode=process

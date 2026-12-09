@@ -1,0 +1,383 @@
+#!/usr/bin/env python3
+"""Клиент агента omavpn: ``status | watch | action | job | report | setup-plan | restart-agent``.
+
+Тонкая обёртка над JSON-RPC на unix-сокете. Никакой бизнес-логики: CLI —
+только транспорт (план 3.1). Если агент не запущен — понятное сообщение и
+код возврата 2.
+
+``report``, ``setup-plan`` и ``restart-agent`` — для сторонних ИИ-агентов:
+``report`` собирает read-only отчёт без агента, ``setup-plan`` печатает
+упорядоченный план установки без выполнения действий, ``restart-agent``
+перезапускает только ``omavpn-agent.service``. Других меняющих команд в
+поддержке нет.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import socket
+import sys
+from pathlib import Path
+from typing import Any
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+LIB = REPO_ROOT / "lib"
+if str(LIB) not in sys.path:
+    sys.path.insert(0, str(LIB))
+
+from omavpn_core import setup, support  # noqa: E402
+from omavpn_core.api import default_socket_path  # noqa: E402
+_RPC_TIMEOUT = 10.0
+#: Методы, которые законно работают дольше быстрого чтения. Значения
+#: согласованы с таймаутами lib/omavpn_core: vpn.ACTION_TIMEOUT=120 с,
+#: checks.run — до 10 проверок по 30 с, updates install — до 900 с.
+_METHOD_TIMEOUTS = {
+    "vpn.on": 130.0,
+    "vpn.off": 130.0,
+    "vpn.restart": 130.0,
+    "vpn.select": 130.0,
+    "profile.apply": 130.0,
+    "profile.remove": 130.0,
+    "preset.apply": 130.0,
+    "route.set": 130.0,
+    "route.unset": 130.0,
+    "telegram.mode": 130.0,
+    "refilter.on": 130.0,
+    "refilter.off": 130.0,
+    "zapret.rescan": 130.0,
+    "route.audit_apply": 320.0,
+    "refilter.update": 320.0,
+    "checks.run": 320.0,
+    "wizard.test": 320.0,
+    "zapret.start": 40.0,
+    "zapret.stop": 40.0,
+    "zapret.restart": 40.0,
+    "tgws.start": 40.0,
+    "tgws.restart": 40.0,
+    "wizard.quick_setup": 420.0,
+    "wizard.vpn_setup": 420.0,
+    "wizard.dpi_plan": 50.0,
+    "wizard.dpi_prepare": 180.0,
+    "wizard.dpi_install": 960.0,
+    "updates.check": 120.0,
+    "updates.auto": 120.0,
+    "updates.update_all": 960.0,
+    "updates.update_component": 960.0,
+    # «Отключить всё»: vpn.off до 120 с + юнит моста + zapret (systemctl до
+    # 30 с) + проба. Держим тот же дедлайн, что панель (Backend.qml).
+    "panic.disable_all": 200.0,
+    # Панель держит эти методы 30 с (Backend.qml::_timeoutFor); без записи
+    # CLI обрывал бы transfer.import/history.get на базовых 10 с.
+    "transfer.import": 30.0,
+    "history.get": 30.0,
+}
+
+
+def _timeout_for(method: str, override: float | None) -> float:
+    if override is not None:
+        return max(0.1, float(override))
+    return _METHOD_TIMEOUTS.get(method, _RPC_TIMEOUT)
+
+
+class CtlError(RuntimeError):
+    """Ошибка клиента: агент недоступен, RPC вернул ошибку, плохие аргументы."""
+
+
+def _dumps(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def _connect(path: Path, timeout: float | None = _RPC_TIMEOUT) -> socket.socket:
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    if timeout is not None:
+        sock.settimeout(timeout)
+    try:
+        sock.connect(str(path))
+    except OSError as exc:
+        sock.close()
+        raise CtlError(
+            f"агент не запущен или сокет недоступен: {path} ({exc.strerror or exc})"
+        ) from exc
+    return sock
+
+
+def _rpc(
+    path: Path,
+    method: str,
+    params: dict[str, Any] | None = None,
+    *,
+    timeout: float | None = _RPC_TIMEOUT,
+) -> Any:
+    sock = _connect(path, timeout=timeout)
+    try:
+        request = {"jsonrpc": "2.0", "id": 1, "method": method}
+        if params is not None:
+            request["params"] = params
+        sock.sendall((_dumps(request) + "\n").encode("utf-8"))
+        reader = sock.makefile("rb")
+        try:
+            raw = reader.readline()
+        finally:
+            reader.close()
+    except (socket.timeout, TimeoutError) as exc:
+        # Дедлайн — обычный отказ клиента, а не падение: main ловит CtlError
+        # и возвращает код 2. Прочие OSError не скрываем — это реальные сбои.
+        limit = f"{timeout:g} с" if timeout is not None else "отведённое время"
+        raise CtlError(f"агент не ответил за {limit}: {method}") from exc
+    finally:
+        sock.close()
+    if not raw:
+        raise CtlError("агент закрыл соединение без ответа")
+    try:
+        response = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise CtlError(f"ответ агента не JSON: {exc}") from exc
+    if "error" in response:
+        error = response["error"]
+        raise CtlError(
+            "ошибка RPC: {} (код {})".format(
+                error.get("message", "?"), error.get("code", "?")
+            )
+        )
+    return response.get("result")
+
+
+# --- подкоманды ------------------------------------------------------------
+def cmd_status(args: argparse.Namespace) -> int:
+    result = _rpc(args.socket, "status.get")
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_watch(args: argparse.Namespace) -> int:
+    params: dict[str, Any] = {}
+    if args.count is not None:
+        if args.count <= 0:
+            raise CtlError("--count должен быть > 0")
+        params["count"] = args.count
+    if args.types:
+        params["types"] = [item.strip() for item in args.types.split(",") if item.strip()]
+    sock = _connect(args.socket, timeout=None)
+    shown = 0
+    try:
+        request = {"jsonrpc": "2.0", "id": 1, "method": "events.watch"}
+        if params:
+            request["params"] = params
+        sock.sendall((_dumps(request) + "\n").encode("utf-8"))
+        reader = sock.makefile("rb")
+        try:
+            for raw in reader:
+                line = raw.decode("utf-8", "replace").strip()
+                if not line:
+                    continue
+                try:
+                    message = json.loads(line)
+                except ValueError:
+                    continue
+                if message.get("method") == "event":
+                    event = message.get("params", {})
+                    print(_dumps(event), flush=True)
+                    shown += 1
+                    if args.count is not None and shown >= args.count:
+                        break
+                elif "error" in message:
+                    error = message["error"]
+                    raise CtlError(
+                        "ошибка RPC: {} (код {})".format(
+                            error.get("message", "?"), error.get("code", "?")
+                        )
+                    )
+                elif "result" in message:
+                    break
+        finally:
+            reader.close()
+    except KeyboardInterrupt:
+        return 0
+    finally:
+        sock.close()
+    return 0
+
+
+def cmd_action(args: argparse.Namespace) -> int:
+    params: dict[str, Any] | None = None
+    if args.json_args is not None:
+        try:
+            parsed = json.loads(args.json_args)
+        except ValueError as exc:
+            raise CtlError(f"аргументы не JSON: {exc}") from exc
+        if not isinstance(parsed, dict):
+            raise CtlError("аргументы должны быть JSON-объектом")
+        params = parsed
+    result = _rpc(
+        args.socket,
+        args.method,
+        params,
+        timeout=_timeout_for(args.method, args.timeout),
+    )
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_job(args: argparse.Namespace) -> int:
+    if args.job_command == "list":
+        result = _rpc(args.socket, "jobs.list")
+    else:
+        if not args.job_id:
+            raise CtlError("нужен job_id")
+        method = "job.status" if args.job_command == "status" else "job.cancel"
+        result = _rpc(args.socket, method, {"job_id": args.job_id})
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_report(args: argparse.Namespace) -> int:
+    """Read-only отчёт поддержки; работает без запущенного агента."""
+    report = support.build_report(live=bool(args.live))
+    text = json.dumps(report, ensure_ascii=False, indent=2)
+    if args.output:
+        try:
+            Path(args.output).expanduser().write_text(text + "\n", encoding="utf-8")
+        except OSError as exc:
+            raise CtlError(f"не удалось записать отчёт: {exc}") from exc
+        print(
+            "omavpnctl: отчёт записан в {} (state: {})".format(
+                args.output, report["state"]["status"]
+            ),
+            file=sys.stderr,
+        )
+    else:
+        print(text)
+    return support.report_exit_code(report)
+
+
+def cmd_setup_plan(args: argparse.Namespace) -> int:
+    """План установки для текущего состояния: JSON, без выполнения действий."""
+    data = setup.plan()
+    text = json.dumps(data, ensure_ascii=False, indent=2)
+    if args.output:
+        try:
+            Path(args.output).expanduser().write_text(text + "\n", encoding="utf-8")
+        except OSError as exc:
+            raise CtlError(f"не удалось записать план: {exc}") from exc
+        print(
+            "omavpnctl: план записан в {} (следующий шаг: {})".format(
+                args.output, data["next"] or "всё готово"
+            ),
+            file=sys.stderr,
+        )
+    else:
+        print(text)
+    return 0
+
+
+def cmd_restart_agent(_args: argparse.Namespace) -> int:
+    """Единственное разрешённое изменение: restart omavpn-agent.service."""
+    result = support.restart_agent()
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    if result.get("ok"):
+        print(
+            "omavpnctl: агент перезапущен; VPN, zapret и tg-ws-proxy не затрагивались",
+            file=sys.stderr,
+        )
+        return 0
+    print(
+        "omavpnctl: перезапуск агента не удался — смотри stderr в JSON выше",
+        file=sys.stderr,
+    )
+    return 1
+
+
+# --- CLI -------------------------------------------------------------------
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="omavpnctl",
+        description="Клиент агента omavpn (unix-socket, JSON-RPC 2.0).",
+    )
+    parser.add_argument(
+        "--socket",
+        default=None,
+        help="путь к unix-сокету (по умолчанию <runtime>/omavpn/agent.sock)",
+    )
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    status = subparsers.add_parser("status", help="напечатать снапшот JSON")
+    status.set_defaults(func=cmd_status)
+
+    watch = subparsers.add_parser("watch", help="поток событий NDJSON")
+    watch.add_argument("--count", type=int, default=None, help="остановиться после N событий")
+    watch.add_argument("--types", default=None, help="фильтр типов через запятую")
+    watch.set_defaults(func=cmd_watch)
+
+    action = subparsers.add_parser("action", help="вызвать метод API")
+    action.add_argument("method", help="например, status.get или vpn.on")
+    action.add_argument("json_args", nargs="?", default=None, help='JSON-объект аргументов, e.g. \'{"job_id":"j-1"}\'')
+    action.add_argument(
+        "--timeout",
+        type=float,
+        default=None,
+        help="свой таймаут, секунды (по умолчанию — по методу)",
+    )
+    action.set_defaults(func=cmd_action)
+
+    job = subparsers.add_parser("job", help="задачи агента")
+    job_sub = job.add_subparsers(dest="job_command", required=True)
+    job_list = job_sub.add_parser("list", help="список задач")
+    job_list.set_defaults(func=cmd_job, job_id=None)
+    job_status = job_sub.add_parser("status", help="статус задачи")
+    job_status.add_argument("job_id")
+    job_status.set_defaults(func=cmd_job)
+    job_cancel = job_sub.add_parser("cancel", help="отменить задачу")
+    job_cancel.add_argument("job_id")
+    job_cancel.set_defaults(func=cmd_job)
+
+    report = subparsers.add_parser(
+        "report",
+        help="read-only отчёт поддержки (работает без агента)",
+    )
+    report.add_argument(
+        "--live",
+        action="store_true",
+        help="выполнить свои проверки (сеть; по умолчанию выключено)",
+    )
+    report.add_argument(
+        "--output",
+        default=None,
+        help="записать отчёт в файл (по умолчанию — stdout)",
+    )
+    report.set_defaults(func=cmd_report)
+
+    setup_plan = subparsers.add_parser(
+        "setup-plan",
+        help="план установки и настройки для текущего состояния (read-only)",
+    )
+    setup_plan.add_argument(
+        "--output",
+        default=None,
+        help="записать план в файл (по умолчанию — stdout)",
+    )
+    setup_plan.set_defaults(func=cmd_setup_plan)
+
+    restart = subparsers.add_parser(
+        "restart-agent",
+        help="перезапустить только omavpn-agent.service (VPN не затрагивается)",
+    )
+    restart.set_defaults(func=cmd_restart_agent)
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    args.socket = Path(args.socket) if args.socket else default_socket_path()
+    try:
+        return args.func(args)
+    except CtlError as exc:
+        print(f"omavpnctl: {exc}", file=sys.stderr)
+        return 2
+    except KeyboardInterrupt:
+        return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

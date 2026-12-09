@@ -1,0 +1,33 @@
+#!/bin/bash
+# omavpn-net — root-триггер NetworkManager / system-sleep.
+#
+# Единственная задача: по событию «сеть поднялась» или «post после сна» попросить
+# systemd ПОЛЬЗОВАТЕЛЯ запустить omavpn-net-rebuild.service. Root здесь не
+# исполняет пользовательские файлы и не делает сетевых проб; вся логика — в
+# пользовательском юните. Ставится как
+# /etc/NetworkManager/dispatcher.d/95-omavpn-net (root:root 0755).
+#
+# NM зовёт: $1=интерфейс $2=действие (up, down, dhcp4-change…).
+# system-sleep зовёт: $1=pre|post $2=suspend|hibernate.
+set -u
+
+U=@USER@
+UID_N=@UID@
+first="${1:-}"
+second="${2:-}"
+
+if [ "$first" = "post" ]; then
+    :                       # system-sleep, фаза post — работаем
+elif [ "$second" = "up" ] || [ "$second" = "dhcp4-change" ]; then
+    :                       # NM: интерфейс поднялся
+else
+    exit 0                  # pre, down, удаление адреса — не наш случай
+fi
+[ "$first" = "lo" ] && exit 0
+
+runuser -u "$U" -- env \
+    XDG_RUNTIME_DIR="/run/user/$UID_N" \
+    DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$UID_N/bus" \
+    systemctl --user start --no-block omavpn-net-rebuild.service \
+    >/dev/null 2>&1 || true
+exit 0

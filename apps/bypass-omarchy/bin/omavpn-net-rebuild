@@ -1,0 +1,128 @@
+#!/bin/bash
+# omavpn-net-rebuild — пользовательский worker после смены сети/выхода из сна.
+#
+# Запускается НЕ от root: systemd --user юнитом omavpn-net-rebuild.service.
+# Root-хук NetworkManager/sleep только просит systemd пользователя запустить
+# этот юнит, поэтому root не исполняет пользовательский код.
+#
+# Проверяет SOCKS и TUN, при необходимости делает `omavpn restart`. Пишет в
+# journal с меткой omavpn-net; rate-limit — 60 секунд.
+set -uo pipefail
+
+HOME_DIR="${HOME:?}"
+RUNTIME="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+MARK="$RUNTIME/omavpn-net.last"
+# OMAVPN_ROOT (песочница) сдвигает все файлы CLI: состояние и CLI ищем там же,
+# иначе worker читал бы настоящий $HOME, а перезапускал копию из песочницы.
+BASE="${OMAVPN_ROOT:-$HOME_DIR}"
+SYS_BIN="${OMAVPN_SYSTEM_BIN:-/usr/local/libexec/omavpn}"
+SBLOG="$BASE/.local/state/omavpn/singbox.log"
+# Рабочий CLI — пользовательский: его обновляет панель. Root-копия — fallback
+# для установок, где пользовательского бинарника нет.
+OMAVPN="$BASE/.local/bin/omavpn"
+[ -x "$OMAVPN" ] || OMAVPN="$SYS_BIN/omavpn"
+PROBE="https://www.cloudflare.com/cdn-cgi/trace"
+
+log() { logger -t omavpn-net -- "$*" 2>/dev/null || true; }
+
+if [ ! -x "$OMAVPN" ]; then
+  log "CLI не найден: $BASE/.local/bin/omavpn и $SYS_BIN/omavpn — не восстанавливаю"
+  exit 0
+fi
+
+now=$(date +%s)
+log "старт: пересборка TUN после события сети/сна"
+
+# Сеть после сна появляется не сразу: ждём default route максимум 30 с.
+i=0
+while [ "$i" -lt 15 ]; do
+  ip route show default 2>/dev/null | grep -q . && break
+  sleep 2
+  i=$((i + 1))
+done
+if ! ip route show default 2>/dev/null | grep -q .; then
+  log "нет default route через 30 с — не трогаю"
+  exit 0
+fi
+
+# Не поднимаем VPN, который человек выключил: NetworkManager зовёт нас и при
+# обычном переподключении Wi-Fi, а `omavpn restart` безусловно запускает
+# туннель. Живой туннель (running=true) восстанавливаем даже без сессии —
+# так чинятся установки, где state.json остался от прежнего запуска.
+SESSION="$BASE/.local/state/omavpn/liveness-session.json"
+STATUS_JSON=$("$OMAVPN" --json status 2>/dev/null || true)
+running=$(printf '%s' "$STATUS_JSON" | jq -r '.running // false' 2>/dev/null || echo false)
+# Режим и здоровье стека TUN берём из того же снимка: без них обычная проба
+# «в интернет» проходит через физическую сеть и выдаёт мёртвый TUN за живой.
+mode=$(printf '%s' "$STATUS_JSON" | jq -r '.mode // "tun"' 2>/dev/null || echo tun)
+sbox_alive=$(printf '%s' "$STATUS_JSON" | jq -r '.sbox_alive // false' 2>/dev/null || echo false)
+iface=$(printf '%s' "$STATUS_JSON" | jq -r '.tun_iface // "omavpn0"' 2>/dev/null || echo omavpn0)
+session=$(jq -r '.state // empty' "$SESSION" 2>/dev/null || true)
+if [ "$running" != "true" ] && [ "$session" != "on" ]; then
+  log "VPN выключен (running=$running, session=${session:-нет}) — не восстанавливаю"
+  exit 0
+fi
+
+# Анти-флап: не чаще одного восстановления в 60 с.
+last=$(cat "$MARK" 2>/dev/null)
+case "${last:-}" in ''|*[!0-9]*) last=0 ;; esac
+if [ $(( now - last )) -lt 60 ]; then
+  log "пропуск: восстановление было $(( now - last )) с назад"
+  exit 0
+fi
+
+# Свежий признак «sing-box не нашёл default interface» = туннель собран мимо
+# сети. Старые записи (лог не менялся 2 минуты) не считаем.
+route_lost=0
+if [ -f "$SBLOG" ]; then
+  mt=$(stat -c %Y "$SBLOG" 2>/dev/null || echo 0)
+  if [ $(( now - mt )) -le 120 ] \
+      && tail -n 40 "$SBLOG" 2>/dev/null | grep -q 'missing default interface'; then
+    route_lost=1
+  fi
+fi
+
+# Две пробы: SOCKS (xray+нода) и обычный запрос (путь через TUN).
+socks=$(curl -4 -s -o /dev/null -w '%{http_code}' --max-time 8 \
+  --socks5-hostname 127.0.0.1:10808 "$PROBE" 2>/dev/null)
+tun=$(curl -4 --noproxy '*' -s -o /dev/null -w '%{http_code}' --max-time 8 \
+  "$PROBE" 2>/dev/null)
+case "${socks:-000}" in 2??|3??) socks_ok=1 ;; *) socks_ok=0 ;; esac
+case "${tun:-000}" in 2??|3??) tun_ok=1 ;; *) tun_ok=0 ;; esac
+
+# Для режима tun одной пробы мало: если sing-box умер, а сессия осталась on,
+# запрос уходит через физическую сеть и выглядит успешным. TUN считается
+# живым, только когда жив процесс sing-box, есть интерфейс и в таблицах есть
+# маршруты через него. В режиме proxy TUN не нужен вовсе.
+tun_stack_ok=0
+if [ "$mode" != "tun" ]; then
+  tun_stack_ok=1
+elif [ "$sbox_alive" = "true" ] \
+     && ip link show dev "$iface" >/dev/null 2>&1 \
+     && ip route show table all 2>/dev/null | grep -q " dev $iface"; then
+  tun_stack_ok=1
+fi
+
+healthy=0
+if [ "$mode" = "tun" ]; then
+  [ "$socks_ok" = 1 ] && [ "$tun_ok" = 1 ] && [ "$tun_stack_ok" = 1 ] && healthy=1
+else
+  # proxy: проверяем рабочий SOCKS; прямой интернет тут не признак TUN.
+  [ "$socks_ok" = 1 ] && healthy=1
+fi
+
+if [ "$healthy" = 1 ] && [ "$route_lost" = 0 ]; then
+  log "в порядке: mode=$mode socks=$socks tun=$tun tun_stack=$tun_stack_ok iface=$iface — ничего не перезапускаю"
+  exit 0
+fi
+
+printf '%s\n' "$now" >"$MARK" 2>/dev/null || true
+log "восстановление: mode=$mode socks=$socks tun=$tun tun_stack=$tun_stack_ok sbox=$sbox_alive iface=$iface route_lost=$route_lost"
+out=$("$OMAVPN" restart 2>&1)
+rc=$?
+log "omavpn restart: код $rc${out:+ — $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-200)}"
+sleep 3
+st=$("$OMAVPN" status 2>&1 | head -1)
+log "после: ${st:-статус не получен}"
+if [ "$rc" -ne 0 ]; then exit "$rc"; fi
+exit 0

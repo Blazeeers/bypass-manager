@@ -1,0 +1,26 @@
+singleton Backend 1.0 Backend.qml
+Card 1.0 Card.qml
+StatusIcon 1.0 StatusIcon.qml
+TabStrip 1.0 TabStrip.qml
+TabView 1.0 TabView.qml
+Header 1.0 Header.qml
+AppPanel 1.0 AppPanel.qml
+NetworkMap 1.0 NetworkMap.qml
+TrafficGraph 1.0 TrafficGraph.qml
+ServiceRow 1.0 ServiceRow.qml
+HealthList 1.0 HealthList.qml
+ActivityList 1.0 ActivityList.qml
+UpdatesCard 1.0 UpdatesCard.qml
+TelegramCard 1.0 TelegramCard.qml
+PanicButton 1.0 PanicButton.qml
+VpnCard 1.0 VpnCard.qml
+ServerList 1.0 ServerList.qml
+ProfileCard 1.0 ProfileCard.qml
+SettingRow 1.0 SettingRow.qml
+Segmented 1.0 Segmented.qml
+Wizard 1.0 Wizard.qml
+DiagnoseCard 1.0 DiagnoseCard.qml
+ChecksEditor 1.0 ChecksEditor.qml
+PresetChips 1.0 PresetChips.qml
+VpnMini 1.0 VpnMini.qml
+StandardRoutes 1.0 StandardRoutes.qml

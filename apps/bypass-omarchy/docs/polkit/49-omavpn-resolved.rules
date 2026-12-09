@@ -1,0 +1,32 @@
+// Разрешить локальному пользователю менять DNS и маршрут по умолчанию через
+// systemd-resolved без пароля. Причина: sing-box при включении и выключении
+// TUN (auto_route) перенастраивает DNS через D-Bus org.freedesktop.resolve1,
+// и polkit каждый раз показывал запрос пароля — по одному на каждое omavpn
+// on/off.
+//
+// Установка (один раз, нужен пароль):
+//   sudo install -m 0644 49-omavpn-resolved.rules /etc/polkit-1/rules.d/
+//   sudo systemctl restart polkit
+//
+// Разрешены ровно четыре действия — те, что реально вызывает sing-box:
+//   set-dns-servers, set-domains, set-default-route, revert.
+// Все остальные действия resolve1 (DNSSEC, настройки multicast-запросов,
+// публикация служб) по-прежнему требуют пароль — открыт только список выше.
+// Правило действует только для локальной активной сессии и только для
+// интерфейса omavpn0.
+//
+// Замени USER_NAME на своё имя пользователя, если оно другое.
+polkit.addRule(function (action, subject) {
+    var USER_NAME = "USER_NAME";
+    var allowed = [
+        "org.freedesktop.resolve1.set-dns-servers",
+        "org.freedesktop.resolve1.set-domains",
+        "org.freedesktop.resolve1.set-default-route",
+        "org.freedesktop.resolve1.revert"
+    ];
+    if (subject.user !== USER_NAME) return polkit.Result.NOT_HANDLED;
+    if (!subject.local || !subject.active) return polkit.Result.NOT_HANDLED;
+    if (action.lookup("interface") !== "omavpn0") return polkit.Result.NOT_HANDLED;
+    if (allowed.indexOf(String(action.id)) >= 0) return polkit.Result.YES;
+    return polkit.Result.NOT_HANDLED;
+});
