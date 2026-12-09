@@ -6,6 +6,25 @@
 
 ## [Unreleased]
 
+### Добавлено (фаза 1, шаг B: все пути загрузок tray — на манифест)
+- Ядро: ComponentInstaller поддерживает форму `file` (одиночный файл
+  релиза); порядок проверок — форма → pinned → имя файла → sha256 → URL
+  (D-018). Манифест: сплит `zapret` (assets, windows/amd64, тег 2.0.0)
+  + `zapret2` (file, linux, v1.0.8, manual).
+- Tray: швы `_fetch_verified`/`_pinned_version` (ленивый импорт
+  manager); мигрированы `install_zapret`, `install_tgws`,
+  `update_zapret`, `_install_xray` (часовая автоустановка),
+  `blocked.update` — дыра «latest без хеша» закрыта во всех путях
+  установки. Информационные пути (`latest_zapret_release`,
+  `_update_zapret_isolated`) оставлены на `latest_asset` намеренно
+  (§5.5.2).
+- Тесты: ядро 103 (+4: форма file, пустое имя, zapret-ассет, legacy-
+  форма); tray 1386 (+5: blocked.update ×2, pinned_version ×3), моки в
+  4 файлах перепривязаны на новые швы; падений Tray — ровно базовые 62.
+- Пройдены 5 независимых циклов «тесты — ревью — кодер» (новая
+  структура разработки): находки — порядок URL в установщике, байтовые
+  литералы, W292.
+
 ### Добавлено (фаза 1, шаг A: загрузки bypass-tray через ядро)
 - `apps/bypass-tray/src/bypass_tray/manager.py`: настоящие порты
   (Http — urllib, Fs — pathlib с `os.replace`, Locks — portable лок-файл),
