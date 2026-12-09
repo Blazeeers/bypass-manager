@@ -7,10 +7,13 @@
 
 Источники (09.12.2026):
 
-- Windows: `bypass-tray/src/bypass_tray/api.py` — `ACTIONS` (74 действия)
-  + `JOB_ACTIONS` (14 фоновых);
-- Linux: `bypass-release-4111/lib/omavpn_core/api.py` — методы JSON-RPC
-  (~78), транспорт — unix-сокет агента.
+- Windows: `bypass-tray/src/bypass_tray/api.py` — `ACTIONS` (71 действие,
+  из них `JOB_ACTIONS` — 14 фоновых);
+- Linux: `bypass-release-4111/lib/omavpn_core/api.py` — 82 метода
+  JSON-RPC, транспорт — unix-сокет агента.
+
+Числа сняты скриптом по исходникам 09.12.2026 (bypass-tray master,
+bypass-omarchy 4.0.11.1).
 
 ## 1. Общие правила (приняты из обоих проектов)
 
