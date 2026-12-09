@@ -66,7 +66,13 @@ class Fs(Protocol):
 
     def rename(self, src: Path, dst: Path) -> None:
         """Атомарное переименование/замена в пределах одной ФС (файл или
-        каталог); разные ФС — ошибка."""
+        каталог); разные ФС — ошибка.
+
+        Замена существующей цели ОБЯЗАТЕЛЬНА и атомарна: на Windows это
+        ``os.replace``, а не ``os.rename`` (тот падает с WinError 183, если
+        цель есть — CI windows-latest поймал это 09.12.2026). Для
+        непустых каталогов Windows требует junction/symlink (фаза 5).
+        """
         ...
 
     def listdir(self, path: Path) -> list[Path]:

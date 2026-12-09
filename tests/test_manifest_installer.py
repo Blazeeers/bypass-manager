@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -106,7 +107,10 @@ class RecordingFs:
     def rename(self, src: Path, dst: Path) -> None:
         if self.fail_rename:
             raise OSError("файл занят другим процессом")
-        src.rename(dst)
+        # Семантика порта Fs.rename — атомарная ЗАМЕНА цели: на Windows
+        # os.rename существующий файл не заменяет (WinError 183), нужен
+        # os.replace. CI windows-latest поймал это 09.12.2026.
+        os.replace(src, dst)
 
     def listdir(self, path: Path) -> list[Path]:
         return sorted(path.iterdir())
