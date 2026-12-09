@@ -608,3 +608,70 @@ PLAN §11 (миграция данных, дополнение issue #1 P1): «�
   правила импортов слоёв + кросс-платформенность (unix-импортов нет);
   ⑤ пересчёт чисел командами (числа записей — только из вывода команд,
   урок ревью 3E).
+
+## D-031. Фаза 4, подшаг 4B: routes — слияние маршрутной логики в ядро (09.12.2026)
+
+PLAN §9 фаза 4: «golden-тесты routes из обоих проектов»; шов 3B №3
+(`xraygeneration`: копии tray routes/config «ДО слияния фазы 4; копия
+tray — база tray-стороны»). Метод: **tray-база побайтово + атомы omarchy
+отдельными именами**; жёсткое унифицирование НЕ делается — стороны
+расходятся ПОСТРОЕНИЕМ, не багом:
+
+- нормализация домена: tray `clean_domain` вытаскивает хост из URL/порта/
+  `*.` и хранит префиксы Xray; omarchy `norm_domain` — простой strip
+  (URL как есть);
+- валидация: tray `is_valid_domain` чинит и объясняет причину (IDN/
+  punycode, метки, длина); omarchy `valid_domain` строго отклоняет без
+  молчаливой починки (урок omarchy: «почти домен» в `domain_suffix`
+  sing-box молча не совпал бы);
+- хранилища: tray `xray_routes` {домен: route/server} vs omarchy
+  `route_overrides.json` {домен: {path, reason, ts}} — разные модели
+  данных; миграционная форма оверрайдов — в `migrate.py` (4A), рантайм —
+  `parse_route_overrides` здесь;
+- режимы: tray `("blocked", "all")` vs omarchy `("normal", "all")` —
+  разные словари;
+- Discord: tray строка режима vs omarchy bool «через туннель» (дефолт
+  zapret у обоих).
+
+Доставка:
+- `core/domain/routes.py` (348 строк): tray-база (`clean_domain`,
+  `normalize_user_domain`, `is_valid_domain`, `normalise_routes`,
+  `routes_payload`, `user_routes`, `decide`, `decide_route`,
+  `_is_stream_domain`, `SERVICE_DOMAINS`, `DEFAULT_DOMAINS`, префиксы —
+  побайтовые копии, сверка цикла 1) + атомы omarchy (`omarchy_norm_domain`,
+  `omarchy_valid_domain` — докстринг оригинала дословно, `DOMAIN_RE`,
+  `ROUTE_PATHS`, `parse_route_overrides` — warn→notes как в `xrayconfig`,
+  D-024). I/O-часть tray routes (проб/TLS/аудит/файлы/снимки) — в
+  приложении до фазы 5.
+- `core/domain/config.py` (66 строк): `ROUTING_MODES`/`DISCORD_VIA_MODES`/
+  `normalise_routing_mode`/`normalise_discord_via` (tray-копии) +
+  `OMARCHY_ROUTING_MODES`/`omarchy_routing_mode`/`omarchy_discord_via_is_vpn`
+  (атомы; YouTube-атом omavpn не перенесён — tray-пары нет, придёт со
+  своим подшагом).
+- Хирургия `xraygeneration` (+22/−154): регионы копий (маршруты + режимы)
+  → импорты `.routes`/`.config`; швы 3/4 докстринга закрыты; `import
+  urllib.parse` удалён (стал мёртвым после удаления копии `clean_domain` —
+  находка ruff F401); поведение побайтово прежнее (golden-корпус 16 кейсов
+  + живое сравнение + замороженные goldens — зелёные).
+- Golden с обеих сторон (паттерн 3C): `tests/routes_corpus.py` (единый
+  источник входов) + `tools/capture_goldens_routes.py` (захват из
+  вендоренного tray routes и omavpn с самосверткой vendored==core;
+  заметки omarchy — префикс имени файла отбрасывается) →
+  `tests/goldens/routes_corpus.json` (145 кейсов: 96 tray + 49 omarchy);
+  `tests/test_routes_core.py` (153 теста: замороженные goldens + живое
+  сравнение tray/omarchy + юниты расхождений D-031 + wiring-тест замены
+  копий). Omavpn-загрузка со скипом на windows (правило fcntl).
+- Внедрение в приложения (tray `routes.py` I/O-часть, omavpn-атомы на
+  ядро) — фаза 5 (по одному модулю за раз, golden-сверка).
+
+Пройдены 5 циклов (каждый — полный прогон + свой метод): ① побайтовая
+сверка копий с оригиналами (11 функций + 7 констант — побайтово; атомы
+omarchy — тела побайтово) — находка: докстринг `omarchy_valid_domain`
+был парафразирован при заявленном «сохранён» — восстановлен дословно;
+② аудит ветвей корпусов — добавлены 3 непокрытые ветви (emoji-домен,
+метка с `_`, длина >253); ③ 148 граничных проб (экзотические входы:
+точки/двоеточия/эмодзи/числа/списки/словари как аргументы, не-строковые
+ключи, ts float/bool, регистр) + 6 мутаций — все ловятся (включая дефолт
+`discord_via` — его ловят замороженные goldens генерации), пробелов нет;
+④ правила импортов слоёв (6), следы хирургии (чисто), golden генерации
+не изменились, unix-импортов нет; ⑤ пересчёт чисел командами.

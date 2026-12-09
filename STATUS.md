@@ -190,6 +190,25 @@
     чек-листу §11); ядро 354. Пройдены 5 циклов: находки цикла 1 —
     мёртвый параметр `notes` (удалён), потерянный комментарий (возвращён),
     неточный докстринг (уточнён); мутации 5/5 ловятся (D-030).
+23. **Фаза 4, подшаг 4B: routes — слияние маршрутной логики в ядро** —
+    метод: tray-база побайтово + атомы omarchy отдельными именами;
+    жёсткое унифицирование не делается — стороны расходятся ПОСТРОЕНИЕМ
+    (нормализация домена, валидация, хранилища, словари режимов, форма
+    Discord — расхождения документированы, D-031). `core/domain/routes.py`
+    (348: tray-база `clean_domain`/`normalize_user_domain`/`is_valid_domain`/
+    `normalise_routes`/`routes_payload`/`user_routes`/`decide`/`decide_route`/
+    `_is_stream_domain`/`SERVICE_DOMAINS`/`DEFAULT_DOMAINS` + атомы omarchy
+    `omarchy_norm_domain`/`omarchy_valid_domain`/`parse_route_overrides`/
+    `DOMAIN_RE`/`ROUTE_PATHS`) + `core/domain/config.py` (66: режимы и
+    Discord tray + атомы omarchy). Хирургия `xraygeneration` (+22/−154):
+    копии → импорты, шов 3B №3 закрыт, мёртвый `import urllib.parse`
+    удалён. Golden с обеих сторон (паттерн 3C): корпус 145 кейсов
+    (96 tray + 49 omarchy) с самосверткой + живое сравнение; 153 теста.
+    Ядро 507. Пройдены 5 циклов: находки — парафразированный докстринг
+    omarchy-атома (восстановлен дословно), 3 непокрытые ветви корпуса
+    (добавлены), бессмысленный кейс конфликта (литерал словаря сворачивался
+    — заменён), мёртвый импорт (ruff); 6 мутаций + 148 проб — пробелов нет
+    (D-031).
 
 ## Фазы PLAN.md (§9)
 
@@ -201,7 +220,7 @@
 | 1+ Проверка сборок | ❌ не начата | — | возможна только после внедрения и первой сборки |
 | 2 Листовые модули | ✅ готово (в чистом объёме) | 09.12.2026 | перенесены: secrets, версии, blocked, пресеты (механика), шаблоны — 5 модулей; transfer/links-остаток/слияние пресетов отложены: метод «копирование» неприменим, зависимости — фаза 4/5 (D-023) |
 | 3 Конфиг Xray | ✅ готово | 09.12.2026 | 3A–3E готовы (трансформация D-024; links D-025; генерация D-026; суперсет-аудит D-027; CI xray -test D-028; переключение приложений D-029); E5 (share-парсеры omavpn) — отложение, слияние в фазе 4 |
-| 4 Поведение | 🟡 в работе | 09.12.2026 | 4A (миграция данных §11 — механизм ядра) готов; впереди 4B routes, 4C health, 4D guard/panic, 4E updates, 4F transfer, 4G пресеты, 4H wizard, 4I E5-парсеры |
+| 4 Поведение | 🟡 в работе | 09.12.2026 | 4A (миграция §11, D-030) и 4B (routes, шов 3B №3 закрыт, D-031) готовы; впереди 4C health, 4D guard/panic, 4E updates, 4F transfer, 4G пресеты, 4H wizard, 4I E5-парсеры |
 | 5 Адаптеры | ❌ не начата | — | platforms/windows, platforms/linux |
 | 6 UI-контракт и релизы | ❌ не начата | — | CONTRACT финал, docs/support, подпись |
 
@@ -229,6 +248,8 @@
 | Golden-механика (фаза 3, 3A): захват из вендоренного монолита через importlib+стабы с самосверкой; фиксированный HOME для детерминированного XRAY_LOG | `tools/capture_goldens_xrayconfig.py`, `tests/goldens/xrayconfig_transform.json` | 8fa841a | самосвертка захвата (6 сценариев монолит==ядро) |
 | Links-надмножество (фаза 3, 3A.2): `parse_socks` (эквивалентность монолиту структурная), схемы socks/socks5/shadowsocks, `SHARE_LINK_UNSUPPORTED`, `parse_share_links` с RuntimeError-семантикой | `core/domain/links/parsing.py` | 66a63f6 | test_links_socks.py (19: юниты, конвейер, share_links, эквивалентность socks); эквивалентность с tray перепроверена |
 | Миграция данных — доменные преобразования (фаза 4, 4A): атомы omarchy (`truthy`/`as_int`/`as_float`/`json_norm`/`norm_domain`/`count_entries`/`route_overrides` — отличия документированы, сверка побайтовая) + `normalise_auto_update_components` (копия tray) + `migrate_auto_update` (таблица решений §12.1: true→переключение с заметкой, false/мусор/нет ключа→False, `already_migrated`→выбор пользователя цел) | `migrate.py` | 501b6fc | test_migrate_domain.py (82: корпуса + живое сравнение с вендоренными оригиналами + таблица auto_update) |
+| Маршрутная доменная логика (фаза 4, 4B, D-031): tray-база побайтово (`clean_domain`/`normalize_user_domain`/`is_valid_domain`/`normalise_routes`/`routes_payload`/`user_routes`/`decide`/`decide_route`/`_is_stream_domain`/`SERVICE_DOMAINS`/`DEFAULT_DOMAINS`) + атомы omarchy отдельными именами (`omarchy_norm_domain`/`omarchy_valid_domain`/`parse_route_overrides`/`DOMAIN_RE`/`ROUTE_PATHS`); расхождения сторон документированы, не унифицированы | `routes.py` | (этот коммит) | test_routes_core.py (153: goldens 145 кейсов обеих сторон + живое сравнение + юниты D-031 + wiring) |
+| Нормализация режимов (фаза 4, 4B, D-031): tray-копии `ROUTING_MODES`/`DISCORD_VIA_MODES`/`normalise_routing_mode`/`normalise_discord_via` + атомы omarchy `OMARCHY_ROUTING_MODES`/`omarchy_routing_mode`/`omarchy_discord_via_is_vpn` (словари режимов сторон разные — документировано) | `config.py` | (этот коммит) | test_routes_core.py (goldens + юниты расхождений) |
 
 ### Ядро — сервисы (`src/bypass_manager/core/services/`)
 
@@ -262,6 +283,7 @@
 |---|---|---|
 | Валидатор манифеста (CLI + правила; UTF-8 stdout — Windows cp1252) | `tools/validate_manifest.py` | 7d70520, 05e5c7e |
 | Счётчик модулей/строк/тестов обоих проектов | `tools/stats.py` | 77dd4d4 |
+| Захват golden routes с обеих сторон (фаза 4, 4B): tray routes + omavpn-атомы, самосвертка vendored==core, заметки omarchy — префикс файла отбрасывается | `tools/capture_goldens_routes.py`, `tests/routes_corpus.py`, `tests/goldens/routes_corpus.json` (145 кейсов) | (этот коммит) |
 | CI ядра: pytest-матрица ubuntu+windows × Python 3.10–3.13, ruff, валидатор | `.github/workflows/ci.yml` | 5235d90 |
 | CI приложений: apps-tray (windows, unittest -v, timeout 60), apps-omarchy (ubuntu, pytest, timeout 15) | `.github/workflows/ci.yml` | b8a250e, 6c4f94d |
 
@@ -323,10 +345,15 @@
 | 4A, цикл 1: `count_entries` — мёртвый параметр `notes`; комментарий tray-копии у `normalise_auto_update_components` потерян; докстринг отличий от оригиналов неточен | параметр удалён; комментарий возвращён; докстринг — точный перечень (4 пункта, сверка побайтовая) | 501b6fc |
 | 4A, цикл 2: требование §11 «%APPDATA% против XDG» не покрыто тестом явно | добавлен `test_location_independent` (один сценарий в двух стилях корневых каталогов — результат идентичен) | 501b6fc |
 | 4A, цикл 3: 9 граничных проб + 5 мутаций механизма | пробелов покрытия нет: все 5 мутаций ловятся сьютом (файл восстановлен побайтово) | — |
+| 4B, цикл 1: докстринг `omarchy_valid_domain` парафразирован при заявленном «сохранён оригинал» | восстановлен дословно из omavpn (побайтовая сверка цикла) | (этот коммит) |
+| 4B, цикл 2: 3 непокрытые ветви корпусов (emoji-домен `normalize_user_domain`, метка с `_` и длина >253 в `is_valid_domain`) | добавлены в корпус; golden перезахвачен (самосвертка прошла) | (этот коммит) |
+| 4B, цикл 3 (реализация): кейс `conflict_reversed` {"x.com": ..., "x.com": ...} бессмыслен — литерал словаря сворачивался до одного ключа (F601 ruff) | заменён на `conflict_direct_first` (разные литералы одного домена) | (этот коммит) |
+| 4B, цикл 4: `import urllib.parse` в `xraygeneration` стал мёртвым после удаления копии `clean_domain` (F401 ruff) | импорт удалён | (этот коммит) |
+| 4B, цикл 3: 148 граничных проб + 6 мутаций routes/config | пробелов покрытия нет: все 6 мутаций ловятся (дефолт `discord_via` — замороженными goldens генерации), файлы восстановлены побайтово | — |
 
 ## Тестирование (состояние на 09.12.2026)
 
-- **Ядро:** `.venv/bin/python -m pytest` — 354 passed (офлайн; +54 от 2A, +19 от 2B, +19 от 2C, +10 от 3A, +19 от 3A.2, +19 от 3B, +16 от 3C, +95 от 4A); `ruff check src tests tools` — чисто; `tools/validate_manifest.py` — валиден, 0 TODO. 4A — новые домен+механизм миграции (приложения не менялись).
+- **Ядро:** `.venv/bin/python -m pytest` — 507 passed (офлайн; +54 от 2A, +19 от 2B, +19 от 2C, +10 от 3A, +19 от 3A.2, +19 от 3B, +16 от 3C, +95 от 4A, +153 от 4B); `ruff check src tests tools` — чисто; `tools/validate_manifest.py` — валиден, 0 TODO. 4A/4B — домен+механизм миграции и routes/config (приложения не менялись).
 - **Эквивалентность links с эталоном:** скрипт сверки против bypass-tray — 0 расхождений (parse_link/links_from_text/parse_input).
 - **omarchy 4.1.2 (Linux):** `pytest tests/` в `apps/bypass-omarchy` — 1527 passed (1511 база + 16 тестов шага C1); на ubuntu-раннере ~86 тестов скипаются (среда), ETXTBSY-тест починен. После 3E: те же 1527 (`build_xray` через обёртку ядра; живое сравнение `test_xrayconfig` проверяет проводку обёртки).
 - **tray v2.0.3.1 + интеграция:** 1388 тестов на Linux (1360 базовых + 24 manager + 2 blocked + 2 шов `servers=None` — ревью 3E); 62 платформозависимых падения идентичны базовому дереву (дифф пуст — новых падений от шагов A/B/3E ноль). Штатный прогон — CI windows-latest (исторически медленный runner).
@@ -390,7 +417,10 @@
   - [x] 4A: механизм миграции данных в ядро (§11) — доменные преобразования
     + механизм на портах Fs; 95 тестов; внедрение в приложения — отложено
     до фазы 5 (D-030).
-  - [ ] 4B routes, 4C health, 4D guard/panic, 4E updates, 4F transfer,
+  - [x] 4B: routes — слияние маршрутной логики в ядро (tray-база +
+    атомы omarchy; шов 3B №3 закрыт; golden 145 кейсов обеих сторон;
+    153 теста; D-031).
+  - [ ] 4C health, 4D guard/panic, 4E updates, 4F transfer,
     4G пресеты, 4H wizard, 4I E5-парсеры.
   - [ ] 4A.2 (фаза 5): внедрение механизма миграции в приложения —
     omarchy `migrate_legacy` и tray `load_config` на ядро (golden-сверка

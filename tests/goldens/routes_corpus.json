@@ -1,0 +1,1026 @@
+{
+ "omarchy": {
+  "omarchy_discord_via_is_vpn": [
+   {
+    "input": "vpn",
+    "output": true
+   },
+   {
+    "input": "zapret",
+    "output": false
+   },
+   {
+    "input": "VPN",
+    "output": true
+   },
+   {
+    "input": null,
+    "output": false
+   },
+   {
+    "input": "",
+    "output": false
+   },
+   {
+    "input": "мусор",
+    "output": false
+   },
+   {
+    "input": 42,
+    "output": false
+   }
+  ],
+  "omarchy_norm_domain": [
+   {
+    "input": "Example.COM",
+    "output": "example.com"
+   },
+   {
+    "input": "  example.com  ",
+    "output": "example.com"
+   },
+   {
+    "input": "example.com.",
+    "output": "example.com"
+   },
+   {
+    "input": "example.com..",
+    "output": "example.com"
+   },
+   {
+    "input": "https://sub.example.com/path",
+    "output": "https://sub.example.com/path"
+   },
+   {
+    "input": "",
+    "output": ""
+   },
+   {
+    "input": "   ",
+    "output": ""
+   }
+  ],
+  "omarchy_routing_mode": [
+   {
+    "input": "normal",
+    "output": "normal"
+   },
+   {
+    "input": "all",
+    "output": "all"
+   },
+   {
+    "input": "NORMAL",
+    "output": "normal"
+   },
+   {
+    "input": "  all  ",
+    "output": "all"
+   },
+   {
+    "input": "мусор",
+    "output": "normal"
+   },
+   {
+    "input": null,
+    "output": "normal"
+   },
+   {
+    "input": "",
+    "output": "normal"
+   },
+   {
+    "input": 42,
+    "output": "normal"
+   }
+  ],
+  "omarchy_valid_domain": [
+   {
+    "input": "example.com",
+    "output": true
+   },
+   {
+    "input": "EXAMPLE.com",
+    "output": true
+   },
+   {
+    "input": " example.com ",
+    "output": true
+   },
+   {
+    "input": "example.com.",
+    "output": true
+   },
+   {
+    "input": ".example.com",
+    "output": false
+   },
+   {
+    "input": "..example.com",
+    "output": false
+   },
+   {
+    "input": "a..b",
+    "output": false
+   },
+   {
+    "input": "nodot",
+    "output": false
+   },
+   {
+    "input": "",
+    "output": false
+   },
+   {
+    "input": "   ",
+    "output": false
+   },
+   {
+    "input": "x.co1",
+    "output": true
+   },
+   {
+    "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.com",
+    "output": false
+   },
+   {
+    "input": "-bad.com",
+    "output": false
+   },
+   {
+    "input": "bad-.com",
+    "output": false
+   },
+   {
+    "input": "пример.рф",
+    "output": false
+   }
+  ],
+  "parse_route_overrides": [
+   {
+    "name": "short_form",
+    "notes": [],
+    "raw": {
+     "example.com": "proxy"
+    },
+    "result": {
+     "example.com": {
+      "path": "proxy",
+      "reason": "",
+      "ts": 0
+     }
+    }
+   },
+   {
+    "name": "full_object",
+    "notes": [],
+    "raw": {
+     "example.com": {
+      "path": "direct",
+      "reason": "причина",
+      "ts": 12345
+     }
+    },
+    "result": {
+     "example.com": {
+      "path": "direct",
+      "reason": "причина",
+      "ts": 12345
+     }
+    }
+   },
+   {
+    "name": "unknown_path",
+    "notes": [
+     "у example.com неизвестный путь 'weird' — пропускаю"
+    ],
+    "raw": {
+     "example.com": {
+      "path": "weird"
+     }
+    },
+    "result": {}
+   },
+   {
+    "name": "non_object_entry",
+    "notes": [
+     "оверрайд example.com не объект — пропускаю"
+    ],
+    "raw": {
+     "example.com": 42
+    },
+    "result": {}
+   },
+   {
+    "name": "empty_key",
+    "notes": [],
+    "raw": {
+     "": "proxy"
+    },
+    "result": {}
+   },
+   {
+    "name": "ts_garbage",
+    "notes": [],
+    "raw": {
+     "example.com": {
+      "path": "proxy",
+      "ts": "мусор"
+     }
+    },
+    "result": {
+     "example.com": {
+      "path": "proxy",
+      "reason": "",
+      "ts": 0
+     }
+    }
+   },
+   {
+    "name": "ts_missing",
+    "notes": [],
+    "raw": {
+     "example.com": {
+      "path": "proxy"
+     }
+    },
+    "result": {
+     "example.com": {
+      "path": "proxy",
+      "reason": "",
+      "ts": 0
+     }
+    }
+   },
+   {
+    "name": "path_case",
+    "notes": [],
+    "raw": {
+     "example.com": {
+      "path": " PROXY "
+     }
+    },
+    "result": {
+     "example.com": {
+      "path": "proxy",
+      "reason": "",
+      "ts": 0
+     }
+    }
+   },
+   {
+    "name": "reason_missing",
+    "notes": [],
+    "raw": {
+     "example.com": {
+      "path": "proxy"
+     }
+    },
+    "result": {
+     "example.com": {
+      "path": "proxy",
+      "reason": "",
+      "ts": 0
+     }
+    }
+   },
+   {
+    "name": "raw_not_dict",
+    "notes": [
+     "ожидался объект «домен → оверрайд» — игнорирую"
+    ],
+    "raw": "мусор",
+    "result": {}
+   },
+   {
+    "name": "raw_list",
+    "notes": [
+     "ожидался объект «домен → оверрайд» — игнорирую"
+    ],
+    "raw": [
+     1,
+     2
+    ],
+    "result": {}
+   },
+   {
+    "name": "empty_dict",
+    "notes": [],
+    "raw": {},
+    "result": {}
+   }
+  ]
+ },
+ "tray": {
+  "_is_stream_domain": [
+   {
+    "blocked": [
+     "discord.com",
+     "youtube.com"
+    ],
+    "name": "youtube.com",
+    "output": true
+   },
+   {
+    "blocked": [
+     "discord.com",
+     "youtube.com"
+    ],
+    "name": "sub.youtube.com",
+    "output": true
+   },
+   {
+    "blocked": [
+     "discord.com",
+     "youtube.com"
+    ],
+    "name": "notyoutube.com",
+    "output": false
+   },
+   {
+    "blocked": [
+     "discord.com",
+     "youtube.com"
+    ],
+    "name": "youtube.com.evil.net",
+    "output": false
+   },
+   {
+    "blocked": [
+     "discord.com",
+     "youtube.com"
+    ],
+    "name": "discord.com",
+    "output": true
+   },
+   {
+    "blocked": [
+     "discord.com",
+     "youtube.com"
+    ],
+    "name": "example.com",
+    "output": false
+   },
+   {
+    "blocked": [],
+    "name": "youtube.com",
+    "output": false
+   }
+  ],
+  "clean_domain": [
+   {
+    "input": "Example.COM",
+    "output": "example.com"
+   },
+   {
+    "input": "  example.com  ",
+    "output": "example.com"
+   },
+   {
+    "input": "*.example.com",
+    "output": "example.com"
+   },
+   {
+    "input": "https://sub.Example.com:8443/path?q=1#frag",
+    "output": "sub.example.com"
+   },
+   {
+    "input": "example.com:443",
+    "output": "example.com"
+   },
+   {
+    "input": "example.com:abc",
+    "output": "example.com:abc"
+   },
+   {
+    "input": "geosite:category-ru",
+    "output": "geosite:category-ru"
+   },
+   {
+    "input": "domain:example.com",
+    "output": "example.com"
+   },
+   {
+    "input": "regexp:\\.example\\.com",
+    "output": "regexp:\\.example\\.com"
+   },
+   {
+    "input": "full:example.com",
+    "output": "full:example.com"
+   },
+   {
+    "input": "keyword:exampле",
+    "output": "keyword:exampле"
+   },
+   {
+    "input": "",
+    "output": ""
+   },
+   {
+    "input": null,
+    "output": ""
+   },
+   {
+    "input": "  ",
+    "output": ""
+   },
+   {
+    "input": "Пример.РФ",
+    "output": "пример.рф"
+   },
+   {
+    "input": "https://[bad",
+    "output": "[bad"
+   }
+  ],
+  "decide": [
+   {
+    "direct_ok": true,
+    "output": "direct",
+    "proxy_ok": true
+   },
+   {
+    "direct_ok": true,
+    "output": "direct",
+    "proxy_ok": false
+   },
+   {
+    "direct_ok": false,
+    "output": "proxy",
+    "proxy_ok": true
+   },
+   {
+    "direct_ok": false,
+    "output": "broken",
+    "proxy_ok": false
+   }
+  ],
+  "decide_route": [
+   {
+    "direct_ok": true,
+    "output": "direct",
+    "proxy_checked": true,
+    "proxy_ok": true
+   },
+   {
+    "direct_ok": true,
+    "output": "direct",
+    "proxy_checked": true,
+    "proxy_ok": false
+   },
+   {
+    "direct_ok": true,
+    "output": "direct",
+    "proxy_checked": false,
+    "proxy_ok": false
+   },
+   {
+    "direct_ok": false,
+    "output": "proxy",
+    "proxy_checked": true,
+    "proxy_ok": true
+   },
+   {
+    "direct_ok": false,
+    "output": "broken",
+    "proxy_checked": true,
+    "proxy_ok": false
+   },
+   {
+    "direct_ok": false,
+    "output": "unknown",
+    "proxy_checked": false,
+    "proxy_ok": true
+   },
+   {
+    "direct_ok": false,
+    "output": "unknown",
+    "proxy_checked": false,
+    "proxy_ok": false
+   }
+  ],
+  "is_valid_domain": [
+   {
+    "input": "example.com",
+    "output": [
+     true,
+     ""
+    ]
+   },
+   {
+    "input": "https://example.com/path",
+    "output": [
+     true,
+     ""
+    ]
+   },
+   {
+    "input": "*.example.com",
+    "output": [
+     true,
+     ""
+    ]
+   },
+   {
+    "input": "geosite:category-ru",
+    "output": [
+     true,
+     ""
+    ]
+   },
+   {
+    "input": "regexp:",
+    "output": [
+     false,
+     "Похоже, это не домен"
+    ]
+   },
+   {
+    "input": "geosite:",
+    "output": [
+     false,
+     "Похоже, это не домен"
+    ]
+   },
+   {
+    "input": "",
+    "output": [
+     false,
+     "Укажите домен"
+    ]
+   },
+   {
+    "input": null,
+    "output": [
+     false,
+     "Укажите домен"
+    ]
+   },
+   {
+    "input": "..example.com",
+    "output": [
+     true,
+     ""
+    ]
+   },
+   {
+    "input": "a..b",
+    "output": [
+     false,
+     "Похоже, это не домен"
+    ]
+   },
+   {
+    "input": "nodot",
+    "output": [
+     false,
+     "Похоже, это не домен"
+    ]
+   },
+   {
+    "input": "-bad.com",
+    "output": [
+     false,
+     "Похоже, это не домен"
+    ]
+   },
+   {
+    "input": "bad-.com",
+    "output": [
+     false,
+     "Похоже, это не домен"
+    ]
+   },
+   {
+    "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.com",
+    "output": [
+     false,
+     "Похоже, это не домен"
+    ]
+   },
+   {
+    "input": "x.co1",
+    "output": [
+     true,
+     ""
+    ]
+   },
+   {
+    "input": "example.com.",
+    "output": [
+     true,
+     ""
+    ]
+   },
+   {
+    "input": "пример.рф",
+    "output": [
+     true,
+     ""
+    ]
+   },
+   {
+    "input": "😀.com",
+    "output": [
+     true,
+     ""
+    ]
+   },
+   {
+    "input": "with space.com",
+    "output": [
+     false,
+     "Похоже, это не домен"
+    ]
+   },
+   {
+    "input": "slash.com/path",
+    "output": [
+     true,
+     ""
+    ]
+   },
+   {
+    "input": "a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.com",
+    "output": [
+     true,
+     ""
+    ]
+   },
+   {
+    "input": "ex_ample.com",
+    "output": [
+     false,
+     "Похоже, это не домен"
+    ]
+   },
+   {
+    "input": "a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.com",
+    "output": [
+     false,
+     "Похоже, это не домен"
+    ]
+   }
+  ],
+  "normalise_routes": [
+   {
+    "name": "v1_strings",
+    "output": {
+     "ads.example.com": {
+      "route": "direct",
+      "server": null
+     },
+     "games.example.com": {
+      "route": "proxy",
+      "server": null
+     }
+    },
+    "source": {
+     "ads.example.com": "direct",
+     "games.example.com": "proxy"
+    }
+   },
+   {
+    "name": "v2_objects",
+    "output": {
+     "ads.example.com": {
+      "route": "direct",
+      "server": null
+     },
+     "games.example.com": {
+      "route": "proxy",
+      "server": "NL"
+     }
+    },
+    "source": {
+     "ads.example.com": {
+      "route": "direct",
+      "server": "NL"
+     },
+     "games.example.com": {
+      "route": "proxy",
+      "server": "NL"
+     }
+    }
+   },
+   {
+    "name": "conflict_direct_wins",
+    "output": {
+     "x.com": {
+      "route": "proxy",
+      "server": null
+     },
+     "x.com2": {
+      "route": "direct",
+      "server": null
+     }
+    },
+    "source": {
+     "x.com": "proxy",
+     "x.com2": "direct"
+    }
+   },
+   {
+    "name": "conflict_same_domain",
+    "output": {
+     "x.com": {
+      "route": "direct",
+      "server": null
+     }
+    },
+    "source": {
+     "X.com": "proxy",
+     "x.com": "direct"
+    }
+   },
+   {
+    "name": "conflict_direct_first",
+    "output": {
+     "x.com": {
+      "route": "direct",
+      "server": null
+     }
+    },
+    "source": {
+     "X.com": "proxy",
+     "x.com": "direct"
+    }
+   },
+   {
+    "name": "unknown_route_skipped",
+    "output": {},
+    "source": {
+     "x.com": "weird"
+    }
+   },
+   {
+    "name": "object_without_route",
+    "output": {},
+    "source": {
+     "x.com": {
+      "server": "NL"
+     }
+    }
+   },
+   {
+    "name": "server_non_string",
+    "output": {
+     "x.com": {
+      "route": "proxy",
+      "server": null
+     }
+    },
+    "source": {
+     "x.com": {
+      "route": "proxy",
+      "server": 42
+     }
+    }
+   },
+   {
+    "name": "server_empty",
+    "output": {
+     "x.com": {
+      "route": "proxy",
+      "server": null
+     }
+    },
+    "source": {
+     "x.com": {
+      "route": "proxy",
+      "server": "  "
+     }
+    }
+   },
+   {
+    "name": "nested_config",
+    "output": {
+     "x.com": {
+      "route": "proxy",
+      "server": null
+     }
+    },
+    "source": {
+     "xray_routes": {
+      "x.com": "proxy"
+     }
+    }
+   },
+   {
+    "name": "non_dict_source",
+    "output": {},
+    "source": "мусор"
+   },
+   {
+    "name": "empty",
+    "output": {},
+    "source": {}
+   },
+   {
+    "name": "duplicate_www",
+    "output": {
+     "x.com": {
+      "route": "direct",
+      "server": null
+     }
+    },
+    "source": {
+     "WWW.x.com": "proxy",
+     "x.com": "direct"
+    }
+   },
+   {
+    "name": "uppercase_route",
+    "output": {
+     "x.com": {
+      "route": "proxy",
+      "server": null
+     }
+    },
+    "source": {
+     "x.com": " PROXY "
+    }
+   }
+  ],
+  "normalize_user_domain": [
+   {
+    "input": "Example.COM",
+    "output": "example.com"
+   },
+   {
+    "input": "www.example.com",
+    "output": "example.com"
+   },
+   {
+    "input": "https://WWW.Example.com/path",
+    "output": "example.com"
+   },
+   {
+    "input": "*.example.com",
+    "output": "example.com"
+   },
+   {
+    "input": "geosite:category-ads-all",
+    "output": "geosite:category-ads-all"
+   },
+   {
+    "input": "regexp:\\.example\\.com",
+    "output": "regexp:\\.example\\.com"
+   },
+   {
+    "input": "ext:file.dat:CAT",
+    "output": "ext:file.dat:CAT"
+   },
+   {
+    "input": "keyword:youtube",
+    "output": "keyword:youtube"
+   },
+   {
+    "input": "пример.рф",
+    "output": "xn--e1afmkfd.xn--p1ai"
+   },
+   {
+    "input": "xn--e1afmkfd.xn--p1ai",
+    "output": "xn--e1afmkfd.xn--p1ai"
+   },
+   {
+    "input": "😀.com",
+    "output": "xn--e28h.com"
+   },
+   {
+    "input": "",
+    "output": ""
+   },
+   {
+    "input": null,
+    "output": ""
+   },
+   {
+    "input": "  ",
+    "output": ""
+   },
+   {
+    "input": "www.",
+    "output": "www"
+   }
+  ],
+  "routes_payload": [
+   {
+    "name": "no_server",
+    "output": {
+     "ads.example.com": "direct",
+     "games.example.com": "proxy"
+    },
+    "routes_map": {
+     "ads.example.com": "direct",
+     "games.example.com": "proxy"
+    },
+    "servers": null
+   },
+   {
+    "name": "with_server",
+    "output": {
+     "games.example.com": {
+      "route": "proxy",
+      "server": "NL"
+     }
+    },
+    "routes_map": {
+     "games.example.com": "proxy"
+    },
+    "servers": {
+     "games.example.com": "NL"
+    }
+   },
+   {
+    "name": "server_by_raw",
+    "output": {
+     "games.example.com": {
+      "route": "proxy",
+      "server": "NL"
+     }
+    },
+    "routes_map": {
+     "GAMES.example.com": "proxy"
+    },
+    "servers": {
+     "GAMES.example.com": " NL "
+    }
+   },
+   {
+    "name": "unknown_route",
+    "output": {},
+    "routes_map": {
+     "x.com": "weird"
+    },
+    "servers": null
+   },
+   {
+    "name": "empty_domain",
+    "output": {},
+    "routes_map": {
+     "": "direct"
+    },
+    "servers": null
+   },
+   {
+    "name": "none_map",
+    "output": {},
+    "routes_map": null,
+    "servers": null
+   }
+  ],
+  "user_routes": [
+   {
+    "cfg": {
+     "xray_routes": {
+      "ads.example.com": "direct",
+      "games.example.com": "proxy"
+     }
+    },
+    "name": "v1",
+    "output": [
+     [
+      "ads.example.com"
+     ],
+     [
+      "games.example.com"
+     ]
+    ]
+   },
+   {
+    "cfg": {
+     "xray_routes": {
+      "games.example.com": {
+       "route": "proxy",
+       "server": "NL"
+      }
+     }
+    },
+    "name": "v2",
+    "output": [
+     [],
+     [
+      "games.example.com"
+     ]
+    ]
+   },
+   {
+    "cfg": {},
+    "name": "empty_cfg",
+    "output": [
+     [],
+     []
+    ]
+   },
+   {
+    "cfg": null,
+    "name": "none_cfg",
+    "output": [
+     [],
+     []
+    ]
+   }
+  ]
+ }
+}

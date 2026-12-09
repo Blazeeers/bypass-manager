@@ -10,12 +10,14 @@ bypass-tray v2.0.3.1 (``xray.py``/``routes.py``/``config.py``): констант
    ``cached_servers()`` приложения); приложение передаёт свой кэш явно (3E).
 2. ``_server_outbound``: ``parse_link`` — из ``core/domain/links`` (ядро);
    эквивалентность tray-парсеру проверена в фазе 0 (скрипт сверки).
-3. ``routes.clean_domain``/``normalize_user_domain``/``normalise_routes``/
-   ``SERVICE_DOMAINS`` и ``config.normalise_routing_mode``/
-   ``normalise_discord_via`` — копии tray ДО Объединения маршрутов фазы 4
-   (обе стороны по golden-тестам); копия tray — база tray-стороны.
-4. Ленивые ``from . import routes``/``config.*``-вызовы заменены на
-   локальные копии этого же модуля.
+3. ЗАКРЫТ в фазе 4, подшаге 4B (D-031): ``clean_domain``/
+   ``normalise_routes``/``SERVICE_DOMAINS`` и ``normalise_routing_mode``/
+   ``normalise_discord_via`` — настоящие модули ядра (``.routes``/
+   ``.config``: tray-база + атомы omarchy отдельными именами); поведение
+   побайтово прежнее (golden routes — tests/test_routes_core.py).
+4. Ленивые ``from . import routes``/``config.*``-вызовы ``build_config``
+   заменены на импорты настоящих модулей ядра (``.routes``/``.config``,
+   4B); поведение прежнее (golden-корпус 16 кейсов).
 
 Золотые сверки — ``tests/test_xraygeneration.py`` (живое сравнение с
 tray ``build_config`` на корпусе + юниты).
@@ -25,9 +27,17 @@ from __future__ import annotations
 
 import hashlib
 import re
-import urllib.parse
 
+from .config import (
+    normalise_discord_via,
+    normalise_routing_mode,
+)
 from .links import parse_link
+from .routes import (
+    SERVICE_DOMAINS,
+    clean_domain,
+    normalise_routes,
+)
 
 # ---- константы (bypass-tray xray.py) ----
 
@@ -108,153 +118,11 @@ class BuiltConfig(dict):
         self.warnings: list[str] = list(warnings or [])
 
 
-# ---- маршруты: копия bypass-tray routes.py (до слияния фазы 4) ----
-
-#: Префиксы правил Xray, которые нельзя превращать в имя хоста.
-_KEEP_PREFIXES = ("geosite:", "geoip:", "full:", "regexp:", "keyword:", "ext:")
-
-_REGEX_PREFIXES = ("regexp:", "ext:")
-
-#: Домены сервисов для эскалации надзирателя: когда серверы кончились,
-#: YouTube/Discord/Telegram уводятся через VPN оверрайдом маршрута.
-SERVICE_DOMAINS: dict[str, tuple[str, ...]] = {
-    "youtube": ("youtube.com", "youtu.be", "ytimg.com", "googlevideo.com",
-                "youtube-nocookie.com", "youtube.googleapis.com"),
-    "discord": ("discord.com", "discord.gg", "discordapp.com", "discordapp.net",
-                "discord.media", "discordcdn.com", "gateway.discord.gg"),
-    "telegram": ("telegram.org", "telegram.me", "telegram.dog", "t.me",
-                 "tdesktop.com", "telesco.pe", "api.telegram.org",
-                 "web.telegram.org"),
-}
-
-def clean_domain(value: str) -> str:
-    """Имя домена: без схемы, пути, порта, ведущего «*.» и пробелов.
-
-    ``geosite:``/``full:``/``regexp:`` и подобные префиксы Xray отдаются как
-    есть — это не имена хостов.
-    """
-    text = str(value or "").strip()
-    if not text:
-        return ""
-    if text.lower().startswith(_KEEP_PREFIXES):
-        return text
-    if text.lower().startswith("domain:"):
-        text = text[len("domain:"):].strip()
-    if "://" in text:
-        try:
-            text = urllib.parse.urlsplit(text).hostname or ""
-        except ValueError:
-            text = text.split("://", 1)[1]
-    for separator in ("/", "?", "#"):
-        text = text.split(separator, 1)[0]
-    text = text.strip().strip(".").lower()
-    if text.startswith("*."):
-        text = text[2:]
-    host, _, port = text.rpartition(":")
-    if host and port.isdigit():
-        text = host
-    return text.strip().strip(".").lower()
-
-def normalize_user_domain(value: str) -> str:
-    """Домен пользовательского правила в каноническом виде.
-
-    Снимаются схема, путь, ``*.`` и ``www.``, приводится регистр. Служебные
-    префиксы Xray сохраняются: ``geosite:/domain:/full:/keyword:/geoip:`` —
-    целиком в нижнем регистре, у ``regexp:/ext:`` — только префикс, шаблон не
-    трогаем. Кириллические домены переводятся в punycode.
-    """
-    text = str(value or "").strip()
-    if not text:
-        return ""
-    lowered = text.lower()
-    if lowered.startswith(_REGEX_PREFIXES):
-        prefix, _, payload = text.partition(":")
-        return f"{prefix.lower()}:{payload.strip()}"
-    name = clean_domain(text)
-    if not name:
-        return ""
-    if name.lower().startswith(_KEEP_PREFIXES):
-        return name.lower()
-    if name.startswith("www."):
-        name = name[4:]
-    name = name.strip().lower()
-    try:
-        name.encode("ascii")
-    except UnicodeEncodeError:
-        try:
-            name = name.encode("idna").decode("ascii")
-        except UnicodeError:
-            return name
-    return name
-
-def normalise_routes(source) -> dict[str, dict]:
-    """Правила ``xray_routes`` в едином виде: ``{домен: {"route", "server"}}``.
-
-    Читаются обе схемы: строка ``"direct"|"proxy"`` (старый файл) и объект
-    ``{"route": ..., "server": ...}``. Принимает и сам словарь правил, и
-    конфиг целиком (``{"xray_routes": ...}``) — им пользуются все читатели:
-    ``user_routes``, ``xray.build_config`` и ``xray._proxy_bypass_list``.
-
-    Домены нормализованы и не повторяются; при конфликте побеждает direct.
-    У direct сервер отбрасывается: напрямую он не нужен. Пустая строка и
-    не-строка в ``server`` читаются как ``None``. Запись с неизвестным
-    ``route`` (и объект без него) пропускается — так вёл себя прежний
-    ``user_routes``, и на этом держатся и тесты, и окно настроек.
-    """
-    if isinstance(source, dict) and isinstance(source.get("xray_routes"), dict):
-        mapping = source["xray_routes"]
-    elif isinstance(source, dict):
-        mapping = source
-    else:
-        return {}
-    result: dict[str, dict] = {}
-    for raw, value in mapping.items():
-        name = normalize_user_domain(raw)
-        if not name:
-            continue
-        server = None
-        if isinstance(value, dict):
-            route = str(value.get("route") or "").strip().lower()
-            server = value.get("server")
-        else:
-            route = str(value).strip().lower()
-        if route not in ("direct", "proxy"):
-            # Мусор в значении не становится правилом: молчаливый пропуск —
-            # прежнее поведение, его проверяет smoke-тест.
-            continue
-        if route == "direct" or not isinstance(server, str):
-            server = None
-        if isinstance(server, str):
-            server = server.strip() or None
-        previous = result.get(name)
-        if previous is not None:
-            # Тот же домен после нормализации: direct сильнее, иначе первое
-            # правило остаётся — как было со списками direct/proxy.
-            if previous["route"] == "direct" or route != "direct":
-                continue
-        result[name] = {"route": route, "server": server}
-    return result
-
-
-# ---- режимы: копия bypass-tray config.py (до слияния фазы 4) ----
-
-#: Режимы маршрутизации Xray. Всё остальное при чтении конфига сводится к
-#: ``blocked``: неизвестное значение не должно ломать запуск.
-ROUTING_MODES = ("blocked", "all")
-
-#: Маршрут Discord: через zapret (обход DPI) или через Xray/VPN.
-DISCORD_VIA_MODES = ("zapret", "vpn")
-
-def normalise_routing_mode(value) -> str:
-    """Значение ``routing_mode`` из конфига; неизвестное — ``blocked``."""
-    mode = str(value).strip().lower() if isinstance(value, str) else ""
-    return mode if mode in ROUTING_MODES else "blocked"
-
-def normalise_discord_via(value) -> str:
-    """Маршрут Discord; без ключа и при мусоре — ``zapret``."""
-    mode = str(value).strip().lower() if isinstance(value, str) else ""
-    return mode if mode in DISCORD_VIA_MODES else "zapret"
-
+# ---- маршруты и режимы — в ядре (фаза 4, подшаг 4B; шов 3B №3 закрыт) ----
+# Копии tray routes.py/config.py заменены настоящими модулями ядра
+# (``.routes``/``.config``, импорты вверху модуля); поведение побайтово
+# прежнее — golden-корпус 16 кейсов и живое сравнение
+# tests/test_xraygeneration.py, goldens routes — tests/test_routes_core.py.
 
 # ---- хелперы генерации (bypass-tray xray.py) ----
 

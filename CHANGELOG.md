@@ -6,6 +6,42 @@
 
 ## [Unreleased]
 
+### Добавлено (фаза 4, подшаг 4B: routes — слияние маршрутной логики в ядро)
+- Метод: **tray-база побайтово + атомы omarchy отдельными именами**;
+  жёсткое унифицирование не делается — стороны расходятся ПОСТРОЕНИЕМ
+  (нормализация домена: tray извлекает хост из URL/порта/`*.`, omarchy —
+  простой strip; валидация: tray чинит и объясняет, omarchy строго
+  отклоняет; хранилища: `xray_routes` route/server vs `route_overrides`
+  path/reason/ts; словари режимов: `blocked/all` vs `normal/all`; Discord:
+  строка vs bool) — все расхождения документированы (D-031) (PLAN §9:
+  «golden-тесты routes из обоих проектов»).
+- `core/domain/routes.py` (348 строк): tray-база (`clean_domain`,
+  `normalize_user_domain`, `is_valid_domain`, `normalise_routes`,
+  `routes_payload`, `user_routes`, `decide`, `decide_route`,
+  `_is_stream_domain`, `SERVICE_DOMAINS`, `DEFAULT_DOMAINS` — побайтовые
+  копии) + атомы omarchy (`omarchy_norm_domain`, `omarchy_valid_domain` —
+  докстринг оригинала дословно, `parse_route_overrides` — warn→notes как
+  в `xrayconfig` D-024, `DOMAIN_RE`, `ROUTE_PATHS`).
+- `core/domain/config.py` (66 строк): `ROUTING_MODES`/`DISCORD_VIA_MODES`/
+  `normalise_routing_mode`/`normalise_discord_via` (tray-копии) + атомы
+  omarchy `OMARCHY_ROUTING_MODES`/`omarchy_routing_mode`/
+  `omarchy_discord_via_is_vpn`.
+- Хирургия `xraygeneration` (+22/−154): регионы копий (маршруты + режимы)
+  → импорты `.routes`/`.config`; шов 3B №3 закрыт; мёртвый `import
+  urllib.parse` удалён; поведение побайтово прежнее (golden-корпус 16
+  кейсов + живое сравнение + замороженные goldens — зелёные).
+- Golden с обеих сторон (паттерн 3C): `tests/routes_corpus.py` (единый
+  источник входов) + `tools/capture_goldens_routes.py` (захват из
+  вендоренных источников с самосверткой) → `tests/goldens/routes_corpus.json`
+  (145 кейсов: 96 tray + 49 omarchy); `tests/test_routes_core.py` (153
+  теста: goldens + живое сравнение + юниты расхождений + wiring замены
+  копий); omavpn-загрузка со скипом на windows (правило fcntl).
+- Ядро 507 passed; приложения на базе (не менялись). Пройдены 5 циклов:
+  находки — парафразированный докстринг omarchy-атома (восстановлен
+  дословно), 3 непокрытые ветви корпуса (добавлены), бессмысленный кейс
+  конфликта словаря (заменён), мёртвый импорт (ruff); 6 мутаций + 148
+  проб — пробелов нет.
+
 ### Добавлено (фаза 4, подшаг 4A: механизм миграции данных в ядро, §11)
 - `core/domain/migrate.py` — чистые преобразования: атомы omavpn 4.1.2
   (`truthy`/`as_int`/`as_float`/`json_norm`/`norm_domain`/`count_entries`/
