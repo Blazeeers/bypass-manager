@@ -254,39 +254,78 @@ verify_sha256() { # $1 — файл, $2 — ожидаемый sha256, $3 — и
   say "sha256 $3 — ок"
 }
 
+# Пины компонентов — из манифеста bypass-manager (единый источник правды,
+# фаза 1 шаг C, D-019): bin/manifest-read.py ищет манифест вверх по дереву
+# (монорепо) или берёт $BYPASS_MANAGER_MANIFEST. Переопределения окружения
+# (XRAY_VER, SB_VER, *_SHA256, *_URL) всегда приоритетнее. Нет манифеста или
+# хеши TODO — отказ (§5.2.1); неизвестная архитектура (rc=2) — MAN_* пустеют,
+# и блок assets-by-arch откатывается на ручное переопределение.
+MAN_XRAY_VER=""; MAN_XRAY_SHA256=""; MAN_XRAY_ASSET=""
+MAN_SB_VER=""; MAN_SB_SHA256=""; MAN_SB_ASSET=""
+if command -v python3 >/dev/null 2>&1; then
+  _omv_dir="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+  _omv_pins="$(python3 "$_omv_dir/bin/manifest-read.py" 2>&1)" \
+    && _omv_rc=0 || _omv_rc=$?
+  if [ "$_omv_rc" -eq 0 ]; then
+    eval "$_omv_pins"
+  elif [ "$_omv_rc" -ne 2 ]; then
+    echo "$_omv_pins" >&2
+    exit "$_omv_rc"
+  fi
+fi
+
 # Архитектура разрешается только для полной установки: --help и --plugin-only
 # вышли выше и от uname не зависят. Блок между маркерами разбирает
 # tests/test_install_arch_assets.py — его границы не сдвигать без теста.
-XRAY_VER="${XRAY_VER:-26.3.27}"
-SB_VER="${SB_VER:-1.14.1}"
+XRAY_VER="${XRAY_VER:-${MAN_XRAY_VER:-26.3.27}}"
+SB_VER="${SB_VER:-${MAN_SB_VER:-1.14.1}}"
 # Xray и sing-box публикуют отдельный ассет на каждую архитектуру. Раньше здесь
 # были жёстко прописаны amd64-файлы, и на aarch64 (Asahi) установщик молча
 # ставил x86-бинарники, которые не запускаются.
 # >>> assets-by-arch
 case "$(uname -m 2>/dev/null || echo unknown)" in
   x86_64|amd64)
-    XRAY_ASSET="Xray-linux-64.zip"
-    SB_ASSET="sing-box-${SB_VER}-linux-amd64.tar.gz"
-    _xray_sha="23cd9af937744d97776ee35ecad4972cf4b2109d1e0fe6be9930467608f7c8ae"
-    _sb_sha="12cb2816b52febb356f6a885b740cc8758c3f30b8ae0ca8edba80f0d2d35343f"
+    XRAY_ASSET="${MAN_XRAY_ASSET:-Xray-linux-64.zip}"
+    # Имя ассета sing-box содержит версию: имя манифеста применяем, только
+    # если версия тоже из манифеста (env-переопределение SB_VER строит имя
+    # само) — иначе URL уедет в 404. Манифест применяется как единое целое.
+    if [ -n "${MAN_SB_ASSET:-}" ] && [ "$SB_VER" = "${MAN_SB_VER:-}" ]; then
+      SB_ASSET="$MAN_SB_ASSET"
+    else
+      SB_ASSET="sing-box-${SB_VER}-linux-amd64.tar.gz"
+    fi
+    _xray_sha="${MAN_XRAY_SHA256:-23cd9af937744d97776ee35ecad4972cf4b2109d1e0fe6be9930467608f7c8ae}"
+    _sb_sha="${MAN_SB_SHA256:-12cb2816b52febb356f6a885b740cc8758c3f30b8ae0ca8edba80f0d2d35343f}"
     ;;
   aarch64|arm64)
-    XRAY_ASSET="Xray-linux-arm64-v8a.zip"
-    SB_ASSET="sing-box-${SB_VER}-linux-arm64.tar.gz"
-    _xray_sha="4d30283ae614e3057f730f67cd088a42be6fdf91f8639d82cb69e48cde80413c"
-    _sb_sha="6060b42fa84c5dcaeae1799af7f61b0f1ae4855d9d5ddc9e02baba17154b3ae2"
+    XRAY_ASSET="${MAN_XRAY_ASSET:-Xray-linux-arm64-v8a.zip}"
+    if [ -n "${MAN_SB_ASSET:-}" ] && [ "$SB_VER" = "${MAN_SB_VER:-}" ]; then
+      SB_ASSET="$MAN_SB_ASSET"
+    else
+      SB_ASSET="sing-box-${SB_VER}-linux-arm64.tar.gz"
+    fi
+    _xray_sha="${MAN_XRAY_SHA256:-4d30283ae614e3057f730f67cd088a42be6fdf91f8639d82cb69e48cde80413c}"
+    _sb_sha="${MAN_SB_SHA256:-6060b42fa84c5dcaeae1799af7f61b0f1ae4855d9d5ddc9e02baba17154b3ae2}"
     ;;
   armv7l|armv7)
-    XRAY_ASSET="Xray-linux-arm32-v7a.zip"
-    SB_ASSET="sing-box-${SB_VER}-linux-armv7.tar.gz"
-    _xray_sha="c7265ae13c63ca0241a037df4ef960ad37938c8a67d984cc08834b2cfdf5654b"
-    _sb_sha="f2c8af2e3576f40f8ab0d06e1d44840e4eb6bcf410ba8d42381781cb0d6fe41b"
+    XRAY_ASSET="${MAN_XRAY_ASSET:-Xray-linux-arm32-v7a.zip}"
+    if [ -n "${MAN_SB_ASSET:-}" ] && [ "$SB_VER" = "${MAN_SB_VER:-}" ]; then
+      SB_ASSET="$MAN_SB_ASSET"
+    else
+      SB_ASSET="sing-box-${SB_VER}-linux-armv7.tar.gz"
+    fi
+    _xray_sha="${MAN_XRAY_SHA256:-c7265ae13c63ca0241a037df4ef960ad37938c8a67d984cc08834b2cfdf5654b}"
+    _sb_sha="${MAN_SB_SHA256:-f2c8af2e3576f40f8ab0d06e1d44840e4eb6bcf410ba8d42381781cb0d6fe41b}"
     ;;
   armv6l|armv6)
-    XRAY_ASSET="Xray-linux-arm32-v6.zip"
-    SB_ASSET="sing-box-${SB_VER}-linux-armv6.tar.gz"
-    _xray_sha="0c6e751e2bba3f3ff09a793dd6a6bc45fd6fd89f49b49dfc0cf6d922dc123bec"
-    _sb_sha="62ab9ef6ae87deaf13f42c91f6a84f1c68fdd920f4e3e941b859da0a54a5c383"
+    XRAY_ASSET="${MAN_XRAY_ASSET:-Xray-linux-arm32-v6.zip}"
+    if [ -n "${MAN_SB_ASSET:-}" ] && [ "$SB_VER" = "${MAN_SB_VER:-}" ]; then
+      SB_ASSET="$MAN_SB_ASSET"
+    else
+      SB_ASSET="sing-box-${SB_VER}-linux-armv6.tar.gz"
+    fi
+    _xray_sha="${MAN_XRAY_SHA256:-0c6e751e2bba3f3ff09a793dd6a6bc45fd6fd89f49b49dfc0cf6d922dc123bec}"
+    _sb_sha="${MAN_SB_SHA256:-62ab9ef6ae87deaf13f42c91f6a84f1c68fdd920f4e3e941b859da0a54a5c383}"
     ;;
   *)
     # Архитектура без готовых ассетов: установка имеет смысл, только если все

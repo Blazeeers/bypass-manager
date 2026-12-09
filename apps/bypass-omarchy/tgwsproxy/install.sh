@@ -6,7 +6,23 @@
 set -euo pipefail
 
 REPO="Flowseal/tg-ws-proxy"
-VERSION="${TGWSPROXY_VERSION:-1.10.4}"
+# Пин версии и хеша — из манифеста bypass-manager (шаг C, D-019);
+# переопределение окружения приоритетнее. Архитектура без официальной
+# сборки — MAN_TGWS_ASSET пуст (установка из исходников, как раньше);
+# нет манифеста или TODO-хеши — отказ (§5.2.1).
+MAN_TGWS_VER=""; MAN_TGWS_SHA256=""; MAN_TGWS_ASSET=""
+if command -v python3 >/dev/null 2>&1; then
+  _tgw_dir="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+  _tgw_pins="$(python3 "$_tgw_dir/../bin/manifest-read.py" 2>&1)" \
+    && _tgw_rc=0 || _tgw_rc=$?
+  if [ "$_tgw_rc" -eq 0 ]; then
+    eval "$_tgw_pins"
+  elif [ "$_tgw_rc" -ne 2 ]; then
+    echo "$_tgw_pins" >&2
+    exit "$_tgw_rc"
+  fi
+fi
+VERSION="${TGWSPROXY_VERSION:-${MAN_TGWS_VER:-1.10.4}}"
 ICON_URL="https://raw.githubusercontent.com/${REPO}/v${VERSION}/icon.ico"
 ICON_SHA256="${TGWSPROXY_ICON_SHA256:-4b3108858a414b35d0a6fde2e304fb7ae18e5b2831e69e9e492cfdb1b048009d}"
 
@@ -25,9 +41,9 @@ VENV_DIR="$HOME_DIR/.local/share/tgwsproxy/venv"
 ARCH="$(uname -m 2>/dev/null || echo unknown)"
 case "$ARCH" in
   x86_64|amd64)
-    ASSET="TgWsProxy_linux_amd64"
+    ASSET="${MAN_TGWS_ASSET:-TgWsProxy_linux_amd64}"
     URL="https://github.com/${REPO}/releases/download/v${VERSION}/${ASSET}"
-    SHA256="${TGWSPROXY_SHA256:-818ce6c3c49b0e07f1ab689586adf3a23ec5106fd4f947848f7d8145f8ba2676}"
+    SHA256="${TGWSPROXY_SHA256:-${MAN_TGWS_SHA256:-818ce6c3c49b0e07f1ab689586adf3a23ec5106fd4f947848f7d8145f8ba2676}}"
     ;;
   *)
     ASSET=""
