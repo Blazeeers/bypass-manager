@@ -26,6 +26,7 @@ PLAN.md v2 (правки из [issue #1](https://github.com/Blazeeers/bypass-man
 tray (windows), omarchy (ubuntu).
 
 - План подготовки — [PLAN.md](PLAN.md)
+- Реестр готовых функций и фаз — [STATUS.md](STATUS.md)
 - Контракт API (черновик) — [docs/CONTRACT.md](docs/CONTRACT.md)
 - Журнал решений — [docs/decisions.md](docs/decisions.md)
 - Промт создания ядра — [PROMPT.md](PROMPT.md)

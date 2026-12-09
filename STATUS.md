@@ -1,0 +1,144 @@
+# STATUS.md — реестр проделанной работы
+
+Назначение: отслеживать готовые функции и фазы PLAN.md. Обновлять после
+каждого прохода: дописать строку в реестр, отметить фазу, refresh-нуть
+«Не сделано». Правила — в конце файла.
+
+Дата начала: 09.12.2026. Все проходы пока — этого же дня.
+
+## Проходы (хронологически)
+
+1. **PLAN.md v2** — ревью issue #1 учтено: трёхслойное ядро, src-layout,
+   JSON-манифест, модель поставки, исправленная §4, фазы с оценками.
+2. **Фазы 0.1 + 0** — скелет ядра: порты, протоколы, `core/domain/links`
+   (порт с эталонной поведенческой сверкой), манифест с проверенными
+   sha256, валидатор, CI, документация.
+3. **Аудит + фаза 1** — найден и закрыт дырявый валидатор (pinned);
+   исправлены числа CONTRACT.md; написан загрузчик компонентов
+   (`core/services/manifest`) с приёмкой §5.4/§9.
+4. **Монорепо** — приложение вендорены (`apps/`), манифест закреплён
+   полностью (0 TODO), общее тестирование (ядро + omarchy + tray),
+   CI-задачи приложений.
+5. **Устойчивость CI** — ETXTBSY-скип для omarchy на раннерах, timeout
+   и `-v` для tray; lessons Windows (cp1252, os.replace) зафиксированы.
+
+## Фазы PLAN.md (§9)
+
+| Фаза | Статус | Когда | Комментарий |
+|---|---|---|---|
+| 0.1 Инвентаризация и факты | ✅ готово | 09.12.2026 | side-effects.md, stats.py, §4 исправлена, JSON-манифест |
+| 0 Скелет | ✅ готово | 09.12.2026 | см. реестр ниже; CI зелёный на обеих ОС |
+| 1 Манифест и загрузчик | 🟡 ядро готово | 09.12.2026 | загрузчик + манифест (0 TODO) готовы; **внедрение в приложения не сделано** |
+| 1+ Проверка сборок | ❌ не начата | — | возможна только после внедрения и первой сборки |
+| 2 Листовые модули | ❌ не начата | — | secrets, версии, presets, transfer, blocked |
+| 3 Конфиг Xray | ❌ не начата | — | выделение из bin/omavpn |
+| 4 Поведение | ❌ не начата | — | health/routes/guard/panic/updates + миграции |
+| 5 Адаптеры | ❌ не начата | — | platforms/windows, platforms/linux |
+| 6 UI-контракт и релизы | ❌ не начата | — | CONTRACT финал, docs/support, подпись |
+
+## Реестр готовых функций
+
+### Ядро — домен (`src/bypass_manager/core/domain/`)
+
+| Функция | Где | Коммит | Тесты |
+|---|---|---|---|
+| Разбор ссылок vless/vmess/trojan/ss, base64-подписки, JSON-конфиги Xray | `links/parsing.py` | d16faff | test_links_parsing.py; эквивалентность эталону bypass-tray: 0 расхождений |
+| Классификация вставки импорта (подписка/ссылки/JSON, лимиты 512 КБ/500) | `links/import_input.py` | d16faff | test_links_input.py (порт набора bypass-tray) |
+| Валидация схемы манифеста (формы assets/платформенная/file, pinned, sha256, чек-лист §5.2.1) | `manifest.py::validate` | 7d70520, b68a1d6 | test_manifest.py |
+| Определение платформы «os/arch» с честным отказом (§5.5.1) | `manifest.py::detect_platform` | 7e435b1 | test_manifest_domain.py |
+| URL загрузки: GitHub-релиз по тегу (`release_tag` или v-нормализация), url_base (§5.5.2, D-015) | `manifest.py::asset_url` | 7e435b1, a34d77e | test_manifest_domain.py |
+| Сверка sha256 (§5.5.3) | `manifest.py::verify_sha256` | 7e435b1 | test_manifest_domain.py |
+
+### Ядро — сервисы (`src/bypass_manager/core/services/`)
+
+| Функция | Где | Коммит | Тесты |
+|---|---|---|---|
+| Порты I/O: Clock, Fs, Http, Net, Process, Paths, SecretsStore, Notify | `ports.py` | b1fc58f | test_ports_contract.py (фейки) |
+| Расширение Fs: read_bytes/write_bytes/mkdir/rename (атомарная замена, Windows-нюанс в докстринге) | `ports.py` | 7e435b1, 389fcdf | test_ports_contract.py |
+| Порт Locks — сериализация обновлений (§5.4.2, D-013) | `ports.py` | 7e435b1 | test_ports_contract.py |
+| Загрузчик манифеста через Fs-порт | `manifest/loader.py` | 7e435b1 | test_manifest_installer.py::TestLoader |
+| Установщик компонента: загрузка → sha256 ДО публикации → staging → атомарный rename → бэкап (лимит 3) → отказ при занятом файле (§5.4, D-014) | `manifest/installer.py` | 7e435b1 | test_manifest_installer.py: хеш/отказы/прерывание/конкурентный запуск |
+
+### Платформы
+
+| Функция | Где | Коммит | Тесты |
+|---|---|---|---|
+| Протоколы адаптеров: Services, DpiBypass, Tun, SystemProxy, Elevation, Shell (вместо Tray — D-006), NetworkWatch, Processes, Installer | `platforms/base.py` | b1fc58f | test_ports_contract.py; test_import_rules.py (только сигнатуры) |
+| Реализации (windows/linux) | — | — | фаза 5 |
+
+### Манифест (`manifest/components.json`)
+
+| Функция | Коммит |
+|---|---|
+| Все ассеты xray (5 архитектур), sing-box (4), tun2socks, wintun, tgws 1.10.4 — sha256 сверены с GitHub; linux-хеши совпали с install.sh omarchy (D-008) | 7d70520 |
+| zapret: windows 2.0.0, linux zapret2 v1.0.8 (manual; хеш бинарника сверен с upstream sha256sum.txt); refilter 25112026 (geosite.dat) — **чек-лист §5.2.1: 0 TODO** | a34d77e |
+| tgws — точный тег 1.10.4, имена ассетов исправлены (D-007); linux-arm64 → build-from-source fallback | 7d70520 |
+
+### Инструменты и CI
+
+| Функция | Где | Коммит |
+|---|---|---|
+| Валидатор манифеста (CLI + правила; UTF-8 stdout — Windows cp1252) | `tools/validate_manifest.py` | 7d70520, 05e5c7e |
+| Счётчик модулей/строк/тестов обоих проектов | `tools/stats.py` | 77dd4d4 |
+| CI ядра: pytest-матрица ubuntu+windows × Python 3.10–3.13, ruff, валидатор | `.github/workflows/ci.yml` | 5235d90 |
+| CI приложений: apps-tray (windows, unittest -v, timeout 60), apps-omarchy (ubuntu, pytest, timeout 15) | `.github/workflows/ci.yml` | b8a250e, 6c4f94d |
+
+### Монорепо и приложения (D-016)
+
+| Функция | Где | Коммит |
+|---|---|---|
+| Вендор apps/bypass-tray v2.0.3.1 (def3d8b) — снапшот; исходный репозиторий заморожен | `apps/bypass-tray/` | 1cc4cd2 |
+| Вендор apps/bypass-omarchy v4.1.2 (073db4f) — снапшот; исходный репозиторий заморожен | `apps/bypass-omarchy/` | 1cc4cd2 |
+| Починен ETXTBSY-тест omarchy: среды без этого поведения ядра скипаются честно (Linux-поведение не изменено) | `apps/bypass-omarchy/tests/test_install_atomic_binaries.py` | 6c4f94d |
+
+### Документация
+
+| Документ | Коммит |
+|---|---|
+| PLAN.md v2 (issue #1 учтён; §6/§12 — монорепо) | 10a2626, ba1d570 |
+| docs/CONTRACT.md — черновик: 71 действие Windows + 82 linux-метода, маппинг групп, схема снимка | 17b8d1e, 9e154cf |
+| docs/decisions.md — D-001…D-016 | 17b8d1e, db9df5e, ba1d570 |
+| docs/inventory/side-effects.md — инвентаризация побочных эффектов (основа портов) | 77dd4d4 |
+| CHANGELOG.md, README.md, STATUS.md (этот файл) | db9df5e, ba1d570, … |
+
+### Аудит и исправления (ловили тесты/ревью, не план)
+
+| Находка | Исправление | Коммит |
+|---|---|---|
+| Валидатор: компонент без pinned проходил молча | ошибка «нет pinned» + тест | b68a1d6 |
+| CONTRACT.md: неверные числа действий (74→71, ~78→82) | пересчёт скриптом по исходникам | 9e154cf |
+| Windows cp1252: русский stdout ронял инструменты в CI | UTF-8 reconfigure в tools | 05e5c7e |
+| Windows WinError 183: rename не заменяет цель | os.replace + докстринг порта Fs.rename | 389fcdf |
+| ETXTBSY отсутствует на ubuntu-раннерах | честный скип в вендоренном тесте | 6c4f94d |
+
+## Тестирование (состояние на 09.12.2026)
+
+- **Ядро:** `.venv/bin/python -m pytest` — 94 passed (офлайн); `ruff check src tests tools` — чисто; `tools/validate_manifest.py` — валиден, 0 TODO.
+- **Эквивалентность links с эталоном:** скрипт сверки против bypass-tray — 0 расхождений (parse_link/links_from_text/parse_input).
+- **omarchy 4.1.2 (Linux):** `pytest tests/` в `apps/bypass-omarchy` — 1511 passed; на ubuntu-раннере ~86 тестов скипаются (среда), ETXTBSY-тест починен.
+- **tray v2.0.3.1:** сьют windows-шный (1360 собрано на Linux; 62 падения платформозависимы — schtasks/winreg/CRLF — норма). Штатный прогон — CI windows-latest (исторически медленный runner).
+- **CI на GitHub:** ядро 8/8 зелёный; apps-omarchy зелёный после фикса; apps-tray — прогон 48311711722 в процессе на момент записи этого файла.
+
+## Не сделано (отслеживать отсюда)
+
+- [ ] Дождаться зелёного apps-tray в прогоне 48311711722 (или разобрать зависание по `-v` логу).
+- [ ] **Внедрение загрузчика в приложения (хвост фазы 1):** apps/bypass-tray (`components.py`, `xray.py::_download_core` — на `ComponentInstaller`; закрытие дыры releases/latest без хешей); apps/bypass-omarchy (`install.sh` — чтение манифеста + бутстрап-цепочка §5.3).
+- [ ] Фаза 1+: smoke-тест готовых Windows/Linux-сборок в чистой среде (нужна первая сборка с ядром).
+- [ ] Фаза 2: листовые модули — secrets, сравнение версий, presets-данные, transfer, blocked-валидация (копирование + переименование импортов; сьюты приложений зелёные без правок).
+- [ ] Фаза 3: выделение parse_share_links/build_xray из `bin/omavpn` + golden-конфиги + `xray -test`.
+- [ ] Фаза 4: поведение (health, routes, guard/panic, updates) + миграции данных (§11).
+- [ ] Фаза 5: адаптеры `platforms/windows`, `platforms/linux`; распаковка архивов и комплект (§5.4, D-014).
+- [ ] Фаза 6: CONTRACT.md финал, design-токены, docs/support, подпись/модель доверия (§13).
+- [ ] Релиз ядра: тег (v0.2.0 по SemVer) — пока не делали («без релиза»).
+- [ ] Ответ в issue #1 о внесённых правках PLAN.md (по решению владельца).
+
+## Правила ведения файла
+
+1. После каждого прохода: строка в «Реестр готовых функций» (функция —
+   путь — коммит — тесты) и, если закрыта фаза, отметка в таблице фаз.
+2. Выполненный пункт «Не сделано» — переносить в реестр, а не удалять
+   молча.
+3. Числа (тесты, хеши) не переписывать «по памяти» — пересчитывать
+   командами из раздела «Тестирование».
+4. Источник правды о решениях — `docs/decisions.md`; о плане — `PLAN.md`.
+   Этот файл — только состояние готовности.
