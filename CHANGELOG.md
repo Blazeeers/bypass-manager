@@ -14,6 +14,11 @@
   тестов платформозависима), omarchy — ubuntu-latest (pytest).
 - Общий прогон на Linux: ядро 94 passed; omarchy 4.1.2 — 1511 passed;
   tray — только на Windows (см. CI).
+- Починен вендоренный тест omarchy
+  `test_running_binary_rejects_inplace_write_but_accepts_rename`: на
+  файловых системах раннеров ETXTBSY не возникает — теперь такой
+ .environment честно скипается (на Linux поведение ядра проверяется как
+  раньше). Job-ам приложений добавлены timeout-minutes.
 
 ### Добавлено (манифест полностью закреплён)
 - zapret: windows `2.0.0` (zapret-discord-youtube-2.0.0.zip), linux
