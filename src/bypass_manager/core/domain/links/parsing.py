@@ -12,14 +12,23 @@ import json
 import re
 import urllib.parse
 
-#: Поддерживаемые схемы ссылок.
-SUPPORTED_SCHEMES = ("vless", "vmess", "trojan", "ss")
+#: Поддерживаемые схемы ссылок. socks/socks5/shadowsocks — надмножество из
+#: монолита omavpn (``_SHARE_PARSERS``, фаза 3, подшаг 3A.2, D-025): там же
+#: ``shadowsocks`` — алиас ``ss``.
+SUPPORTED_SCHEMES = ("vless", "vmess", "trojan", "ss", "shadowsocks",
+                     "socks", "socks5")
+
+#: Схема, которые ядро сознательно не разбирает (из ``SHARE_LINK_UNSUPPORTED``
+#: монолита): в ``parse_share_links`` попадают в список неподдерживаемых.
+SHARE_LINK_UNSUPPORTED = {"hysteria2", "hy2", "hysteria", "tuic",
+                          "wireguard", "wg"}
 
 #: Разделитель нескольких ссылок в одной строке. Режем только там, где после
 #: запятой/точки с запятой начинается новая ссылка: запятая во фрагменте
 #: («#Сервер, Германия») остаётся частью имени.
 _LINK_SEPARATOR = re.compile(
-    r"[,;]\s*(?=(?:vless|vmess|trojan|ss)://)", re.IGNORECASE)
+    r"[,;]\s*(?=(?:shadowsocks|socks5|socks|vless|vmess|trojan|ss)://)",
+    re.IGNORECASE)
 
 
 def _b64_text(value: str) -> str:
@@ -650,6 +659,77 @@ def parse_link(link: str) -> dict:
         return parse_vmess(text)
     if scheme == "trojan":
         return parse_trojan(text)
-    if scheme == "ss":
+    if scheme in ("ss", "shadowsocks"):
         return parse_ss(text)
-    raise ValueError("неподдерживаемая ссылка: нужен vless, vmess, trojan или ss")
+    if scheme in ("socks", "socks5"):
+        return parse_socks(text)
+    raise ValueError("неподдерживаемая ссылка: нужен vless, vmess, trojan, "
+                     "ss или socks")
+
+
+def parse_socks(link: str) -> dict:
+    """Разбирает ``socks://``/``socks5://`` в описание сервера и outbound.
+
+    Форма outbound и дефолтный порт (1080) — из ``_parse_socks`` монолита
+    omavpn (D-025); форма результата — дескриптор, как у остальных
+    парсеров ядра. Отличия от монолита (ужесточение по §4): пустой хост и
+    неверный порт — ValueError в стиле ядра, а не пустой адрес в конфиге.
+    """
+    parts = urllib.parse.urlsplit(link.strip())
+    try:
+        port = int(parts.port or 1080)
+    except ValueError:
+        raise ValueError("неверный порт в ссылке socks") from None
+    host = parts.hostname or ""
+    if not host:
+        raise ValueError("socks: в ссылке нет адреса сервера")
+    server: dict = {"address": host, "port": port}
+    user = urllib.parse.unquote(parts.username or "")
+    if user:
+        server["users"] = [{"user": user,
+                            "pass": urllib.parse.unquote(parts.password or "")}]
+    outbound = {
+        "tag": "proxy",
+        "protocol": "socks",
+        "settings": {"servers": [server]},
+        "streamSettings": {"network": "tcp", "security": "none"},
+    }
+    name = urllib.parse.unquote(parts.fragment or "") or f"socks-{host}"
+    return {"name": name, "host": host, "port": port,
+            "outbound": outbound, "link": link}
+
+
+def parse_share_links(text: str) -> list[dict]:
+    """Разбирает подписку из share-ссылок в список серверов-дескрипторов.
+
+    Семантика ``parse_share_links`` монолита omavpn (D-025): строки
+    ``#``/пустые/без ``://`` пропускаются; известные неподдерживаемые и
+    прочие нераспознанные схемы — в множество неподдерживаемых; если не
+    разобрана ни одна ссылка, но неподдерживаемые есть — ``RuntimeError``
+    со списком схем (отсортированным). Ошибки парсеров ПРОПАГАГИРУЮТСЯ —
+    как в монолите, решение о показе за вызывающим.
+
+    Отличие от монолита — форма: дескрипторы ядра (``parse_link``), а не
+    полные конфиги с ``remarks``/``inbounds``/``outbounds``: обвязка
+    (дефолтные inbounds/outbounds приложения) — дело приложения, фаза 3E.
+    """
+    configs: list[dict] = []
+    unsupported: set[str] = set()
+    for line in text.replace("\r", "\n").split("\n"):
+        line = line.strip()
+        if not line or line.startswith("#") or "://" not in line:
+            continue
+        scheme = line.split("://", 1)[0].lower()
+        if scheme in SHARE_LINK_UNSUPPORTED:
+            unsupported.add(scheme)
+            continue
+        if scheme not in SUPPORTED_SCHEMES:
+            unsupported.add(scheme)
+            continue
+        configs.append(parse_link(line))
+    if not configs and unsupported:
+        raise RuntimeError(
+            "не удалось разобрать ссылки; неподдерживаемые схемы: "
+            + ", ".join(sorted(unsupported))
+        )
+    return configs
