@@ -93,6 +93,16 @@
     STATUS консолидирован (устаревшие CI-строки, фаза 2 в «Не сделано»
     с причинами отложений, диапазон D-001…D-023).
 
+15. **Фаза 3, подшаг 3A: xrayconfig** — честное извлечение
+    трансформации `build_xray` из монолита (4 задокументированных
+    отличия: константы-параметры, warnings-список, теги-строки,
+    границы профиля — в приложении); новая golden-механика: захват
+    через importlib+стабы с самосверкой, 6 сценариев в
+    tests/goldens/, живое сравнение как защита от дрейфа; 10 тестов
+    (ядро 205). Самосвертка поймала моё расхождение при написании
+    (индексация тегов-строк, 7 мест). Сокс-часть links — 3A.2
+    (расхождение семантики ошибок, D-024).
+
 ## Фазы PLAN.md (§9)
 
 | Фаза | Статус | Когда | Комментарий |
@@ -102,7 +112,7 @@
 | 1 Манифест и загрузчик | 🟡 в работе | 09.12.2026 | ядро + манифест (0 TODO) готовы; tray: шаги A и B готовы; omarchy: шаг C1 готов (установщики на манифест); **остался C2 — полная бутстрап-цепочка §5.3 после упаковки ядра** |
 | 1+ Проверка сборок | ❌ не начата | — | возможна только после внедрения и первой сборки |
 | 2 Листовые модули | ✅ готово (в чистом объёме) | 09.12.2026 | перенесены: secrets, версии, blocked, пресеты (механика), шаблоны — 5 модулей; transfer/links-остаток/слияние пресетов отложены: метод «копирование» неприменим, зависимости — фаза 4/5 (D-023) |
-| 3 Конфиг Xray | ❌ не начата | — | выделение из bin/omavpn |
+| 3 Конфиг Xray | 🟡 в работе | 09.12.2026 | 3A готов (xrayconfig-трансформация + golden-механика, D-024); 3A.2 (links socks/socks5) — следующий; впереди 3B (генерация tray), 3C (суперсет), 3D (CI xray -test), 3E (переключение приложений) |
 | 4 Поведение | ❌ не начата | — | health/routes/guard/panic/updates + миграции |
 | 5 Адаптеры | ❌ не начата | — | platforms/windows, platforms/linux |
 | 6 UI-контракт и релизы | ❌ не начата | — | CONTRACT финал, docs/support, подпись |
@@ -124,6 +134,8 @@
 | Валидация geosite Re:filter (фаза 2, 2B): protobuf-разбор GeoSiteList + `is_valid` с явными порогами — копия tray без переписывания | `blocked.py` | 4a744c1 | test_blocked.py (19: синтетика + сценарии smoke); сверка с реальным dat-файлом — идентично |
 | Сценарии настроек (фаза 2, 2C): копия omarchy `presets.py` + явный параметр `defaults` (Defaults приложения — на вызывающем); слияние с tray-семантикой — фаза 4 (D-022) | `presets.py` | 95e882f | test_presets_core.py (13: юнион omarchy + новые на defaults) |
 | Шаблоны профилей (фаза 2, 2C): побайтовая копия tray `profile_templates.py` (10 шаблонов) | `profile_templates.py` | 95e882f | test_profile_templates_core.py (6; validate/create — приложение, фаза 4/5) |
+| Трансформация конфига подписки (фаза 3, 3A): извлечение `build_xray` из монолита — inbounds/telegram-api/bot-api-до-Re:filter/выбор ноды с починкой балансировщика/blackhole fail-closed | `xrayconfig.py` | 8fa841a | test_xrayconfig.py (10: 6 golden + живое сравнение + 3 юнита) |
+| Golden-механика (фаза 3, 3A): захват из вендоренного монолита через importlib+стабы с самосверкой; фиксированный HOME для детерминированного XRAY_LOG | `tools/capture_goldens_xrayconfig.py`, `tests/goldens/xrayconfig_transform.json` | 8fa841a | самосвертка захвата (6 сценариев монолит==ядро) |
 
 ### Ядро — сервисы (`src/bypass_manager/core/services/`)
 
@@ -206,7 +218,7 @@
 
 ## Тестирование (состояние на 09.12.2026)
 
-- **Ядро:** `.venv/bin/python -m pytest` — 195 passed (офлайн; +54 от 2A, +19 от 2B, +19 от 2C); `ruff check src tests tools` — чисто; `tools/validate_manifest.py` — валиден, 0 TODO.
+- **Ядро:** `.venv/bin/python -m pytest` — 205 passed (офлайн; +54 от 2A, +19 от 2B, +19 от 2C, +10 от 3A); `ruff check src tests tools` — чисто; `tools/validate_manifest.py` — валиден, 0 TODO.
 - **Эквивалентность links с эталоном:** скрипт сверки против bypass-tray — 0 расхождений (parse_link/links_from_text/parse_input).
 - **omarchy 4.1.2 (Linux):** `pytest tests/` в `apps/bypass-omarchy` — 1527 passed (1511 база + 16 тестов шага C1); на ubuntu-раннере ~86 тестов скипаются (среда), ETXTBSY-тест починен.
 - **tray v2.0.3.1 + интеграция:** 1386 тест на Linux (1360 базовых + 24 manager + 2 blocked); 62 платформозависимых падения идентичны базовому дереву (дифф пуст — новых падений от шагов A/B ноль). Штатный прогон — CI windows-latest (исторически медленный runner).
@@ -244,7 +256,16 @@
   - links-остаток (`vpn_subscription.py`: кэш-файл через config.
     config_dir/atomic_write + activity.log) — сервисный дизайн портов
     Fs/Paths/Notify → **фаза 4/5**.
-- [ ] Фаза 3: выделение parse_share_links/build_xray из `bin/omavpn` + golden-конфиги + `xray -test`.
+- [ ] Фаза 3: выделение parse_share_links/build_xray из `bin/omavpn` + golden-конфиги + `xray -test`:
+  - [x] 3A: трансформация `build_xray` → `core/domain/xrayconfig.py` + golden-механика (D-024);
+  - [ ] 3A.2: links socks/socks5 + явная ошибка неподдерживаемых схем
+    (расхождение семантики: монолит RuntimeError vs ядро предупреждение —
+    golden-тесты + решение, как в D-022);
+  - [ ] 3B: генерация tray `build_config` + хелперы;
+  - [ ] 3C: суперсет и объединение (TUN-правила, DNS-inbound, verify-host,
+    geoip:telegram, свои сервера правил v2);
+  - [ ] 3D: CI `xray -test` на обеих ОС (xray из манифеста);
+  - [ ] 3E: переключение приложений на ядро (сьюты зелёные).
 - [ ] Фаза 4: поведение (health, routes, guard/panic, updates) + миграции данных (§11).
 - [ ] Фаза 5: адаптеры `platforms/windows`, `platforms/linux`; распаковка архивов и комплект (§5.4, D-014).
 - [ ] Фаза 6: CONTRACT.md финал, design-токены, docs/support, подпись/модель доверия (§13).
