@@ -256,6 +256,7 @@
 | Шаг B, цикл 3-5: байтовые литералы с кириллицей в новом тесте (тот же урок, что записан в память) и W292 | `.encode("utf-8")`, ruff --fix | dd054d1 |
 | CI apps-tray: timeout 60 мин был занижен — сьют tray на windows-latest штатно идёт ~2ч15м (база: шаг «Тесты» оригинального CI 06.12.2026); «зависания» — это нормальная длительность | timeout-minutes: 180 + точный комментарий | 2ea3ba3 |
 | CI windows, прогон ee59739: 4 задачи core-матрицы УПАЛИ — тесты, грузящие вендоренный монолит `bin/omavpn` (linux-CLI, `import fcntl` на уровне модуля, строка 18), не импортируются на Windows | честный skip по ImportError в `_load_monolith` (test_xrayconfig.py, test_links_socks.py); правило записано в память | e6361da |
+| CI windows, прогон 48356563762: xray-test УПАЛ на install — новый тул `ci_xray_goldens.py` был без `_utf8_stdout()` (урок cp1252 из памяти применён с опозданием); ubuntu-задача прошла (22/22) | `_utf8_stdout()` + UTF-8-декодирование вывода xray в subprocess; проверка `PYTHONIOENCODING=cp1252` — 22/22 | (этот проход) |
 
 ## Тестирование (состояние на 09.12.2026)
 

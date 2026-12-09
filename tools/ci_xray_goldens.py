@@ -41,6 +41,18 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
+
+def _utf8_stdout() -> None:
+    """Консоль Windows может быть не-UTF-8 (cp1252): русский вывод в логах
+    CI не должен ронять инструмент (UnicodeEncodeError на кириллице —
+    прогон 48356563762 поймал это на xray-test windows; тот же урок,
+    что и в validate_manifest.py/stats.py)."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
+
 MANIFEST = ROOT / "manifest" / "components.json"
 GOLDEN_TRANSFORM = ROOT / "tests" / "goldens" / "xrayconfig_transform.json"
 GOLDEN_GENERATION = ROOT / "tests" / "goldens" / "xraygeneration_corpus.json"
@@ -144,7 +156,10 @@ def test() -> int:
         try:
             completed = subprocess.run(
                 [str(binary), "-test", "-c", str(config_path)],
-                capture_output=True, text=True, timeout=120, env=env)
+                capture_output=True, text=True, timeout=120, env=env,
+                # xray печатает UTF-8 на всех платформах; консоль Windows
+                # (cp1252) не должна ронять разбор его вывода.
+                encoding="utf-8", errors="replace")
         except (OSError, subprocess.SubprocessError) as exc:
             failed += 1
             print(f"FAIL {name}: запуск не удался: {exc}")
@@ -169,4 +184,5 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    _utf8_stdout()
     sys.exit(main())
