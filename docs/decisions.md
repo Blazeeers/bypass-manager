@@ -776,3 +776,54 @@ Linux, другой механизм. Ядро несёт чистое прав�
 - Проверки: 6 мутаций (индекс бэкоффа, «метки нет» в overdue, список
   сломанных, next_at, подстрока хоста в proxy_server, требование
   локального хоста в PAC) — все ловятся, пробелов нет.
+
+## D-034. Фаза 4, подшаг 4E: updates — чистое ядро версий/релиза/URL (09.12.2026)
+
+PLAN §9 фаза 4: «updates (partial + явная установка по дефолту)»; сценарии
+«частичный сбой GitHub», «отказ UAC», «прерванная публикация» —
+воспроизводимы тестами.
+
+**Объём**: чистые решения без I/O. I/O-механизмы и сценарии — фаза 5
+(сервисный уровень на фейковых портах): HTTP-загрузки
+(``_fetch_release``/``_fetch_json``/``zapret2_release``), кэш-файлы,
+скачивание/распаковка архивов, UAC-эскалация (порт Elevation),
+написание/запуск скрипта (``self_update``), оркестрация
+(``latest_release``/``check``/``start``), флаг partial из результатов
+проверки (I/O-оркестрация: ``updater.py`` ``"partial": bool(failures)``),
+сценарии на фейковых Http/Process/Elevation.
+
+**Шов «partial + явная установка по дефолту»**: флаг partial — результат
+оркестрации проверки (часть пакетов не проверилась — I/O); решение
+«явная установка по дефолту» — прикладное (миграция
+``auto_update_components`` — 4A ``migrate_auto_update``, таблица §12.1).
+Ядро несёт чистые решения (версии/релиз/URL/пакетное сравнение).
+
+**Переиспользование версий**: сравнение версий omarchy для НЕпакетных
+версий — ``core/domain/versions.version_key`` (побайтово идентичен
+omarchy ``updater._version_key``, 2A), в ``updates.py`` не дублируется.
+tray-версии приложения (``version_tuple``/``is_newer``) — ОТДЕЛЬНЫЙ
+алгоритм (пререлиз по ``-``/``+``, все-цифровые части, без поиска в
+середине строки и без срезки хвостовых нулей) — копия tray, отличие от
+``versions.version_key`` документирована.
+
+Доставка:
+- ``core/domain/updates.py``: tray-база — ``version_tuple``/``is_newer``
+  (версии приложения), ``release_from`` (нормализация записи релиза),
+  ``safe_url`` (только https + разрешённые домены GitHub — копия tray
+  ``updates._safe_url``), ``parse_release`` (выбор архива по точному
+  имени ``obhody-<version>.zip``, пререлизы/черновики — пропуск) +
+  константы ``ASSET_TEMPLATE``/``ALLOWED_UPDATE_HOSTS``; атомы omarchy —
+  ``strip_v``/``package_key``/``package_compare``/``is_outdated``
+  (пакетное сравнение pacman/AUR ``epoch:version-pkgrel``; непакетный
+  путь — ``versions.version_key``) + ``PACKAGE_RE``/``EPOCH_PREFIX``.
+- Golden с обеих сторон (паттерн 3C/4B/4C/4D): ``tests/updates_corpus.py``
+  + ``tools/capture_goldens_updates.py`` (самосвертка vendored==core) →
+  ``tests/goldens/updates_corpus.json`` (88 кейсов); ``tests/test_updates_core.py``
+  (96 тестов: goldens + живое сравнение + юниты различий tray/omarchy-
+  версий, пакетного сравнения, безопасности URL). Golden-тесты
+  tuple-возвращающих функций (``version_tuple``/``package_key``)
+  нормализуют кортеж→список (JSON round-trip).
+- Ядро 813 passed; ruff чисто; приложения на базе (не менялись).
+- Проверки: 6 мутаций (пререлиз в version_tuple, ``<=`` в is_newer,
+  проверка домена в safe_url, пререлиз в parse_release, pkgrel в
+  package_compare, неразборчивая в is_outdated) — все ловятся, пробелов нет.

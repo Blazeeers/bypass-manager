@@ -6,6 +6,41 @@
 
 ## [Unreleased]
 
+### Добавлено (фаза 4, подшаг 4E: updates — чистое ядро версий/релиза/URL)
+- `core/domain/updates.py`: tray-база — `version_tuple`/`is_newer`
+  (версии приложения; ОТЛИЧНЫЙ алгоритм от `versions.version_key`:
+  пререлиз по «-»/«+», все-цифровые части, без поиска в середине строки),
+  `release_from` (нормализация записи релиза), `safe_url` (только https +
+  разрешённые домены GitHub — копия tray `updates._safe_url`),
+  `parse_release` (архив по точному имени `obhody-<version>.zip`,
+  пререлизы/черновики — пропуск) + константы `ASSET_TEMPLATE`/
+  `ALLOWED_UPDATE_HOSTS`; атомы omarchy — `strip_v`/`package_key`/
+  `package_compare`/`is_outdated` (пакетное сравнение pacman/AUR
+  `epoch:version-pkgrel`; непакетный путь — `versions.version_key`,
+  побайтово идентичен omarchy `_version_key` — не дублируется) +
+  `PACKAGE_RE`/`EPOCH_PREFIX` (D-034).
+- **Шов «partial + явная установка по дефолту»** (PLAN §9): флаг partial —
+  результат I/O-оркестрации проверки (фаза 5); «явная установка по
+  дефолту» — прикладное решение (миграция `auto_update_components` — 4A
+  `migrate_auto_update`, таблица §12.1).
+- **Объём**: I/O-механизмы и сценарии — фаза 5 (сервисный уровень на
+  фейковых портах): HTTP-загрузки, кэш-файлы, скачивание/распаковка
+  архивов, UAC-эскалация (порт Elevation), написание/запуск скрипта
+  (`self_update`), оркестрация (`latest_release`/`check`/`start`), флаг
+  partial из результатов проверки, сценарии «частичный сбой GitHub»/
+  «отказ UAC»/«прерванная публикация».
+- Golden с обеих сторон (паттерн 3C/4B/4C/4D): `tests/updates_corpus.py` +
+  `tools/capture_goldens_updates.py` (самосвертка vendored==core) →
+  `tests/goldens/updates_corpus.json` (88 кейсов); `tests/test_updates_core.py`
+  (96 тестов: goldens + живое сравнение + юниты различий tray/omarchy-
+  версий, пакетного сравнения, безопасности URL). Tuple-функции
+  (`version_tuple`/`package_key`) в golden-тестах нормализуют кортеж →
+  список (JSON round-trip).
+- Ядро 813 passed; ruff чисто; приложения на базе. Проверки: 6 мутаций
+  (пререлиз в version_tuple, `<=` в is_newer, проверка домена в safe_url,
+  пререлиз в parse_release, pkgrel в package_compare, неразборчивая в
+  is_outdated) — все ловятся, пробелов нет.
+
 ### Добавлено (фаза 4, подшаг 4D: guard/эскалация + panic — чистая политика)
 - `core/domain/guard.py`: политика эскалации VPN — `VPN_MAX_SERVERS` (5),
   `VPN_BACKOFFS` (15/30/60 мин), `VPN_HEAL_DELAY` + `vpn_backoff(attempts)`,
