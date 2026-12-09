@@ -37,6 +37,12 @@
    (D-019). Опять 5 циклов: найдены откат --arch на uname (rc 2),
    404-имя ассета при env-переопределении SB_VER, опечатка ожидаемого
    значения в тесте.
+9. **Фаза 2, подшаг 2A: secrets + сравнение версий** — листовые модули
+   в ядро (копирование + юнион-тесты; приложения не тронуты, переключение
+   — фаза 5): `core/domain/secrets.py` (база omarchy — суперсет; 29 tray-
+   тестов прошли без изменений) и `core/domain/versions.py`
+   (`version_key` + `version_gt`). Юнион 54 теста, конфликтов поведения
+   не найдено (D-020).
 
 ## Фазы PLAN.md (§9)
 
@@ -46,7 +52,7 @@
 | 0 Скелет | ✅ готово | 09.12.2026 | см. реестр ниже; CI зелёный на обеих ОС |
 | 1 Манифест и загрузчик | 🟡 в работе | 09.12.2026 | ядро + манифест (0 TODO) готовы; tray: шаги A и B готовы; omarchy: шаг C1 готов (установщики на манифест); **остался C2 — полная бутстрап-цепочка §5.3 после упаковки ядра** |
 | 1+ Проверка сборок | ❌ не начата | — | возможна только после внедрения и первой сборки |
-| 2 Листовые модули | ❌ не начата | — | secrets, версии, presets, transfer, blocked |
+| 2 Листовые модули | 🟡 в работе | 09.12.2026 | 2A (secrets+версии) готов; впереди 2B blocked-валидация, 2C presets-данные, 2D transfer, 2E links-остаток |
 | 3 Конфиг Xray | ❌ не начата | — | выделение из bin/omavpn |
 | 4 Поведение | ❌ не начата | — | health/routes/guard/panic/updates + миграции |
 | 5 Адаптеры | ❌ не начата | — | platforms/windows, platforms/linux |
@@ -64,6 +70,8 @@
 | Определение платформы «os/arch» с честным отказом (§5.5.1) | `manifest.py::detect_platform` | 7e435b1 | test_manifest_domain.py |
 | URL загрузки: GitHub-релиз по тегу (`release_tag` или v-нормализация), url_base (§5.5.2, D-015) | `manifest.py::asset_url` | 7e435b1, a34d77e | test_manifest_domain.py |
 | Сверка sha256 (§5.5.3) | `manifest.py::verify_sha256` | 7e435b1 | test_manifest_domain.py |
+| Маскирование секретов (фаза 2, 2A): ссылки/параметры/структуры + ссылки подписок в тексте — копия omarchy 4.1.2 (суперсет tray) | `secrets.py` | b9784db | test_secrets_tray.py (29, юнион) + test_secrets_omarchy.py (10) |
+| Сравнение версий (фаза 2, 2A): `version_key` (алгоритм omarchy — суперсет) + `version_gt` | `versions.py` | b9784db | test_versions.py (15: юнион tray+omarchy кейсов) |
 
 ### Ядро — сервисы (`src/bypass_manager/core/services/`)
 
@@ -146,7 +154,7 @@
 
 ## Тестирование (состояние на 09.12.2026)
 
-- **Ядро:** `.venv/bin/python -m pytest` — 103 passed (офлайн); `ruff check src tests tools` — чисто; `tools/validate_manifest.py` — валиден, 0 TODO.
+- **Ядро:** `.venv/bin/python -m pytest` — 157 passed (офлайн; +54 от фазы 2A); `ruff check src tests tools` — чисто; `tools/validate_manifest.py` — валиден, 0 TODO.
 - **Эквивалентность links с эталоном:** скрипт сверки против bypass-tray — 0 расхождений (parse_link/links_from_text/parse_input).
 - **omarchy 4.1.2 (Linux):** `pytest tests/` в `apps/bypass-omarchy` — 1527 passed (1511 база + 16 тестов шага C1); на ubuntu-раннере ~86 тестов скипаются (среда), ETXTBSY-тест починен.
 - **tray v2.0.3.1 + интеграция:** 1386 тест на Linux (1360 базовых + 24 manager + 2 blocked); 62 платформозависимых падения идентичны базовому дереву (дифф пуст — новых падений от шагов A/B ноль). Штатный прогон — CI windows-latest (исторически медленный runner).
