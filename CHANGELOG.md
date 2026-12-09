@@ -6,6 +6,18 @@
 
 ## [Unreleased]
 
+### Добавлено (фаза 3, подшаг 3C: суперсет-аудит + замороженные goldens)
+- Аудит всего списка суперсета PLAN §9 по коду (таблица — D-027): пункты
+  Xray-стороны покрыты 3A/3B; DNS-inbound tray-TUN (:53→dns outbound +
+  DoH-секция) — в 3B; двойной резолвер sing-box — linux-TUN, по §16 TUN
+  не объединяется (адаптер/фаза 5).
+- Замороженные goldens генерации: `tools/capture_goldens_xraygeneration.py`
+  (захват вывода tray `build_config` с самосверткой tray/ядро) →
+  `tests/goldens/xraygeneration_corpus.json` (16 кейсов); единый источник
+  входов `tests/xraygen_corpus.py` — goldens и живое сравнение не
+  разъедутся. Тесты генерации: 35 (16 замороженных + 16 живых + 2
+  структурных + шов); ядро 259 passed.
+
 ### Добавлено (фаза 3, подшаг 3B: генерация конфига Xray из tray)
 - `core/domain/xraygeneration.py` (779 строк) — честное извлечение
   `build_config` (18 параметров: режимы blocked/all, TUN, droute/game/

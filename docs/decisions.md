@@ -434,3 +434,33 @@ socks с монолитом.
   маршрут по умолчанию) + 1 шов-тест. Выход (конфиг + предупреждения)
   совпадает побайтово.
 - Приложения не менялись (переключение — 3E); ядро 243 passed.
+
+## D-027. Фаза 3, подшаг 3C: суперсет-аудит §9 и замороженные goldens генерации (09.12.2026)
+
+**Аудит списка суперсета из PLAN.md §9 (фаза 3):**
+
+| Пункт | Где покрыт | Тест |
+|---|---|---|
+| режимы blocked/all | `xraygeneration.build_config` (routing_mode; первый outbound — маршрут по умолчанию) | корпус all_mode/blocked_default + структурный first_outbound |
+| TUN-правила | build_config `tun_enabled`: :53→dns outbound, direct только private, dns-секция DoH, AsIs | корпус tun |
+| DNS-inbound | tray-TUN: правило :53 + dns outbound (DoH-апстримы) + `_dns_section` (DoH-серверы, bootstrap-hosts, ru-резолвер) — в 3B. **Двойной резолвер sing-box (bin/omavpn build_singbox, hijack-dns) — linux-TUN: по §16 TUN не объединяется**, конфиг sing-box — адаптер/фаза 5 | корпус dns_hosts/tun |
+| bot-api правила до Re:filter | трансформация (api_rules ПЕРЕД существующими, 3A) + генерация (правило api.telegram.org до blocked_rule, 3B) | goldens трансформации + корпус |
+| telegram-api вход 10810 fail-closed | трансформация (3A): блок-правило, когда выхода нет | goldens 3A (block-only кейс) |
+| verify-host через proxy | build_config: правило VERIFY_HOST → proxy (всегда) | корпус (во всех кейсах) |
+| geoip:telegram выше РФ | build_config: порядок правил | структурный telegram_above_ru |
+| свои сервера правил v2 | user_routes v2 + `_proxy_targets` (отдельный outbound на сервер правила, устойчивый тег) | корпус server_from_link/unknown_server_rule |
+| golden-конфиги | замороженные goldens: трансформация (6, 3A) + генерация (16, 3C) + живые сравнения как защита от дрейфа | test_xrayconfig/test_xraygeneration |
+| xray -test на обеих ОС (CI ставит ядро из манифеста) | **3D — следующий подшаг** | — |
+| битый конфиг не затирает рабочий | атомарная публикация установщика ядра (staging + одиночный rename, шаг B) + путь записи приложения (3E) + xray -test (3D) | тесты манифеста (шаг B) |
+
+**Замороженные goldens генерации** (3C): `tools/capture_goldens_xraygeneration.py`
+— захват вывода tray `build_config` для корпуса кейсов с самосверткой
+(расхождение tray/ядро прерывает захват) → `tests/goldens/xraygeneration_corpus.json`
+(16 кейсов). Источник входов — `tests/xraygen_corpus.py` (единый для теста
+и захвата — goldens и живое сравнение не могут разъехаться). Тесты:
+замороженные goldens (без зависимости от tray) + живое сравнение
+(защита от дрейфа) + структурные + шов-тест = 35.
+
+Попутный фикс цикла 1: `test_first_outbound_is_default_route` после
+рефакторинга вызывал кейс all_mode с пустым переопределением (ожидал
+proxy, получал direct) — переданы собственные overrides кейса.

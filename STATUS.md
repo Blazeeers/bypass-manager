@@ -117,6 +117,17 @@
     `build_config` на корпусе 16 кейсов — выход (конфиг + предупреждения)
     совпадает; 4 шва задокументированы (D-026), включая graceful-тест
     шва `servers=None`. 19 тестов (ядро 243); tray-сьют diff 0.
+18. **Фаза 3, подшаг 3C: суперсет-аудит §9 + замороженные goldens** —
+    аудит всего списка суперсета §9 по коду (таблица — D-027): все
+    пункты Xray-стороны покрыты 3A/3B; DNS-inbound tray-TUN (:53→dns
+    + DoH-секция) — в 3B; двойной резолвер sing-box — linux-TUN по §16
+    не объединяется (адаптер/фаза 5). Замороженные goldens генерации:
+    `tools/capture_goldens_xraygeneration.py` (самосвертка tray/ядро) →
+    `tests/goldens/xraygeneration_corpus.json` (16 кейсов); единый
+    источник входов `tests/xraygen_corpus.py` (тест+захват не разъедутся).
+    Тестов 35 (16 замороженных + 16 живых + 2 структурных + шов); ядро
+    259; apps не менялись, tray diff 0. Фикс цикла 1: all_mode-кейс
+    после рефакторинга вызывался с пустыми overrides.
 
 ## Фазы PLAN.md (§9)
 
@@ -127,7 +138,7 @@
 | 1 Манифест и загрузчик | 🟡 в работе | 09.12.2026 | ядро + манифест (0 TODO) готовы; tray: шаги A и B готовы; omarchy: шаг C1 готов (установщики на манифест); **остался C2 — полная бутстрап-цепочка §5.3 после упаковки ядра** |
 | 1+ Проверка сборок | ❌ не начата | — | возможна только после внедрения и первой сборки |
 | 2 Листовые модули | ✅ готово (в чистом объёме) | 09.12.2026 | перенесены: secrets, версии, blocked, пресеты (механика), шаблоны — 5 модулей; transfer/links-остаток/слияние пресетов отложены: метод «копирование» неприменим, зависимости — фаза 4/5 (D-023) |
-| 3 Конфиг Xray | 🟡 в работе | 09.12.2026 | 3A, 3A.2 и 3B готовы (трансформация D-024; links-надмножество D-025; генерация D-026); следующий 3C (суперсет и объединение), впереди 3D (CI xray -test), 3E (переключение приложений) |
+| 3 Конфиг Xray | 🟡 в работе | 09.12.2026 | 3A, 3A.2, 3B и 3C готовы (трансформация D-024; links D-025; генерация D-026; суперсет-аудит + замороженные goldens D-027); следующий 3D (CI xray -test), впереди 3E (переключение приложений) |
 | 4 Поведение | ❌ не начата | — | health/routes/guard/panic/updates + миграции |
 | 5 Адаптеры | ❌ не начата | — | platforms/windows, platforms/linux |
 | 6 UI-контракт и релизы | ❌ не начата | — | CONTRACT финал, docs/support, подпись |
@@ -151,6 +162,7 @@
 | Шаблоны профилей (фаза 2, 2C): побайтовая копия tray `profile_templates.py` (10 шаблонов) | `profile_templates.py` | 95e882f | test_profile_templates_core.py (6; validate/create — приложение, фаза 4/5) |
 | Трансформация конфига подписки (фаза 3, 3A): извлечение `build_xray` из монолита — inbounds/telegram-api/bot-api-до-Re:filter/выбор ноды с починкой балансировщика/blackhole fail-closed | `xrayconfig.py` | 8fa841a | test_xrayconfig.py (10: 6 golden + живое сравнение + 3 юнита) |
 | Генерация конфига Xray (фаза 3, 3B): `build_config` + замыкание зависимостей из tray (хелперы, константы доменов/DoH, `BuiltConfig`, копии routes/config до слияния фазы 4); 4 шва (D-026) | `xraygeneration.py` | 00075a5 | test_xraygeneration.py (19: корпус 16 живого сравнения + 2 структурных + шов `servers=None`) |
+| Замороженные goldens генерации + суперсет-аудит §9 (фаза 3, 3C): захват tray-вывода с самосверткой; единый источник входов теста и захвата; аудит-таблица D-027 | `tools/capture_goldens_xraygeneration.py`, `tests/goldens/xraygeneration_corpus.json`, `tests/xraygen_corpus.py` | 4412f2c | test_xraygeneration.py (35: +16 замороженных goldens) |
 | Golden-механика (фаза 3, 3A): захват из вендоренного монолита через importlib+стабы с самосверкой; фиксированный HOME для детерминированного XRAY_LOG | `tools/capture_goldens_xrayconfig.py`, `tests/goldens/xrayconfig_transform.json` | 8fa841a | самосвертка захвата (6 сценариев монолит==ядро) |
 | Links-надмножество (фаза 3, 3A.2): `parse_socks` (эквивалентность монолиту структурная), схемы socks/socks5/shadowsocks, `SHARE_LINK_UNSUPPORTED`, `parse_share_links` с RuntimeError-семантикой | `core/domain/links/parsing.py` | 66a63f6 | test_links_socks.py (19: юниты, конвейер, share_links, эквивалентность socks); эквивалентность с tray перепроверена |
 
@@ -236,7 +248,7 @@
 
 ## Тестирование (состояние на 09.12.2026)
 
-- **Ядро:** `.venv/bin/python -m pytest` — 243 passed (офлайн; +54 от 2A, +19 от 2B, +19 от 2C, +10 от 3A, +19 от 3A.2, +19 от 3B); `ruff check src tests tools` — чисто; `tools/validate_manifest.py` — валиден, 0 TODO.
+- **Ядро:** `.venv/bin/python -m pytest` — 259 passed (офлайн; +54 от 2A, +19 от 2B, +19 от 2C, +10 от 3A, +19 от 3A.2, +19 от 3B, +16 от 3C); `ruff check src tests tools` — чисто; `tools/validate_manifest.py` — валиден, 0 TODO.
 - **Эквивалентность links с эталоном:** скрипт сверки против bypass-tray — 0 расхождений (parse_link/links_from_text/parse_input).
 - **omarchy 4.1.2 (Linux):** `pytest tests/` в `apps/bypass-omarchy` — 1527 passed (1511 база + 16 тестов шага C1); на ubuntu-раннере ~86 тестов скипаются (среда), ETXTBSY-тест починен.
 - **tray v2.0.3.1 + интеграция:** 1386 тест на Linux (1360 базовых + 24 manager + 2 blocked); 62 платформозависимых падения идентичны базовому дереву (дифф пуст — новых падений от шагов A/B ноль). Штатный прогон — CI windows-latest (исторически медленный runner).
@@ -282,8 +294,9 @@
   - [x] 3B: генерация tray `build_config` + хелперы
     (`core/domain/xraygeneration.py`, живое сравнение с tray на корпусе —
     D-026);
-  - [ ] 3C: суперсет и объединение (TUN-правила, DNS-inbound, verify-host,
-    geoip:telegram, свои сервера правил v2);
+  - [x] 3C: суперсет-аудит §9 (таблица — D-027) + замороженные goldens
+    генерации (16 кейсов, самосвертка захвата); sing-box-резолверы —
+    linux-TUN по §16 не объединяются (адаптер/фаза 5);
   - [ ] 3D: CI `xray -test` на обеих ОС (xray из манифеста);
   - [ ] 3E: переключение приложений на ядро (сьюты зелёные).
 - [ ] Фаза 4: поведение (health, routes, guard/panic, updates) + миграции данных (§11).
