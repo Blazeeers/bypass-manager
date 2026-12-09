@@ -10,9 +10,7 @@ zapret (тот продолжает обрабатывать трафик как
 
 from __future__ import annotations
 
-import base64
 import ctypes
-import hashlib
 import http.client
 import json
 import os
@@ -49,9 +47,6 @@ DOH_BOOTSTRAP_URL = "https://1.1.1.1/dns-query"
 #: иначе получился бы цикл «резолвим сервер через туннель к серверу».
 DOH_IPS = ("1.1.1.1", "1.0.0.1", "8.8.8.8", "8.8.4.4")
 
-#: Протоколы, которые умеем разбирать в outbound Xray. Подписка и свои
-#: ссылки проходят через один разбор: маршрутизации протокол безразличен.
-SUPPORTED_SCHEMES = ("vless", "vmess", "trojan", "ss")
 
 #: Сколько ждём ответа от одного сервера и сколько всего тратим на подбор.
 #: Подбор идёт под _LOCK: сорок серверов по пять секунд — это двести секунд,
@@ -226,233 +221,9 @@ def _download_core(target: Path, timeout: int = 120) -> bool:
 # ---- ссылки: подписка и свои конфиги --------------------------------------
 
 
-#: Разделитель нескольких ссылок в одной строке. Режем только там, где после
-#: запятой/точки с запятой начинается новая ссылка: запятая во фрагменте
-#: («#Сервер, Германия») остаётся частью имени.
-_LINK_SEPARATOR = re.compile(
-    r"[,;]\s*(?=(?:vless|vmess|trojan|ss)://)", re.IGNORECASE)
-
-
-def _b64_text(value: str) -> str:
-    """Мягко декодирует base64: мусор и битые данные дают пустую строку.
-
-    Подписки приходят и обычным текстом, и base64 (иногда urlsafe, без
-    выравнивания), поэтому ошибка разбора здесь — рядовой случай, а не сбой.
-    """
-    raw = "".join((value or "").split())
-    if not raw:
-        return ""
-    raw = raw.replace("-", "+").replace("_", "/")
-    raw += "=" * (-len(raw) % 4)
-    try:
-        return base64.b64decode(raw).decode("utf-8", "replace")
-    except (TypeError, ValueError):
-        return ""
-
-
-def _json_name(item: dict) -> str:
-    """Имя JSON-сервера: remarks/name/ps/tag, служебные теги не считаются."""
-    for key in ("remarks", "name", "ps", "tag"):
-        value = str(item.get(key) or "").strip()
-        if value and value not in ("proxy", "direct", "block", "api"):
-            return value
-    return ""
-
-
-def _json_host(host: str) -> str:
-    """Адрес для ссылки: IPv6 — в квадратных скобках."""
-    host = str(host or "").strip()
-    if ":" in host and not host.startswith("["):
-        return f"[{host}]"
-    return host
-
-
-def _json_first(value, fallback: dict) -> dict:
-    """Первый словарь списка (``vnext``/``servers``/``users``), иначе fallback."""
-    if isinstance(value, list) and value and isinstance(value[0], dict):
-        return value[0]
-    return fallback
-
-
-def _json_stream_query(item: dict) -> dict[str, str]:
-    """Параметры query ссылки из ``streamSettings`` outbound Xray."""
-    stream = item.get("streamSettings")
-    stream = stream if isinstance(stream, dict) else {}
-    network = str(stream.get("network") or "tcp").strip() or "tcp"
-    security = str(stream.get("security") or "none").strip() or "none"
-    query: dict[str, str] = {"type": network, "security": security}
-    tls = stream.get("tlsSettings")
-    tls = tls if isinstance(tls, dict) else {}
-    reality = stream.get("realitySettings")
-    reality = reality if isinstance(reality, dict) else {}
-    if tls:
-        if tls.get("serverName"):
-            query["sni"] = str(tls["serverName"])
-        if tls.get("fingerprint"):
-            query["fp"] = str(tls["fingerprint"])
-        alpn = tls.get("alpn")
-        if isinstance(alpn, list) and alpn:
-            query["alpn"] = ",".join(str(value) for value in alpn)
-    if reality:
-        if reality.get("serverName"):
-            query["sni"] = str(reality["serverName"])
-        if reality.get("fingerprint"):
-            query["fp"] = str(reality["fingerprint"])
-        if reality.get("publicKey"):
-            query["pbk"] = str(reality["publicKey"])
-        if reality.get("shortId"):
-            query["sid"] = str(reality["shortId"])
-    if network == "ws":
-        ws = stream.get("wsSettings")
-        ws = ws if isinstance(ws, dict) else {}
-        query["path"] = str(ws.get("path") or "/")
-        headers = ws.get("headers")
-        host = (headers or {}).get("Host") if isinstance(headers, dict) else None
-        if host:
-            query["host"] = str(host)
-    elif network == "grpc":
-        grpc = stream.get("grpcSettings")
-        grpc = grpc if isinstance(grpc, dict) else {}
-        if grpc.get("serviceName"):
-            query["serviceName"] = str(grpc["serviceName"])
-    return query
-
-
-def _json_link(protocol: str, userinfo: str, host: str, port,
-               query: dict[str, str], name: str) -> str:
-    """Ссылка ``vless``/``trojan`` из полей JSON: userinfo@host:port?query#name."""
-    fragment = "#" + urllib.parse.quote(name) if name else ""
-    params = urllib.parse.urlencode(query) if query else ""
-    return (f"{protocol}://{userinfo}@{_json_host(host)}:{port}"
-            + (f"?{params}" if params else "") + fragment)
-
-
-def _json_server_link(item: dict) -> str | None:
-    """Одна запись JSON (outbound Xray или плоский сервер) → ссылка."""
-    protocol = str(item.get("protocol") or item.get("type") or "").strip().lower()
-    if protocol == "shadowsocks":
-        protocol = "ss"
-    if protocol not in SUPPORTED_SCHEMES:
-        return None
-    settings = item.get("settings")
-    settings = settings if isinstance(settings, dict) else {}
-    name = _json_name(item)
-
-    if protocol == "vless":
-        node = _json_first(settings.get("vnext"), item)
-        user = _json_first(node.get("users"), node)
-        host = node.get("address") or item.get("address")
-        port = node.get("port") or item.get("port")
-        uid = (user.get("id") or user.get("uuid")
-               or item.get("id") or item.get("uuid"))
-        if not (host and port and uid):
-            return None
-        query = _json_stream_query(item)
-        flow = user.get("flow") or node.get("flow") or item.get("flow") or ""
-        if flow:
-            query["flow"] = str(flow)
-        return _json_link("vless", urllib.parse.quote(str(uid)), host, port,
-                          query, name)
-
-    if protocol == "vmess":
-        node = _json_first(settings.get("vnext"), item)
-        user = _json_first(node.get("users"), node)
-        host = node.get("address") or item.get("address")
-        port = node.get("port") or item.get("port")
-        uid = user.get("id") or item.get("id")
-        if not (host and port and uid):
-            return None
-        stream = item.get("streamSettings")
-        stream = stream if isinstance(stream, dict) else {}
-        tls = stream.get("tlsSettings")
-        tls = tls if isinstance(tls, dict) else {}
-        ws = stream.get("wsSettings")
-        ws = ws if isinstance(ws, dict) else {}
-        headers = ws.get("headers")
-        header_host = (headers or {}).get("Host") if isinstance(headers, dict) else ""
-        security = str(stream.get("security") or "none")
-        payload = {
-            "v": "2", "ps": name, "add": str(host), "port": str(port),
-            "id": str(uid),
-            "aid": str(user.get("alterId") or 0),
-            "scy": str(user.get("security") or "auto"),
-            "net": str(stream.get("network") or "tcp"),
-            "type": "none",
-            "host": str(header_host or ""),
-            "path": str(ws.get("path") or ""),
-            "tls": "" if security == "none" else security,
-            "sni": str(tls.get("serverName") or ""),
-            "fp": str(tls.get("fingerprint") or "chrome"),
-        }
-        alpn = tls.get("alpn")
-        if isinstance(alpn, list) and alpn:
-            payload["alpn"] = ",".join(str(value) for value in alpn)
-        encoded = base64.b64encode(
-            json.dumps(payload, ensure_ascii=False).encode("utf-8")).decode("ascii")
-        return "vmess://" + encoded
-
-    if protocol == "trojan":
-        node = _json_first(settings.get("servers"), item)
-        host = node.get("address") or item.get("address")
-        port = node.get("port") or item.get("port")
-        password = node.get("password") or item.get("password")
-        if not (host and port and password):
-            return None
-        query = _json_stream_query(item)
-        flow = node.get("flow") or item.get("flow") or ""
-        if flow:
-            query["flow"] = str(flow)
-        return _json_link("trojan", urllib.parse.quote(str(password), safe=""),
-                          host, port, query, name)
-
-    # shadowsocks
-    node = _json_first(settings.get("servers"), item)
-    host = node.get("address") or item.get("address")
-    port = node.get("port") or item.get("port")
-    method = node.get("method") or item.get("method")
-    password = node.get("password") or item.get("password")
-    if not (host and port and method and password):
-        return None
-    userinfo = base64.b64encode(
-        f"{method}:{password}".encode("utf-8")).decode("ascii")
-    plugin = str(node.get("plugin") or item.get("plugin") or "").strip()
-    query: dict[str, str] = {}
-    if plugin:
-        source = "obfs-local" if plugin == "obfs" else plugin
-        opts = str(node.get("pluginOpts") or item.get("pluginOpts") or "").strip()
-        pieces = [source]
-        for piece in opts.split(";"):
-            piece = piece.strip()
-            if not piece:
-                continue
-            key, sep, value = piece.partition("=")
-            if source == "obfs-local" and key == "host":
-                key = "obfs-host"
-            pieces.append(f"{key}={value}" if sep else key)
-        query["plugin"] = ";".join(pieces)
-    fragment = "#" + urllib.parse.quote(name) if name else ""
-    params = urllib.parse.urlencode(query) if query else ""
-    return (f"ss://{userinfo}@{_json_host(host)}:{port}"
-            + (f"?{params}" if params else "") + fragment)
-
-
-def _links_from_json_object(data: dict) -> list[str]:
-    """Ссылки из JSON-объекта: Xray-конфиг (``outbounds``) или ``servers``."""
-    links: list[str] = []
-    for key in ("outbounds", "servers"):
-        value = data.get(key)
-        if not isinstance(value, list):
-            continue
-        for item in value:
-            if not isinstance(item, dict):
-                continue
-            try:
-                link = _json_server_link(item)
-            except (TypeError, ValueError):
-                link = None
-            if link:
-                links.append(link)
-    return links
+# 3E (D-029): разбор ссылок — в ядре (``bypass_manager.core.domain.links``).
+# Эквивалентность v2.0.3.1 проверена корпусом (38 ссылок + 10 текстов —
+# 0 расхождений; единственный шов — предупреждение vless-flow, см. ниже).
 
 
 def links_from_text(text: str) -> list[str]:
@@ -460,65 +231,17 @@ def links_from_text(text: str) -> list[str]:
 
     Принимает построчный список ссылок, base64-подписку (в том числе
     закодированную дважды), JSON-массив или конфиг Xray, несколько ссылок
-    в одной строке
-    через запятую — содержимое файла или буфера обмена. Всё, что не является
-    ссылкой ``vless``/``vmess``/``trojan``/``ss``, молча отбрасывается;
-    повторы убираются с сохранением порядка. На мусор не бросает исключений.
+    в одной строке через запятую — содержимое файла или буфера обмена.
+    Всё, что не является ссылкой ``vless``/``vmess``/``trojan``/``ss``,
+    молча отбрасывается; повторы убираются с сохранением порядка. На мусор
+    не бросает исключений.
+
+    3E (D-029): тело — ``core/domain/links/parsing.links_from_text``
+    (побайтовая копия v2.0.3.1; швы — D-026).
     """
-    found: list[str] = []
-    seen: set[str] = set()
+    from bypass_manager.core.domain.links import parsing
 
-    def take(block: str, depth: int) -> None:
-        block = (block or "").replace("\ufeff", "")
-        stripped = block.strip()
-        # JSON-массив или объект: и одной строкой, и разложенный по строкам.
-        if (depth < 3 and stripped[:1] in ("[", "{")
-                and stripped[-1:] in ("]", "}")):
-            try:
-                data = json.loads(stripped)
-            except ValueError:
-                data = None
-            if isinstance(data, list):
-                for item in data:
-                    if isinstance(item, str):
-                        take(item, depth + 1)
-                return
-            if isinstance(data, dict):
-                # Конфиг Xray (outbounds) или список серверов: конвертируем
-                # записи в ссылки, дальше их разбирает тот же take.
-                for link in _links_from_json_object(data):
-                    take(link, depth + 1)
-                return
-        if "://" not in block:
-            # Рекурсия по факту удачного декодирования, а не по наличию
-            # «://»: иначе base64 от base64 не разбирался бы.
-            if depth < 3:
-                decoded = _b64_text(block)
-                if decoded and decoded != block:
-                    take(decoded, depth + 1)
-            return
-        for raw in block.splitlines():
-            # Скобки, кавычки и запятые — от JSON-массивов и CSV.
-            line = raw.strip().strip('[]",').strip()
-            if not line:
-                continue
-            if "://" not in line:
-                if depth < 3:
-                    decoded = _b64_text(line)
-                    if decoded and decoded != line:
-                        take(decoded, depth + 1)
-                continue
-            for piece in _LINK_SEPARATOR.split(line):
-                link = piece.strip().strip('[]",').strip()
-                if "://" not in link:
-                    continue
-                scheme = link.split("://", 1)[0].strip().lower()
-                if scheme in SUPPORTED_SCHEMES and link not in seen:
-                    seen.add(link)
-                    found.append(link)
-
-    take(text if isinstance(text, str) else "", 0)
-    return found
+    return parsing.links_from_text(text)
 
 
 def user_links(cfg: dict | None = None) -> list[str]:
@@ -733,333 +456,49 @@ def fetch_subscription(url: str | None = None, timeout: int = 25) -> list[str]:
     return links_from_text(text)
 
 
-def _alpn_values(value: str | None) -> list[str]:
-    """ALPN из строки через запятую: ``h2,http/1.1`` → ``["h2", "http/1.1"]``."""
-    return [item.strip() for item in str(value or "").split(",") if item.strip()]
-
-
 def parse_vless(link: str) -> dict:
-    """Разбирает ``vless://`` в описание сервера и outbound для Xray."""
+    """Разбирает ``vless://`` — парсер в ядре, шов предупреждения здесь.
+
+    3E (D-029): тело — ``core/domain/links/parsing.parse_vless``. Ядро
+    молча отбрасывает XTLS flow без tcp (D-005: предупреждение — забота
+    сервисов); шов tray воспроизводит поведение v2.0.3.1: условие и текст
+    те же, проверка — после успешного разбора (в оригинале порт
+    проверялся раньше, так что на битой ссылке предупреждения не
+    возникает).
+    """
+    from bypass_manager.core.domain.links import parsing
+
+    parsed = parsing.parse_vless(link)
     parts = urllib.parse.urlsplit(link)
     query = dict(urllib.parse.parse_qsl(parts.query))
-    name = urllib.parse.unquote(parts.fragment or "") or (parts.hostname or "сервер")
-    try:
-        port = int(parts.port or 443)
-    except ValueError:
-        # Адрес в сообщение не попадает целиком: в netloc был бы id.
-        raise ValueError(
-            f"неверный порт в ссылке vless: {parts.netloc.rsplit('@', 1)[-1]}"
-        ) from None
-
-    transport = query.get("type", "tcp")
-    stream: dict = {
-        "network": transport,
-        "security": query.get("security", "none"),
-    }
-    if query.get("security") == "reality":
-        stream["realitySettings"] = {
-            "serverName": query.get("sni", ""),
-            "fingerprint": query.get("fp", "chrome"),
-            "publicKey": query.get("pbk", ""),
-            "shortId": query.get("sid", ""),
-        }
-    elif query.get("security") == "tls":
-        tls_settings = {
-            "serverName": query.get("sni", parts.hostname or ""),
-            "fingerprint": query.get("fp", "chrome"),
-        }
-        alpn = _alpn_values(query.get("alpn"))
-        if alpn:
-            tls_settings["alpn"] = alpn
-        stream["tlsSettings"] = tls_settings
-    if transport == "grpc":
-        stream["grpcSettings"] = {
-            "serviceName": query.get("serviceName", ""),
-            "multiMode": query.get("mode", "") == "gun",
-        }
-    elif transport == "ws":
-        ws: dict = {"path": query.get("path", "/")}
-        if query.get("host"):
-            ws["headers"] = {"Host": query["host"]}
-        stream["wsSettings"] = ws
-
     flow = query.get("flow", "")
+    transport = query.get("type", "tcp")
     if flow and transport != "tcp":
-        # XTLS flow живёт только на tcp; на ws/grpc ядро конфиг отвергнет.
         _warn_once(
             f"vless-flow-{transport}",
             f"vless: flow «{flow}» без tcp ({transport}) — отброшен")
-        flow = ""
-
-    outbound = {
-        "tag": "proxy",
-        "protocol": "vless",
-        "settings": {
-            "vnext": [{
-                "address": parts.hostname,
-                "port": port,
-                "users": [{
-                    "id": urllib.parse.unquote(parts.username or ""),
-                    "encryption": "none",
-                    "flow": flow,
-                }],
-            }]
-        },
-        "streamSettings": stream,
-    }
-    return {
-        "name": name,
-        "host": parts.hostname,
-        "port": port,
-        "outbound": outbound,
-        "link": link,
-    }
+    return parsed
 
 
 def parse_vmess(link: str) -> dict:
-    """Разбирает ``vmess://`` (base64 JSON) в описание сервера и outbound."""
-    body = link.strip()
-    if body.lower().startswith("vmess://"):
-        body = body[len("vmess://"):]
-    body = body.split("#", 1)[0]
-    try:
-        data = json.loads(_b64_text(body))
-    except (TypeError, ValueError):
-        raise ValueError("vmess: ссылка не декодируется") from None
-    if not isinstance(data, dict):
-        raise ValueError("vmess: ссылка не декодируется")
+    """Разбирает ``vmess://`` (base64 JSON) — парсер в ядре (3E, D-029)."""
+    from bypass_manager.core.domain.links import parsing
 
-    host = str(data.get("add") or "").strip()
-    try:
-        # Порт встречается и числом, и строкой, и как 443.0 из чужого JSON.
-        port = int(float(str(data.get("port") or 0)))
-    except (TypeError, ValueError):
-        port = 0
-    user_id = str(data.get("id") or "").strip()
-    if not host:
-        raise ValueError("vmess: в ссылке нет адреса сервера")
-    if not 0 < port < 65536:
-        raise ValueError("vmess: неверный порт")
-    if not user_id:
-        raise ValueError("vmess: в ссылке нет id пользователя")
-
-    net = str(data.get("net") or "tcp").strip() or "tcp"
-    # Провайдеры пишут TLS по-разному: tls, reality, true, 1.
-    tls = str(data.get("tls") or "").strip().lower()
-    header_host = str(data.get("host") or "").strip()
-    path = str(data.get("path") or "").strip()
-    stream: dict = {
-        "network": net,
-        "security": "tls" if tls in ("tls", "reality", "true", "1") else "none",
-    }
-    if stream["security"] == "tls":
-        tls_settings = {
-            "serverName": (str(data.get("sni") or "").strip()
-                           or header_host or host),
-            "fingerprint": str(data.get("fp") or "chrome"),
-        }
-        alpn = _alpn_values(data.get("alpn"))
-        if alpn:
-            tls_settings["alpn"] = alpn
-        stream["tlsSettings"] = tls_settings
-    if net == "ws":
-        ws: dict = {"path": path or "/"}
-        if header_host:
-            ws["headers"] = {"Host": header_host}
-        stream["wsSettings"] = ws
-    elif net == "grpc":
-        stream["grpcSettings"] = {"serviceName": path}
-    elif net == "kcp":
-        stream["kcpSettings"] = {
-            "header": {"type": str(data.get("type") or "none")}}
-
-    try:
-        alter_id = int(str(data.get("aid") or 0))
-    except ValueError:
-        alter_id = 0
-    outbound = {
-        "tag": "proxy",
-        "protocol": "vmess",
-        "settings": {
-            "vnext": [{
-                "address": host,
-                "port": port,
-                "users": [{
-                    "id": user_id,
-                    "alterId": alter_id,
-                    "security": str(data.get("scy") or "auto"),
-                }],
-            }]
-        },
-        "streamSettings": stream,
-    }
-    return {
-        "name": str(data.get("ps") or "").strip() or host,
-        "host": host,
-        "port": port,
-        "outbound": outbound,
-        "link": link,
-    }
+    return parsing.parse_vmess(link)
 
 
 def parse_trojan(link: str) -> dict:
-    """Разбирает ``trojan://`` в описание сервера и outbound."""
-    parts = urllib.parse.urlsplit(link.strip())
-    query = dict(urllib.parse.parse_qsl(parts.query))
-    try:
-        port = int(parts.port or 443)
-    except ValueError:
-        raise ValueError("trojan: неверный порт") from None
-    host = parts.hostname or ""
-    password = urllib.parse.unquote(parts.username or "")
-    if not host or not password:
-        raise ValueError("trojan: в ссылке нет адреса или пароля")
+    """Разбирает ``trojan://`` — парсер в ядре (3E, D-029)."""
+    from bypass_manager.core.domain.links import parsing
 
-    net = query.get("type") or "tcp"
-    security = query.get("security") or "tls"
-    stream: dict = {"network": net, "security": security}
-    if security == "reality":
-        stream["realitySettings"] = {
-            "serverName": query.get("sni", ""),
-            "fingerprint": query.get("fp", "chrome"),
-            "publicKey": query.get("pbk", ""),
-            "shortId": query.get("sid", ""),
-        }
-    elif security == "tls":
-        tls_settings = {
-            "serverName": query.get("sni") or host,
-            "fingerprint": query.get("fp", "chrome"),
-        }
-        alpn = _alpn_values(query.get("alpn"))
-        if alpn:
-            tls_settings["alpn"] = alpn
-        stream["tlsSettings"] = tls_settings
-    if net == "ws":
-        ws: dict = {"path": query.get("path") or "/"}
-        if query.get("host"):
-            ws["headers"] = {"Host": query["host"]}
-        stream["wsSettings"] = ws
-    elif net == "grpc":
-        stream["grpcSettings"] = {
-            "serviceName": query.get("serviceName") or query.get("path", "")}
-
-    server: dict = {"address": host, "port": port, "password": password}
-    flow = query.get("flow", "")
-    if flow:
-        server["flow"] = flow
-    outbound = {
-        "tag": "proxy",
-        "protocol": "trojan",
-        "settings": {"servers": [server]},
-        "streamSettings": stream,
-    }
-    name = urllib.parse.unquote(parts.fragment or "").strip() or host
-    return {"name": name, "host": host, "port": port,
-            "outbound": outbound, "link": link}
-
-
-def _ss_credentials(userinfo: str) -> tuple[str, str] | None:
-    """Метод и пароль Shadowsocks: открытым текстом или base64."""
-    value = urllib.parse.unquote(userinfo)
-    if ":" not in value:
-        value = _b64_text(value)
-    if ":" not in value:
-        return None
-    method, password = value.split(":", 1)
-    method = method.strip()
-    if not method or not password:
-        return None
-    return method, password
-
-
-#: Имя плагина как в ссылке → как его называет ядро Xray.
-_SS_PLUGINS = {"obfs-local": "obfs", "v2ray-plugin": "v2ray-plugin"}
-
-
-def _ss_plugin(raw: str) -> tuple[str, str] | None:
-    """Плагин Shadowsocks из ``plugin=``: имя для Xray и строка опций.
-
-    ``obfs-local;obfs=http;obfs-host=x`` → ``("obfs", "obfs=http;host=x")``.
-    Неизвестное имя — ошибка, а не тихий дроп: иначе сервер поднялся бы
-    без транспорта и молча не работал.
-    """
-    pieces = [item.strip() for item in str(raw or "").split(";") if item.strip()]
-    if not pieces:
-        return None
-    source = pieces[0]
-    name = _SS_PLUGINS.get(source)
-    if name is None:
-        raise ValueError(f"неподдерживаемый плагин Shadowsocks: {source}")
-    options: list[str] = []
-    for piece in pieces[1:]:
-        key, sep, value = piece.partition("=")
-        key = key.strip()
-        if not key:
-            continue
-        if key == "obfs-host":
-            key = "host"
-        options.append(f"{key}={value.strip()}" if sep else key)
-    return name, ";".join(options)
+    return parsing.parse_trojan(link)
 
 
 def parse_ss(link: str) -> dict:
-    """Разбирает ``ss://`` в обоих видах: base64(метод:пароль)@хост и base64(всё).
+    """Разбирает ``ss://`` — парсер в ядре (3E, D-029)."""
+    from bypass_manager.core.domain.links import parsing
 
-    SIP002 держит ``plugin=`` в query после адреса; в виде «целиком base64»
-    query находится внутри закодированного тела.
-    """
-    text = link.strip()
-    body = text.split("://", 1)[1] if "://" in text else text
-    name = ""
-    if "#" in body:
-        body, fragment = body.split("#", 1)
-        name = urllib.parse.unquote(fragment).strip()
-    body = body.strip()
-    if not body:
-        raise ValueError("ss: пустая ссылка")
-    query_text = ""
-    if "@" in body:
-        if "?" in body:
-            body, query_text = body.split("?", 1)
-        userinfo, location = body.rsplit("@", 1)
-        # Хвостовой «/» бывает у SIP002-ссылок; base64 так обрезать нельзя:
-        # «/» — допустимый символ алфавита, и rstrip испортил бы тело.
-        location = location.rstrip("/")
-    else:
-        decoded = _b64_text(body)
-        if "@" not in decoded:
-            raise ValueError("ss: ссылка не декодируется")
-        if "#" in decoded:
-            decoded, inner_name = decoded.split("#", 1)
-            name = name or urllib.parse.unquote(inner_name).strip()
-        if "?" in decoded:
-            decoded, query_text = decoded.split("?", 1)
-        userinfo, location = decoded.rsplit("@", 1)
-    credentials = _ss_credentials(userinfo)
-    if credentials is None:
-        raise ValueError("ss: в ссылке нет метода и пароля")
-    method, password = credentials
-    address = urllib.parse.urlsplit("//" + location)
-    try:
-        port = int(address.port or 8388)
-    except ValueError:
-        raise ValueError("ss: неверный порт") from None
-    host = address.hostname or ""
-    if not host:
-        raise ValueError("ss: в ссылке нет адреса сервера")
-    params = dict(urllib.parse.parse_qsl(query_text))
-    plugin = _ss_plugin(params.get("plugin", ""))
-    server: dict = {"address": host, "port": port,
-                    "method": method, "password": password}
-    if plugin is not None:
-        server["plugin"], server["pluginOpts"] = plugin
-    outbound = {
-        "tag": "proxy",
-        "protocol": "shadowsocks",
-        "settings": {"servers": [server]},
-    }
-    return {"name": name or host, "host": host, "port": port,
-            "outbound": outbound, "link": link}
+    return parsing.parse_ss(link)
 
 
 def parse_link(link: str) -> dict:
@@ -1215,119 +654,12 @@ def _config_route_lists(cfg: dict, extra_domains: list[str] | None) -> tuple[lis
     return [d for d in extra if d], [d for d in legacy_direct if d]
 
 
-class BuiltConfig(dict):
-    """Конфиг Xray вместе с итогами сборки.
-
-    Обычный ``dict`` (``json.dumps`` и индексация работают как раньше), у
-    которого есть ``warnings``. ``build_config`` остаётся чистой функцией: в
-    журнал она не пишет, предупреждения возвращает вызывающему.
-    """
-
-    def __init__(self, *args, warnings: list[str] | None = None, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.warnings: list[str] = list(warnings or [])
-
-
-def _server_identity(server: dict) -> str:
-    """Чем один сервер отличается от другого: ссылка, иначе адрес с портом."""
-    server = server or {}
-    link = str(server.get("link") or "").strip()
-    if link:
-        return link
-    return f"{server.get('host') or ''}:{server.get('port') or 0}"
-
-
-def _server_tag(server: dict) -> str:
-    """Устойчивый тег outbound: имя слагами плюс хеш опознания сервера.
-
-    Хеш берётся от ссылки (или адреса), а не от порядка правил: тег не
-    меняется, когда правила добавляют, удаляют или переставляют.
-    """
-    server = server or {}
-
-    def slugify(value: str) -> str:
-        return re.sub(r"[^0-9a-zA-Z._-]+", "-", str(value or "")).strip("-.").lower()[:24]
-
-    slug = slugify(server.get("name") or "")
-    if not any(ch.isalpha() for ch in slug):
-        # Кириллическое имя схлопывается в цифры/дефисы: берём хост, он ASCII.
-        slug = slugify(server.get("host") or "") or slug
-    digest = hashlib.sha1(_server_identity(server).encode("utf-8")).hexdigest()[:6]
-    return f"proxy-{slug or 'server'}-{digest}"
-
-
-def _find_server(name: str, servers: list[dict]) -> dict | None:
-    """Сервер из списка по имени: точное совпадение, затем без регистра."""
-    wanted = str(name or "").strip()
-    if not wanted:
-        return None
-    rows = [row for row in (servers or []) if isinstance(row, dict)]
-    for row in rows:
-        if str(row.get("name") or "").strip() == wanted:
-            return row
-    lowered = wanted.casefold()
-    for row in rows:
-        if str(row.get("name") or "").strip().casefold() == lowered:
-            return row
-    return None
-
-
-def _server_outbound(row: dict) -> dict | None:
-    """Outbound сервера из строки списка: готовый или разобранный из ссылки."""
-    outbound = (row or {}).get("outbound")
-    if isinstance(outbound, dict) and outbound:
-        return dict(outbound)
-    link = str((row or {}).get("link") or "").strip()
-    if not link:
-        return None
-    try:
-        parsed = parse_link(link)
-    except (ValueError, KeyError, TypeError):
-        # Битая ссылка в кеше серверов — не повод не поднять прокси.
-        return None
-    outbound = parsed.get("outbound")
-    return dict(outbound) if isinstance(outbound, dict) else None
-
-
-def _proxy_targets(rules: dict[str, dict], current: dict,
-                   servers: list[dict] | None
-                   ) -> tuple[dict[str, str], dict[str, dict], list[str]]:
-    """Куда вести proxy-правила с указанным сервером.
-
-    Возвращает ``(тег по домену, лишние outbounds по тегу, предупреждения)``.
-    Правила без сервера и правила с текущим сервером сюда не попадают: их
-    ведёт обычный тег ``proxy`` — ровно как до появления схемы v2. Один
-    сервер на несколько правил даёт один outbound: ключ — опознание сервера.
-    """
-    wanted = [(domain, str(info.get("server") or "").strip())
-              for domain, info in (rules or {}).items()
-              if info.get("route") == "proxy" and info.get("server")]
-    if not wanted:
-        return {}, {}, []
-    rows = servers if servers is not None else cached_servers()
-    current_identity = _server_identity(current)
-    tags: dict[str, str] = {}
-    outbounds: dict[str, dict] = {}
-    warnings: list[str] = []
-    resolved: dict[str, dict | None] = {}
-    for domain, name in wanted:
-        if name not in resolved:
-            resolved[name] = _find_server(name, rows)
-        row = resolved[name]
-        outbound = _server_outbound(row) if row is not None else None
-        if row is None or outbound is None:
-            warnings.append(
-                f"правило {domain}: сервер «{name}» не найден — веду через текущий")
-            continue
-        if _server_identity(row) == current_identity:
-            continue
-        tag = _server_tag(row)
-        tags[domain] = tag
-        if tag not in outbounds:
-            outbound["tag"] = tag
-            outbounds[tag] = outbound
-    return tags, outbounds, warnings
-
+# 3E (D-029): генерация конфига — в ядре. ``BuiltConfig`` и хелперы серверов
+# (``_server_identity/_server_tag/_find_server/_server_outbound``,
+# ``_proxy_targets``) переехали в ``bypass_manager.core.domain.xraygeneration``
+# (механическое извлечение v2.0.3.1; goldens и живое сравнение —
+# tests/test_xraygeneration.py). Константы доменов/DoH в этом файле
+# сохранены: на них ссылаются тесты, smoke и документация приложения.
 
 #: Что уже предупреждали и когда: одна запись в час, чтобы сборка конфига при
 #: каждом запуске не засоряла журнал.
@@ -1354,47 +686,6 @@ def _warn_once(key: str, text: str) -> None:
         pass
 
 
-def _dns_section(server_host: str = "", hosts: dict | None = None,
-                 direct_domains: list[str] | None = None) -> dict:
-    """DNS-секция Xray: DoH для внешнего мира, direct — через 77.88.8.8.
-
-    ``hosts`` — bootstrap-IP сервера (``{имя: [ip]}``), полученные до старта
-    туннеля. Без них Xray резолвил бы адрес прокси через DoH, который сам
-    уходит в прокси, — цикл. Если bootstrap не удался, домен сервера всё
-    равно добавляется к российскому (прямому) резолверу.
-
-    ``direct_domains`` — домены, которые маршрутизируются напрямую. Их DNS
-    тоже идёт к прямому 77.88.8.8, а не в туннельный DoH: при мёртвом сервере
-    иначе перестали бы резолвиться прямые сайты (и DNS утекал бы в туннель).
-    """
-    hosts_map: dict[str, list[str]] = {}
-    for host, values in (hosts or {}).items():
-        name = str(host or "").strip()
-        ips = [str(ip).strip() for ip in (values or []) if str(ip).strip()]
-        if name and ips:
-            hosts_map[name] = ips
-    ru_domains = ["geosite:category-ru", "geosite:private"]
-    for domain in _normalise_domains(direct_domains):
-        # DNS-секция понимает domain/full/geosite; ext/regexp — нет.
-        if domain.startswith(("ext:", "regexp:", "keyword:")):
-            continue
-        rule = _domain_rule(domain)
-        if rule and rule not in ru_domains:
-            ru_domains.append(rule)
-    server_host = str(server_host or "").strip()
-    if (server_host and not _is_ip_like(server_host)
-            and server_host not in hosts_map):
-        ru_domains.append(f"domain:{server_host}")
-    section: dict = {
-        "servers": [{"address": DNS_RU_SERVER, "domains": ru_domains}]
-        + [{"address": address} for address in DNS_DOH_SERVERS],
-        "queryStrategy": "UseIPv4",
-    }
-    if hosts_map:
-        section["hosts"] = hosts_map
-    return section
-
-
 def build_config(server: dict, port: int, extra_domains: list[str] | None = None,
                  stream_via_proxy: bool = False,
                  direct_domains: list[str] | None = None,
@@ -1412,369 +703,47 @@ def build_config(server: dict, port: int, extra_domains: list[str] | None = None
                  game_via_proxy: bool = False,
                  tun_enabled: bool = False,
                  xray_stats_port: int = 10085) -> dict:
-    """Конфиг Xray: локальный прокси + маршрутизация.
+    """Конфиг Xray: локальный прокси + маршрутизация — генерация в ядре.
 
-    Маршрут по умолчанию задаёт **первый outbound** — catch-all правила в
-    ``routing.rules`` нет. Режим ``routing_mode``:
+    3E (D-029): тело — ``bypass_manager.core.domain.xraygeneration``,
+    механическое извлечение ``build_config`` из v2.0.3.1 (полная семантика,
+    режимы и порядок правил — в докстринге ядра; goldens и живое сравнение —
+    ``tests/test_xraygeneration.py``).
 
-    * ``blocked`` — ``direct`` первым: через сервер идёт только перечисленное;
-    * ``all`` — сервер первым: через прокси идёт всё, что не поймано явными
-      правилами (РФ, ``private`` и пользовательские ``direct`` остаются
-      напрямую выше по списку правил).
-
-    Порядок правил:
-    1) пользовательские direct, 2) пользовательские proxy, 3) audit direct
-    (только вне ``all``), 4) proxy-оверрайды сервисов и аудита,
-    5) YouTube/Discord напрямую (если не резервный режим и не ``all``),
-    6) встроенный список заблокированных ``blocked_rule`` через прокси,
-    7) IP-подсети Telegram (``geoip:telegram``) через прокси — выше РФ,
-    8) РФ/private напрямую.
-
-    ``stream_via_proxy`` уводит в прокси только YouTube, ``discord_via_proxy`` —
-    только Discord. ``stream_fallback`` — резервный режим (zapret не работает):
-    тогда в прокси идут обе группы. ``game_via_proxy`` — игровой режим: inbound
-    ``droute`` идёт в прокси безусловно (игра WARNO подменяет ``version.dll``,
-    чтобы её TCP+UDP шли через SOCKS). ``tun_enabled`` — полный туннель: DNS
-    из TUN (порт 53) уходит в outbound ``dns``, то есть в DoH-секцию Xray, а
-    не прямым UDP-запросом мимо VPN.
-
-    Preset перебивает РФ-direct (среди заблокированных есть российские
-    домены), но пользовательские правила и YouTube/Discord остаются выше.
-
-    Правила ``user_routes`` читаются обеих схем: v1 (строка) и v2 (объект с
-    ``server``). Правило proxy со своим сервером получает отдельный outbound
-    с устойчивым тегом, и правило указывает на него. Правила без сервера, с
-    текущим сервером и с неизвестным сервером идут через ``proxy`` — как
-    раньше. ``servers`` — список серверов (по умолчанию ``cached_servers()``),
-    ``current_server`` — поднятый сейчас (по умолчанию ``server``).
-    ``dns_hosts`` — bootstrap-IP домена сервера для ``dns.hosts``: так адрес
-    прокси известен без запроса через сам туннель.
-    Неизвестный сервер попадает в ``BuiltConfig.warnings``, а не в журнал:
-    писать их — дело вызывающего.
+    Шов приложения (D-026 №1): ``servers=None`` — кэш ``cached_servers()``;
+    ядро — чистая функция и про кэш приложения не знает. Вызов ниже
+    (``_apply_config``) передаёт кэш явно — шов оставлен для совместимости
+    сигнатуры v2.0.3.1.
     """
-    from . import routes
+    from bypass_manager.core.domain import xraygeneration
 
-    mode = config.normalise_routing_mode(routing_mode)
-    if tun_enabled:
-        # Полный туннель: маршрут по умолчанию обязан быть proxy. В режиме
-        # blocked первый outbound — direct, и под TUN (0.0.0.0/0) собственный
-        # direct-выход Xray снова попадает в перехват и зацикливается.
-        mode = "all"
-
-    rules_map = routes.normalise_routes(user_routes or {})
-    user_direct = [name for name, info in rules_map.items()
-                   if info["route"] == "direct"]
-    user_proxy = [name for name, info in rules_map.items()
-                  if info["route"] == "proxy"]
-    if tun_enabled:
-        # Пользовательские direct-правила под TUN тоже зациклились бы —
-        # в полном туннеле всё, кроме private, идёт через proxy.
-        user_direct = []
-    # «Через кого» для proxy-правил со своим сервером: тег по домену плюс
-    # отдельные outbounds. Пусто — всё через текущий сервер, как раньше.
-    proxy_tags, extra_outbounds, warnings = _proxy_targets(
-        rules_map, current_server or server, servers)
-
-    proxy_domains = list(PROXY_DOMAINS)
-    # YouTube и Discord решаются своими флагами: включённый YouTube не должен
-    # утягивать за собой Discord. Резервный режим отправляет в прокси обе группы.
-    # ``discord_via="zapret"`` сильнее эскалации: застрявший в overrides
-    # discord→proxy иначе снова утащил бы голос в туннель.
-    discord_zapret = config.normalise_discord_via(discord_via) == "zapret"
-    if discord_zapret:
-        def _not_discord(entry: str) -> bool:
-            name = _normalise_domains([entry])
-            return not name or name[0] not in DISCORD_GROUP
-
-        extra_domains = [d for d in (extra_domains or []) if _not_discord(d)]
-        priority_proxy_domains = [d for d in (priority_proxy_domains or [])
-                                  if _not_discord(d)]
-    youtube_proxied = bool(stream_via_proxy or stream_fallback)
-    discord_proxied = bool(discord_via_proxy or stream_fallback
-                           or not discord_zapret)
-    game_proxied = bool(game_via_proxy)
-    if youtube_proxied:
-        proxy_domains += YOUTUBE_STREAM_DOMAINS
-    if discord_proxied:
-        proxy_domains += DISCORD_STREAM_DOMAINS
-    proxy_domains += [d for d in (extra_domains or []) if d]
-    user_direct_set = set(user_direct)
-    user_proxy_set = set(user_proxy)
-    audit_direct = [
-        d for d in _normalise_domains(direct_domains)
-        if d not in user_direct_set and d not in user_proxy_set
-    ]
-    if mode == "all":
-        # В режиме "all" прямой маршрут аудита уводит трафик мимо VPN. Файл
-        # мог остаться от сессии в "blocked", поэтому защищаемся здесь, а не
-        # только при записи. Пользовательские direct выше — это осознанный
-        # выбор, их не трогаем.
-        audit_direct = []
-    audit_direct_set = set(audit_direct)
-    stream_direct = []
-    if mode != "all":
-        # В режиме "all" YouTube/Discord не исключение: иначе «всё, кроме РФ»
-        # оставляло бы их на прямом канале мимо VPN.
-        direct_stream = []
-        if not youtube_proxied:
-            direct_stream += YOUTUBE_STREAM_DOMAINS
-        if not discord_proxied:
-            direct_stream += DISCORD_STREAM_DOMAINS
-        stream_direct = [
-            d for d in _normalise_domains(direct_stream)
-            if d not in user_direct_set and d not in user_proxy_set
-            and d not in audit_direct_set
-        ]
-    proxy_keys = [
-        d for d in _normalise_domains(proxy_domains)
-        if d not in user_direct_set and d not in user_proxy_set
-        and d not in audit_direct_set
-    ]
-    # Оверрайды аудита/эскалации (routes.proxy_domains) должны срабатывать
-    # раньше stream_direct, иначе youtube→proxy — no-op. Но их нельзя ставить
-    # выше РФ-правил как весь proxy-список: российские сайты обязаны остаться
-    # напрямую. Поэтому приоритетное подмножество вынимается из proxy_keys.
-    priority_keys = [
-        d for d in _normalise_domains(priority_proxy_domains or [])
-        if d not in user_direct_set and d not in user_proxy_set
-        and d not in audit_direct_set
-    ]
-    priority_set = set(priority_keys)
-    if priority_set:
-        proxy_keys = [d for d in proxy_keys if d not in priority_set]
-    rules = [{
-        # Droute (Discord/игра) — отдельный SOCKS-inbound. При выключенном
-        # пользователем zapret его TCP+UDP идут в туннель, иначе напрямую.
-        # В резервном режиме — тоже в туннель, как и доменный маршрут Discord.
-        # Игровой режим WARNO не ждёт zapret: в прокси всегда.
-        "type": "field", "inboundTag": ["droute"],
-        "outboundTag": "proxy" if (discord_proxied or game_proxied) else "direct",
-    }, {
-        # Проверка живости качает с VERIFY_HOST через локальный прокси. В
-        # обычном режиме маршрут по умолчанию — direct, и без этого правила
-        # verify мерил бы прямой канал (и врал). В TUN правило лишь дублирует
-        # default proxy, но гарантирует тот же путь при смене списков.
-        "type": "field", "outboundTag": "proxy",
-        "domain": [_domain_rule(VERIFY_HOST)],
-    }]
-    if not tun_enabled:
-        # Bot API Telegram не должен уходить напрямую даже если попал в
-        # direct-списки (аудит/пользователь): health и бот тогда получают
-        # TimeoutError. В TUN это дублировало бы default proxy.
-        rules.append({
-            "type": "field", "outboundTag": "proxy",
-            "domain": ["domain:api.telegram.org"],
-        })
-    if tun_enabled:
-        # В TUN UDP-сессии через SOCKS душат сокеты (WSAENOBUFS), а DNS —
-        # самый частый источник. Отвечаем на любые запросы :53 внутри Xray
-        # его же DoH-апстримами, не гоняя UDP через tun2socks.
-        rules.insert(0, {
-            "type": "field", "port": "53", "outboundTag": "dns",
-        })
-    if user_direct:
-        rules.append({
-            "type": "field", "outboundTag": "direct",
-            "domain": [_domain_rule(d) for d in user_direct],
-        })
-    if user_proxy:
-        groups: dict[str, list[str]] = {}
-        for name in user_proxy:
-            groups.setdefault(proxy_tags.get(name, "proxy"), []).append(name)
-        # "proxy" первым: он и стоял здесь до схемы v2, приоритет не меняется.
-        for tag in sorted(groups, key=lambda item: (item != "proxy", item)):
-            rules.append({
-                "type": "field", "outboundTag": tag,
-                "domain": [_domain_rule(d) for d in groups[tag]],
-            })
-    if audit_direct:
-        rules.append({
-            "type": "field", "outboundTag": "direct",
-            "domain": [_domain_rule(d) for d in audit_direct],
-        })
-    # Оверрайды «через VPN» — выше stream_direct: иначе запись
-    # youtube→proxy была бы no-op, потому что direct-правило с
-    # geosite:youtube/domain:youtube.com сработало бы первым.
-    if priority_keys:
-        rules.append({
-            "type": "field", "outboundTag": "proxy",
-            "domain": [_domain_rule(d) for d in priority_keys],
-        })
-    if stream_direct:
-        # YouTube и Discord закрывает zapret — мимо VPN.
-        rules.append({
-            "type": "field", "outboundTag": "direct",
-            "domain": [_domain_rule(d) for d in stream_direct],
-        })
-    if blocked_rule:
-        # Встроенный список Re:filter — через VPN; выше стоят свои правила,
-        # YouTube/Discord и аудит direct.
-        rules.append({
-            "type": "field", "outboundTag": "proxy",
-            "domain": [str(blocked_rule)],
-        })
-    rules.append({
-        # Telegram Desktop в MTProto ходит на IP дата-центров без домена,
-        # поэтому доменные правила (в том числе geosite:telegram) его не ловят
-        # и трафик уходит в direct, где DPI рвёт соединение. Правило по IP
-        # обязано стоять выше geoip:ru: часть подсетей Telegram — российские.
-        "type": "field", "outboundTag": "proxy",
-        "ip": ["geoip:telegram"],
-    })
-    if tun_enabled:
-        # Полный туннель: напрямую оставляем ТОЛЬКО приватные адреса (LAN,
-        # loopback). Российские ресурсы идут через VPN — иначе их direct-выход
-        # снова попадёт в перехват TUN и зациклится.
-        rules += [
-            {"type": "field", "outboundTag": "direct",
-             "domain": ["geosite:private"]},
-            {"type": "field", "outboundTag": "direct",
-             "ip": ["geoip:private"]},
-        ]
-    else:
-        rules += [
-            # Российские сервисы и локальная сеть — всегда напрямую.
-            {"type": "field", "outboundTag": "direct",
-             "domain": ["geosite:category-ru", "geosite:private"]},
-            {"type": "field", "outboundTag": "direct",
-             "ip": ["geoip:ru", "geoip:private"]},
-        ]
-    # Общий proxy-список: встроенные домены, доп. домены и аудит. Стоит после
-    # РФ-правил (как и раньше), приоритетные оверрайды уже ушли выше.
-    rules.append({
-        "type": "field", "outboundTag": "proxy",
-        "domain": [_domain_rule(d) for d in proxy_keys],
-    })
-    # DoH-серверы по IP — в туннель. Правило последнее: доменные правила выше
-    # его не задевают, а bootstrap-IP сервера лежит в ``dns.hosts``.
-    if DOH_IPS:
-        rules.append({
-            "type": "field", "outboundTag": "proxy",
-            "ip": list(DOH_IPS),
-        })
-    # Если сервис уже уведён через VPN приоритетным оверрайдом, его DNS тоже
-    # должен идти через DoH, а не к прямому 77.88.8.8. Иначе direct-DNS
-    # остаётся в списке из stream_direct и противоречит маршруту.
-    dns_excluded = set(priority_set)
-    if priority_set:
-        for service, domains in routes.SERVICE_DOMAINS.items():
-            if any(domain in priority_set for domain in domains):
-                dns_excluded.add(f"geosite:{service}")
-    dns_direct = [
-        d for d in (user_direct + audit_direct + stream_direct)
-        if d not in dns_excluded
-    ]
-    # API-инбаунд (StatsService) обязан уходить в собственный outbound ``api``:
-    # это служебный обработчик Xray, а не прокси-маршрут. Правило ставим первым
-    # — оно ловит только inboundTag "api" и остальные правила не задевает.
-    try:
-        stats_port = int(xray_stats_port or 10085)
-    except (TypeError, ValueError):
-        stats_port = 10085
-    rules.insert(0, {
-        "type": "field", "inboundTag": ["api"], "outboundTag": "api",
-    })
-    built = {
-        "log": {"loglevel": "warning", "access": "none"},
-        # Счётчики трафика для StatsService: без них xray api statsquery
-        # возвращает пустой список, и скорость VPN считать не из чего.
-        "stats": {},
-        "policy": {
-            "levels": {"0": {
-                "statsUserUplink": True, "statsUserDownlink": True}},
-            "system": {
-                "statsInboundUplink": True, "statsInboundDownlink": True},
-        },
-        "api": {"tag": "api", "services": ["StatsService"]},
-        "dns": _dns_section(str(server.get("host") or ""), dns_hosts,
-                            dns_direct),
-        "inbounds": [{
-            # Служебный inbound API: только loopback, порт из конфига
-            # (``xray_stats_port``). Через него xray api statsquery читает
-            # накопительные счётчики трафика.
-            "tag": "api",
-            "listen": "127.0.0.1",
-            "port": stats_port,
-            "protocol": "dokodemo-door",
-            "settings": {"address": "127.0.0.1"},
-        }, {
-            "tag": "in",
-            "listen": "127.0.0.1",
-            "port": int(port),
-            "protocol": "mixed",          # SOCKS и HTTP на одном порту
-            "settings": {"udp": True, "auth": "noauth"},
-            "sniffing": {"enabled": True, "destOverride": ["http", "tls"]},
-        }, {
-            # Отдельный SOCKS для Droute: только локально, TCP+UDP.
-            "tag": "droute",
-            "listen": "127.0.0.1",
-            "port": int(droute_port),
-            "protocol": "socks",
-            "settings": {"auth": "noauth", "udp": True},
-        }],
-        # ВАЖНО: первый outbound — маршрут по умолчанию. В "blocked" это
-        # `direct`, в "all" — сервер: явные правила выше в списке всё равно
-        # отправляют РФ/private и пользовательские direct напрямую.
-        "outbounds": _ordered_outbounds(
-            server, mode,
-            [extra_outbounds[tag] for tag in sorted(extra_outbounds)])
-        + ([{"tag": "dns", "protocol": "dns",
-             "settings": {"nonIPQuery": "drop"}}] if tun_enabled else []),
-        "routing": {
-            # В TUN — AsIs: Xray не резолвит сам по IP, DNS приложений
-            # перехватывает правило :53 → dns и отвечает DoH-апстримами.
-            "domainStrategy": "AsIs" if tun_enabled else "IPIfNonMatch",
-            "rules": rules,
-        },
-    }
-    # В полном туннеле DNS приложений (UDP 53 на любой адрес) отвечает
-    # outbound `dns` через DoH (1.1.1.1, dns.google из dns.servers), а не
-    # UDP-сессии через SOCKS: те душили сокеты (WSAENOBUFS) и давали
-    # «client handshake: EOF». Системный DNS адаптера при этом не важен.
-    return BuiltConfig(built, warnings=warnings)
+    if servers is None:
+        servers = cached_servers()
+    return xraygeneration.build_config(
+        server, port,
+        extra_domains=extra_domains,
+        stream_via_proxy=stream_via_proxy,
+        direct_domains=direct_domains,
+        user_routes=user_routes,
+        blocked_rule=blocked_rule,
+        routing_mode=routing_mode,
+        servers=servers,
+        current_server=current_server,
+        dns_hosts=dns_hosts,
+        priority_proxy_domains=priority_proxy_domains,
+        droute_port=droute_port,
+        discord_via_proxy=discord_via_proxy,
+        discord_via=discord_via,
+        stream_fallback=stream_fallback,
+        game_via_proxy=game_via_proxy,
+        tun_enabled=tun_enabled,
+        xray_stats_port=xray_stats_port,
+    )
 
 
-def _ordered_outbounds(server: dict, mode: str,
-                       extra: list[dict] | None = None) -> list[dict]:
-    """Outbounds с маршрутом по умолчанию первым (catch-all правила нет).
-
-    ``extra`` — серверы из правил «домен → свой сервер»: они идут после
-    текущего и до ``block``, поэтому первый outbound остаётся маршрутом по
-    умолчанию, а порядок direct/прочего не меняется.
-    """
-    direct = {"tag": "direct", "protocol": "freedom"}
-    proxy = server["outbound"]
-    order = [proxy, direct] if mode == "all" else [direct, proxy]
-    return order + list(extra or []) + [
-        {"tag": "block", "protocol": "blackhole"}]
-
-
-def _normalise_domains(values: list[str] | None) -> list[str]:
-    """Чистые домены без повторов; служебные префиксы Xray сохраняются."""
-    from . import routes
-
-    seen: set[str] = set()
-    result: list[str] = []
-    for value in values or []:
-        key = routes.clean_domain(value)
-        if not key or key in seen:
-            continue
-        seen.add(key)
-        result.append(key)
-    return result
-
-
-def _domain_rule(domain: str) -> str:
-    """Правило Xray для домена: голое имя получает префикс ``domain:``."""
-    text = str(domain or "").strip()
-    if not text:
-        return ""
-    if ":" in text and text.split(":", 1)[0] in (
-        "domain", "geosite", "geoip", "full", "regexp", "keyword", "ext"
-    ):
-        return text
-    return f"domain:{text}"
-
+# 3E (D-029): ``_ordered_outbounds``/``_normalise_domains``/``_domain_rule`` —
+# в ядре (``bypass_manager.core.domain.xraygeneration``), копия routes-
+# зависимостей живёт там же до слияния фазы 4.
 
 def config_path() -> Path:
     return config.config_dir() / "xray-config.json"

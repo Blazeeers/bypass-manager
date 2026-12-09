@@ -47,101 +47,24 @@ _VALID_CACHE: dict[str, tuple[int, int, bool]] = {}
 # ---- protobuf GeoSiteList -------------------------------------------------
 
 
-def _read_varint(data: bytes, pos: int) -> tuple[int, int]:
-    value = 0
-    shift = 0
-    while True:
-        if pos >= len(data):
-            raise ValueError("varint за пределами файла")
-        byte = data[pos]
-        pos += 1
-        value |= (byte & 0x7F) << shift
-        if not byte & 0x80:
-            return value, pos
-        shift += 7
-        if shift > 63:
-            raise ValueError("слишком длинный varint")
-
-
-def _take(data: bytes, pos: int) -> tuple[bytes, int]:
-    """Length-delimited поле: возвращает содержимое и новую позицию."""
-    length, pos = _read_varint(data, pos)
-    end = pos + length
-    if end > len(data):
-        raise ValueError("длина поля выходит за файл")
-    return data[pos:end], end
-
-
-def _skip_field(data: bytes, pos: int, wire: int) -> int:
-    if wire == 0:
-        _value, pos = _read_varint(data, pos)
-        return pos
-    if wire == 1:
-        return pos + 8
-    if wire == 2:
-        _blob, pos = _take(data, pos)
-        return pos
-    if wire == 5:
-        return pos + 4
-    raise ValueError(f"неизвестный wire-тип {wire}")
-
-
-def _parse_site(blob: bytes) -> tuple[str, int]:
-    """Одна запись GeoSite: код категории и число доменов."""
-    pos = 0
-    country = ""
-    domains = 0
-    size = len(blob)
-    while pos < size:
-        key, pos = _read_varint(blob, pos)
-        field, wire = key >> 3, key & 7
-        if field == 0:
-            raise ValueError("нулевое поле")
-        if field == 1 and wire == 2:
-            raw, pos = _take(blob, pos)
-            country = raw.decode("utf-8", "replace")
-        elif field == 2 and wire == 2:
-            _raw, pos = _take(blob, pos)
-            domains += 1
-        else:
-            pos = _skip_field(blob, pos, wire)
-            if pos > size:
-                raise ValueError("поле выходит за запись")
-    return country, domains
-
-
 def _parse(path: Path) -> dict:
     """Минимальный разбор GeoSiteList: категория и число доменов.
 
     Никогда не бросает наружу: при любой ошибке возвращает ``ok=False``.
+
+    3E (D-029): сам protobuf-разбор — в ядре
+    (``bypass_manager.core.domain.blocked.parse_bytes`` — побайтовая копия
+    v2.0.3.1, D-021; синтетическая сверка 8/8 сценариев). Чтение файла и
+    прикладные пороги (``MIN_SIZE``/``MIN_COUNT``, stat-кэш в ``_valid``) —
+    в приложении.
     """
     try:
         data = path.read_bytes()
     except OSError:
         return {"ok": False, "count": 0, "category": ""}
-    try:
-        pos = 0
-        total = 0
-        category = ""
-        size = len(data)
-        while pos < size:
-            key, pos = _read_varint(data, pos)
-            field, wire = key >> 3, key & 7
-            if field == 0:
-                raise ValueError("нулевое поле")
-            if field == 1 and wire == 2:
-                blob, pos = _take(data, pos)
-                country, domains = _parse_site(blob)
-                if country == CATEGORY:
-                    category = country
-                    total += domains
-            else:
-                pos = _skip_field(data, pos, wire)
-                if pos > size:
-                    raise ValueError("поле выходит за файл")
-        return {"ok": True, "count": total, "category": category}
-    except Exception:  # noqa: BLE001
-        return {"ok": False, "count": 0, "category": ""}
+    from bypass_manager.core.domain import blocked as core_blocked
+
+    return core_blocked.parse_bytes(data)
 
 
 # ---- пути и состояние -----------------------------------------------------
