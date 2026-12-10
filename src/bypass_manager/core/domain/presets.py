@@ -13,9 +13,10 @@
 Профили, серверы, подписку и пользовательские маршруты сценарий не знает и не
 трогает: какие сайты вести через VPN и каким сервером — выбор пользователя.
 
-Модуль чистый: :func:`apply` меняет только переданный словарь и ничего не
-пишет на диск. Сохранение — дело вызывающего, поэтому сценарий можно
-примерить до нажатия «Сохранить».
+Модуль чистый: :func:`apply` НЕ меняет переданный словарь — возвращает
+НОВЫЙ (значения сценария + снимок) и ничего не пишет на диск. Сохранение —
+дело вызывающего, поэтому сценарий можно примерить до нажатия «Сохранить»
+(D-050: чистота — единый контракт для обоих приложений).
 
 Активный сценарий определяется по ``settings.scenario_snapshot`` — снимку
 значений, который положил :func:`apply`. Если пользователь потом поменял один
@@ -23,16 +24,19 @@
 изменённые ключи; сам снимок при этом не переписывается.
 
 Происхождение (PLAN.md §4, D-022): база — bypass-omarchy 4.1.2
-``presets.py``; единственная адаптация — ``DEFAULT_SETTINGS`` приложения
-заменён явным параметром ``defaults`` (ядро не импортирует конфиг
-приложения; вызывающий передаёт свои дефолты — без него отсутствующие ключи
-сравниваются с ``None``). Каталог tray и семантика «новый словарь +
-matching-active» расходятся и объединяются в фазе 4 по golden-тестам.
+``presets.py``; адаптации — параметр ``defaults`` (ядро не импортирует
+конфиг приложения; вызывающий передаёт свои дефолты — без него отсутствующие
+ключи сравниваются с ``None``) и чистота ``apply`` (D-050: решение
+владельца 10.12.2026 — единый контракт «чистота + снимок»; каталог —
+параметр ``catalog``: omarchy и tray имеют продуктовые каталоги). Склад
+``tray_*`` первого слоя (D-036: «новый словарь + matching-active») —
+устаревший, удаление 5H; сценарный слой (4K) — живой.
 """
 
 from __future__ import annotations
 
 import copy
+from collections.abc import Sequence
 from typing import Any
 
 from bypass_manager.core.domain import config as core_config
@@ -43,9 +47,10 @@ __all__ = [
     "PresetError",
     "presets",
     "get",
+    "title",
     "apply",
     "active",
-    # tray-сторона (D-036): каталог и matching-семантика
+    # tray-сторона (D-036): каталог; matching-атомы устарели (D-050), 5H
     "TRAY_PRESETS",
     "tray_get",
     "tray_title",
@@ -115,16 +120,33 @@ def _default(defaults: dict[str, Any] | None, key: str) -> Any:
     return (defaults or {}).get(key)
 
 
-def presets() -> list[dict[str, Any]]:
-    """Копии всех сценариев — вызывающий может править без побочек."""
-    return [copy.deepcopy(item) for item in PRESETS]
+def presets(catalog: Sequence[dict[str, Any]] = PRESETS) -> list[dict[str, Any]]:
+    """Копии всех сценариев каталога — вызывающий может править без побочек."""
+    return [copy.deepcopy(item) for item in catalog]
 
 
-def get(preset_id: Any) -> dict[str, Any] | None:
-    """Сценарий по id или ``None``."""
+def _find(catalog: Sequence[dict[str, Any]],
+          preset_id: Any) -> dict[str, Any] | None:
+    """Сценарий из каталога по id или ``None`` (линейно: каталоги малы)."""
     key = str(preset_id or "").strip()
-    item = _BY_ID.get(key)
+    for item in catalog:
+        if item["id"] == key:
+            return item
+    return None
+
+
+def get(preset_id: Any,
+        *, catalog: Sequence[dict[str, Any]] = PRESETS) -> dict[str, Any] | None:
+    """Сценарий по id или ``None`` (копия — вызывающий может править)."""
+    item = _find(catalog, preset_id)
     return copy.deepcopy(item) if item is not None else None
+
+
+def title(preset_id: Any,
+          *, catalog: Sequence[dict[str, Any]] = PRESETS) -> str:
+    """Название сценария для журнала; неизвестный id — пустая строка."""
+    item = _find(catalog, preset_id)
+    return str(item["title"]) if item else ""
 
 
 def _normalise(key: str, value: Any) -> Any:
@@ -163,18 +185,23 @@ def _matches(values: dict[str, Any], target: dict[str, Any],
 
 
 def apply(settings: dict[str, Any], preset_id: Any, *,
+          catalog: Sequence[dict[str, Any]] = PRESETS,
           defaults: dict[str, Any] | None = None) -> dict[str, Any]:
     """Применить сценарий к словарю настроек и запомнить снимок.
 
-    Меняются только ключи из :data:`PRESET_KEYS`; остальные значения (профили,
-    серверы, маршруты, подписка) остаются нетронутыми. ``settings`` меняется
-    на месте — вызывающий сам решает, когда сохранять.
+    Меняются только ключи сценария; остальные значения (профили, серверы,
+    маршруты, подписка) остаются нетронутыми. Функция ЧИСТАЯ (D-050:
+    единый контракт «чистота + снимок»): ``settings`` не меняется — новый
+    словарь (значения сценария + снимок) возвращается в ``"settings"``;
+    сохранение — дело вызывающего.
 
-    Возвращает ``{"ok", "id", "title", "values", "changed"}``, где ``changed``
-    — ключи, чьё значение действительно изменилось. Неизвестный id —
-    :class:`PresetError`, настройки при этом не тронуты.
+    Возвращает ``{"ok", "id", "title", "values", "changed", "settings"}``,
+    где ``changed`` — ключи, чьё значение действительно изменилось
+    (сравнение с текущим ``settings`` и ``defaults``), ``settings`` —
+    новый конфиг. Неизвестный id — :class:`PresetError`, настройки при этом
+    не тронуты.
     """
-    preset = get(preset_id)
+    preset = _find(catalog, preset_id)
     if preset is None:
         raise PresetError(f"неизвестный сценарий: {preset_id!r}")
     if not isinstance(settings, dict):
@@ -186,26 +213,30 @@ def apply(settings: dict[str, Any], preset_id: Any, *,
         for key, want in values.items()
         if not _same(key, settings.get(key, _default(defaults, key)), want)
     ]
-    settings.update(values)
-    settings["scenario_snapshot"] = dict(values)
+    new_settings = dict(settings)
+    new_settings.update(values)
+    new_settings["scenario_snapshot"] = dict(values)
     return {
         "ok": True,
         "id": preset["id"],
         "title": preset["title"],
         "values": dict(values),
         "changed": changed,
+        "settings": new_settings,
     }
 
 
 def active(settings: dict[str, Any], *,
+           catalog: Sequence[dict[str, Any]] = PRESETS,
            defaults: dict[str, Any] | None = None) -> dict[str, Any]:
     """Активный сценарий и признаки ручной правки.
 
     Сценарий считается применённым, только если в настройках есть
     ``scenario_snapshot``: сам по себе совпадающий набор значений ещё не
-    значит, что его выбрали из списка. Идентификатор ищется по снимку, а
-    ``changed`` сравнивает текущие значения со снимком — так правка одного
-    ключа не теряет сценарий, но честно показывает «изменено вручную».
+    значит, что его выбрали из списка. Идентификатор ищется по снимку
+    (сопоставление с каталогом), а ``changed`` сравнивает текущие значения
+    со снимком — так правка одного ключа не теряет сценарий, но честно
+    показывает «изменено вручную».
 
     Ничего не бросает: битый снимок — это «сценария нет».
     """
@@ -219,7 +250,7 @@ def active(settings: dict[str, Any], *,
                 "changed_keys": [], "values": {}}
 
     applied_id = ""
-    for preset in PRESETS:
+    for preset in catalog:
         if _matches(snapshot, preset["values"], defaults):
             applied_id = preset["id"]
             break
@@ -242,20 +273,18 @@ def active(settings: dict[str, Any], *,
     }
 
 
-# ---- tray-сторона: каталог и matching-семантика (D-036) -------------------
+# ---- tray-сторона: каталог и устаревший matching-склад (D-036 → D-050) ----
 #
-# Контракты сторон НЕсовместимы, поэтому слияние в единый ``apply``/
-# ``active`` невозможно без продуктовый выбор: tray ``apply`` возвращает
-# НОВЫЙ словарь (``cfg`` не меняется; неизвестный id — тот же объект),
-# ``active`` — matching по значениям (снимка нет); omarchy ``apply`` —
-# МУТАЦИЯ + ``scenario_snapshot`` + ``changed`` + ``PresetError``. Ядро
-# несёт обе семантики: omarchy — канонические ``apply``/``active`` выше,
-# tray — каталог ``TRAY_PRESETS`` и matching-функции с префиксом ``tray_``
-# здесь. Шов ``defaults``: tray ``_matches`` берёт отсутствующие ключи из
-# ``DEFAULTS`` приложения (в ядре схемы нет) — ядро принимает дефолты
-# параметром. Единый контракт — решение фазы 5+. Подсистема сценариев
-# новичков (``tray_get_scenario``/``tray_apply_scenario``/
-# ``tray_scenario_state``) — в секции ниже (подшаг 4K, хвост D-036).
+# D-050 (решение владельца 10.12.2026): контракты слиты — единые
+# ``apply``/``active`` выше («чистота + снимок», каталог — параметр).
+# Атомы первого слоя с префиксом ``tray_`` (``tray_get``/``tray_title``/
+# ``tray_apply``/``tray_matches``/``tray_active``) несут СТАРУЮ tray-
+# семантику («новый словарь + matching-active», снимка нет) — устарели,
+# удаление 5H. ``TRAY_PRESETS`` остаётся: каталог для tray-приложения
+# (передаётся в ``catalog``) + golden. Шов ``defaults`` — тот же, что у
+# единого контракта. Подсистема сценариев новичков (``tray_get_scenario``/
+# ``tray_apply_scenario``/``tray_scenario_state``) — в секции ниже
+# (подшаг 4K, хвост D-036) — живая, унификации не подлежит.
 
 #: Каталог tray: 4 сценария маршрутизации (копия bypass-tray ``presets.py``).
 TRAY_PRESETS: list[dict[str, Any]] = [

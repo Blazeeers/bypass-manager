@@ -1,18 +1,21 @@
-"""Пресеты: tray-каталог + matching-семантика и omarchy-apply/active (4G, D-036).
+"""Пресеты: единый контракт apply/active (D-050) + склад tray_-атомов (4G).
+
+D-050 (решение владельца 10.12.2026): контракты слиты — единые apply/
+active («чистота + снимок», каталог — параметр). Секция goldens
+``unified`` — захват из ядра с самосверкой инвариантов (чистота,
+round-trip, каталог-изоляция); секции ``tray_*`` первого слоя — склад
+D-036 (устарели, удаление 5H) — живы, пока живы атомы; omarchy ``apply``
+(мутация) — заменён unified.
 
 Три слоя сверки (паттерн 3C/4B/…/4F):
 1. замороженные goldens (``tests/goldens/presets_corpus.json`` — захват
-   ``tools/capture_goldens_presets.py`` с самосверткой vendored==core);
+   ``tools/capture_goldens_presets.py``);
 2. живое сравнение с вендоренными ``bypass_tray.presets`` и
-   ``omavpn_core.presets``;
-3. юниты: несовместимость контрактов сторон (tray: новый словарь +
-   matching-active; omarchy: мутация + snapshot + PresetError) и шов
+   ``omavpn_core.presets`` (омarchy apply — общие поля плана: до
+   делегирования 5G.2 вендоренный apply мутантный);
+3. юниты: чистота/PresetError/каталог-изоляция единого контракта и шов
    ``defaults``.
-
-Контракты apply/active НЕсовместимы — ядро несёт обе семантики (omarchy
-канонические ``apply``/``active`` + tray ``tray_*``); единый контракт —
-решение фазы 5+. Подсистема сценариев новичков — отложение (tray-
-специфична, переплетена с ``config``).
+Подсистема сценариев новичков (4K) — живая, унификации не подлежит.
 """
 
 from __future__ import annotations
@@ -126,18 +129,34 @@ def test_golden_tray_scenario_state(case) -> None:
         case["defaults"]) == case["output"]
 
 
-@pytest.mark.parametrize("case", GOLDEN["omarchy"]["apply"],
-                         ids=[item["name"] for item in GOLDEN["omarchy"]["apply"]])
-def test_golden_omarchy_apply(case) -> None:
-    base, preset_id = case["input"]
-    defaults = case["defaults"]
+def _unified_catalog(name: str):
+    return {"omarchy": core_presets.PRESETS,
+            "tray": core_presets.TRAY_PRESETS}[name]
+
+
+@pytest.mark.parametrize("case", GOLDEN["unified"]["apply"],
+                         ids=[item["name"] for item in GOLDEN["unified"]["apply"]])
+def test_golden_unified_apply(case) -> None:
+    base, preset_id, catalog_name = case["input"]
+    catalog = _unified_catalog(catalog_name)
     fresh = copy.deepcopy(base) if isinstance(base, dict) else base
     try:
-        result = ("ok", core_presets.apply(fresh, preset_id, defaults=defaults))
+        result = core_presets.apply(fresh, preset_id, catalog=catalog,
+                                    defaults=case["defaults"])
     except Exception as exc:  # noqa: BLE001
-        result = ("err", type(exc).__name__, str(exc))
-    assert list(result) == case["output"], case["name"]
-    assert fresh == case["mutated"], case["name"]
+        result = {"error": {"type": type(exc).__name__, "text": str(exc)}}
+    assert result == case["output"], case["name"]
+    # D-050 чистота: входной словарь не меняется (даже в ошибочных кейсах)
+    assert fresh == (copy.deepcopy(base) if isinstance(base, dict)
+                     else base), case["name"]
+
+
+@pytest.mark.parametrize("case", GOLDEN["unified"]["active"],
+                         ids=[item["name"] for item in GOLDEN["unified"]["active"]])
+def test_golden_unified_active(case) -> None:
+    assert core_presets.active(case["input"],
+                               catalog=_unified_catalog(case["catalog"]),
+                               defaults=case["defaults"]) == case["output"]
 
 
 @pytest.mark.parametrize("case", GOLDEN["omarchy"]["active"],
@@ -208,19 +227,29 @@ def test_live_omarchy_presets_match_core() -> None:
     subset = {key: config.DEFAULT_SETTINGS[key]
               for key in presets_mod.PRESET_KEYS
               if key in config.DEFAULT_SETTINGS}
+
+    def _shared_fields(plan: dict) -> dict:
+        # D-050: единый apply добавляет "settings" (новый конфиг) —
+        # сравниваем общие поля плана (ok/id/title/values/changed).
+        return {key: value for key, value in plan.items() if key != "settings"}
+
     for name, base, preset_id in corpus.OMARCHY_APPLY_CASES:
         fresh = copy.deepcopy(base) if isinstance(base, dict) else base
         try:
-            vendored = ("ok", presets_mod.apply(fresh, preset_id))
+            vendored = ("ok", _shared_fields(presets_mod.apply(fresh, preset_id)))
         except Exception as exc:  # noqa: BLE001
             vendored = ("err", type(exc).__name__, str(exc))
         fresh2 = copy.deepcopy(base) if isinstance(base, dict) else base
         try:
-            core_out = ("ok", core_presets.apply(fresh2, preset_id,
-                                                 defaults=subset))
+            core_out = ("ok", _shared_fields(
+                core_presets.apply(fresh2, preset_id, defaults=subset)))
         except Exception as exc:  # noqa: BLE001
             core_out = ("err", type(exc).__name__, str(exc))
         assert vendored == core_out, name
+        # D-050: ядерный apply ЧИСТ — вход не меняется (вендоренный до
+        # делегирования 5G.2 мутантный — его поведение не пиннится).
+        assert fresh2 == (copy.deepcopy(base) if isinstance(base, dict)
+                          else base), name
     for name, settings in corpus.OMARCHY_ACTIVE_CASES:
         assert presets_mod.active(settings) == \
             core_presets.active(settings, defaults=subset), name
@@ -228,23 +257,28 @@ def test_live_omarchy_presets_match_core() -> None:
 
 # ------------------------------------------------------- юниты (D-036)
 
-def test_contracts_are_incompatible() -> None:
-    # tray apply — НОВЫЙ словарь; omarchy apply — МУТАЦИЯ + PresetError
+def test_unified_contract_purity_and_error() -> None:
+    # D-050: единый контракт — чистота + снимок + PresetError;
+    # каталог — параметр (tray_-атомы — устаревший склад, 5H)
     cfg = {"routing_mode": "all"}
-    tray_out = core_presets.tray_apply(cfg, "zapret")
-    assert cfg == {"routing_mode": "all"}          # tray не тронул cfg
-    assert tray_out is not cfg                      # новый словарь
-    assert tray_out["routing_mode"] == "blocked"
-
-    settings = {"routing_mode": "all"}
-    result = core_presets.apply(settings, "just")   # omarchy — мутация
-    assert settings["routing_mode"] == "normal"     # изменён на месте
+    result = core_presets.apply(cfg, "just")
+    assert cfg == {"routing_mode": "all"}               # чистота
+    assert result["settings"] is not cfg                # новый словарь
+    assert result["settings"]["routing_mode"] == "normal"
+    assert result["settings"]["scenario_snapshot"] == result["values"]
     assert result["ok"] is True and "changed" in result
+    with pytest.raises(core_presets.PresetError):
+        core_presets.apply(cfg, "нет-такого")
 
 
-def test_tray_apply_unknown_id_returns_same_object() -> None:
+def test_tray_apply_atom_is_stale_until_5h() -> None:
+    # Склад D-036: tray_apply — СТАРАЯ семантика (новый словарь без
+    # снимка; неизвестный id — тот же объект). Живёт до 5H.
     cfg = {"routing_mode": "blocked"}
-    # признак «не применено»: тот же объект
+    tray_out = core_presets.tray_apply(cfg, "zapret")
+    assert cfg == {"routing_mode": "blocked"}
+    assert tray_out is not cfg
+    assert tray_out["routing_mode"] == "blocked"
     assert core_presets.tray_apply(cfg, "нет-такого") is cfg
 
 
@@ -253,13 +287,13 @@ def test_omarchy_apply_unknown_id_raises_preset_error() -> None:
         core_presets.apply({}, "нет-такого")
 
 
-def test_tray_active_is_matching_omarchy_is_snapshot() -> None:
-    # tray active — matching по значениям (снимка нет);
-    # omarchy active — по scenario_snapshot
+def test_tray_active_atom_is_matching_unified_is_snapshot() -> None:
+    # Склад D-036: tray_active — matching (устарел, 5H);
+    # единый active — по scenario_snapshot
     cfg = {"routing_mode": "blocked", "youtube_via_vpn": False,
            "blocked_list_enabled": True}
     assert core_presets.tray_active(cfg, {}) == "zapret"  # matching
-    # omarchy: без snapshot — не активен, даже если значения совпадают
+    # единый контракт: без snapshot — не активен, даже если значения совпадают
     assert core_presets.active(cfg)["active"] is False
 
 

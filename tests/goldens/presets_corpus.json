@@ -76,254 +76,6 @@
      "values": {}
     }
    }
-  ],
-  "apply": [
-   {
-    "defaults": {
-     "blocked_list_enabled": true,
-     "discord_via": "zapret",
-     "routing_mode": "normal",
-     "strict_route": false,
-     "youtube_via_vpn": false
-    },
-    "input": [
-     {},
-     "just"
-    ],
-    "mutated": {
-     "blocked_list_enabled": true,
-     "discord_via": "zapret",
-     "routing_mode": "normal",
-     "scenario_snapshot": {
-      "blocked_list_enabled": true,
-      "discord_via": "zapret",
-      "routing_mode": "normal",
-      "strict_route": false,
-      "youtube_via_vpn": false
-     },
-     "strict_route": false,
-     "youtube_via_vpn": false
-    },
-    "name": "just_from_defaults",
-    "output": [
-     "ok",
-     {
-      "changed": [],
-      "id": "just",
-      "ok": true,
-      "title": "Просто работает",
-      "values": {
-       "blocked_list_enabled": true,
-       "discord_via": "zapret",
-       "routing_mode": "normal",
-       "strict_route": false,
-       "youtube_via_vpn": false
-      }
-     }
-    ]
-   },
-   {
-    "defaults": {
-     "blocked_list_enabled": true,
-     "discord_via": "zapret",
-     "routing_mode": "normal",
-     "strict_route": false,
-     "youtube_via_vpn": false
-    },
-    "input": [
-     {},
-     "max"
-    ],
-    "mutated": {
-     "blocked_list_enabled": true,
-     "discord_via": "vpn",
-     "routing_mode": "all",
-     "scenario_snapshot": {
-      "blocked_list_enabled": true,
-      "discord_via": "vpn",
-      "routing_mode": "all",
-      "strict_route": true,
-      "youtube_via_vpn": true
-     },
-     "strict_route": true,
-     "youtube_via_vpn": true
-    },
-    "name": "max_from_defaults",
-    "output": [
-     "ok",
-     {
-      "changed": [
-       "routing_mode",
-       "youtube_via_vpn",
-       "discord_via",
-       "strict_route"
-      ],
-      "id": "max",
-      "ok": true,
-      "title": "Максимум",
-      "values": {
-       "blocked_list_enabled": true,
-       "discord_via": "vpn",
-       "routing_mode": "all",
-       "strict_route": true,
-       "youtube_via_vpn": true
-      }
-     }
-    ]
-   },
-   {
-    "defaults": {
-     "blocked_list_enabled": true,
-     "discord_via": "zapret",
-     "routing_mode": "normal",
-     "strict_route": false,
-     "youtube_via_vpn": false
-    },
-    "input": [
-     {
-      "custom": {
-       "a": 1
-      },
-      "node_index": 2,
-      "profiles": [
-       {
-        "id": "t"
-       }
-      ]
-     },
-     "just"
-    ],
-    "mutated": {
-     "blocked_list_enabled": true,
-     "custom": {
-      "a": 1
-     },
-     "discord_via": "zapret",
-     "node_index": 2,
-     "profiles": [
-      {
-       "id": "t"
-      }
-     ],
-     "routing_mode": "normal",
-     "scenario_snapshot": {
-      "blocked_list_enabled": true,
-      "discord_via": "zapret",
-      "routing_mode": "normal",
-      "strict_route": false,
-      "youtube_via_vpn": false
-     },
-     "strict_route": false,
-     "youtube_via_vpn": false
-    },
-    "name": "with_foreign_keys",
-    "output": [
-     "ok",
-     {
-      "changed": [],
-      "id": "just",
-      "ok": true,
-      "title": "Просто работает",
-      "values": {
-       "blocked_list_enabled": true,
-       "discord_via": "zapret",
-       "routing_mode": "normal",
-       "strict_route": false,
-       "youtube_via_vpn": false
-      }
-     }
-    ]
-   },
-   {
-    "defaults": {
-     "blocked_list_enabled": true,
-     "discord_via": "zapret",
-     "routing_mode": "normal",
-     "strict_route": false,
-     "youtube_via_vpn": false
-    },
-    "input": [
-     {
-      "routing_mode": "all",
-      "youtube_via_vpn": true
-     },
-     "just"
-    ],
-    "mutated": {
-     "blocked_list_enabled": true,
-     "discord_via": "zapret",
-     "routing_mode": "normal",
-     "scenario_snapshot": {
-      "blocked_list_enabled": true,
-      "discord_via": "zapret",
-      "routing_mode": "normal",
-      "strict_route": false,
-      "youtube_via_vpn": false
-     },
-     "strict_route": false,
-     "youtube_via_vpn": false
-    },
-    "name": "override_existing",
-    "output": [
-     "ok",
-     {
-      "changed": [
-       "routing_mode",
-       "youtube_via_vpn"
-      ],
-      "id": "just",
-      "ok": true,
-      "title": "Просто работает",
-      "values": {
-       "blocked_list_enabled": true,
-       "discord_via": "zapret",
-       "routing_mode": "normal",
-       "strict_route": false,
-       "youtube_via_vpn": false
-      }
-     }
-    ]
-   },
-   {
-    "defaults": {
-     "blocked_list_enabled": true,
-     "discord_via": "zapret",
-     "routing_mode": "normal",
-     "strict_route": false,
-     "youtube_via_vpn": false
-    },
-    "input": [
-     {},
-     "нет-такого"
-    ],
-    "mutated": {},
-    "name": "unknown_id",
-    "output": [
-     "err",
-     "PresetError",
-     "неизвестный сценарий: 'нет-такого'"
-    ]
-   },
-   {
-    "defaults": {
-     "blocked_list_enabled": true,
-     "discord_via": "zapret",
-     "routing_mode": "normal",
-     "strict_route": false,
-     "youtube_via_vpn": false
-    },
-    "input": [
-     "мусор",
-     "just"
-    ],
-    "mutated": "мусор",
-    "name": "not_dict",
-    "output": [
-     "err",
-     "PresetError",
-     "настройки должны быть объектом"
-    ]
-   }
   ]
  },
  "tray": {
@@ -1788,6 +1540,684 @@
    {
     "input": " zapret ",
     "output": "Под zapret"
+   }
+  ]
+ },
+ "unified": {
+  "active": [
+   {
+    "catalog": "tray",
+    "defaults": {
+     "blocked_list_enabled": true,
+     "routing_mode": "blocked",
+     "youtube_via_vpn": false
+    },
+    "input": {
+     "scenario_snapshot": {
+      "blocked_list_enabled": false,
+      "routing_mode": "all",
+      "youtube_via_vpn": true
+     }
+    },
+    "name": "tray_snapshot_vpn",
+    "output": {
+     "active": true,
+     "changed": true,
+     "changed_keys": [
+      "blocked_list_enabled",
+      "routing_mode",
+      "youtube_via_vpn"
+     ],
+     "id": "vpn",
+     "values": {
+      "blocked_list_enabled": true,
+      "routing_mode": "blocked",
+      "youtube_via_vpn": false
+     }
+    }
+   },
+   {
+    "catalog": "tray",
+    "defaults": {
+     "blocked_list_enabled": true,
+     "routing_mode": "blocked",
+     "youtube_via_vpn": false
+    },
+    "input": {
+     "scenario_snapshot": {
+      "blocked_list_enabled": true,
+      "routing_mode": "blocked",
+      "youtube_via_vpn": false
+     }
+    },
+    "name": "tray_snapshot_zapret",
+    "output": {
+     "active": true,
+     "changed": false,
+     "changed_keys": [],
+     "id": "zapret",
+     "values": {
+      "blocked_list_enabled": true,
+      "routing_mode": "blocked",
+      "youtube_via_vpn": false
+     }
+    }
+   },
+   {
+    "catalog": "tray",
+    "defaults": {
+     "blocked_list_enabled": true,
+     "routing_mode": "blocked",
+     "youtube_via_vpn": false
+    },
+    "input": {
+     "routing_mode": "blocked",
+     "scenario_snapshot": {
+      "blocked_list_enabled": false,
+      "routing_mode": "all",
+      "youtube_via_vpn": true
+     }
+    },
+    "name": "tray_snapshot_manual_change",
+    "output": {
+     "active": true,
+     "changed": true,
+     "changed_keys": [
+      "blocked_list_enabled",
+      "routing_mode",
+      "youtube_via_vpn"
+     ],
+     "id": "vpn",
+     "values": {
+      "blocked_list_enabled": true,
+      "routing_mode": "blocked",
+      "youtube_via_vpn": false
+     }
+    }
+   },
+   {
+    "catalog": "tray",
+    "defaults": {
+     "blocked_list_enabled": true,
+     "routing_mode": "blocked",
+     "youtube_via_vpn": false
+    },
+    "input": {
+     "blocked_list_enabled": false,
+     "routing_mode": "all",
+     "youtube_via_vpn": true
+    },
+    "name": "tray_no_snapshot_matching_values",
+    "output": {
+     "active": false,
+     "changed": false,
+     "changed_keys": [],
+     "id": "",
+     "values": {}
+    }
+   },
+   {
+    "catalog": "tray",
+    "defaults": {
+     "blocked_list_enabled": true,
+     "routing_mode": "blocked",
+     "youtube_via_vpn": false
+    },
+    "input": {
+     "scenario_snapshot": "не снимок"
+    },
+    "name": "tray_broken_snapshot",
+    "output": {
+     "active": false,
+     "changed": false,
+     "changed_keys": [],
+     "id": "",
+     "values": {}
+    }
+   },
+   {
+    "catalog": "omarchy",
+    "defaults": {
+     "blocked_list_enabled": true,
+     "discord_via": "zapret",
+     "routing_mode": "normal",
+     "strict_route": false,
+     "youtube_via_vpn": false
+    },
+    "input": {
+     "scenario_snapshot": {
+      "blocked_list_enabled": false,
+      "routing_mode": "all",
+      "youtube_via_vpn": true
+     }
+    },
+    "name": "tray_snapshot_in_omarchy_catalog",
+    "output": {
+     "active": false,
+     "changed": true,
+     "changed_keys": [
+      "blocked_list_enabled",
+      "routing_mode",
+      "youtube_via_vpn"
+     ],
+     "id": "",
+     "values": {
+      "blocked_list_enabled": true,
+      "routing_mode": "normal",
+      "youtube_via_vpn": false
+     }
+    }
+   },
+   {
+    "catalog": "omarchy",
+    "defaults": {
+     "blocked_list_enabled": true,
+     "discord_via": "zapret",
+     "routing_mode": "normal",
+     "strict_route": false,
+     "youtube_via_vpn": false
+    },
+    "input": {
+     "scenario_snapshot": {
+      "blocked_list_enabled": true,
+      "discord_via": "zapret",
+      "routing_mode": "normal",
+      "strict_route": false,
+      "youtube_via_vpn": false
+     }
+    },
+    "name": "omarchy_snapshot_just",
+    "output": {
+     "active": true,
+     "changed": false,
+     "changed_keys": [],
+     "id": "just",
+     "values": {
+      "blocked_list_enabled": true,
+      "discord_via": "zapret",
+      "routing_mode": "normal",
+      "strict_route": false,
+      "youtube_via_vpn": false
+     }
+    }
+   },
+   {
+    "catalog": "omarchy",
+    "defaults": {
+     "blocked_list_enabled": true,
+     "discord_via": "zapret",
+     "routing_mode": "normal",
+     "strict_route": false,
+     "youtube_via_vpn": false
+    },
+    "input": "мусор",
+    "name": "omarchy_not_dict",
+    "output": {
+     "active": false,
+     "changed": false,
+     "changed_keys": [],
+     "id": "",
+     "values": {}
+    }
+   }
+  ],
+  "apply": [
+   {
+    "defaults": {
+     "blocked_list_enabled": true,
+     "discord_via": "zapret",
+     "routing_mode": "normal",
+     "strict_route": false,
+     "youtube_via_vpn": false
+    },
+    "input": [
+     {},
+     "just",
+     "omarchy"
+    ],
+    "name": "omarchy_just",
+    "output": {
+     "changed": [],
+     "id": "just",
+     "ok": true,
+     "settings": {
+      "blocked_list_enabled": true,
+      "discord_via": "zapret",
+      "routing_mode": "normal",
+      "scenario_snapshot": {
+       "blocked_list_enabled": true,
+       "discord_via": "zapret",
+       "routing_mode": "normal",
+       "strict_route": false,
+       "youtube_via_vpn": false
+      },
+      "strict_route": false,
+      "youtube_via_vpn": false
+     },
+     "title": "Просто работает",
+     "values": {
+      "blocked_list_enabled": true,
+      "discord_via": "zapret",
+      "routing_mode": "normal",
+      "strict_route": false,
+      "youtube_via_vpn": false
+     }
+    }
+   },
+   {
+    "defaults": {
+     "blocked_list_enabled": true,
+     "discord_via": "zapret",
+     "routing_mode": "normal",
+     "strict_route": false,
+     "youtube_via_vpn": false
+    },
+    "input": [
+     {
+      "custom": {
+       "a": 1
+      },
+      "node_index": 2,
+      "profiles": [
+       {
+        "id": "t"
+       }
+      ]
+     },
+     "max",
+     "omarchy"
+    ],
+    "name": "omarchy_max_with_foreign",
+    "output": {
+     "changed": [
+      "routing_mode",
+      "youtube_via_vpn",
+      "discord_via",
+      "strict_route"
+     ],
+     "id": "max",
+     "ok": true,
+     "settings": {
+      "blocked_list_enabled": true,
+      "custom": {
+       "a": 1
+      },
+      "discord_via": "vpn",
+      "node_index": 2,
+      "profiles": [
+       {
+        "id": "t"
+       }
+      ],
+      "routing_mode": "all",
+      "scenario_snapshot": {
+       "blocked_list_enabled": true,
+       "discord_via": "vpn",
+       "routing_mode": "all",
+       "strict_route": true,
+       "youtube_via_vpn": true
+      },
+      "strict_route": true,
+      "youtube_via_vpn": true
+     },
+     "title": "Максимум",
+     "values": {
+      "blocked_list_enabled": true,
+      "discord_via": "vpn",
+      "routing_mode": "all",
+      "strict_route": true,
+      "youtube_via_vpn": true
+     }
+    }
+   },
+   {
+    "defaults": {
+     "blocked_list_enabled": true,
+     "discord_via": "zapret",
+     "routing_mode": "normal",
+     "strict_route": false,
+     "youtube_via_vpn": false
+    },
+    "input": [
+     {
+      "routing_mode": "all",
+      "youtube_via_vpn": true
+     },
+     "just",
+     "omarchy"
+    ],
+    "name": "omarchy_override",
+    "output": {
+     "changed": [
+      "routing_mode",
+      "youtube_via_vpn"
+     ],
+     "id": "just",
+     "ok": true,
+     "settings": {
+      "blocked_list_enabled": true,
+      "discord_via": "zapret",
+      "routing_mode": "normal",
+      "scenario_snapshot": {
+       "blocked_list_enabled": true,
+       "discord_via": "zapret",
+       "routing_mode": "normal",
+       "strict_route": false,
+       "youtube_via_vpn": false
+      },
+      "strict_route": false,
+      "youtube_via_vpn": false
+     },
+     "title": "Просто работает",
+     "values": {
+      "blocked_list_enabled": true,
+      "discord_via": "zapret",
+      "routing_mode": "normal",
+      "strict_route": false,
+      "youtube_via_vpn": false
+     }
+    }
+   },
+   {
+    "defaults": {
+     "blocked_list_enabled": true,
+     "discord_via": "zapret",
+     "routing_mode": "normal",
+     "strict_route": false,
+     "youtube_via_vpn": false
+    },
+    "input": [
+     {},
+     " just ",
+     "omarchy"
+    ],
+    "name": "omarchy_strip_id",
+    "output": {
+     "changed": [],
+     "id": "just",
+     "ok": true,
+     "settings": {
+      "blocked_list_enabled": true,
+      "discord_via": "zapret",
+      "routing_mode": "normal",
+      "scenario_snapshot": {
+       "blocked_list_enabled": true,
+       "discord_via": "zapret",
+       "routing_mode": "normal",
+       "strict_route": false,
+       "youtube_via_vpn": false
+      },
+      "strict_route": false,
+      "youtube_via_vpn": false
+     },
+     "title": "Просто работает",
+     "values": {
+      "blocked_list_enabled": true,
+      "discord_via": "zapret",
+      "routing_mode": "normal",
+      "strict_route": false,
+      "youtube_via_vpn": false
+     }
+    }
+   },
+   {
+    "defaults": {
+     "blocked_list_enabled": true,
+     "discord_via": "zapret",
+     "routing_mode": "normal",
+     "strict_route": false,
+     "youtube_via_vpn": false
+    },
+    "input": [
+     {},
+     "нет-такого",
+     "omarchy"
+    ],
+    "name": "omarchy_unknown_id",
+    "output": {
+     "error": {
+      "text": "неизвестный сценарий: 'нет-такого'",
+      "type": "PresetError"
+     }
+    }
+   },
+   {
+    "defaults": {
+     "blocked_list_enabled": true,
+     "discord_via": "zapret",
+     "routing_mode": "normal",
+     "strict_route": false,
+     "youtube_via_vpn": false
+    },
+    "input": [
+     {},
+     "",
+     "omarchy"
+    ],
+    "name": "omarchy_empty_id",
+    "output": {
+     "error": {
+      "text": "неизвестный сценарий: ''",
+      "type": "PresetError"
+     }
+    }
+   },
+   {
+    "defaults": {
+     "blocked_list_enabled": true,
+     "discord_via": "zapret",
+     "routing_mode": "normal",
+     "strict_route": false,
+     "youtube_via_vpn": false
+    },
+    "input": [
+     {},
+     null,
+     "omarchy"
+    ],
+    "name": "omarchy_none_id",
+    "output": {
+     "error": {
+      "text": "неизвестный сценарий: None",
+      "type": "PresetError"
+     }
+    }
+   },
+   {
+    "defaults": {
+     "blocked_list_enabled": true,
+     "discord_via": "zapret",
+     "routing_mode": "normal",
+     "strict_route": false,
+     "youtube_via_vpn": false
+    },
+    "input": [
+     "мусор",
+     "just",
+     "omarchy"
+    ],
+    "name": "omarchy_not_dict",
+    "output": {
+     "error": {
+      "text": "настройки должны быть объектом",
+      "type": "PresetError"
+     }
+    }
+   },
+   {
+    "defaults": {
+     "blocked_list_enabled": true,
+     "routing_mode": "blocked",
+     "youtube_via_vpn": false
+    },
+    "input": [
+     {},
+     "vpn",
+     "tray"
+    ],
+    "name": "tray_vpn",
+    "output": {
+     "changed": [
+      "routing_mode",
+      "youtube_via_vpn",
+      "blocked_list_enabled"
+     ],
+     "id": "vpn",
+     "ok": true,
+     "settings": {
+      "blocked_list_enabled": false,
+      "routing_mode": "all",
+      "scenario_snapshot": {
+       "blocked_list_enabled": false,
+       "routing_mode": "all",
+       "youtube_via_vpn": true
+      },
+      "youtube_via_vpn": true
+     },
+     "title": "Всё через VPN",
+     "values": {
+      "blocked_list_enabled": false,
+      "routing_mode": "all",
+      "youtube_via_vpn": true
+     }
+    }
+   },
+   {
+    "defaults": {
+     "blocked_list_enabled": true,
+     "routing_mode": "blocked",
+     "youtube_via_vpn": false
+    },
+    "input": [
+     {
+      "xray_port": 10808,
+      "xray_routes": {
+       "x.com": "proxy"
+      }
+     },
+     "zapret",
+     "tray"
+    ],
+    "name": "tray_zapret_with_foreign",
+    "output": {
+     "changed": [],
+     "id": "zapret",
+     "ok": true,
+     "settings": {
+      "blocked_list_enabled": true,
+      "routing_mode": "blocked",
+      "scenario_snapshot": {
+       "blocked_list_enabled": true,
+       "routing_mode": "blocked",
+       "youtube_via_vpn": false
+      },
+      "xray_port": 10808,
+      "xray_routes": {
+       "x.com": "proxy"
+      },
+      "youtube_via_vpn": false
+     },
+     "title": "Под zapret",
+     "values": {
+      "blocked_list_enabled": true,
+      "routing_mode": "blocked",
+      "youtube_via_vpn": false
+     }
+    }
+   },
+   {
+    "defaults": {
+     "blocked_list_enabled": true,
+     "routing_mode": "blocked",
+     "youtube_via_vpn": false
+    },
+    "input": [
+     {},
+     "max",
+     "tray"
+    ],
+    "name": "tray_max",
+    "output": {
+     "changed": [
+      "routing_mode",
+      "youtube_via_vpn"
+     ],
+     "id": "max",
+     "ok": true,
+     "settings": {
+      "blocked_list_enabled": true,
+      "routing_mode": "all",
+      "scenario_snapshot": {
+       "blocked_list_enabled": true,
+       "routing_mode": "all",
+       "youtube_via_vpn": true
+      },
+      "youtube_via_vpn": true
+     },
+     "title": "Максимум обхода",
+     "values": {
+      "blocked_list_enabled": true,
+      "routing_mode": "all",
+      "youtube_via_vpn": true
+     }
+    }
+   },
+   {
+    "defaults": {
+     "blocked_list_enabled": true,
+     "routing_mode": "blocked",
+     "youtube_via_vpn": false
+    },
+    "input": [
+     {},
+     "нет-такого",
+     "tray"
+    ],
+    "name": "tray_unknown_id",
+    "output": {
+     "error": {
+      "text": "неизвестный сценарий: 'нет-такого'",
+      "type": "PresetError"
+     }
+    }
+   },
+   {
+    "defaults": {
+     "blocked_list_enabled": true,
+     "routing_mode": "blocked",
+     "youtube_via_vpn": false
+    },
+    "input": [
+     {},
+     "just",
+     "tray"
+    ],
+    "name": "tray_foreign_catalog_id",
+    "output": {
+     "error": {
+      "text": "неизвестный сценарий: 'just'",
+      "type": "PresetError"
+     }
+    }
+   },
+   {
+    "defaults": {
+     "blocked_list_enabled": true,
+     "routing_mode": "blocked",
+     "youtube_via_vpn": false
+    },
+    "input": [
+     "мусор",
+     "vpn",
+     "tray"
+    ],
+    "name": "tray_not_dict",
+    "output": {
+     "error": {
+      "text": "настройки должны быть объектом",
+      "type": "PresetError"
+     }
+    }
    }
   ]
  }

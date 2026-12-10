@@ -1,16 +1,19 @@
-"""Корпуса входов golden-тестов пресетов (фаза 4, подшаг 4G).
+"""Корпуса входов golden-тестов пресетов (4G; D-050 — единый контракт).
 
 Не ``test_*.py`` — pytest не собирает; импортируется
 ``test_presets_tray.py`` и ``tools/capture_goldens_presets.py`` (единый
 источник входов теста и захвата — паттерн 3C/4B/4C/4D/4E/4F).
 
-Стороны (D-036): контракты apply/active НЕсовместимы (tray: новый словарь +
-matching-active; omarchy: мутация + scenario_snapshot + PresetError) —
-ядро несёт обе семантики. Шов ``defaults``: tray ``_matches``/``active``
-берут отсутствующие ключи из ``DEFAULTS`` приложения, omarchy apply/active —
-из ``DEFAULT_SETTINGS``; захват подставляет релевантные subset-дефолты
-(tray: ключи values пресетов; omarchy: ``PRESET_KEYS``) и хранит их в
-golden (тест самодостаточен).
+D-050 (решение владельца 10.12.2026): контракты apply/active слиты в
+единый «чистота + снимок»: ``apply`` возвращает НОВЫЙ словарь (значения +
+``scenario_snapshot``) в ``"settings"``, неизвестный id — ``PresetError``;
+``active`` — по снимку; каталог — параметр. Секции ``UNIFIED_*`` —
+golden единого контракта (захват из ядра с самосверкой инвариантов:
+чистота, round-trip, каталог-изоляция). Секции ``TRAY_*`` первого слоя —
+склад tray_-атомов (устарели, удаление 5H) — goldens живы, пока живы
+атомы. ``OMARCHY_APPLY_CASES`` — только живое сравнение (вендоренный
+omarchy до делегирования 5G.2); его golden-секция заменена ``UNIFIED_*``.
+Шов ``defaults``: subset-дефолты хранятся в golden (тест самодостаточен).
 """
 
 from __future__ import annotations
@@ -124,10 +127,11 @@ TRAY_SCENARIO_STATE_CASES: list[tuple[str, object]] = [
 
 # -------------------------------------------------------------- omarchy
 
-#: Входы omarchy ``apply``: (name, settings_base, preset_id). Захват
-#: копирует base на каждый вызов (apply мутирует); defaults — subset в
-#: golden. Повторный apply и ручная правка snapshot — юнит-тесты 2A
-#: (test_presets_core.py), здесь не дублируются.
+#: Входы omarchy ``apply``: (name, settings_base, preset_id). Только
+#: живое сравнение вендоренного omarchy с ядром (общие поля плана:
+#: ``ok``/``id``/``title``/``values``/``changed`` — без ``settings``);
+#: golden-секция заменена ``UNIFIED_APPLY_CASES`` (D-050). Повторный
+#: apply и ручная правка snapshot — юнит-тесты (test_presets_core.py).
 OMARCHY_APPLY_CASES: list[tuple[str, dict, str]] = [
     ("just_from_defaults", {}, "just"),
     ("max_from_defaults", {}, "max"),
@@ -146,4 +150,63 @@ OMARCHY_ACTIVE_CASES: list[tuple[str, object]] = [
     ("empty", {}),
     ("not_dict", "мусор"),
     ("none", None),
+]
+
+# ------------------------------------------------- единый контракт (D-050)
+
+#: Входы единого ``apply``: (name, base, preset_id, catalog).
+#: ``catalog`` — «omarchy» (``PRESETS``) или «tray» (``TRAY_PRESETS``);
+#: apply ЧИСТАЯ (D-050): base не меняется, новый конфиг — в ``settings``
+#: ответа. Неизвестный id / не-словарь — ``PresetError``. Каталог-изоляция:
+#: id чужого каталога — ошибка. Захват из ядра с самосверкой инвариантов
+#: (чистота; round-trip active; changed-пересчёт) — ``UNIFIED_*``.
+UNIFIED_APPLY_CASES: list[tuple[str, object, object, str]] = [
+    ("omarchy_just", {}, "just", "omarchy"),
+    ("omarchy_max_with_foreign", {"node_index": 2, "profiles": [{"id": "t"}],
+                                  "custom": {"a": 1}}, "max", "omarchy"),
+    ("omarchy_override", {"routing_mode": "all", "youtube_via_vpn": True},
+     "just", "omarchy"),
+    ("omarchy_strip_id", {}, " just ", "omarchy"),
+    ("omarchy_unknown_id", {}, "нет-такого", "omarchy"),
+    ("omarchy_empty_id", {}, "", "omarchy"),
+    ("omarchy_none_id", {}, None, "omarchy"),
+    ("omarchy_not_dict", "мусор", "just", "omarchy"),
+    ("tray_vpn", {}, "vpn", "tray"),
+    ("tray_zapret_with_foreign", {"xray_routes": {"x.com": "proxy"},
+                                  "xray_port": 10808}, "zapret", "tray"),
+    ("tray_max", {}, "max", "tray"),
+    ("tray_unknown_id", {}, "нет-такого", "tray"),
+    ("tray_foreign_catalog_id", {}, "just", "tray"),
+    ("tray_not_dict", "мусор", "vpn", "tray"),
+]
+
+#: Входы единого ``active``: (name, settings, catalog). Снимок — по
+#: значениям сценария каталога (снимок tray-«vpn» в каталоге omarchy —
+#: каталог-изоляция: id не находится).
+UNIFIED_ACTIVE_CASES: list[tuple[str, object, str]] = [
+    ("tray_snapshot_vpn",
+     {"scenario_snapshot": {"routing_mode": "all", "youtube_via_vpn": True,
+                            "blocked_list_enabled": False}}, "tray"),
+    ("tray_snapshot_zapret",
+     {"scenario_snapshot": {"routing_mode": "blocked",
+                            "youtube_via_vpn": False,
+                            "blocked_list_enabled": True}}, "tray"),
+    ("tray_snapshot_manual_change",
+     {"scenario_snapshot": {"routing_mode": "all", "youtube_via_vpn": True,
+                            "blocked_list_enabled": False},
+      "routing_mode": "blocked"}, "tray"),
+    ("tray_no_snapshot_matching_values",
+     {"routing_mode": "all", "youtube_via_vpn": True,
+      "blocked_list_enabled": False}, "tray"),
+    ("tray_broken_snapshot", {"scenario_snapshot": "не снимок"}, "tray"),
+    ("tray_snapshot_in_omarchy_catalog",
+     {"scenario_snapshot": {"routing_mode": "all", "youtube_via_vpn": True,
+                            "blocked_list_enabled": False}}, "omarchy"),
+    ("omarchy_snapshot_just",
+     {"scenario_snapshot": {"routing_mode": "normal",
+                            "youtube_via_vpn": False,
+                            "blocked_list_enabled": True,
+                            "discord_via": "zapret", "strict_route": False}},
+     "omarchy"),
+    ("omarchy_not_dict", "мусор", "omarchy"),
 ]

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Захват golden-конфигов пресетов (фаза 4, подшаг 4G).
+"""Захват golden-конфигов пресетов (4G; D-050 — единый контракт).
 
 Паттерн 3C/4B/…/4F (``capture_goldens_transfer.py``): входы — единый
 источник ``tests/presets_corpus.py``; захват — из вендоренных
@@ -10,9 +10,18 @@
 Шов ``defaults``: захват подставляет релевантные subset-дефолты
 (tray: ключи ``values`` пресетов из ``config.DEFAULTS``; omarchy:
 ``PRESET_KEYS`` из ``config.DEFAULT_SETTINGS``) и хранит их в golden —
-тест самодостаточен. Контракты apply/active сторон несовместимы (D-036):
-tray — новый словарь + matching-active; omarchy — мутация + snapshot +
-PresetError; ядро несёт обе семантики, сверка — каждая со своим эталоном.
+тест самодостаточен.
+
+D-050 (решение владельца 10.12.2026): контракты слиты — единые apply/
+active («чистота + снимок», каталог — параметр). Секция ``unified``
+захватывается ИЗ ЯДРА (вендоренного оригинала у новой семантики нет) с
+самосверкой инвариантов: чистота (вход не меняется), round-trip (``active``
+находит id по снимку), снимок == значения, чужие ключи сохранены,
+``PresetError`` — тип и текст. Секция omarchy ``apply`` (мутация) —
+удалена: семантика заменена unified; живое сравнение вендоренного
+omarchy с ядром (общие поля плана) живёт в ``test_presets_tray.py`` до
+делегирования 5G.2. Tray_-атомы первого слоя (склад D-036) — golden-
+секции живы, пока живы атомы (удаление 5H).
 """
 
 from __future__ import annotations
@@ -157,32 +166,12 @@ def capture_tray(config, presets_mod) -> dict:
 
 
 def capture_omarchy(config, presets_mod) -> dict:
+    # D-050: секция apply (мутация) удалена — семантика заменена unified;
+    # живое сравнение вендоренного omarchy живёт в test_presets_tray.py.
     out: dict = {}
     defaults_subset = {key: config.DEFAULT_SETTINGS[key]
                        for key in presets_mod.PRESET_KEYS
                        if key in config.DEFAULT_SETTINGS}
-
-    out["apply"] = []
-    for name, base, preset_id in corpus.OMARCHY_APPLY_CASES:
-        fresh = copy.deepcopy(base) if isinstance(base, dict) else base
-        try:
-            vendored = ("ok", presets_mod.apply(fresh, preset_id))
-        except Exception as exc:  # noqa: BLE001
-            vendored = ("err", type(exc).__name__, str(exc))
-        # apply падает ДО мутации — fresh остаётся базой и в err-кейсах
-        mutated = fresh
-        fresh2 = copy.deepcopy(base) if isinstance(base, dict) else base
-        try:
-            core_out = ("ok", core_presets.apply(fresh2, preset_id,
-                                                 defaults=defaults_subset))
-        except Exception as exc:  # noqa: BLE001
-            core_out = ("err", type(exc).__name__, str(exc))
-        mutated2 = fresh2
-        out["apply"].append({"name": name, "input": [base, preset_id],
-                             "defaults": defaults_subset,
-                             "output": vendored, "mutated": mutated})
-        compare("omarchy", "apply", name, vendored, core_out)
-        compare("omarchy", "apply-mutated", name, mutated, mutated2)
 
     out["active"] = []
     for name, settings in corpus.OMARCHY_ACTIVE_CASES:
@@ -192,6 +181,105 @@ def capture_omarchy(config, presets_mod) -> dict:
                               "output": vendored})
         compare("omarchy", "active", name, vendored,
                 core_presets.active(settings, defaults=defaults_subset))
+    return out
+
+
+def _catalog(name: str):
+    """Каталог единого контракта по имени (корпус → объект ядра)."""
+    return {"omarchy": core_presets.PRESETS,
+            "tray": core_presets.TRAY_PRESETS}[name]
+
+
+def _sort_input(value):
+    """Рекурсивная сортировка ключей словарей: golden пишется с
+    ``sort_keys=True``, и порядок обхода вложенных снимков при захвате
+    должен совпадать с порядком JSON-раунд-трипа (иначе ``changed_keys``
+    — список в порядке снимка — разъедется)."""
+    if isinstance(value, dict):
+        return {key: _sort_input(value[key]) for key in sorted(value)}
+    if isinstance(value, list):
+        return [_sort_input(item) for item in value]
+    return value
+
+
+def _defaults_subset(catalog_name: str, config_om, presets_om,
+                     config_tray, presets_tray) -> dict:
+    """Subset-дефолты каталога из настроек приложения (шов defaults)."""
+    if catalog_name == "omarchy":
+        keys: set = set()
+        for preset in presets_om.PRESETS:
+            keys.update(preset["values"].keys())
+        return {key: config_om.DEFAULT_SETTINGS[key]
+                for key in keys if key in config_om.DEFAULT_SETTINGS}
+    keys = set()
+    for preset in presets_tray.PRESETS:
+        keys.update(preset["values"].keys())
+    return {key: config_tray.DEFAULTS[key]
+            for key in keys if key in config_tray.DEFAULTS}
+
+
+def capture_unified(config_om, presets_om, config_tray, presets_tray) -> dict:
+    """Golden единого контракта (D-050) — захват ИЗ ЯДРА.
+
+    Вендоренного оригинала у новой семантики нет, самосверка —
+    инварианты: чистота (вход не меняется), снимок == значения, значения
+    применены, round-trip (``active`` находит id по снимку), changed —
+    независимый пересчёт, ``PresetError`` — тип и текст.
+    """
+    out: dict = {"apply": [], "active": []}
+
+    for name, base, preset_id, catalog_name in corpus.UNIFIED_APPLY_CASES:
+        catalog = _catalog(catalog_name)
+        defaults = _defaults_subset(catalog_name, config_om, presets_om,
+                                    config_tray, presets_tray)
+        base = _sort_input(base)
+        fresh = copy.deepcopy(base) if isinstance(base, dict) else base
+        original = copy.deepcopy(fresh)
+        plan = None
+        try:
+            plan = core_presets.apply(fresh, preset_id, catalog=catalog,
+                                      defaults=defaults)
+            result = plan
+        except Exception as exc:  # noqa: BLE001
+            result = {"error": {"type": type(exc).__name__,
+                                "text": str(exc)}}
+        if fresh != original:
+            _failures.append(f"unified/apply/{name}: НЕЧЕСТНОСТЬ — "
+                             "входной словарь изменён")
+        if plan is not None:
+            if plan["settings"].get("scenario_snapshot") != plan["values"]:
+                _failures.append(f"unified/apply/{name}: снимок != значения")
+            for key, want in plan["values"].items():
+                if plan["settings"][key] != want:
+                    _failures.append(f"unified/apply/{name}: "
+                                     f"{key} не применён")
+            found = core_presets.active(plan["settings"], catalog=catalog,
+                                        defaults=defaults)
+            expected_id = str(preset_id or "").strip()
+            if found["id"] != expected_id:
+                _failures.append(f"unified/apply/{name}: round-trip не сошёлся "
+                                 f"({found['id']!r} != {expected_id!r})")
+            recomputed = sorted(
+                key for key, want in plan["values"].items()
+                if not core_presets._same(
+                    key, fresh.get(key, defaults.get(key)), want))
+            if sorted(plan["changed"]) != recomputed:
+                _failures.append(f"unified/apply/{name}: changed не сошёлся "
+                                 f"({plan['changed']!r} != {recomputed!r})")
+        out["apply"].append({"name": name,
+                             "input": [base, preset_id, catalog_name],
+                             "defaults": defaults, "output": result})
+
+    for name, settings, catalog_name in corpus.UNIFIED_ACTIVE_CASES:
+        catalog = _catalog(catalog_name)
+        defaults = _defaults_subset(catalog_name, config_om, presets_om,
+                                    config_tray, presets_tray)
+        settings = _sort_input(settings)
+        result = core_presets.active(settings, catalog=catalog,
+                                     defaults=defaults)
+        out["active"].append({"name": name, "input": settings,
+                              "catalog": catalog_name, "defaults": defaults,
+                              "output": result})
     return out
 
 
@@ -205,6 +293,11 @@ def main() -> int:
         print("omarchy-сторона недоступна — захват прерван")
         return 1
     config_om, presets_om = loaded
+
+    golden["unified"] = capture_unified(config_om, presets_om,
+                                        config, presets_tray)
+    print("OK единый контракт (D-050) захвачен")
+
     golden["omarchy"] = capture_omarchy(config_om, presets_om)
     print("OK omarchy-сторона захвачена")
 
@@ -218,6 +311,7 @@ def main() -> int:
     GOLDEN.write_text(json.dumps(golden, ensure_ascii=False, indent=1,
                                  sort_keys=True) + "\n", encoding="utf-8")
     total = sum(len(v) for v in golden["tray"].values()) \
+        + sum(len(v) for v in golden["unified"].values()) \
         + sum(len(v) for v in golden["omarchy"].values())
     print(f"записано кейсов: {total} → {GOLDEN.relative_to(ROOT)}")
     return 0
