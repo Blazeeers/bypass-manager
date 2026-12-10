@@ -810,9 +810,9 @@
     оркестрация через порты Net/Http/Process/Elevation): health-пробы,
     guard-heal, panic-дедлайн, transfer/updates-оркестрация, состояние
     подписки, сети; слияние контрактов пресетов (продуктовый выбор).
-  - [ ] 4A.2 (фаза 5): внедрение механизма миграции в приложения —
-    omarchy `migrate_legacy` и tray `load_config` на ядро (golden-сверка
-    с оригиналами, по образцу 3E).
+  - [x] 4A.2 (фаза 5): внедрение механизма миграции в приложения —
+    закрыто в 5E (D-048): omarchy `migrate_legacy` и tray `load_config` на
+    ядро, golden-сверка с оригиналами побайтово (см. чеклист 5E).
 - [ ] Фаза 5: адаптеры и внедрение (план подшагов 5A–5H озвучен 10.12.2026, D-041):
   - [x] 5A: `platforms/common.py` — кроссплатформенные реализации портов
     (SystemClock/LocalFs/AppPaths/LockFileLocks/UrllibHttp/SocketNet/
@@ -842,7 +842,8 @@
     (FakeWinreg/runner/shell-шов); ядро 1287+67; 12 мутаций ловятся;
     ruff цель py310 поймал многострочную f-строку до коммита; Shell/
     pystray — отложен до интеграции; реальные механизмы — CI windows.
-  - [ ] 5D: I/O-оркестрация — хвосты фазы 4 (план разбит на 5D.1–5D.4):
+  - [x] 5D: I/O-оркестрация — хвосты фазы 4 закрыты (план разбит на
+    5D.1–5D.4; D-044…D-047):
     - [x] 5D.1: healthprobe — оркестрация проб поверх портов Net/Http/
       Clock (D-044): `HealthProbeRunner` (ветки via direct/proxy/auto +
       expect + швы builtin_probes/via_proxy; честность: не подключено —
