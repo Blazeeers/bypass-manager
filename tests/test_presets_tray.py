@@ -90,6 +90,42 @@ def test_golden_tray_active(case) -> None:
                                     case["defaults"]) == case["output"]
 
 
+@pytest.mark.parametrize("case", GOLDEN["tray"]["tray_get_scenario"],
+                         ids=[str(item["input"])
+                              for item in GOLDEN["tray"]["tray_get_scenario"]])
+def test_golden_tray_get_scenario(case) -> None:
+    result = core_presets.tray_get_scenario(case["input"])
+    expected = case["output"]
+    if result is None:
+        assert expected is None
+        return
+    # ``restart`` — tuple в ядре, список в golden (JSON): нормализуем
+    assert {**result, "restart": list(result["restart"])} == expected
+
+
+@pytest.mark.parametrize("case", GOLDEN["tray"]["tray_apply_scenario"],
+                         ids=[item["name"]
+                              for item in GOLDEN["tray"]["tray_apply_scenario"]])
+def test_golden_tray_apply_scenario(case) -> None:
+    cfg, scenario_id = case["input"]
+    result = core_presets.tray_apply_scenario(
+        copy.deepcopy(cfg) if isinstance(cfg, dict) else cfg,
+        scenario_id, case["defaults"])
+    # ``restart`` — tuple в ядре, список в golden (JSON): нормализуем
+    assert {**result, "restart": list(result["restart"])} == case["output"], \
+        case["name"]
+
+
+@pytest.mark.parametrize("case", GOLDEN["tray"]["tray_scenario_state"],
+                         ids=[item["name"]
+                              for item in GOLDEN["tray"]["tray_scenario_state"]])
+def test_golden_tray_scenario_state(case) -> None:
+    cfg = case["input"]
+    assert core_presets.tray_scenario_state(
+        copy.deepcopy(cfg) if isinstance(cfg, dict) else cfg,
+        case["defaults"]) == case["output"]
+
+
 @pytest.mark.parametrize("case", GOLDEN["omarchy"]["apply"],
                          ids=[item["name"] for item in GOLDEN["omarchy"]["apply"]])
 def test_golden_omarchy_apply(case) -> None:
@@ -140,6 +176,31 @@ def test_live_tray_presets_match_core() -> None:
     for name, cfg in corpus.TRAY_ACTIVE_CASES:
         assert presets_mod.active(cfg) == \
             core_presets.tray_active(cfg, active_subset), name
+
+
+def test_live_tray_scenarios_match_core() -> None:
+    config, presets_mod = _load_tray()
+    keys = set()
+    for scenario in presets_mod.SCENARIOS:
+        keys.update(scenario["values"].keys())
+    subset = {key: config.DEFAULTS[key] for key in keys
+              if key in config.DEFAULTS}
+    for index, scenario_id in enumerate(corpus.TRAY_GET_SCENARIO_CASES):
+        assert presets_mod.get_scenario(scenario_id) == \
+            core_presets.tray_get_scenario(scenario_id), index
+    for name, cfg, scenario_id in corpus.TRAY_SCENARIO_APPLY_CASES:
+        v = presets_mod.apply_scenario(
+            copy.deepcopy(cfg) if isinstance(cfg, dict) else cfg, scenario_id)
+        c = core_presets.tray_apply_scenario(
+            copy.deepcopy(cfg) if isinstance(cfg, dict) else cfg,
+            scenario_id, subset)
+        assert v == c, name  # restart — tuple с обеих сторон
+    for name, cfg in corpus.TRAY_SCENARIO_STATE_CASES:
+        v = presets_mod.scenario_state(
+            copy.deepcopy(cfg) if isinstance(cfg, dict) else cfg)
+        c = core_presets.tray_scenario_state(
+            copy.deepcopy(cfg) if isinstance(cfg, dict) else cfg, subset)
+        assert v == c, name
 
 
 def test_live_omarchy_presets_match_core() -> None:
@@ -208,3 +269,74 @@ def test_tray_defaults_seam() -> None:
                 "blocked_list_enabled": True}
     assert core_presets.tray_matches({}, defaults, defaults) is True
     assert core_presets.tray_active({}, defaults) == "zapret"
+
+
+# ------------------------------------------- tray-сценарии (подшаг 4K, D-036)
+
+def test_tray_scenario_catalog_matches_vendored() -> None:
+    # каталог и константа — побайтовая копия tray (ловит опечатки в строках)
+    _config, presets_mod = _load_tray()
+    assert core_presets.TRAY_SCENARIOS == presets_mod.SCENARIOS
+    assert (core_presets.TRAY_ZAPRET_MISSING_WARNING
+            == presets_mod.ZAPRET_MISSING_WARNING)
+
+
+def test_tray_scenario_defaults_seam() -> None:
+    # с defaults={} булевы ключи «изменены» (None != False/True)
+    result = core_presets.tray_apply_scenario({}, "just", {})
+    assert "youtube_via_vpn" in result["changed"]
+    assert "blocked_list_enabled" in result["changed"]
+    # defaults совпадают со сценарием — не изменено ничего
+    just = core_presets.tray_get_scenario("just")
+    result2 = core_presets.tray_apply_scenario({}, "just", dict(just["values"]))
+    assert result2["changed"] == []
+
+
+def test_tray_scenario_zapret_warning() -> None:
+    # zapret_dir пуст/отсутствует → предупреждение «сначала установите zapret»
+    assert (core_presets.TRAY_ZAPRET_MISSING_WARNING
+            in core_presets.tray_apply_scenario({}, "just", {})["warnings"])
+    assert (core_presets.TRAY_ZAPRET_MISSING_WARNING
+            in core_presets.tray_apply_scenario({"zapret_dir": "   "},
+                                                "just", {})["warnings"])
+    # zapret_dir задан → предупреждения нет
+    assert (core_presets.TRAY_ZAPRET_MISSING_WARNING
+            not in core_presets.tray_apply_scenario(
+                {"zapret_dir": "C:\\zapret"}, "just", {})["warnings"])
+
+
+def test_tray_scenario_unknown_returns_same_cfg() -> None:
+    cfg = {"routing_mode": "blocked"}
+    result = core_presets.tray_apply_scenario(cfg, "нет-такого", {})
+    assert result["cfg"] is cfg  # тот же объект — «не применено»
+    assert result["warnings"] == ["неизвестный сценарий: нет-такого"]
+    assert result["restart"] == ()
+    assert result["changed"] == []
+
+
+def test_tray_scenario_state_manual() -> None:
+    cfg = {"scenario_id": "just",
+           "scenario_snapshot": {"routing_mode": "blocked",
+                                 "youtube_via_vpn": False},
+           "routing_mode": "all"}
+    defaults = {"routing_mode": "blocked", "youtube_via_vpn": False}
+    state = core_presets.tray_scenario_state(cfg, defaults)
+    assert state["id"] == "just"
+    assert state["manual"] == ["routing_mode"]  # поменяли руками
+
+
+def test_tray_scenario_game_filter_normalisation() -> None:
+    # «1024 - 65535» (с пробелами) нормализуется в «1024-65535» — совпадает
+    # со сценарием games, значит ключ не «изменён» (нормализатор в сравнении)
+    result = core_presets.tray_apply_scenario(
+        {"game_filter_tcp": "1024 - 65535", "game_filter_udp": "1024 - 65535"},
+        "games", {})
+    assert "game_filter_tcp" not in result["changed"]
+    assert "game_filter_udp" not in result["changed"]
+
+
+def test_tray_scenario_restart_max_tun() -> None:
+    # сценарий max просит TUN: restart содержит "tun" и "zapret"
+    result = core_presets.tray_apply_scenario({}, "max", {})
+    assert list(result["restart"]) == ["tun", "zapret"]
+    assert result["cfg"]["tun_enabled"] is True

@@ -52,6 +52,12 @@ __all__ = [
     "tray_apply",
     "tray_matches",
     "tray_active",
+    # tray-сценарии новичков (хвост D-036, подшаг 4K)
+    "TRAY_SCENARIOS",
+    "TRAY_ZAPRET_MISSING_WARNING",
+    "tray_get_scenario",
+    "tray_apply_scenario",
+    "tray_scenario_state",
 ]
 
 #: Ключи, которые сценарий имеет право менять. Всё остальное — не его дело.
@@ -247,9 +253,9 @@ def active(settings: dict[str, Any], *,
 # tray — каталог ``TRAY_PRESETS`` и matching-функции с префиксом ``tray_``
 # здесь. Шов ``defaults``: tray ``_matches`` берёт отсутствующие ключи из
 # ``DEFAULTS`` приложения (в ядре схемы нет) — ядро принимает дефолты
-# параметром. Единый контракт — решение фазы 5+; подсистема сценариев
-# новичков (``get_scenario``/``apply_scenario``/``scenario_state``) —
-# отложение (tray-специфична, переплетена с ``config``).
+# параметром. Единый контракт — решение фазы 5+. Подсистема сценариев
+# новичков (``tray_get_scenario``/``tray_apply_scenario``/
+# ``tray_scenario_state``) — в секции ниже (подшаг 4K, хвост D-036).
 
 #: Каталог tray: 4 сценария маршрутизации (копия bypass-tray ``presets.py``).
 TRAY_PRESETS: list[dict[str, Any]] = [
@@ -374,3 +380,244 @@ def tray_active(cfg: dict,
         if tray_matches(cfg, preset["values"], defaults):
             return str(preset["id"])
     return None
+
+
+# ---- tray-сценарии новичков (подшаг 4K, хвост D-036) ----------------------
+#
+# Второй, независимый слой (bypass-tray ``presets.py``): сценарий знает про
+# файлы zapret 2.0 (YouTube WS, игровой фильтр) и про перезапуск сервисов.
+# ``values`` — по-прежнему только ключи конфига; ``files`` — содержимое
+# ``utils\*.enabled``; ``restart`` — что перезапустить после применения.
+# Сценарий сам ничего не пишет: сохранение, файлы и перезапуск — дело
+# вызывающего. Шов ``defaults`` — как у ``tray_matches`` (D-036): tray берёт
+# отсутствующие ключи из ``DEFAULTS`` приложения, ядро — из параметра.
+# ``zapret_dir`` читается из ``cfg``; нормализаторы — из ядерного ``config``
+# (подшаг 4K). Каталог — копия tray ``presets.py`` ``SCENARIOS`` побайтово.
+
+#: Упорядоченный список сценариев новичков (копия bypass-tray ``presets.py``).
+TRAY_SCENARIOS: list[dict[str, Any]] = [
+    {
+        "id": "just",
+        "title": "Просто работает",
+        "hint": "Заблокированное из списка идёт через VPN, YouTube и Discord "
+                "остаются под zapret. Так настроено по умолчанию.",
+        "summary": "Список Re:filter через VPN, YouTube и Discord под zapret.",
+        "details": {
+            "includes": "Список заблокированных, режим YouTube WS, zapret "
+                        "без игрового фильтра.",
+            "needs": "Установленный zapret и права администратора для службы.",
+            "who": "Тем, кто хочет настроить один раз и забыть.",
+        },
+        "level": "beginner",
+        "values": {
+            "routing_mode": "blocked",
+            "youtube_via_vpn": False,
+            "blocked_list_enabled": True,
+            "youtube_ws_mode": "ws-disorder",
+            "game_filter_mode": "disabled",
+            "game_filter_tcp": "",
+            "game_filter_udp": "",
+            "telegram_mode": "xray",
+            "droute_enabled": False,
+            "tun_enabled": False,
+        },
+        "files": {"youtube_ws": "ws-disorder", "game_filter": "disabled"},
+        "restart": ("zapret",),
+        "warn": [],
+    },
+    {
+        "id": "games",
+        "title": "Игры",
+        "hint": "Игровой фильтр zapret для TCP и UDP: меньше лагов в онлайн-"
+                "играх. Часть трафика по-прежнему идёт через VPN.",
+        "summary": "Игровой фильтр zapret по TCP и UDP плюс обычный обход.",
+        "details": {
+            "includes": "Игровой фильтр TCP/UDP 1024–65535, YouTube WS, "
+                        "список Re:filter.",
+            "needs": "zapret, права администратора; античиты могут мешать "
+                     "фильтру.",
+            "who": "Онлайн-играм без жёстких античитов вроде Vanguard.",
+        },
+        "level": "beginner",
+        "values": {
+            "routing_mode": "blocked",
+            "youtube_via_vpn": False,
+            "blocked_list_enabled": True,
+            "youtube_ws_mode": "ws-disorder",
+            "game_filter_mode": "all",
+            "game_filter_tcp": "1024-65535",
+            "game_filter_udp": "1024-65535",
+            "telegram_mode": "xray",
+            "droute_enabled": False,
+            "tun_enabled": False,
+        },
+        "files": {"youtube_ws": "ws-disorder", "game_filter": "all"},
+        "restart": ("zapret",),
+        "warn": [
+            "Ядерные античиты (Vanguard, Faceit и подобные) конфликтуют с "
+            "WinDivert: пока защита активна, игровой фильтр может не работать.",
+        ],
+    },
+    {
+        "id": "streams",
+        "title": "Стримы",
+        "hint": "YouTube под zapret с режимом WS: видео и трансляции идут "
+                "стабильнее. Игровой фильтр выключен.",
+        "summary": "Обход как «Просто работает»: YouTube WS, игровой фильтр выключен.",
+        "details": {
+            "includes": "Список Re:filter, режим YouTube WS, игровой фильтр "
+                        "выключен — те же значения, что у «Просто работает».",
+            "needs": "zapret и права администратора; OBS не видит системный "
+                     "прокси — RTMP на порт 1935 пойдёт только через TUN.",
+            "who": "Стримерам на YouTube и Discord, которым не нужен RTMP.",
+        },
+        "level": "beginner",
+        "values": {
+            "routing_mode": "blocked",
+            "youtube_via_vpn": False,
+            "blocked_list_enabled": True,
+            "youtube_ws_mode": "ws-disorder",
+            "game_filter_mode": "disabled",
+            "game_filter_tcp": "",
+            "game_filter_udp": "",
+            "telegram_mode": "xray",
+            "droute_enabled": False,
+            "tun_enabled": False,
+        },
+        "files": {"youtube_ws": "ws-disorder", "game_filter": "disabled"},
+        "restart": ("zapret",),
+        "warn": [
+            "OBS не умеет системный прокси: RTMP на порт 1935 пойдёт только "
+            "через TUN, RTMPS на 443 иногда проходит под zapret.",
+        ],
+    },
+    {
+        "id": "max",
+        "title": "Максимум",
+        "hint": "Весь трафик через полный туннель (TUN), как у обычного VPN-"
+                "клиента. zapret при этом выключается — они конфликтуют.",
+        "summary": "Весь трафик через TUN; zapret при этом выключается.",
+        "details": {
+            "includes": "Полный туннель TUN, режим «всё, кроме РФ и локальной "
+                        "сети», YouTube через VPN, список Re:filter включён "
+                        "про запас.",
+            "needs": "Права администратора и рабочий VPN-сервер; TUN "
+                     "конфликтует с zapret и гасит его — обход DPI, YouTube "
+                     "WS и игровой фильтр не работают.",
+            "who": "Тем, кому zapret не помогает и нужен обычный VPN-клиент; "
+                   "RTMP OBS идёт только так.",
+        },
+        "level": "advanced",
+        "values": {
+            "routing_mode": "all",
+            "youtube_via_vpn": True,
+            "blocked_list_enabled": True,
+            "youtube_ws_mode": "ws-disorder",
+            "game_filter_mode": "disabled",
+            "game_filter_tcp": "",
+            "game_filter_udp": "",
+            "telegram_mode": "xray",
+            "droute_enabled": False,
+            "tun_enabled": True,
+        },
+        "files": {"youtube_ws": "ws-disorder", "game_filter": "disabled"},
+        # TUN включает app.set_tun_enabled отдельно: перезапуск zapret нужен,
+        # чтобы после выключения TUN обход вернулся в прежнее состояние.
+        "restart": ("tun", "zapret"),
+        "warn": [],
+    },
+]
+
+_TRAY_SCENARIO_BY_ID: dict[str, dict] = {item["id"]: item
+                                         for item in TRAY_SCENARIOS}
+
+#: Значение предупреждения, когда zapret ещё не установлен (копия tray
+#: ``ZAPRET_MISSING_WARNING``).
+TRAY_ZAPRET_MISSING_WARNING = "сначала установите zapret"
+
+
+def _tray_scenario_value(key: str, value: Any) -> Any:
+    """Значение ключа в сравнимом виде: те же нормализаторы, что у конфига.
+
+    Копия tray ``_scenario_value``; нормализаторы — из ядерного ``config``
+    (``routing_mode`` — 4B, остальные — подшаг 4K).
+    """
+    if key == "routing_mode":
+        return core_config.normalise_routing_mode(value)
+    if key == "youtube_ws_mode":
+        return core_config.normalise_youtube_ws_mode(value)
+    if key == "game_filter_mode":
+        return core_config.normalise_game_filter_mode(value)
+    if key in ("game_filter_tcp", "game_filter_udp"):
+        return core_config.normalise_game_filter(value)
+    if key == "telegram_mode":
+        return core_config.normalise_telegram_mode(value)
+    if isinstance(value, bool):
+        return bool(value)
+    return value
+
+
+def tray_get_scenario(scenario_id: Any) -> dict[str, Any] | None:
+    """Сценарий новичков по id или ``None`` (копия tray ``get_scenario``)."""
+    return _TRAY_SCENARIO_BY_ID.get(str(scenario_id or "").strip())
+
+
+def tray_apply_scenario(cfg: dict, scenario_id: Any,
+                        defaults: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Применить сценарий: новый конфиг и что сделать после сохранения.
+
+    Копия tray ``apply_scenario`` с швом ``defaults``. Чистая функция:
+    ``cfg`` не меняется, файлы не пишутся. Возвращает
+    ``{"cfg", "files", "restart", "changed", "warnings"}``. ``changed`` —
+    ключи, чьё значение действительно изменится. ``warnings`` — подсказки
+    сценария плюс «сначала установите zapret», если путь пуст. Неизвестный
+    id возвращает **тот же** ``cfg``.
+    """
+    scenario = tray_get_scenario(scenario_id)
+    defaults = defaults or {}
+    if scenario is None or not isinstance(cfg, dict):
+        return {"cfg": cfg, "files": {}, "restart": (), "changed": [],
+                "warnings": [f"неизвестный сценарий: {scenario_id}"]}
+    values = dict(scenario["values"])
+    changed: list[str] = []
+    for key, want in values.items():
+        got = cfg.get(key, defaults.get(key))
+        if _tray_scenario_value(key, got) != _tray_scenario_value(key, want):
+            changed.append(key)
+    merged = dict(cfg)
+    merged.update(values)
+    merged["scenario_id"] = str(scenario["id"])
+    merged["scenario_snapshot"] = dict(values)
+    warnings = [str(text) for text in scenario.get("warn") or []]
+    if not str(merged.get("zapret_dir") or "").strip():
+        warnings.append(TRAY_ZAPRET_MISSING_WARNING)
+    return {
+        "cfg": merged,
+        "files": dict(scenario.get("files") or {}),
+        "restart": tuple(scenario.get("restart") or ()),
+        "changed": sorted(changed),
+        "warnings": warnings,
+    }
+
+
+def tray_scenario_state(cfg: dict,
+                        defaults: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Активный сценарий и ключи, которые пользователь поменял руками.
+
+    Копия tray ``scenario_state`` с швом ``defaults``. ``manual`` — ключи из
+    ``scenario_snapshot``, чьё текущее значение уже не совпадает с применённым
+    сценарием: по ним панель показывает «изменено». Ничего не бросает: без
+    снимка список пуст.
+    """
+    defaults = defaults or {}
+    if not isinstance(cfg, dict):
+        return {"id": "", "manual": []}
+    scenario_id = str(cfg.get("scenario_id") or "").strip()
+    snapshot = cfg.get("scenario_snapshot")
+    manual: list[str] = []
+    if isinstance(snapshot, dict):
+        for key, want in snapshot.items():
+            got = cfg.get(key, defaults.get(key))
+            if _tray_scenario_value(key, got) != _tray_scenario_value(key, want):
+                manual.append(key)
+    return {"id": scenario_id, "manual": sorted(manual)}

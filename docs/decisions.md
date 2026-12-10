@@ -1015,9 +1015,9 @@ vmess+tcp-header (редкая; vmess ``type`` — это kcp header, не tcp-h
 - Проверки: 5 мутаций хелпера (h2-алиас, host-список, tcp-header headertype,
   xhttp mode, вставка в trojan) — все ловятся, пробелов нет.
 
-**Итог фазы 4**: 4A–4I завершены. По решению владельца (10.12.2026) хвосты
-закрываются подшагами 4J/4K: tray-класс Wizard + переходы — 4J (D-039),
-сценарии новичков — 4K. Отложено в фазу 5 (I/O-оркестрация через порты):
+**Итог фазы 4**: 4A–4I завершены; хвосты закрыты подшагами 4J/4K (решение
+владельца 10.12.2026): tray-класс Wizard + переходы — 4J (D-039), сценарии
+новичков — 4K (D-040). Отложено в фазу 5 (I/O-оркестрация через порты):
 health-пробы, guard-heal, panic-дедлайн, transfer/updates-оркестрация,
 состояние подписки, сети; слияние контрактов пресетов (продуктовый выбор).
 
@@ -1066,3 +1066,55 @@ I/O) остаётся в приложении. Общий словарь шаг�
   ловятся; edge-дифф (``failed:`` с пустым хвостом, ``failed:done``,
   не-строковый ключ notes, ``done_at=True``, вложенный results, falsy
   result — 19 кейсов, расхождений нет).
+
+## D-040. Фаза 4, подшаг 4K: presets — сценарии новичков (хвост D-036) (10.12.2026)
+
+D-036 откладывал подсистему сценариев новичков (``get_scenario``/
+``apply_scenario``/``scenario_state``) в «фаза 5+» как tray-специфичную и
+переплетённую с ``config``. Решение владельца (10.12.2026): закрыть хвост
+фазы 4 — сценарии чистая логика (каталог + нормализация значений), I/O на
+вызывающем (сам сценарий не пишет файлы и не перезапускает сервисы).
+
+**Метод — tray-секция + шов ``defaults``.** Ядро несёт каталог сценариев
+новичков (``TRAY_SCENARIOS`` — копия tray ``SCENARIOS`` побайтово) +
+``tray_*``-функции (``tray_get_scenario``/``tray_apply_scenario``/
+``tray_scenario_state``). Нормализаторы ``_scenario_value`` перенесены в
+ядерный ``config`` (подшаг 4K): ``telegram``/``youtube_ws``/
+``game_filter_mode``/``game_filter`` (``routing_mode`` уже был — 4B);
+``GAME_FILTER_RANGE_DEFAULT`` не переносится (нормализаторы его не
+используют — UI-дефолт). Шов ``defaults`` — как у ``tray_matches`` (D-036):
+tray берёт отсутствующие ключи из ``DEFAULTS`` приложения, ядро — из
+параметра. ``zapret_dir`` читается из ``cfg``; ``ZAPRET_MISSING_WARNING`` —
+ядерная константа ``TRAY_ZAPRET_MISSING_WARNING``. Прикладная оркестрация
+(запись файлов, перезапуск сервисов, включение TUN через
+``app.set_tun_enabled``) остаётся в приложении.
+
+Доставка:
+- ``core/domain/config.py``: ``import re`` + tray-секция —
+  ``TELEGRAM_MODES``/``YOUTUBE_WS_MODES``/``YOUTUBE_WS_DEFAULT``/
+  ``GAME_FILTER_MODES`` + regex полосы портов + ``normalise_telegram_mode``/
+  ``normalise_youtube_ws_mode``/``normalise_game_filter_mode``/
+  ``normalise_game_filter`` (копия tray ``config.py`` побайтово).
+- ``core/domain/presets.py``: ``TRAY_SCENARIOS`` (4 сценария: just/games/
+  streams/max) + ``TRAY_ZAPRET_MISSING_WARNING`` + ``_tray_scenario_value``
+  + ``tray_get_scenario``/``tray_apply_scenario``/``tray_scenario_state``.
+- Golden с обеих сторон (паттерн 3C/…/4G): ``tests/presets_corpus.py``
+  (``TRAY_GET_SCENARIO_CASES`` 10 + ``TRAY_SCENARIO_APPLY_CASES`` 12 +
+  ``TRAY_SCENARIO_STATE_CASES`` 8) + ``tools/capture_goldens_presets.py``
+  (прогон вендоренного ``presets`` против ядра с subset-дефолтами,
+  самосвертка) → ``tests/goldens/presets_corpus.json`` (83 кейса: tray 73 +
+  omarchy 10); ``tests/test_presets_tray.py`` (98 тестов: goldens + живое
+  сравнение сценариев + юниты — шов ``defaults``, zapret-предупреждение,
+  тот же ``cfg`` при неизвестном id, ``manual``, нормализация фильтра,
+  побайтовое равенство каталога).
+- Ядро 1151 passed; ruff чисто; приложения на базе (не менялись — чистый
+  объём, переключение обёрток-делегатов фаза 5).
+- Проверки (5 циклов): исчерпывающий дифф нормализаторов (60 значений, в т.ч.
+  границы ``normalise_game_filter``) + каталог побайтово + 170 комбинаций
+  сценариев (17 cfg × 10 id); дифференциальный фазз (4000 trial ×
+  get+apply+state — расхождений нет); 6 мутаций (нормализация game_filter,
+  ``scenario_snapshot``, zapret-предупреждение, ``manual``, strip в
+  get_scenario, пробелы в game_filter) — все ловятся; edge-дифф
+  (границы game_filter, ``zapret_dir`` не-строка, cfg не-словарь при
+  валидном сценарии, не-строковый ``scenario_id`` — расхождений нет);
+  golden детерминирован (перезахват — хеш совпал).

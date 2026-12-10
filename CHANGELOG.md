@@ -6,6 +6,40 @@
 
 ## [Unreleased]
 
+### Добавлено (фаза 4, подшаг 4K: presets — сценарии новичков, хвост D-036)
+- Хвост D-036 закрыт по решению владельца (10.12.2026): сценарии
+  новичков — чистая логика (каталог + нормализация значений), I/O на
+  вызывающем (сценарий сам не пишет файлы и не перезапускает сервисы).
+  `core/domain/presets.py`: `TRAY_SCENARIOS` (4 сценария: just/games/
+  streams/max — копия tray `SCENARIOS` побайтово) + `TRAY_ZAPRET_MISSING_WARNING`
+  + `_tray_scenario_value` + `tray_get_scenario`/`tray_apply_scenario`/
+  `tray_scenario_state`. Шов `defaults` — как у `tray_matches` (D-036);
+  `zapret_dir` читается из cfg. Прикладная оркестрация (запись файлов,
+  перезапуск, TUN через `app.set_tun_enabled`) остаётся в приложении.
+- `core/domain/config.py`: tray-секция нормализаторов сценариев —
+  `normalise_telegram_mode`/`normalise_youtube_ws_mode`/
+  `normalise_game_filter_mode`/`normalise_game_filter` + константы
+  (`TELEGRAM_MODES`/`YOUTUBE_WS_MODES`/`YOUTUBE_WS_DEFAULT`/
+  `GAME_FILTER_MODES` + regex полосы портов); `routing_mode` уже был (4B).
+  `GAME_FILTER_RANGE_DEFAULT` не переносится (нормализаторы не используют).
+- Golden с обеих сторон (паттерн 3C/…/4G): `tests/presets_corpus.py`
+  (`TRAY_GET_SCENARIO_CASES` 10 + `TRAY_SCENARIO_APPLY_CASES` 12 +
+  `TRAY_SCENARIO_STATE_CASES` 8) + `tools/capture_goldens_presets.py`
+  (прогон вендоренного `presets` против ядра с subset-дефолтами, самосвертка)
+  → `tests/goldens/presets_corpus.json` (83 кейса: tray 73 + omarchy 10);
+  `tests/test_presets_tray.py` (98 тестов: goldens + живое сравнение
+  сценариев + юниты — шов `defaults`, zapret-предупреждение, тот же `cfg`
+  при неизвестном id, `manual`, нормализация фильтра, равенство каталога).
+- Ядро 1151 passed; ruff чисто; приложения на базе (не менялись — чистый
+  объём, переключение обёрток-делегатов фаза 5). Проверки (5 циклов):
+  исчерпывающий дифф нормализаторов (60 значений) + каталог побайтово +
+  170 комбинаций сценариев; дифференциальный фазз (4000 trial ×
+  get+apply+state — расхождений нет); 6 мутаций (нормализация game_filter,
+  `scenario_snapshot`, zapret-предупреждение, `manual`, strip в
+  get_scenario, пробелы в game_filter) — все ловятся; edge-дифф (границы
+  game_filter, `zapret_dir` не-строка, cfg не-словарь, не-строковый
+  `scenario_id` — расхождений нет); golden детерминирован.
+
 ### Добавлено (фаза 4, подшаг 4J: wizard — tray-переходы, хвост D-037)
 - Хвост D-037 закрыт по решению владельца (10.12.2026): tray-переходы —
   чистая логика (модель состояния + `failed:<step>` + schema 1→2), не I/O.
@@ -66,11 +100,11 @@
 - Ядро 1054 passed; ruff чисто; приложения на базе. Проверки: 5 мутаций
   хелпера (h2-алиас, host-список, tcp-header headertype, xhttp mode,
   вставка в trojan) — все ловятся, пробелов нет.
-- **ФАЗА 4 (чистый объём, 4A–4I) ЗАКРЫТА; хвосты закрываются (решение
-  владельца 10.12.2026):** tray-Wizard-переходы — 4J (D-039, секция выше),
-  сценарии новичков — 4K (следующий шаг). Отложено в фазу 5 (I/O-
-  оркестрация через порты): health-пробы, guard-heal, panic-дедлайн,
-  transfer/updates-оркестрация, слияние контрактов пресетов.
+- **ФАЗА 4 (чистый объём, 4A–4I) ЗАКРЫТА; хвосты закрыты (решение
+  владельца 10.12.2026):** tray-Wizard-переходы — 4J (D-039), сценарии
+  новичков — 4K (D-040). Отложено в фазу 5 (I/O-оркестрация через порты):
+  health-пробы, guard-heal, panic-дедлайн, transfer/updates-оркестрация,
+  слияние контрактов пресетов.
 
 ### Добавлено (фаза 4, подшаг 4H: wizard — чистый FSM мастера)
 - `core/domain/wizard.py`: канонический omarchy-FSM мастера настройки

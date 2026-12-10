@@ -524,6 +524,608 @@
     }
    }
   ],
+  "tray_apply_scenario": [
+   {
+    "defaults": {
+     "blocked_list_enabled": true,
+     "droute_enabled": false,
+     "game_filter_mode": "disabled",
+     "game_filter_tcp": "",
+     "game_filter_udp": "",
+     "routing_mode": "blocked",
+     "telegram_mode": "xray",
+     "tun_enabled": false,
+     "youtube_via_vpn": false,
+     "youtube_ws_mode": "ws-disorder"
+    },
+    "input": [
+     {},
+     "just"
+    ],
+    "name": "just_from_defaults",
+    "output": {
+     "cfg": {
+      "blocked_list_enabled": true,
+      "droute_enabled": false,
+      "game_filter_mode": "disabled",
+      "game_filter_tcp": "",
+      "game_filter_udp": "",
+      "routing_mode": "blocked",
+      "scenario_id": "just",
+      "scenario_snapshot": {
+       "blocked_list_enabled": true,
+       "droute_enabled": false,
+       "game_filter_mode": "disabled",
+       "game_filter_tcp": "",
+       "game_filter_udp": "",
+       "routing_mode": "blocked",
+       "telegram_mode": "xray",
+       "tun_enabled": false,
+       "youtube_via_vpn": false,
+       "youtube_ws_mode": "ws-disorder"
+      },
+      "telegram_mode": "xray",
+      "tun_enabled": false,
+      "youtube_via_vpn": false,
+      "youtube_ws_mode": "ws-disorder"
+     },
+     "changed": [],
+     "files": {
+      "game_filter": "disabled",
+      "youtube_ws": "ws-disorder"
+     },
+     "restart": [
+      "zapret"
+     ],
+     "warnings": [
+      "сначала установите zapret"
+     ]
+    }
+   },
+   {
+    "defaults": {
+     "blocked_list_enabled": true,
+     "droute_enabled": false,
+     "game_filter_mode": "disabled",
+     "game_filter_tcp": "",
+     "game_filter_udp": "",
+     "routing_mode": "blocked",
+     "telegram_mode": "xray",
+     "tun_enabled": false,
+     "youtube_via_vpn": false,
+     "youtube_ws_mode": "ws-disorder"
+    },
+    "input": [
+     {},
+     "games"
+    ],
+    "name": "games_from_defaults",
+    "output": {
+     "cfg": {
+      "blocked_list_enabled": true,
+      "droute_enabled": false,
+      "game_filter_mode": "all",
+      "game_filter_tcp": "1024-65535",
+      "game_filter_udp": "1024-65535",
+      "routing_mode": "blocked",
+      "scenario_id": "games",
+      "scenario_snapshot": {
+       "blocked_list_enabled": true,
+       "droute_enabled": false,
+       "game_filter_mode": "all",
+       "game_filter_tcp": "1024-65535",
+       "game_filter_udp": "1024-65535",
+       "routing_mode": "blocked",
+       "telegram_mode": "xray",
+       "tun_enabled": false,
+       "youtube_via_vpn": false,
+       "youtube_ws_mode": "ws-disorder"
+      },
+      "telegram_mode": "xray",
+      "tun_enabled": false,
+      "youtube_via_vpn": false,
+      "youtube_ws_mode": "ws-disorder"
+     },
+     "changed": [
+      "game_filter_mode",
+      "game_filter_tcp",
+      "game_filter_udp"
+     ],
+     "files": {
+      "game_filter": "all",
+      "youtube_ws": "ws-disorder"
+     },
+     "restart": [
+      "zapret"
+     ],
+     "warnings": [
+      "Ядерные античиты (Vanguard, Faceit и подобные) конфликтуют с WinDivert: пока защита активна, игровой фильтр может не работать.",
+      "сначала установите zapret"
+     ]
+    }
+   },
+   {
+    "defaults": {
+     "blocked_list_enabled": true,
+     "droute_enabled": false,
+     "game_filter_mode": "disabled",
+     "game_filter_tcp": "",
+     "game_filter_udp": "",
+     "routing_mode": "blocked",
+     "telegram_mode": "xray",
+     "tun_enabled": false,
+     "youtube_via_vpn": false,
+     "youtube_ws_mode": "ws-disorder"
+    },
+    "input": [
+     {},
+     "streams"
+    ],
+    "name": "streams_from_defaults",
+    "output": {
+     "cfg": {
+      "blocked_list_enabled": true,
+      "droute_enabled": false,
+      "game_filter_mode": "disabled",
+      "game_filter_tcp": "",
+      "game_filter_udp": "",
+      "routing_mode": "blocked",
+      "scenario_id": "streams",
+      "scenario_snapshot": {
+       "blocked_list_enabled": true,
+       "droute_enabled": false,
+       "game_filter_mode": "disabled",
+       "game_filter_tcp": "",
+       "game_filter_udp": "",
+       "routing_mode": "blocked",
+       "telegram_mode": "xray",
+       "tun_enabled": false,
+       "youtube_via_vpn": false,
+       "youtube_ws_mode": "ws-disorder"
+      },
+      "telegram_mode": "xray",
+      "tun_enabled": false,
+      "youtube_via_vpn": false,
+      "youtube_ws_mode": "ws-disorder"
+     },
+     "changed": [],
+     "files": {
+      "game_filter": "disabled",
+      "youtube_ws": "ws-disorder"
+     },
+     "restart": [
+      "zapret"
+     ],
+     "warnings": [
+      "OBS не умеет системный прокси: RTMP на порт 1935 пойдёт только через TUN, RTMPS на 443 иногда проходит под zapret.",
+      "сначала установите zapret"
+     ]
+    }
+   },
+   {
+    "defaults": {
+     "blocked_list_enabled": true,
+     "droute_enabled": false,
+     "game_filter_mode": "disabled",
+     "game_filter_tcp": "",
+     "game_filter_udp": "",
+     "routing_mode": "blocked",
+     "telegram_mode": "xray",
+     "tun_enabled": false,
+     "youtube_via_vpn": false,
+     "youtube_ws_mode": "ws-disorder"
+    },
+    "input": [
+     {},
+     "max"
+    ],
+    "name": "max_from_defaults",
+    "output": {
+     "cfg": {
+      "blocked_list_enabled": true,
+      "droute_enabled": false,
+      "game_filter_mode": "disabled",
+      "game_filter_tcp": "",
+      "game_filter_udp": "",
+      "routing_mode": "all",
+      "scenario_id": "max",
+      "scenario_snapshot": {
+       "blocked_list_enabled": true,
+       "droute_enabled": false,
+       "game_filter_mode": "disabled",
+       "game_filter_tcp": "",
+       "game_filter_udp": "",
+       "routing_mode": "all",
+       "telegram_mode": "xray",
+       "tun_enabled": true,
+       "youtube_via_vpn": true,
+       "youtube_ws_mode": "ws-disorder"
+      },
+      "telegram_mode": "xray",
+      "tun_enabled": true,
+      "youtube_via_vpn": true,
+      "youtube_ws_mode": "ws-disorder"
+     },
+     "changed": [
+      "routing_mode",
+      "tun_enabled",
+      "youtube_via_vpn"
+     ],
+     "files": {
+      "game_filter": "disabled",
+      "youtube_ws": "ws-disorder"
+     },
+     "restart": [
+      "tun",
+      "zapret"
+     ],
+     "warnings": [
+      "сначала установите zapret"
+     ]
+    }
+   },
+   {
+    "defaults": {
+     "blocked_list_enabled": true,
+     "droute_enabled": false,
+     "game_filter_mode": "disabled",
+     "game_filter_tcp": "",
+     "game_filter_udp": "",
+     "routing_mode": "blocked",
+     "telegram_mode": "xray",
+     "tun_enabled": false,
+     "youtube_via_vpn": false,
+     "youtube_ws_mode": "ws-disorder"
+    },
+    "input": [
+     {
+      "zapret_dir": "C:\\zapret"
+     },
+     "just"
+    ],
+    "name": "just_with_zapret_dir",
+    "output": {
+     "cfg": {
+      "blocked_list_enabled": true,
+      "droute_enabled": false,
+      "game_filter_mode": "disabled",
+      "game_filter_tcp": "",
+      "game_filter_udp": "",
+      "routing_mode": "blocked",
+      "scenario_id": "just",
+      "scenario_snapshot": {
+       "blocked_list_enabled": true,
+       "droute_enabled": false,
+       "game_filter_mode": "disabled",
+       "game_filter_tcp": "",
+       "game_filter_udp": "",
+       "routing_mode": "blocked",
+       "telegram_mode": "xray",
+       "tun_enabled": false,
+       "youtube_via_vpn": false,
+       "youtube_ws_mode": "ws-disorder"
+      },
+      "telegram_mode": "xray",
+      "tun_enabled": false,
+      "youtube_via_vpn": false,
+      "youtube_ws_mode": "ws-disorder",
+      "zapret_dir": "C:\\zapret"
+     },
+     "changed": [],
+     "files": {
+      "game_filter": "disabled",
+      "youtube_ws": "ws-disorder"
+     },
+     "restart": [
+      "zapret"
+     ],
+     "warnings": []
+    }
+   },
+   {
+    "defaults": {
+     "blocked_list_enabled": true,
+     "droute_enabled": false,
+     "game_filter_mode": "disabled",
+     "game_filter_tcp": "",
+     "game_filter_udp": "",
+     "routing_mode": "blocked",
+     "telegram_mode": "xray",
+     "tun_enabled": false,
+     "youtube_via_vpn": false,
+     "youtube_ws_mode": "ws-disorder"
+    },
+    "input": [
+     {
+      "game_filter_tcp": "80-90",
+      "routing_mode": "all"
+     },
+     "games"
+    ],
+    "name": "games_partial_cfg",
+    "output": {
+     "cfg": {
+      "blocked_list_enabled": true,
+      "droute_enabled": false,
+      "game_filter_mode": "all",
+      "game_filter_tcp": "1024-65535",
+      "game_filter_udp": "1024-65535",
+      "routing_mode": "blocked",
+      "scenario_id": "games",
+      "scenario_snapshot": {
+       "blocked_list_enabled": true,
+       "droute_enabled": false,
+       "game_filter_mode": "all",
+       "game_filter_tcp": "1024-65535",
+       "game_filter_udp": "1024-65535",
+       "routing_mode": "blocked",
+       "telegram_mode": "xray",
+       "tun_enabled": false,
+       "youtube_via_vpn": false,
+       "youtube_ws_mode": "ws-disorder"
+      },
+      "telegram_mode": "xray",
+      "tun_enabled": false,
+      "youtube_via_vpn": false,
+      "youtube_ws_mode": "ws-disorder"
+     },
+     "changed": [
+      "game_filter_mode",
+      "game_filter_tcp",
+      "game_filter_udp",
+      "routing_mode"
+     ],
+     "files": {
+      "game_filter": "all",
+      "youtube_ws": "ws-disorder"
+     },
+     "restart": [
+      "zapret"
+     ],
+     "warnings": [
+      "Ядерные античиты (Vanguard, Faceit и подобные) конфликтуют с WinDivert: пока защита активна, игровой фильтр может не работать.",
+      "сначала установите zapret"
+     ]
+    }
+   },
+   {
+    "defaults": {
+     "blocked_list_enabled": true,
+     "droute_enabled": false,
+     "game_filter_mode": "disabled",
+     "game_filter_tcp": "",
+     "game_filter_udp": "",
+     "routing_mode": "blocked",
+     "telegram_mode": "xray",
+     "tun_enabled": false,
+     "youtube_via_vpn": false,
+     "youtube_ws_mode": "ws-disorder"
+    },
+    "input": [
+     {
+      "game_filter_tcp": "1024 - 65535",
+      "game_filter_udp": "1024 - 65535"
+     },
+     "games"
+    ],
+    "name": "games_spaced_range",
+    "output": {
+     "cfg": {
+      "blocked_list_enabled": true,
+      "droute_enabled": false,
+      "game_filter_mode": "all",
+      "game_filter_tcp": "1024-65535",
+      "game_filter_udp": "1024-65535",
+      "routing_mode": "blocked",
+      "scenario_id": "games",
+      "scenario_snapshot": {
+       "blocked_list_enabled": true,
+       "droute_enabled": false,
+       "game_filter_mode": "all",
+       "game_filter_tcp": "1024-65535",
+       "game_filter_udp": "1024-65535",
+       "routing_mode": "blocked",
+       "telegram_mode": "xray",
+       "tun_enabled": false,
+       "youtube_via_vpn": false,
+       "youtube_ws_mode": "ws-disorder"
+      },
+      "telegram_mode": "xray",
+      "tun_enabled": false,
+      "youtube_via_vpn": false,
+      "youtube_ws_mode": "ws-disorder"
+     },
+     "changed": [
+      "game_filter_mode"
+     ],
+     "files": {
+      "game_filter": "all",
+      "youtube_ws": "ws-disorder"
+     },
+     "restart": [
+      "zapret"
+     ],
+     "warnings": [
+      "Ядерные античиты (Vanguard, Faceit и подобные) конфликтуют с WinDivert: пока защита активна, игровой фильтр может не работать.",
+      "сначала установите zapret"
+     ]
+    }
+   },
+   {
+    "defaults": {
+     "blocked_list_enabled": true,
+     "droute_enabled": false,
+     "game_filter_mode": "disabled",
+     "game_filter_tcp": "",
+     "game_filter_udp": "",
+     "routing_mode": "blocked",
+     "telegram_mode": "xray",
+     "tun_enabled": false,
+     "youtube_via_vpn": false,
+     "youtube_ws_mode": "ws-disorder"
+    },
+    "input": [
+     {},
+     "max"
+    ],
+    "name": "max_tun",
+    "output": {
+     "cfg": {
+      "blocked_list_enabled": true,
+      "droute_enabled": false,
+      "game_filter_mode": "disabled",
+      "game_filter_tcp": "",
+      "game_filter_udp": "",
+      "routing_mode": "all",
+      "scenario_id": "max",
+      "scenario_snapshot": {
+       "blocked_list_enabled": true,
+       "droute_enabled": false,
+       "game_filter_mode": "disabled",
+       "game_filter_tcp": "",
+       "game_filter_udp": "",
+       "routing_mode": "all",
+       "telegram_mode": "xray",
+       "tun_enabled": true,
+       "youtube_via_vpn": true,
+       "youtube_ws_mode": "ws-disorder"
+      },
+      "telegram_mode": "xray",
+      "tun_enabled": true,
+      "youtube_via_vpn": true,
+      "youtube_ws_mode": "ws-disorder"
+     },
+     "changed": [
+      "routing_mode",
+      "tun_enabled",
+      "youtube_via_vpn"
+     ],
+     "files": {
+      "game_filter": "disabled",
+      "youtube_ws": "ws-disorder"
+     },
+     "restart": [
+      "tun",
+      "zapret"
+     ],
+     "warnings": [
+      "сначала установите zapret"
+     ]
+    }
+   },
+   {
+    "defaults": {
+     "blocked_list_enabled": true,
+     "droute_enabled": false,
+     "game_filter_mode": "disabled",
+     "game_filter_tcp": "",
+     "game_filter_udp": "",
+     "routing_mode": "blocked",
+     "telegram_mode": "xray",
+     "tun_enabled": false,
+     "youtube_via_vpn": false,
+     "youtube_ws_mode": "ws-disorder"
+    },
+    "input": [
+     {},
+     "нет-такого"
+    ],
+    "name": "unknown_id",
+    "output": {
+     "cfg": {},
+     "changed": [],
+     "files": {},
+     "restart": [],
+     "warnings": [
+      "неизвестный сценарий: нет-такого"
+     ]
+    }
+   },
+   {
+    "defaults": {
+     "blocked_list_enabled": true,
+     "droute_enabled": false,
+     "game_filter_mode": "disabled",
+     "game_filter_tcp": "",
+     "game_filter_udp": "",
+     "routing_mode": "blocked",
+     "telegram_mode": "xray",
+     "tun_enabled": false,
+     "youtube_via_vpn": false,
+     "youtube_ws_mode": "ws-disorder"
+    },
+    "input": [
+     {},
+     ""
+    ],
+    "name": "empty_id",
+    "output": {
+     "cfg": {},
+     "changed": [],
+     "files": {},
+     "restart": [],
+     "warnings": [
+      "неизвестный сценарий: "
+     ]
+    }
+   },
+   {
+    "defaults": {
+     "blocked_list_enabled": true,
+     "droute_enabled": false,
+     "game_filter_mode": "disabled",
+     "game_filter_tcp": "",
+     "game_filter_udp": "",
+     "routing_mode": "blocked",
+     "telegram_mode": "xray",
+     "tun_enabled": false,
+     "youtube_via_vpn": false,
+     "youtube_ws_mode": "ws-disorder"
+    },
+    "input": [
+     {},
+     null
+    ],
+    "name": "none_id",
+    "output": {
+     "cfg": {},
+     "changed": [],
+     "files": {},
+     "restart": [],
+     "warnings": [
+      "неизвестный сценарий: None"
+     ]
+    }
+   },
+   {
+    "defaults": {
+     "blocked_list_enabled": true,
+     "droute_enabled": false,
+     "game_filter_mode": "disabled",
+     "game_filter_tcp": "",
+     "game_filter_udp": "",
+     "routing_mode": "blocked",
+     "telegram_mode": "xray",
+     "tun_enabled": false,
+     "youtube_via_vpn": false,
+     "youtube_ws_mode": "ws-disorder"
+    },
+    "input": [
+     "мусор",
+     "just"
+    ],
+    "name": "not_dict",
+    "output": {
+     "cfg": "мусор",
+     "changed": [],
+     "files": {},
+     "restart": [],
+     "warnings": [
+      "неизвестный сценарий: just"
+     ]
+    }
+   }
+  ],
   "tray_get": [
    {
     "input": "zapret",
@@ -608,6 +1210,208 @@
       "routing_mode": "blocked",
       "youtube_via_vpn": false
      }
+    }
+   }
+  ],
+  "tray_get_scenario": [
+   {
+    "input": "just",
+    "output": {
+     "details": {
+      "includes": "Список заблокированных, режим YouTube WS, zapret без игрового фильтра.",
+      "needs": "Установленный zapret и права администратора для службы.",
+      "who": "Тем, кто хочет настроить один раз и забыть."
+     },
+     "files": {
+      "game_filter": "disabled",
+      "youtube_ws": "ws-disorder"
+     },
+     "hint": "Заблокированное из списка идёт через VPN, YouTube и Discord остаются под zapret. Так настроено по умолчанию.",
+     "id": "just",
+     "level": "beginner",
+     "restart": [
+      "zapret"
+     ],
+     "summary": "Список Re:filter через VPN, YouTube и Discord под zapret.",
+     "title": "Просто работает",
+     "values": {
+      "blocked_list_enabled": true,
+      "droute_enabled": false,
+      "game_filter_mode": "disabled",
+      "game_filter_tcp": "",
+      "game_filter_udp": "",
+      "routing_mode": "blocked",
+      "telegram_mode": "xray",
+      "tun_enabled": false,
+      "youtube_via_vpn": false,
+      "youtube_ws_mode": "ws-disorder"
+     },
+     "warn": []
+    }
+   },
+   {
+    "input": "games",
+    "output": {
+     "details": {
+      "includes": "Игровой фильтр TCP/UDP 1024–65535, YouTube WS, список Re:filter.",
+      "needs": "zapret, права администратора; античиты могут мешать фильтру.",
+      "who": "Онлайн-играм без жёстких античитов вроде Vanguard."
+     },
+     "files": {
+      "game_filter": "all",
+      "youtube_ws": "ws-disorder"
+     },
+     "hint": "Игровой фильтр zapret для TCP и UDP: меньше лагов в онлайн-играх. Часть трафика по-прежнему идёт через VPN.",
+     "id": "games",
+     "level": "beginner",
+     "restart": [
+      "zapret"
+     ],
+     "summary": "Игровой фильтр zapret по TCP и UDP плюс обычный обход.",
+     "title": "Игры",
+     "values": {
+      "blocked_list_enabled": true,
+      "droute_enabled": false,
+      "game_filter_mode": "all",
+      "game_filter_tcp": "1024-65535",
+      "game_filter_udp": "1024-65535",
+      "routing_mode": "blocked",
+      "telegram_mode": "xray",
+      "tun_enabled": false,
+      "youtube_via_vpn": false,
+      "youtube_ws_mode": "ws-disorder"
+     },
+     "warn": [
+      "Ядерные античиты (Vanguard, Faceit и подобные) конфликтуют с WinDivert: пока защита активна, игровой фильтр может не работать."
+     ]
+    }
+   },
+   {
+    "input": "streams",
+    "output": {
+     "details": {
+      "includes": "Список Re:filter, режим YouTube WS, игровой фильтр выключен — те же значения, что у «Просто работает».",
+      "needs": "zapret и права администратора; OBS не видит системный прокси — RTMP на порт 1935 пойдёт только через TUN.",
+      "who": "Стримерам на YouTube и Discord, которым не нужен RTMP."
+     },
+     "files": {
+      "game_filter": "disabled",
+      "youtube_ws": "ws-disorder"
+     },
+     "hint": "YouTube под zapret с режимом WS: видео и трансляции идут стабильнее. Игровой фильтр выключен.",
+     "id": "streams",
+     "level": "beginner",
+     "restart": [
+      "zapret"
+     ],
+     "summary": "Обход как «Просто работает»: YouTube WS, игровой фильтр выключен.",
+     "title": "Стримы",
+     "values": {
+      "blocked_list_enabled": true,
+      "droute_enabled": false,
+      "game_filter_mode": "disabled",
+      "game_filter_tcp": "",
+      "game_filter_udp": "",
+      "routing_mode": "blocked",
+      "telegram_mode": "xray",
+      "tun_enabled": false,
+      "youtube_via_vpn": false,
+      "youtube_ws_mode": "ws-disorder"
+     },
+     "warn": [
+      "OBS не умеет системный прокси: RTMP на порт 1935 пойдёт только через TUN, RTMPS на 443 иногда проходит под zapret."
+     ]
+    }
+   },
+   {
+    "input": "max",
+    "output": {
+     "details": {
+      "includes": "Полный туннель TUN, режим «всё, кроме РФ и локальной сети», YouTube через VPN, список Re:filter включён про запас.",
+      "needs": "Права администратора и рабочий VPN-сервер; TUN конфликтует с zapret и гасит его — обход DPI, YouTube WS и игровой фильтр не работают.",
+      "who": "Тем, кому zapret не помогает и нужен обычный VPN-клиент; RTMP OBS идёт только так."
+     },
+     "files": {
+      "game_filter": "disabled",
+      "youtube_ws": "ws-disorder"
+     },
+     "hint": "Весь трафик через полный туннель (TUN), как у обычного VPN-клиента. zapret при этом выключается — они конфликтуют.",
+     "id": "max",
+     "level": "advanced",
+     "restart": [
+      "tun",
+      "zapret"
+     ],
+     "summary": "Весь трафик через TUN; zapret при этом выключается.",
+     "title": "Максимум",
+     "values": {
+      "blocked_list_enabled": true,
+      "droute_enabled": false,
+      "game_filter_mode": "disabled",
+      "game_filter_tcp": "",
+      "game_filter_udp": "",
+      "routing_mode": "all",
+      "telegram_mode": "xray",
+      "tun_enabled": true,
+      "youtube_via_vpn": true,
+      "youtube_ws_mode": "ws-disorder"
+     },
+     "warn": []
+    }
+   },
+   {
+    "input": "нет-такого",
+    "output": null
+   },
+   {
+    "input": "",
+    "output": null
+   },
+   {
+    "input": null,
+    "output": null
+   },
+   {
+    "input": 42,
+    "output": null
+   },
+   {
+    "input": " JUST ",
+    "output": null
+   },
+   {
+    "input": " just ",
+    "output": {
+     "details": {
+      "includes": "Список заблокированных, режим YouTube WS, zapret без игрового фильтра.",
+      "needs": "Установленный zapret и права администратора для службы.",
+      "who": "Тем, кто хочет настроить один раз и забыть."
+     },
+     "files": {
+      "game_filter": "disabled",
+      "youtube_ws": "ws-disorder"
+     },
+     "hint": "Заблокированное из списка идёт через VPN, YouTube и Discord остаются под zapret. Так настроено по умолчанию.",
+     "id": "just",
+     "level": "beginner",
+     "restart": [
+      "zapret"
+     ],
+     "summary": "Список Re:filter через VPN, YouTube и Discord под zapret.",
+     "title": "Просто работает",
+     "values": {
+      "blocked_list_enabled": true,
+      "droute_enabled": false,
+      "game_filter_mode": "disabled",
+      "game_filter_tcp": "",
+      "game_filter_udp": "",
+      "routing_mode": "blocked",
+      "telegram_mode": "xray",
+      "tun_enabled": false,
+      "youtube_via_vpn": false,
+      "youtube_ws_mode": "ws-disorder"
+     },
+     "warn": []
     }
    }
   ],
@@ -746,6 +1550,201 @@
      "blocked_list_enabled": true,
      "routing_mode": "blocked",
      "youtube_via_vpn": false
+    }
+   }
+  ],
+  "tray_scenario_state": [
+   {
+    "defaults": {
+     "blocked_list_enabled": true,
+     "droute_enabled": false,
+     "game_filter_mode": "disabled",
+     "game_filter_tcp": "",
+     "game_filter_udp": "",
+     "routing_mode": "blocked",
+     "telegram_mode": "xray",
+     "tun_enabled": false,
+     "youtube_via_vpn": false,
+     "youtube_ws_mode": "ws-disorder"
+    },
+    "input": {
+     "routing_mode": "blocked"
+    },
+    "name": "no_snapshot",
+    "output": {
+     "id": "",
+     "manual": []
+    }
+   },
+   {
+    "defaults": {
+     "blocked_list_enabled": true,
+     "droute_enabled": false,
+     "game_filter_mode": "disabled",
+     "game_filter_tcp": "",
+     "game_filter_udp": "",
+     "routing_mode": "blocked",
+     "telegram_mode": "xray",
+     "tun_enabled": false,
+     "youtube_via_vpn": false,
+     "youtube_ws_mode": "ws-disorder"
+    },
+    "input": {
+     "scenario_id": "just",
+     "scenario_snapshot": {
+      "routing_mode": "blocked",
+      "youtube_via_vpn": false
+     }
+    },
+    "name": "just_snapshot_clean",
+    "output": {
+     "id": "just",
+     "manual": []
+    }
+   },
+   {
+    "defaults": {
+     "blocked_list_enabled": true,
+     "droute_enabled": false,
+     "game_filter_mode": "disabled",
+     "game_filter_tcp": "",
+     "game_filter_udp": "",
+     "routing_mode": "blocked",
+     "telegram_mode": "xray",
+     "tun_enabled": false,
+     "youtube_via_vpn": false,
+     "youtube_ws_mode": "ws-disorder"
+    },
+    "input": {
+     "routing_mode": "all",
+     "scenario_id": "just",
+     "scenario_snapshot": {
+      "routing_mode": "blocked",
+      "youtube_via_vpn": false
+     }
+    },
+    "name": "manual_routing_change",
+    "output": {
+     "id": "just",
+     "manual": [
+      "routing_mode"
+     ]
+    }
+   },
+   {
+    "defaults": {
+     "blocked_list_enabled": true,
+     "droute_enabled": false,
+     "game_filter_mode": "disabled",
+     "game_filter_tcp": "",
+     "game_filter_udp": "",
+     "routing_mode": "blocked",
+     "telegram_mode": "xray",
+     "tun_enabled": false,
+     "youtube_via_vpn": false,
+     "youtube_ws_mode": "ws-disorder"
+    },
+    "input": {
+     "game_filter_mode": "disabled",
+     "scenario_id": "games",
+     "scenario_snapshot": {
+      "game_filter_mode": "all",
+      "game_filter_tcp": "1024-65535"
+     }
+    },
+    "name": "games_filter_changed",
+    "output": {
+     "id": "games",
+     "manual": [
+      "game_filter_mode",
+      "game_filter_tcp"
+     ]
+    }
+   },
+   {
+    "defaults": {
+     "blocked_list_enabled": true,
+     "droute_enabled": false,
+     "game_filter_mode": "disabled",
+     "game_filter_tcp": "",
+     "game_filter_udp": "",
+     "routing_mode": "blocked",
+     "telegram_mode": "xray",
+     "tun_enabled": false,
+     "youtube_via_vpn": false,
+     "youtube_ws_mode": "ws-disorder"
+    },
+    "input": {
+     "scenario_id": "just",
+     "scenario_snapshot": {}
+    },
+    "name": "empty_snapshot",
+    "output": {
+     "id": "just",
+     "manual": []
+    }
+   },
+   {
+    "defaults": {
+     "blocked_list_enabled": true,
+     "droute_enabled": false,
+     "game_filter_mode": "disabled",
+     "game_filter_tcp": "",
+     "game_filter_udp": "",
+     "routing_mode": "blocked",
+     "telegram_mode": "xray",
+     "tun_enabled": false,
+     "youtube_via_vpn": false,
+     "youtube_ws_mode": "ws-disorder"
+    },
+    "input": {
+     "scenario_id": "just",
+     "scenario_snapshot": "мусор"
+    },
+    "name": "snapshot_not_dict",
+    "output": {
+     "id": "just",
+     "manual": []
+    }
+   },
+   {
+    "defaults": {
+     "blocked_list_enabled": true,
+     "droute_enabled": false,
+     "game_filter_mode": "disabled",
+     "game_filter_tcp": "",
+     "game_filter_udp": "",
+     "routing_mode": "blocked",
+     "telegram_mode": "xray",
+     "tun_enabled": false,
+     "youtube_via_vpn": false,
+     "youtube_ws_mode": "ws-disorder"
+    },
+    "input": "мусор",
+    "name": "not_dict",
+    "output": {
+     "id": "",
+     "manual": []
+    }
+   },
+   {
+    "defaults": {
+     "blocked_list_enabled": true,
+     "droute_enabled": false,
+     "game_filter_mode": "disabled",
+     "game_filter_tcp": "",
+     "game_filter_udp": "",
+     "routing_mode": "blocked",
+     "telegram_mode": "xray",
+     "tun_enabled": false,
+     "youtube_via_vpn": false,
+     "youtube_ws_mode": "ws-disorder"
+    },
+    "input": null,
+    "name": "none",
+    "output": {
+     "id": "",
+     "manual": []
     }
    }
   ],

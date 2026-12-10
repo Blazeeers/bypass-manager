@@ -115,6 +115,44 @@ def capture_tray(config, presets_mod) -> dict:
                                    "output": vendored})
         compare("tray", "tray_active", name, vendored,
                 core_presets.tray_active(cfg, active_subset))
+
+    # tray-сценарии новичков (подшаг 4K, хвост D-036)
+    scenario_keys = set()
+    for scenario in presets_mod.SCENARIOS:
+        scenario_keys.update(scenario["values"].keys())
+    scenario_subset = _tray_defaults_subset(presets_mod, config, scenario_keys)
+
+    out["tray_get_scenario"] = []
+    for index, scenario_id in enumerate(corpus.TRAY_GET_SCENARIO_CASES):
+        vendored = presets_mod.get_scenario(scenario_id)
+        out["tray_get_scenario"].append({"input": scenario_id,
+                                         "output": vendored})
+        compare("tray", "tray_get_scenario", str(index), vendored,
+                core_presets.tray_get_scenario(scenario_id))
+
+    out["tray_apply_scenario"] = []
+    for name, cfg, scenario_id in corpus.TRAY_SCENARIO_APPLY_CASES:
+        fresh_v = copy.deepcopy(cfg) if isinstance(cfg, dict) else cfg
+        vendored = presets_mod.apply_scenario(fresh_v, scenario_id)
+        fresh_c = copy.deepcopy(cfg) if isinstance(cfg, dict) else cfg
+        core_out = core_presets.tray_apply_scenario(fresh_c, scenario_id,
+                                                    scenario_subset)
+        out["tray_apply_scenario"].append({"name": name,
+                                           "input": [cfg, scenario_id],
+                                           "defaults": scenario_subset,
+                                           "output": vendored})
+        compare("tray", "tray_apply_scenario", name, vendored, core_out)
+
+    out["tray_scenario_state"] = []
+    for name, cfg in corpus.TRAY_SCENARIO_STATE_CASES:
+        fresh_v = copy.deepcopy(cfg) if isinstance(cfg, dict) else cfg
+        vendored = presets_mod.scenario_state(fresh_v)
+        fresh_c = copy.deepcopy(cfg) if isinstance(cfg, dict) else cfg
+        core_out = core_presets.tray_scenario_state(fresh_c, scenario_subset)
+        out["tray_scenario_state"].append({"name": name, "input": cfg,
+                                           "defaults": scenario_subset,
+                                           "output": vendored})
+        compare("tray", "tray_scenario_state", name, vendored, core_out)
     return out
 
 

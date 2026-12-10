@@ -74,6 +74,54 @@ TRAY_ACTIVE_CASES: list[tuple[str, dict]] = [
     ("empty_cfg", {}),  # defaults решат — зависит от subset
 ]
 
+#: Входы ``get_scenario``: scenario_id. ``" just "`` — проба strip-шева
+#: (регистр НЕ нормализуется: каталог в нижнем регистре, ``" JUST "`` → None).
+TRAY_GET_SCENARIO_CASES: list[object] = [
+    "just", "games", "streams", "max", "нет-такого", "", None, 42,
+    " JUST ", " just ",
+]
+
+#: Входы ``apply_scenario``: (name, cfg, scenario_id). apply НЕ мутирует cfg
+#: (создаёт новый); ``zapret_dir`` из cfg решает, будет ли предупреждение
+#: «сначала установите zapret». defaults — subset в golden (тест самодостаточен).
+TRAY_SCENARIO_APPLY_CASES: list[tuple[str, object, object]] = [
+    ("just_from_defaults", {}, "just"),
+    ("games_from_defaults", {}, "games"),
+    ("streams_from_defaults", {}, "streams"),
+    ("max_from_defaults", {}, "max"),
+    ("just_with_zapret_dir", {"zapret_dir": "C:\\zapret"}, "just"),
+    ("games_partial_cfg", {"routing_mode": "all",
+                           "game_filter_tcp": "80-90"}, "games"),
+    ("games_spaced_range", {"game_filter_tcp": "1024 - 65535",
+                            "game_filter_udp": "1024 - 65535"}, "games"),
+    ("max_tun", {}, "max"),
+    ("unknown_id", {}, "нет-такого"),
+    ("empty_id", {}, ""),
+    ("none_id", {}, None),
+    ("not_dict", "мусор", "just"),
+]
+
+#: Входы ``scenario_state``: (name, cfg). ``manual`` — ключи снимка, чьё
+#: текущее значение не совпадает (сравнение через нормализаторы + defaults).
+TRAY_SCENARIO_STATE_CASES: list[tuple[str, object]] = [
+    ("no_snapshot", {"routing_mode": "blocked"}),
+    ("just_snapshot_clean", {"scenario_id": "just",
+                             "scenario_snapshot": {"routing_mode": "blocked",
+                                                   "youtube_via_vpn": False}}),
+    ("manual_routing_change", {"scenario_id": "just",
+                               "scenario_snapshot": {"routing_mode": "blocked",
+                                                     "youtube_via_vpn": False},
+                               "routing_mode": "all"}),
+    ("games_filter_changed", {"scenario_id": "games",
+                              "scenario_snapshot": {"game_filter_mode": "all",
+                                                    "game_filter_tcp": "1024-65535"},
+                              "game_filter_mode": "disabled"}),
+    ("empty_snapshot", {"scenario_id": "just", "scenario_snapshot": {}}),
+    ("snapshot_not_dict", {"scenario_id": "just", "scenario_snapshot": "мусор"}),
+    ("not_dict", "мусор"),
+    ("none", None),
+]
+
 # -------------------------------------------------------------- omarchy
 
 #: Входы omarchy ``apply``: (name, settings_base, preset_id). Захват

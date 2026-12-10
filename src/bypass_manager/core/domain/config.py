@@ -10,10 +10,14 @@
 
 Модуль минимален сознательно: остальные tray-нормализации config (TUN,
 tgws, health-пункты и т.п.) сюда не перенесены — они придут со своими
-подшагами (4C health и др.), когда понадобится.
+подшагами (4C health и др.), когда понадобится. Нормализаторы ключей
+сценариев новичков (youtube WS / игровой фильтр / telegram) — подшаг 4K
+(хвост D-036), в секции в конце файла.
 """
 
 from __future__ import annotations
+
+import re
 
 #: Режимы маршрутизации Xray (tray). Всё остальное при чтении конфига
 #: сводится к ``blocked``: неизвестное значение не должно ломать запуск.
@@ -64,3 +68,72 @@ def omarchy_discord_via_is_vpn(value) -> bool:
     пары у него нет, придёт с подшагом, где понадобится.
     """
     return str(value or "zapret").strip().lower() == "vpn"
+
+
+# ---- tray-нормализаторы сценариев новичков (подшаг 4K, хвост D-036) --------
+#
+# Ключи сценариев новичков bypass-tray ``presets.py`` (``_scenario_value``):
+# режим YouTube WS, режим и полоса портов игрового фильтра, маршрут
+# Telegram. Копия tray ``config.py`` побайтово; ``routing_mode`` уже выше
+# (4B). ``GAME_FILTER_RANGE_DEFAULT`` не переносится: нормализаторы его не
+# используют (это UI-дефолт, не зависимость сценария).
+
+#: Маршрут Telegram: через Xray (SOCKS5) или через tg-ws-proxy (MTProto).
+TELEGRAM_MODES = ("xray", "tgws")
+
+#: Режимы YouTube WS из service.bat 2.0 (utils\youtube_ws.enabled). Без файла
+#: service.bat сам включает ``ws-disorder``.
+YOUTUBE_WS_MODES = ("disabled", "ws-fake", "ws-disorder", "ws-disorder2")
+YOUTUBE_WS_DEFAULT = "ws-disorder"
+
+#: Режимы игрового фильтра (utils\game_filter.enabled): mode=disabled|all|tcp|udp.
+GAME_FILTER_MODES = ("disabled", "all", "tcp", "udp")
+
+#: Полоса портов — только цифры, запятые и дефисы (как в service.bat 2.0).
+_GAME_FILTER_RANGE_RE = re.compile(r"^[0-9,-]+$")
+#: Число порта без ведущих нулей — как шаблон ``[1-9][0-9]*`` в service.bat.
+_GAME_FILTER_NUMBER_RE = re.compile(r"[1-9][0-9]*")
+
+
+def normalise_telegram_mode(value) -> str:
+    """Маршрут Telegram; без ключа и при мусоре — ``xray``."""
+    mode = str(value).strip().lower() if isinstance(value, str) else ""
+    return mode if mode in TELEGRAM_MODES else "xray"
+
+
+def normalise_youtube_ws_mode(value) -> str:
+    """Режим YouTube WS; неизвестное значение — ``ws-disorder``."""
+    mode = str(value).strip().lower() if isinstance(value, str) else ""
+    return mode if mode in YOUTUBE_WS_MODES else YOUTUBE_WS_DEFAULT
+
+
+def normalise_game_filter_mode(value) -> str:
+    """Режим игрового фильтра; мусор — ``disabled``."""
+    mode = str(value).strip().lower() if isinstance(value, str) else ""
+    return mode if mode in GAME_FILTER_MODES else "disabled"
+
+
+def normalise_game_filter(value) -> str:
+    """Полоса портов игрового фильтра: цифры, запятые, дефисы.
+
+    Пробелы вырезаются — service.bat делает то же перед проверкой. Всё
+    остальное даёт пустую строку: значение уходит в аргументы winws2, где
+    мусор опаснее отсутствия настройки.
+    """
+    if not isinstance(value, str):
+        return ""
+    text = value.replace(" ", "").strip()
+    if not text or not _GAME_FILTER_RANGE_RE.match(text):
+        return ""
+    for item in text.split(","):
+        bounds = item.split("-")
+        # service.bat принимает только ``[1-9][0-9]*``: ``0100`` для него мусор.
+        if len(bounds) > 2 or not all(
+                _GAME_FILTER_NUMBER_RE.fullmatch(part) for part in bounds):
+            return ""
+        numbers = [int(part) for part in bounds]
+        if any(number > 65535 for number in numbers):
+            return ""
+        if len(numbers) == 2 and numbers[0] > numbers[1]:
+            return ""
+    return text
