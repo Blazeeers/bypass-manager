@@ -440,6 +440,20 @@
     сторонами; 8 мутаций — все ловятся; edge-ревью (+3 теста: пустой
     план, None id/title, не-булев ответ пробы); достаточность; полная
     батарея + языковой скан чист.
+39. **Фаза 5, подшаг 5D.4: subcache + updatescheck — хвост оркестрации
+    закрыт** (D-047, коммит 6d7218c): кэш узлов подписки (достоверная
+    копия tray vpn_subscription: правило безопасности «ни ссылки, ни
+    URL» проверяется прямо в файле кэша; best-effort) + проверка
+    обновлений (Http+Fs порты; кэш omarchy 24 ч/PARTIAL_TTL 600 с;
+    partial-флаг; kind package/app; «прерванная публикация» и «частичный
+    сбой GitHub» — на фейковых портах). 33 теста; ядро 1390+67.
+    Проверки (5 циклов): сверка констант/текстов с tray/omarchy; 10
+    мутаций — все ловятся; edge-ревью (+5 тестов); достаточность;
+    батарея + скан. Отложения задокументированы: установка обновлений
+    (D-014 адаптеры), оркестрация transfer (композиция приложения),
+    снимки сети (адаптеры). **Итог 5D**: все четыре хвоста фазы 4 в
+    части I/O-оркестрации закрыты (healthprobe/guardheal/panicrun/
+    subcache+updatescheck); дальше 5E — внедрение миграции.
 
 ## Фазы PLAN.md (§9)
 
@@ -503,6 +517,8 @@
 | healthprobe — оркестрация health-проб поверх портов Net/Http/Clock (5D.1, хвост D-032): `HealthProbeRunner.run(cfg, items)` → `{"items", "verdict", "checked", "problems"}`; ветки via direct/proxy/auto + expect (any/2xx/число/подстрока) + tcp-пробы; швы `builtin_probes`/`via_proxy` (per-service вердикт-машины tray health.py — цель внедрения на rollout); решения — домен 4C (verdict/why/custom_item_state/нормализация); честность: не подключено — warn не «ok», мусор от шва — отказ | `core/services/healthprobe.py` | e9dec03 | test_healthprobe_service.py (31: фейковые порты; 8 мутаций ловятся) |
 | guardheal — машина эскалации VPN-серверов (5D.2, хвост D-033): `GuardHealPolicy` (reset/snapshot/sync_network/heal_vpn) — решения доменный guard 4D (бэкоффы 15/30/60, лимит 5, broken_services, escalation_snapshot — импорт), состояние явное (замена глобалов tray), швы network_key_fn/switch_server_fn/tun_running_fn/escalate_fn/clock/on_event; тексты действий — копия tray (сверка в рантайме); TUN-guard, оверрайд маршрутов (сбой не закрепляет, повтор отсекается), exclude host+name | `core/services/guardheal.py` | 2f63341 | test_guardheal_service.py (21: фейковые швы; 8 мутаций ловятся) |
 | panicrun — движок аварийного выключения (5D.3, хвост D-033; PLAN §4/§9 «дедлайн 200 с»): `PanicRunner.disable_all(steps)` → отчёт {"ok", "steps", "internet_direct", "internet_note", "deadline", "elapsed"}; дедлайн — бюджет запуска шагов (после исчерпания — честный skipped); изоляция шагов (tray disable_all + omarchy _run_guard/_needs_privileges/_probe_step — тексты дословно); лексика tray ok/error/skipped (omarchy done/failed → ok/error на внедрении); ok-итог: ни одного error + интернет не ответил ошибкой | `core/services/panicrun.py` | 6abdf7a | test_panicrun_service.py (18: фейковые часы/проба/прогресс; 8 мутаций ловятся) |
+| subcache — кэш узлов подписки (5D.4): достоверная копия tray vpn_subscription со швами fs/clock/parse_link(домен 3A)/on_warn; **правило безопасности**: в кэше только имя/протокол/адрес/порт — ни ссылки, ни URL (проверяется в файле кэша); битые пропущены, ни одной — empty (подписка пуста); save_failed хранит прежние узлы; запись best-effort | `core/services/subcache.py` | 6d7218c | test_subcache_service.py (15; безопасность — прямо в файле) |
+| updatescheck — проверка обновлений (5D.4, хвост D-034): решения домен (updates.py 4E), оркестрация — сервис: Http-шов (GitHub API URL — копия omarchy), Fs-кэш (период 24 ч, PARTIAL_TTL 600 с — omarchy), partial-флаг агрегата; kind=package (epoch/version/pkgrel) / kind=app (tray-кортежи + архив obhody-<version>.zip; «прерванная публикация» — честный outdated=None); сценарий «частичный сбой GitHub» на фейковом Http | `core/services/updatescheck.py` | 6d7218c | test_updatescheck_service.py (18; 10 мутаций на оба сервиса ловятся) |
 | Механизм миграции данных на примитивах порта Fs (фаза 4, 4A, §11): `JsonLoad`/`load_json` (битый — копия `*.bak-<stamp>` с дедупликацией по содержимому + заметка; нечитаемый — честная ошибка; исключений наружу нет), `backup_file` (уникальное имя со счётчиком), `migrate_json_file` (чтение → transform → бэкап перед записью → запись только при изменении `json_norm` → отчёт; идемпотентен; ошибки transform не глотает) | `migrate.py` | 501b6fc | test_migrate_service.py (13: чек-лист §11 на фейковом Fs + независимость от расположения) |
 
 ### Платформы
