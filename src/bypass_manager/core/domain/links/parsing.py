@@ -324,6 +324,51 @@ def _alpn_values(value: str | None) -> list[str]:
     return [item.strip() for item in str(value or "").split(",") if item.strip()]
 
 
+def _add_monolith_transport(stream: dict, transport, params: dict,
+                            address_host: str) -> None:
+    """4I (D-025): аддитивные транспорты омальшн поверх ядерного стрима.
+
+    Ядерные парсеры обрабатывают ws/grpc/kcp/tcp и tls/reality по своим
+    правилам (существующие ветки НЕ тронуты — tray-эквивалентность
+    сохранена). Хелпер добавляет только те транспорты, которые ядро раньше
+    не обрабатывало: httpupgrade/xhttp/http/tcp-header и алиас h2→http
+    (omarchy ``_stream_settings``). При конфликте правила ядра wins (D-025):
+    хелпер не трогает существующие настройки стрима.
+
+    Вызывается после существующей транспорт-цепочки парсера; мутирует
+    ``stream`` (дополняет transport-настройками, для h2 правит ``network``).
+    """
+    net = str(transport or "tcp").strip().lower()
+    if net == "h2":
+        net = "http"
+        stream["network"] = net
+    path = params.get("path") or "/"
+    sni = params.get("sni") or params.get("peer") or address_host
+    hdr_host = params.get("host") or sni
+    if net == "httpupgrade":
+        hu: dict = {"path": path}
+        if hdr_host:
+            hu["host"] = hdr_host
+        stream["httpupgradeSettings"] = hu
+    elif net == "xhttp":
+        xs: dict = {"path": path}
+        if hdr_host:
+            xs["host"] = hdr_host
+        if params.get("mode"):
+            xs["mode"] = params["mode"]
+        stream["xhttpSettings"] = xs
+    elif net == "http":
+        hs: dict = {}
+        if path:
+            hs["path"] = path
+        if hdr_host:
+            hs["host"] = [hdr_host]
+        stream["httpSettings"] = hs
+    elif net == "tcp" and params.get("headertype") in ("http", "1"):
+        stream["tcpSettings"] = {"header": {"type": "http", "request": {
+            "path": [path], "headers": {"Host": [hdr_host]}}}}
+
+
 def parse_vless(link: str) -> dict:
     """Разбирает ``vless://`` в описание сервера и outbound для Xray."""
     parts = urllib.parse.urlsplit(link)
@@ -368,6 +413,8 @@ def parse_vless(link: str) -> dict:
         if query.get("host"):
             ws["headers"] = {"Host": query["host"]}
         stream["wsSettings"] = ws
+    # 4I (D-025): аддитивные транспорты омальшн (существующие не тронуты)
+    _add_monolith_transport(stream, transport, query, parts.hostname or "")
 
     flow = query.get("flow", "")
     if flow and transport != "tcp":
@@ -456,6 +503,8 @@ def parse_vmess(link: str) -> dict:
     elif net == "kcp":
         stream["kcpSettings"] = {
             "header": {"type": str(data.get("type") or "none")}}
+    # 4I (D-025): аддитивные транспорты омальшн (существующие не тронуты)
+    _add_monolith_transport(stream, net, data, host)
 
     try:
         alter_id = int(str(data.get("aid") or 0))
@@ -526,6 +575,8 @@ def parse_trojan(link: str) -> dict:
     elif net == "grpc":
         stream["grpcSettings"] = {
             "serviceName": query.get("serviceName") or query.get("path", "")}
+    # 4I (D-025): аддитивные транспорты омальшн (существующие не тронуты)
+    _add_monolith_transport(stream, net, query, host)
 
     server: dict = {"address": host, "port": port, "password": password}
     flow = query.get("flow", "")

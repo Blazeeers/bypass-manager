@@ -294,6 +294,19 @@
     vendored-FSM с мок-временем, core с швом now; ошибки по типу+тексту
     WizardError) + живое сравнение; 71 тест. Ядро 1030. Проверки: 6
     мутаций FSM — все ловятся, пробелов нет.
+30. **Фаза 4, подшаг 4I: E5 — аддитивные транспорты омальшн в ядро** —
+    отложение D-029 закрыто по решению владельца: ядро (tray) wins при
+    конфликте (D-025) + аддитивно транспорты омальшн (httpupgrade/xhttp/
+    http/tcp-header + h2→http). Метод — аддитивный хелпер
+    `links/parsing._add_monolith_transport` (вызов после существующей
+    транспорт-цепочки vless/vmess/trojan; существующие ветки не тронуты —
+    tray-эквивалентность фазы 0 сохранена, страховка — существующие goldens
+    links, 80 тестов прошли нетронутыми). Известный минорный шов
+    (vmess+tcp-header headertype — не в корпусе) задокументирован в D-038.
+    Тесты: живое сравнение транспорт-настроек ядра с омальшн
+    `_stream_settings` (параметры как у омальшн-парсеров) + замороженные
+    утверждения + аддитивность; 24 теста. Ядро 1054. Проверки: 5 мутаций
+    хелпера — все ловятся. **ФАЗА 4 ЗАКРЫТА (чистый объём, 4A–4I).**
 
 ## Фазы PLAN.md (§9)
 
@@ -305,7 +318,7 @@
 | 1+ Проверка сборок | ❌ не начата | — | возможна только после внедрения и первой сборки |
 | 2 Листовые модули | ✅ готово (в чистом объёме) | 09.12.2026 | перенесены: secrets, версии, blocked, пресеты (механика), шаблоны — 5 модулей; transfer/links-остаток/слияние пресетов отложены: метод «копирование» неприменим, зависимости — фаза 4/5 (D-023) |
 | 3 Конфиг Xray | ✅ готово | 09.12.2026 | 3A–3E готовы (трансформация D-024; links D-025; генерация D-026; суперсет-аудит D-027; CI xray -test D-028; переключение приложений D-029); E5 (share-парсеры omavpn) — отложение, слияние в фазе 4 |
-| 4 Поведение | 🟡 в работе | 09.12.2026 | 4A–4H готовы (миграция §11 D-030; routes D-031; health D-032; guard/panic D-033; updates D-034; transfer D-035; пресеты D-036; wizard D-037); впереди 4I E5-парсеры |
+| 4 Поведение | ✅ готово (чистый объём) | 09.12.2026 | 4A–4I готовы (миграция §11 D-030; routes D-031; health D-032; guard/panic D-033; updates D-034; transfer D-035; пресеты D-036; wizard D-037; E5-транспорты D-038). Отложено в фазу 5 (I/O-оркестрация через порты): health-пробы, guard-heal, panic-дедлайн, transfer/updates-оркестрация, tray-Wizard-переходы, слияние контрактов пресетов, сценарии новичков |
 | 5 Адаптеры | ❌ не начата | — | platforms/windows, platforms/linux |
 | 6 UI-контракт и релизы | ❌ не начата | — | CONTRACT финал, docs/support, подпись |
 
@@ -332,6 +345,7 @@
 | CI `xray -test` на обеих ОС (фаза 3, 3D): install из манифеста механизмами ядра (sha256 до распаковки) + test по 22 golden; фикстуры приведены к реалистичным (encryption/tag/ссылка), golden перезахвачены | `tools/ci_xray_goldens.py`, `.github/workflows/ci.yml` (задача xray-test), `tools/capture_goldens_xrayconfig.py`, `tests/xraygen_corpus.py` | 94a1029 | локально 22/22 на Linux; CI-прогон — windows-подтверждение |
 | Golden-механика (фаза 3, 3A): захват из вендоренного монолита через importlib+стабы с самосверкой; фиксированный HOME для детерминированного XRAY_LOG | `tools/capture_goldens_xrayconfig.py`, `tests/goldens/xrayconfig_transform.json` | 8fa841a | самосвертка захвата (6 сценариев монолит==ядро) |
 | Links-надмножество (фаза 3, 3A.2): `parse_socks` (эквивалентность монолиту структурная), схемы socks/socks5/shadowsocks, `SHARE_LINK_UNSUPPORTED`, `parse_share_links` с RuntimeError-семантикой | `core/domain/links/parsing.py` | 66a63f6 | test_links_socks.py (19: юниты, конвейер, share_links, эквивалентность socks); эквивалентность с tray перепроверена |
+| E5-транспорты омальшн в ядерных парсерах (фаза 4, 4I, D-038): аддитивный хелпер `_add_monolith_transport` (httpupgrade/xhttp/http/tcp-header + h2→http) после существующих цепочек vless/vmess/trojan; ядро wins при конфликте (D-025), tray-эквивалентность сохранена (существующие goldens нетронуты) | `core/domain/links/parsing.py` | (этот коммит) | test_links_monolith_transport.py (24: живое сравнение с омальшн `_stream_settings` + замороженные + аддитивность) |
 | Миграция данных — доменные преобразования (фаза 4, 4A): атомы omarchy (`truthy`/`as_int`/`as_float`/`json_norm`/`norm_domain`/`count_entries`/`route_overrides` — отличия документированы, сверка побайтовая) + `normalise_auto_update_components` (копия tray) + `migrate_auto_update` (таблица решений §12.1: true→переключение с заметкой, false/мусор/нет ключа→False, `already_migrated`→выбор пользователя цел) | `migrate.py` | 501b6fc | test_migrate_domain.py (82: корпуса + живое сравнение с вендоренными оригиналами + таблица auto_update) |
 | Маршрутная доменная логика (фаза 4, 4B, D-031): tray-база побайтово (`clean_domain`/`normalize_user_domain`/`is_valid_domain`/`normalise_routes`/`routes_payload`/`user_routes`/`decide`/`decide_route`/`_is_stream_domain`/`SERVICE_DOMAINS`/`DEFAULT_DOMAINS`) + атомы omarchy отдельными именами (`omarchy_norm_domain`/`omarchy_valid_domain`/`parse_route_overrides`/`DOMAIN_RE`/`ROUTE_PATHS`); расхождения сторон документированы, не унифицированы | `routes.py` | 0824f50 | test_routes_core.py (153: goldens 145 кейсов обеих сторон + живое сравнение + юниты D-031 + wiring) |
 | Нормализация режимов (фаза 4, 4B, D-031): tray-копии `ROUTING_MODES`/`DISCORD_VIA_MODES`/`normalise_routing_mode`/`normalise_discord_via` + атомы omarchy `OMARCHY_ROUTING_MODES`/`omarchy_routing_mode`/`omarchy_discord_via_is_vpn` (словари режимов сторон разные — документировано) | `config.py` | 0824f50 | test_routes_core.py (goldens + юниты расхождений) |
@@ -533,7 +547,14 @@
   - [x] 4H: wizard — чистый FSM мастера (канонический omarchy-FSM + шов
     Clock + tray_is_done; golden 58 кейсов; 71 тест; tray-класс Wizard +
     переходы — фаза 5+; D-037).
-  - [ ] 4I E5-парсеры.
+  - [x] 4I: E5 — аддитивные транспорты омальшн в ядро (httpupgrade/xhttp/
+    http/tcp-header + h2→http; ядро wins при конфликте D-025; живое
+    сравнение с омальшн `_stream_settings` + замороженные; 24 теста; D-038).
+  - **ФАЗА 4 ЗАКРЫТА (чистый объём, 4A–4I).** Отложено в фазу 5
+    (I/O-оркестрация через порты Net/Http/Process/Elevation): health-пробы,
+    guard-heal, panic-дедлайн, transfer/updates-оркестрация, состояние
+    подписки, сети; tray-класс Wizard + переходы; слияние контрактов
+    пресетов (продуктовый выбор); сценарии новичков.
   - [ ] 4A.2 (фаза 5): внедрение механизма миграции в приложения —
     omarchy `migrate_legacy` и tray `load_config` на ядро (golden-сверка
     с оригиналами, по образцу 3E).
