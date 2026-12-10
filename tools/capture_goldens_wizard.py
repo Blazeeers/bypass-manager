@@ -155,6 +155,71 @@ def _trans_core(wiz, op, state, kwargs):
     raise AssertionError(f"неизвестная операция: {op}")
 
 
+def _vend_tray(w, op, kwargs):
+    """Одна операция vendored-класса ``Wizard`` (мутирует ``w.data``)."""
+    if op == "current_step":
+        return w.current_step()
+    if op == "can_back":
+        return w.can_back()
+    if op == "can_next":
+        return w.can_next()
+    if op == "advance":
+        return w.advance(kwargs.get("result"))
+    if op == "next":
+        return w.next()
+    if op == "back":
+        return w.back()
+    if op == "fail":
+        return w.fail(kwargs.get("step"), kwargs.get("error", ""))
+    if op == "clear_failure":
+        return w.clear_failure()
+    if op == "skip":
+        return w.skip(kwargs.get("step"))
+    if op == "set_result":
+        return w.set_result(kwargs.get("step"), kwargs.get("payload"))
+    if op == "note":
+        return w.note(kwargs.get("step"), kwargs.get("text"))
+    if op == "reset":
+        return w.reset()
+    if op == "to_state":
+        return w.to_state()
+    raise AssertionError(f"неизвестная tray-операция: {op}")
+
+
+def _core_tray(data, op, kwargs, now):
+    """Та же операция ядерными ``tray_*``-функциями (шов Clock ``now``)."""
+    if op == "current_step":
+        return core_wizard.tray_current_step(data)
+    if op == "can_back":
+        return core_wizard.tray_can_back(data)
+    if op == "can_next":
+        return core_wizard.tray_can_next(data)
+    if op == "advance":
+        return core_wizard.tray_advance(data, kwargs.get("result"), now=now)
+    if op == "next":
+        return core_wizard.tray_next(data, now=now)
+    if op == "back":
+        return core_wizard.tray_back(data)
+    if op == "fail":
+        return core_wizard.tray_fail(data, kwargs.get("step"),
+                                     kwargs.get("error", ""))
+    if op == "clear_failure":
+        return core_wizard.tray_clear_failure(data)
+    if op == "skip":
+        return core_wizard.tray_skip(data, kwargs.get("step"), now=now)
+    if op == "set_result":
+        return core_wizard.tray_set_result(data, kwargs.get("step"),
+                                           kwargs.get("payload"))
+    if op == "note":
+        return core_wizard.tray_note(data, kwargs.get("step"),
+                                     kwargs.get("text"))
+    if op == "reset":
+        return core_wizard.tray_reset(data)
+    if op == "to_state":
+        return core_wizard.tray_to_state(data)
+    raise AssertionError(f"неизвестная tray-операция: {op}")
+
+
 def capture_tray(tray_wizard) -> dict:
     out: dict = {}
     out["tray_is_done"] = []
@@ -164,6 +229,38 @@ def capture_tray(tray_wizard) -> dict:
                                     "output": is_done})
         compare("tray", "tray_is_done", name, is_done,
                 core_wizard.tray_is_done(state))
+
+    out["tray_normalise"] = []
+    for name, raw in corpus.TRAY_NORMALISE_CASES:
+        vendored = tray_wizard.Wizard._normalise(
+            copy.deepcopy(raw) if isinstance(raw, dict) else raw)
+        out["tray_normalise"].append({"name": name, "input": raw,
+                                      "output": vendored})
+        compare("tray", "tray_normalise", name, vendored,
+                core_wizard.tray_normalise(
+                    copy.deepcopy(raw) if isinstance(raw, dict) else raw))
+
+    out["tray_wizard"] = []
+    for name, op, state, kwargs in corpus.TRAY_WIZARD_CASES:
+        with mock.patch.object(tray_wizard.time, "time", return_value=NOW):
+            fresh_v = copy.deepcopy(state)
+            w = tray_wizard.Wizard.load(fresh_v)
+            try:
+                res_v = ("ok", _vend_tray(w, op, kwargs))
+            except Exception as exc:  # noqa: BLE001
+                res_v = ("err", type(exc).__name__, str(exc))
+            data_v = copy.deepcopy(w.data)
+        fresh_c = copy.deepcopy(state)
+        data_c = core_wizard.tray_load(fresh_c)
+        try:
+            res_c = ("ok", _core_tray(data_c, op, kwargs, NOW))
+        except Exception as exc:  # noqa: BLE001
+            res_c = ("err", type(exc).__name__, str(exc))
+        out["tray_wizard"].append({"name": name, "op": op, "state": state,
+                                   "kwargs": kwargs, "output": res_v,
+                                   "mutated": data_v})
+        compare("tray", f"tray_op:{op}", name, res_v, res_c)
+        compare("tray", f"tray_mutated:{op}", name, data_v, data_c)
     return out
 
 

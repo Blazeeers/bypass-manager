@@ -8,9 +8,12 @@
 3. юниты: переходы FSM, шов Clock ``now``, ошибки ``WizardError``,
    правила ``needs_run``/``configured``, tray-хелпер.
 
-Tray-сторона: модель состояния иная (``schema/results/notes``), переходы
-``current_step``/``can_back``/``can_next`` требуют tray-нормализации —
-отложение D-037 (фаза 5+); здесь чистый ``tray_is_done``.
+Tray-сторона: модель состояния иная (``schema/results/notes``). Переходы
+``current_step``/``can_back``/``can_next``/``advance``/``next``/``back``/
+``fail``/``clear_failure``/``skip``/``set_result``/``note``/``reset``/
+``to_state`` — чистые функциональные аналоги ``tray_*`` (подшаг 4J, хвост
+D-037); ошибки зеркалятся обычным ``ValueError``. Прикладной ``needs_run``
+(проверка установки компонентов — I/O) остаётся в приложении.
 """
 
 from __future__ import annotations
@@ -80,6 +83,81 @@ def _run_core_trans(op, state, kwargs):
     return result
 
 
+def _core_tray_op(data, op, kwargs):
+    """Ядерная tray-операция с швом now=NOW (для golden/живого теста)."""
+    if op == "current_step":
+        return core_wizard.tray_current_step(data)
+    if op == "can_back":
+        return core_wizard.tray_can_back(data)
+    if op == "can_next":
+        return core_wizard.tray_can_next(data)
+    if op == "advance":
+        return core_wizard.tray_advance(data, kwargs.get("result"), now=NOW)
+    if op == "next":
+        return core_wizard.tray_next(data, now=NOW)
+    if op == "back":
+        return core_wizard.tray_back(data)
+    if op == "fail":
+        return core_wizard.tray_fail(data, kwargs.get("step"),
+                                     kwargs.get("error", ""))
+    if op == "clear_failure":
+        return core_wizard.tray_clear_failure(data)
+    if op == "skip":
+        return core_wizard.tray_skip(data, kwargs.get("step"), now=NOW)
+    if op == "set_result":
+        return core_wizard.tray_set_result(data, kwargs.get("step"),
+                                           kwargs.get("payload"))
+    if op == "note":
+        return core_wizard.tray_note(data, kwargs.get("step"),
+                                     kwargs.get("text"))
+    if op == "reset":
+        return core_wizard.tray_reset(data)
+    if op == "to_state":
+        return core_wizard.tray_to_state(data)
+    raise AssertionError(op)
+
+
+def _vend_tray_op(w, op, kwargs):
+    """Vendored tray-операция на классе ``Wizard`` (мутирует ``w.data``)."""
+    if op == "current_step":
+        return w.current_step()
+    if op == "can_back":
+        return w.can_back()
+    if op == "can_next":
+        return w.can_next()
+    if op == "advance":
+        return w.advance(kwargs.get("result"))
+    if op == "next":
+        return w.next()
+    if op == "back":
+        return w.back()
+    if op == "fail":
+        return w.fail(kwargs.get("step"), kwargs.get("error", ""))
+    if op == "clear_failure":
+        return w.clear_failure()
+    if op == "skip":
+        return w.skip(kwargs.get("step"))
+    if op == "set_result":
+        return w.set_result(kwargs.get("step"), kwargs.get("payload"))
+    if op == "note":
+        return w.note(kwargs.get("step"), kwargs.get("text"))
+    if op == "reset":
+        return w.reset()
+    if op == "to_state":
+        return w.to_state()
+    raise AssertionError(op)
+
+
+def _run_core_tray(case):
+    """Ядро: tray_load + операция; возвращает (result_tuple, mutated_data)."""
+    data = core_wizard.tray_load(copy.deepcopy(case["state"]))
+    try:
+        result = ("ok", _core_tray_op(data, case["op"], case["kwargs"]))
+    except Exception as exc:  # noqa: BLE001
+        result = ("err", type(exc).__name__, str(exc))
+    return result, data
+
+
 # ---------------------------------------------------------------- goldens
 
 @pytest.mark.parametrize("case", GOLDEN["omarchy"]["normalise"],
@@ -122,6 +200,24 @@ def test_golden_configured(case) -> None:
                               in GOLDEN["tray"]["tray_is_done"]])
 def test_golden_tray_is_done(case) -> None:
     assert core_wizard.tray_is_done(case["state"]) == case["output"]
+
+
+@pytest.mark.parametrize("case", GOLDEN["tray"]["tray_normalise"],
+                         ids=[item["name"] for item
+                              in GOLDEN["tray"]["tray_normalise"]])
+def test_golden_tray_normalise(case) -> None:
+    raw = case["input"]
+    assert core_wizard.tray_normalise(
+        copy.deepcopy(raw) if isinstance(raw, dict) else raw) == case["output"]
+
+
+@pytest.mark.parametrize("case", GOLDEN["tray"]["tray_wizard"],
+                         ids=[item["name"] for item
+                              in GOLDEN["tray"]["tray_wizard"]])
+def test_golden_tray_wizard(case) -> None:
+    result, data = _run_core_tray(case)
+    assert list(result) == case["output"], case["name"]
+    assert data == case["mutated"], case["name"]
 
 
 # ------------------------------------------------------------ живое сравнение
@@ -175,6 +271,26 @@ def test_live_tray_wizard_match_core() -> None:
     for name, state in corpus.TRAY_HELPER_CASES:
         assert tray_wizard.is_done(state) == core_wizard.tray_is_done(state), \
             name
+
+
+def test_live_tray_wizard_transitions_match_core() -> None:
+    tray_wizard = _load_tray()
+    for name, op, state, kwargs in corpus.TRAY_WIZARD_CASES:
+        with mock.patch.object(tray_wizard.time, "time", return_value=NOW):
+            fresh_v = copy.deepcopy(state)
+            w = tray_wizard.Wizard.load(fresh_v)
+            try:
+                res_v = ("ok", _vend_tray_op(w, op, kwargs))
+            except Exception as exc:  # noqa: BLE001
+                res_v = ("err", type(exc).__name__, str(exc))
+            data_v = copy.deepcopy(w.data)
+        data_c = core_wizard.tray_load(copy.deepcopy(state))
+        try:
+            res_c = ("ok", _core_tray_op(data_c, op, kwargs))
+        except Exception as exc:  # noqa: BLE001
+            res_c = ("err", type(exc).__name__, str(exc))
+        assert res_v == res_c, name
+        assert data_v == data_c, name
 
 
 # ------------------------------------------------------- юниты (D-037)
@@ -266,3 +382,86 @@ def test_tray_is_done() -> None:
     assert core_wizard.tray_is_done({"wizard": {"step": "vpn"}}) is False
     assert core_wizard.tray_is_done(None) is False
     assert core_wizard.tray_is_done("мусор") is False
+
+
+# ------------------------------------------------- tray-переходы (подшаг 4J)
+
+def test_tray_full_run_ends_done() -> None:
+    data = core_wizard.tray_load({})
+    assert core_wizard.tray_current_step(data) == "transfer"
+    assert core_wizard.tray_advance(data, {"ok": 1}, now=NOW) == "components"
+    assert data["results"]["transfer"] == {"ok": 1}
+    for expected in ("vpn", "telegram", "profiles", "strategy", "verify",
+                     "autostart", "done"):
+        assert core_wizard.tray_advance(data, now=NOW) == expected
+    assert data["done_at"] == NOW  # шов Clock
+    assert core_wizard.tray_is_done({"wizard": data}) is True
+    done_at = data["done_at"]
+    # повторный вызов на done — no-op
+    assert core_wizard.tray_advance(data, now=NOW) == "done"
+    assert data["done_at"] == done_at
+
+
+def test_tray_next_advances_without_result() -> None:
+    data = core_wizard.tray_load({})
+    assert core_wizard.tray_next(data, now=NOW) == "components"
+    assert "transfer" not in data["results"]
+
+
+def test_tray_next_from_last_step_to_done() -> None:
+    data = core_wizard.tray_load({"step": "autostart"})
+    assert core_wizard.tray_next(data, now=NOW) == "done"
+
+
+def test_tray_set_result_and_note_do_not_move() -> None:
+    data = core_wizard.tray_load({"step": "vpn"})
+    assert core_wizard.tray_set_result(
+        data, "vpn", {"links_count": 2}) == "vpn"
+    assert core_wizard.tray_note(data, "vpn", "2 сервера") == "vpn"
+    assert core_wizard.tray_current_step(data) == "vpn"
+    assert data["results"]["vpn"] == {"links_count": 2}
+    assert data["notes"]["vpn"] == "2 сервера"
+
+
+def test_tray_errors_are_plain_value_error() -> None:
+    # tray зеркалит оригинал: ValueError, не WizardError (golden сверяет
+    # имя типа); текст — как у вендоренного класса.
+    with pytest.raises(ValueError) as exc_info:
+        core_wizard.tray_skip(core_wizard.tray_load({"step": "strategy"}),
+                              now=NOW)
+    assert not isinstance(exc_info.value, core_wizard.WizardError)
+    assert "пропустить нельзя" in str(exc_info.value)
+
+
+def test_tray_fail_then_advance_clears_marker() -> None:
+    data = core_wizard.tray_load({})
+    assert core_wizard.tray_fail(data, "components", "нет сети") == \
+        "failed:components"
+    assert data["results"]["components"] == {"error": "нет сети"}
+    assert core_wizard.tray_current_step(data) == "components"
+    assert core_wizard.tray_is_done({"wizard": data}) is False
+    assert core_wizard.tray_advance(data, {"ok": True}, now=NOW) == "vpn"
+
+
+def test_tray_reset_clears_everything() -> None:
+    data = core_wizard.tray_load({"step": "verify", "skipped": ["telegram"],
+                                  "results": {"vpn": 1},
+                                  "notes": {"vpn": "ок"}})
+    assert core_wizard.tray_reset(data) == "transfer"
+    assert data == core_wizard.tray_blank()
+
+
+def test_tray_can_next_false_on_failed() -> None:
+    data = core_wizard.tray_load({"step": "failed:verify"})
+    assert core_wizard.tray_can_next(data) is False
+    # у verify есть предыдущий шаг — «Назад» доступен
+    assert core_wizard.tray_can_back(data) is True
+
+
+def test_tray_to_state_shape() -> None:
+    data = core_wizard.tray_load({})
+    payload = core_wizard.tray_to_state(data)
+    assert set(payload) == {"wizard"}
+    assert payload["wizard"]["step"] == "transfer"
+    assert payload["wizard"]["skipped"] == []
+    assert payload["wizard"]["results"] == {}

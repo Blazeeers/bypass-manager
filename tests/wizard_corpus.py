@@ -106,9 +106,7 @@ CONFIGURED_CASES: list[tuple[str, object, object]] = [
     ("state_not_dict", "мусор", {}),
 ]
 
-#: Входы tray-хелпера ``is_done``: (name, state). Tray-переходы
-#: (current_step/can_back/can_next) требуют tray-нормализации — отложение
-#: D-037 (фаза 5+), здесь только чистый ``is_done``.
+#: Входы tray-хелпера ``is_done``: (name, state).
 TRAY_HELPER_CASES: list[tuple[str, object]] = [
     ("done", {"wizard": {"step": "done"}}),
     ("mid", {"wizard": {"step": "vpn"}}),
@@ -116,4 +114,99 @@ TRAY_HELPER_CASES: list[tuple[str, object]] = [
     ("no_wizard", {}),
     ("not_dict", "мусор"),
     ("none", None),
+]
+
+#: tray-нормализация (schema 1→2, ``failed:<step>``): (name, raw). Сырой
+#: срез мастера (без обёртки ``wizard``) — сверяется ``Wizard._normalise``
+#: против ``tray_normalise`` (подшаг 4J, хвост D-037).
+TRAY_NORMALISE_CASES: list[tuple[str, object]] = [
+    ("empty", {}),
+    ("schema1_legacy", {"schema": 1, "step": "strategy", "done_at": 123.0,
+                        "skipped": ["verify"],
+                        "results": {"components": {"ok": True},
+                                    "strategy": "выбрана"},
+                        "notes": {"verify": "старая заметка"}}),
+    ("failed_known", {"step": "failed:components"}),
+    ("failed_unknown", {"step": "failed:мусор"}),
+    ("done", {"step": "done"}),
+    ("junk_step", {"step": "мусор"}),
+    ("done_at_str", {"step": "vpn", "done_at": "12"}),
+    ("broken_types", {"step": "мусор", "done_at": "abc", "results": [],
+                      "skipped": "x", "notes": []}),
+    ("skipped_filters", {"step": "vpn",
+                         "skipped": ["telegram", "strategy", "мусор"]}),
+    ("notes_filters", {"step": "vpn",
+                       "notes": {"vpn": "ок", "мусор": "нет"}, }),
+    ("not_dict", "мусор"),
+    ("none", None),
+]
+
+#: tray-переходы: (name, op, state, kwargs). op ∈ {current_step, can_back,
+#: can_next, advance, next, back, fail, clear_failure, skip, set_result,
+#: note, reset, to_state}. Старт — ``Wizard.load``/``tray_load`` (вырезка
+#: ``wizard`` + нормализация). ``now`` в kwargs НЕ несётся: vendored время
+#: мокируется в захвате, core получает ``now=NOW`` (как omarchy-сторона).
+#: Ошибки зеркалятся по типу (``ValueError``) и тексту.
+TRAY_WIZARD_CASES: list[tuple[str, str, object, dict]] = [
+    # readers
+    ("current_first", "current_step", {}, {}),
+    ("current_mid", "current_step", {"wizard": {"step": "vpn"}}, {}),
+    ("current_failed", "current_step",
+     {"wizard": {"step": "failed:verify"}}, {}),
+    ("can_back_first", "can_back", {}, {}),
+    ("can_back_middle", "can_back", {"wizard": {"step": "vpn"}}, {}),
+    ("can_back_done", "can_back", {"wizard": {"step": "done"}}, {}),
+    ("can_next_middle", "can_next", {"wizard": {"step": "vpn"}}, {}),
+    ("can_next_last", "can_next", {"wizard": {"step": "autostart"}}, {}),
+    ("can_next_failed", "can_next",
+     {"wizard": {"step": "failed:verify"}}, {}),
+    # advance
+    ("advance_first_with_result", "advance", {}, {"result": {"ok": 1}}),
+    ("advance_no_result", "advance", {"wizard": {"step": "vpn"}}, {}),
+    ("advance_from_failed_clears", "advance",
+     {"wizard": {"step": "failed:components"}}, {"result": {"ok": True}}),
+    ("advance_last_to_done", "advance",
+     {"wizard": {"step": "autostart"}}, {}),
+    ("advance_on_done_noop", "advance", {"wizard": {"step": "done"}}, {}),
+    # next
+    ("next_first", "next", {}, {}),
+    ("next_last_to_done", "next", {"wizard": {"step": "autostart"}}, {}),
+    ("next_from_done_error", "next", {"wizard": {"step": "done"}}, {}),
+    # back
+    ("back_middle", "back", {"wizard": {"step": "vpn"}}, {}),
+    ("back_first_error", "back", {}, {}),
+    ("back_done_error", "back", {"wizard": {"step": "done"}}, {}),
+    ("back_clears_failed", "back",
+     {"wizard": {"step": "failed:verify"}}, {}),
+    # fail / clear_failure
+    ("fail_components", "fail", {},
+     {"step": "components", "error": "нет сети"}),
+    ("fail_unknown_error", "fail", {}, {"step": "мусор", "error": "x"}),
+    ("clear_failure", "clear_failure",
+     {"wizard": {"step": "failed:verify"}}, {}),
+    ("clear_failure_not_failed", "clear_failure",
+     {"wizard": {"step": "vpn"}}, {}),
+    # skip
+    ("skip_verify", "skip", {"wizard": {"step": "verify"}}, {}),
+    ("skip_autostart_to_done", "skip",
+     {"wizard": {"step": "autostart"}}, {}),
+    ("skip_strategy_error", "skip", {"wizard": {"step": "strategy"}}, {}),
+    ("skip_not_current_error", "skip", {}, {"step": "verify"}),
+    ("skip_unknown_error", "skip", {}, {"step": "мусор"}),
+    # set_result / note
+    ("set_result_vpn", "set_result", {"wizard": {"step": "vpn"}},
+     {"step": "vpn", "payload": {"links_count": 2}}),
+    ("set_result_unknown_error", "set_result",
+     {"wizard": {"step": "vpn"}}, {"step": "мусор", "payload": 1}),
+    ("note_vpn", "note", {"wizard": {"step": "vpn"}},
+     {"step": "vpn", "text": "2 сервера"}),
+    ("note_unknown_error", "note", {"wizard": {"step": "vpn"}},
+     {"step": "мусор", "text": "x"}),
+    # reset / to_state
+    ("reset_clears", "reset", {"wizard": {"step": "verify",
+                                          "skipped": ["telegram"],
+                                          "results": {"vpn": 1},
+                                          "notes": {"vpn": "ок"}}}, {}),
+    ("to_state_fresh", "to_state", {}, {}),
+    ("to_state_mid", "to_state", {"wizard": {"step": "vpn"}}, {}),
 ]

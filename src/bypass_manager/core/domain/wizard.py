@@ -319,15 +319,246 @@ def needs_run(settings: Any, state: Any,
     return not configured(state, settings)
 
 
-# ---- tray-сторона: чистый хелпер (D-037) -----------------------------------
+# ---- tray-сторона: хелперы и переходы мастера (D-037 хвост, подшаг 4J) -----
 #
-# Tray-мастер — класс ``Wizard`` с ДРУГОЙ моделью состояния (schema/results/
-# notes) и своей нормализацией (``failed:<step>``, schema 1→2); унификация
-# API/модели и tray-переходы (``current_step``/``can_back``/``can_next``) —
-# фаза 5+. Здесь — единственный чистый хелпер tray-стороны, не требующий
-# её нормализации (копия tray ``is_done``).
+# Tray-мастер — класс ``Wizard`` (apps/bypass-tray) с ДРУГОЙ моделью
+# состояния (``{schema, step, done_at, skipped[], results{}, notes{}}``) и
+# своей нормализацией (``failed:<step>``, schema 1→2). Ядро несёт чистые
+# функциональные аналоги (префикс ``tray_``), зеркалящие вендоренный класс:
+# те же сообщения об ошибках — обычный ``ValueError`` (не ``WizardError``;
+# golden сверяет имя типа), тот же шов Clock ``now`` у ``tray_advance``.
+# Прикладной ``needs_run`` (проверка установки компонентов — I/O) остаётся
+# в приложении. Общий словарь шагов (``STEPS``/``SKIPPABLE``) — тот же, что у
+# канонического FSM. Унификация API/модели сторон — по-прежнему фаза 5+.
+
+#: Схема состояния tray-мастера (копия tray ``SCHEMA``).
+TRAY_SCHEMA = 2
+
 
 def tray_is_done(state: dict | None) -> bool:
     """Мастер tray пройден полностью (копия tray ``is_done``)."""
     raw = (state or {}).get("wizard") if isinstance(state, dict) else None
     return isinstance(raw, dict) and str(raw.get("step") or "") == _DONE
+
+
+def tray_blank() -> dict[str, Any]:
+    """Чистое состояние tray-мастера (копия tray ``_blank``)."""
+    return {"schema": TRAY_SCHEMA, "step": STEPS[0], "done_at": 0.0,
+            "skipped": [], "results": {}, "notes": {}}
+
+
+def _tray_copy(data: dict[str, Any]) -> dict[str, Any]:
+    """Копия состояния без общих изменяемых объектов (tray ``_copy``)."""
+    result = dict(data)
+    result["skipped"] = list(data.get("skipped") or [])
+    results = data.get("results")
+    result["results"] = dict(results) if isinstance(results, dict) else {}
+    notes = data.get("notes")
+    result["notes"] = dict(notes) if isinstance(notes, dict) else {}
+    return result
+
+
+def tray_normalise(data: Any) -> dict[str, Any]:
+    """Привести сохранённое состояние tray-мастера к схеме 2.
+
+    Копия tray ``Wizard._normalise``: шаг ``done``/известный/``failed:<шаг>``
+    сохраняется, мусор → первый шаг; ``done_at`` — float или 0.0; ``skipped``
+    фильтруется по ``SKIPPABLE``; ``results`` — словарь как есть; ``notes`` —
+    только по известным шагам.
+    """
+    base = tray_blank()
+    if not isinstance(data, dict):
+        return base
+    step = str(data.get("step") or "")
+    if step == _DONE or step in STEPS:
+        base["step"] = step
+    elif step.startswith("failed:") and step.split(":", 1)[1] in STEPS:
+        base["step"] = step
+    try:
+        base["done_at"] = float(data.get("done_at") or 0)
+    except (TypeError, ValueError):
+        base["done_at"] = 0.0
+    skipped = data.get("skipped")
+    if isinstance(skipped, (list, tuple)):
+        base["skipped"] = [str(item) for item in skipped
+                           if str(item) in SKIPPABLE]
+    results = data.get("results")
+    if isinstance(results, dict):
+        base["results"] = dict(results)
+    notes = data.get("notes")
+    if isinstance(notes, dict):
+        base["notes"] = {str(step_name): str(text)
+                         for step_name, text in notes.items()
+                         if str(step_name) in STEPS}
+    return base
+
+
+def tray_load(state: Any) -> dict[str, Any]:
+    """Нормализованное состояние из ``state.json`` (ключ ``wizard``) или среза.
+
+    Копия tray ``Wizard.load``: вырезка ``state["wizard"]`` + нормализация.
+    """
+    if isinstance(state, dict) and isinstance(state.get("wizard"), dict):
+        raw = state["wizard"]
+    else:
+        raw = state
+    return tray_normalise(raw)
+
+
+def tray_current_step(data: dict[str, Any]) -> str:
+    """Текущий шаг без отметки ``failed:`` (копия tray ``current_step``)."""
+    step = str(data.get("step") or "")
+    if step.startswith("failed:"):
+        return step.split(":", 1)[1]
+    return step
+
+
+def tray_can_back(data: dict[str, Any]) -> bool:
+    """Есть ли предыдущий шаг: с первого и с ``done`` — нет."""
+    step = tray_current_step(data)
+    return step in STEPS and STEPS.index(step) > 0
+
+
+def tray_can_next(data: dict[str, Any]) -> bool:
+    """Есть ли следующий шаг; последний закрывает «Завершить»."""
+    if str(data.get("step") or "").startswith("failed:"):
+        return False
+    step = tray_current_step(data)
+    return step in STEPS and STEPS.index(step) < len(STEPS) - 1
+
+
+def _tray_known(step: Any) -> str:
+    name = str(step or "")
+    if name not in STEPS:
+        raise ValueError(f"неизвестный шаг мастера: {name!r}")
+    return name
+
+
+def tray_advance(data: dict[str, Any], result: Any = None,
+                 now: float | None = None) -> str:
+    """Шаг пройден: запомнить результат и перейти дальше.
+
+    Копия tray ``Wizard.advance`` + шов Clock ``now`` (``done_at``).
+    Повторный вызов на ``done`` ничего не меняет; после ``failed:<шаг>``
+    успешный вызов стирает отметку и идёт дальше.
+    """
+    step = tray_current_step(data)
+    if step == _DONE:
+        return _DONE
+    if step not in STEPS:
+        data["step"] = STEPS[0]
+        return data["step"]
+    if result is not None:
+        results = data.setdefault("results", {})
+        results[step] = result
+    index = STEPS.index(step)
+    if index + 1 < len(STEPS):
+        data["step"] = STEPS[index + 1]
+    else:
+        data["step"] = _DONE
+        data["done_at"] = time.time() if now is None else now
+    return data["step"]
+
+
+def tray_next(data: dict[str, Any], now: float | None = None) -> str:
+    """Перейти к следующему шагу, ничего не устанавливая («Далее»).
+
+    Копия tray ``Wizard.next`` + шов Clock ``now``: с последнего шага
+    (``done``) — отказ.
+    """
+    step = tray_current_step(data)
+    if step not in STEPS:
+        raise ValueError(f"шаг «{step}» уже последний")
+    return tray_advance(data, now=now)
+
+
+def tray_back(data: dict[str, Any]) -> str:
+    """Вернуться на предыдущий шаг; с первого шага и ``done`` — отказ.
+
+    Копия tray ``Wizard.back``.
+    """
+    step = tray_current_step(data)
+    if step not in STEPS:
+        raise ValueError(f"шаг «{step}» не имеет предыдущего")
+    index = STEPS.index(step)
+    if index == 0:
+        raise ValueError("это первый шаг мастера")
+    data["step"] = STEPS[index - 1]
+    return data["step"]
+
+
+def tray_fail(data: dict[str, Any], step: Any, error: str = "") -> str:
+    """Шаг не удался: отметить ``failed:<шаг>`` и запомнить причину.
+
+    Копия tray ``Wizard.fail``.
+    """
+    name = str(step or "")
+    if name not in STEPS:
+        raise ValueError(f"неизвестный шаг мастера: {name!r}")
+    data["step"] = f"failed:{name}"
+    results = data.setdefault("results", {})
+    results[name] = {"error": str(error)}
+    return data["step"]
+
+
+def tray_clear_failure(data: dict[str, Any]) -> str:
+    """Снять отметку ``failed:``, оставшись на том же шаге.
+
+    Копия tray ``Wizard.clear_failure``.
+    """
+    step = tray_current_step(data)
+    if str(data.get("step") or "").startswith("failed:"):
+        data["step"] = step
+    return data["step"]
+
+
+def tray_skip(data: dict[str, Any], step: Any = None,
+              now: float | None = None) -> str:
+    """Пропустить шаг. Подбор стратегии пропускать нельзя.
+
+    Копия tray ``Wizard.skip`` + шов Clock ``now``: пропуск фиксируется в
+    ``skipped`` и двигает мастер дальше; пропускать можно только текущий шаг.
+    """
+    name = str(step or tray_current_step(data))
+    if name not in STEPS:
+        raise ValueError(f"неизвестный шаг мастера: {name!r}")
+    if name not in SKIPPABLE:
+        raise ValueError(f"шаг «{name}» пропустить нельзя")
+    if tray_current_step(data) != name:
+        raise ValueError(
+            f"сейчас шаг «{tray_current_step(data)}», а не «{name}»")
+    skipped = data.setdefault("skipped", [])
+    if name not in skipped:
+        skipped.append(name)
+    return tray_advance(data, now=now)
+
+
+def tray_set_result(data: dict[str, Any], step: Any, payload: Any) -> str:
+    """Запомнить результат шага, не двигая мастер. Копия tray ``set_result``."""
+    name = _tray_known(step)
+    results = data.setdefault("results", {})
+    results[name] = payload
+    return name
+
+
+def tray_note(data: dict[str, Any], step: Any, text: Any) -> str:
+    """Заметка шага для UI. Копия tray ``note``."""
+    name = _tray_known(step)
+    notes = data.setdefault("notes", {})
+    notes[name] = str(text)
+    return name
+
+
+def tray_reset(data: dict[str, Any]) -> str:
+    """Начать мастер заново: шаг, результаты, пропуски и заметки — пустые.
+
+    Копия tray ``Wizard.reset`` (in-place: состояние затирается чистым).
+    """
+    data.clear()
+    data.update(tray_blank())
+    return data["step"]
+
+
+def tray_to_state(data: dict[str, Any]) -> dict[str, Any]:
+    """Срез для записи: ``{"wizard": {...}}``. Копия tray ``to_state``."""
+    return {"wizard": _tray_copy(data)}

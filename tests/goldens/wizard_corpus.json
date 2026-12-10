@@ -1530,6 +1530,1077 @@
     "output": false,
     "state": null
    }
+  ],
+  "tray_normalise": [
+   {
+    "input": {},
+    "name": "empty",
+    "output": {
+     "done_at": 0.0,
+     "notes": {},
+     "results": {},
+     "schema": 2,
+     "skipped": [],
+     "step": "transfer"
+    }
+   },
+   {
+    "input": {
+     "done_at": 123.0,
+     "notes": {
+      "verify": "старая заметка"
+     },
+     "results": {
+      "components": {
+       "ok": true
+      },
+      "strategy": "выбрана"
+     },
+     "schema": 1,
+     "skipped": [
+      "verify"
+     ],
+     "step": "strategy"
+    },
+    "name": "schema1_legacy",
+    "output": {
+     "done_at": 123.0,
+     "notes": {
+      "verify": "старая заметка"
+     },
+     "results": {
+      "components": {
+       "ok": true
+      },
+      "strategy": "выбрана"
+     },
+     "schema": 2,
+     "skipped": [
+      "verify"
+     ],
+     "step": "strategy"
+    }
+   },
+   {
+    "input": {
+     "step": "failed:components"
+    },
+    "name": "failed_known",
+    "output": {
+     "done_at": 0.0,
+     "notes": {},
+     "results": {},
+     "schema": 2,
+     "skipped": [],
+     "step": "failed:components"
+    }
+   },
+   {
+    "input": {
+     "step": "failed:мусор"
+    },
+    "name": "failed_unknown",
+    "output": {
+     "done_at": 0.0,
+     "notes": {},
+     "results": {},
+     "schema": 2,
+     "skipped": [],
+     "step": "transfer"
+    }
+   },
+   {
+    "input": {
+     "step": "done"
+    },
+    "name": "done",
+    "output": {
+     "done_at": 0.0,
+     "notes": {},
+     "results": {},
+     "schema": 2,
+     "skipped": [],
+     "step": "done"
+    }
+   },
+   {
+    "input": {
+     "step": "мусор"
+    },
+    "name": "junk_step",
+    "output": {
+     "done_at": 0.0,
+     "notes": {},
+     "results": {},
+     "schema": 2,
+     "skipped": [],
+     "step": "transfer"
+    }
+   },
+   {
+    "input": {
+     "done_at": "12",
+     "step": "vpn"
+    },
+    "name": "done_at_str",
+    "output": {
+     "done_at": 12.0,
+     "notes": {},
+     "results": {},
+     "schema": 2,
+     "skipped": [],
+     "step": "vpn"
+    }
+   },
+   {
+    "input": {
+     "done_at": "abc",
+     "notes": [],
+     "results": [],
+     "skipped": "x",
+     "step": "мусор"
+    },
+    "name": "broken_types",
+    "output": {
+     "done_at": 0.0,
+     "notes": {},
+     "results": {},
+     "schema": 2,
+     "skipped": [],
+     "step": "transfer"
+    }
+   },
+   {
+    "input": {
+     "skipped": [
+      "telegram",
+      "strategy",
+      "мусор"
+     ],
+     "step": "vpn"
+    },
+    "name": "skipped_filters",
+    "output": {
+     "done_at": 0.0,
+     "notes": {},
+     "results": {},
+     "schema": 2,
+     "skipped": [
+      "telegram"
+     ],
+     "step": "vpn"
+    }
+   },
+   {
+    "input": {
+     "notes": {
+      "vpn": "ок",
+      "мусор": "нет"
+     },
+     "step": "vpn"
+    },
+    "name": "notes_filters",
+    "output": {
+     "done_at": 0.0,
+     "notes": {
+      "vpn": "ок"
+     },
+     "results": {},
+     "schema": 2,
+     "skipped": [],
+     "step": "vpn"
+    }
+   },
+   {
+    "input": "мусор",
+    "name": "not_dict",
+    "output": {
+     "done_at": 0.0,
+     "notes": {},
+     "results": {},
+     "schema": 2,
+     "skipped": [],
+     "step": "transfer"
+    }
+   },
+   {
+    "input": null,
+    "name": "none",
+    "output": {
+     "done_at": 0.0,
+     "notes": {},
+     "results": {},
+     "schema": 2,
+     "skipped": [],
+     "step": "transfer"
+    }
+   }
+  ],
+  "tray_wizard": [
+   {
+    "kwargs": {},
+    "mutated": {
+     "done_at": 0.0,
+     "notes": {},
+     "results": {},
+     "schema": 2,
+     "skipped": [],
+     "step": "transfer"
+    },
+    "name": "current_first",
+    "op": "current_step",
+    "output": [
+     "ok",
+     "transfer"
+    ],
+    "state": {}
+   },
+   {
+    "kwargs": {},
+    "mutated": {
+     "done_at": 0.0,
+     "notes": {},
+     "results": {},
+     "schema": 2,
+     "skipped": [],
+     "step": "vpn"
+    },
+    "name": "current_mid",
+    "op": "current_step",
+    "output": [
+     "ok",
+     "vpn"
+    ],
+    "state": {
+     "wizard": {
+      "step": "vpn"
+     }
+    }
+   },
+   {
+    "kwargs": {},
+    "mutated": {
+     "done_at": 0.0,
+     "notes": {},
+     "results": {},
+     "schema": 2,
+     "skipped": [],
+     "step": "failed:verify"
+    },
+    "name": "current_failed",
+    "op": "current_step",
+    "output": [
+     "ok",
+     "verify"
+    ],
+    "state": {
+     "wizard": {
+      "step": "failed:verify"
+     }
+    }
+   },
+   {
+    "kwargs": {},
+    "mutated": {
+     "done_at": 0.0,
+     "notes": {},
+     "results": {},
+     "schema": 2,
+     "skipped": [],
+     "step": "transfer"
+    },
+    "name": "can_back_first",
+    "op": "can_back",
+    "output": [
+     "ok",
+     false
+    ],
+    "state": {}
+   },
+   {
+    "kwargs": {},
+    "mutated": {
+     "done_at": 0.0,
+     "notes": {},
+     "results": {},
+     "schema": 2,
+     "skipped": [],
+     "step": "vpn"
+    },
+    "name": "can_back_middle",
+    "op": "can_back",
+    "output": [
+     "ok",
+     true
+    ],
+    "state": {
+     "wizard": {
+      "step": "vpn"
+     }
+    }
+   },
+   {
+    "kwargs": {},
+    "mutated": {
+     "done_at": 0.0,
+     "notes": {},
+     "results": {},
+     "schema": 2,
+     "skipped": [],
+     "step": "done"
+    },
+    "name": "can_back_done",
+    "op": "can_back",
+    "output": [
+     "ok",
+     false
+    ],
+    "state": {
+     "wizard": {
+      "step": "done"
+     }
+    }
+   },
+   {
+    "kwargs": {},
+    "mutated": {
+     "done_at": 0.0,
+     "notes": {},
+     "results": {},
+     "schema": 2,
+     "skipped": [],
+     "step": "vpn"
+    },
+    "name": "can_next_middle",
+    "op": "can_next",
+    "output": [
+     "ok",
+     true
+    ],
+    "state": {
+     "wizard": {
+      "step": "vpn"
+     }
+    }
+   },
+   {
+    "kwargs": {},
+    "mutated": {
+     "done_at": 0.0,
+     "notes": {},
+     "results": {},
+     "schema": 2,
+     "skipped": [],
+     "step": "autostart"
+    },
+    "name": "can_next_last",
+    "op": "can_next",
+    "output": [
+     "ok",
+     false
+    ],
+    "state": {
+     "wizard": {
+      "step": "autostart"
+     }
+    }
+   },
+   {
+    "kwargs": {},
+    "mutated": {
+     "done_at": 0.0,
+     "notes": {},
+     "results": {},
+     "schema": 2,
+     "skipped": [],
+     "step": "failed:verify"
+    },
+    "name": "can_next_failed",
+    "op": "can_next",
+    "output": [
+     "ok",
+     false
+    ],
+    "state": {
+     "wizard": {
+      "step": "failed:verify"
+     }
+    }
+   },
+   {
+    "kwargs": {
+     "result": {
+      "ok": 1
+     }
+    },
+    "mutated": {
+     "done_at": 0.0,
+     "notes": {},
+     "results": {
+      "transfer": {
+       "ok": 1
+      }
+     },
+     "schema": 2,
+     "skipped": [],
+     "step": "components"
+    },
+    "name": "advance_first_with_result",
+    "op": "advance",
+    "output": [
+     "ok",
+     "components"
+    ],
+    "state": {}
+   },
+   {
+    "kwargs": {},
+    "mutated": {
+     "done_at": 0.0,
+     "notes": {},
+     "results": {},
+     "schema": 2,
+     "skipped": [],
+     "step": "telegram"
+    },
+    "name": "advance_no_result",
+    "op": "advance",
+    "output": [
+     "ok",
+     "telegram"
+    ],
+    "state": {
+     "wizard": {
+      "step": "vpn"
+     }
+    }
+   },
+   {
+    "kwargs": {
+     "result": {
+      "ok": true
+     }
+    },
+    "mutated": {
+     "done_at": 0.0,
+     "notes": {},
+     "results": {
+      "components": {
+       "ok": true
+      }
+     },
+     "schema": 2,
+     "skipped": [],
+     "step": "vpn"
+    },
+    "name": "advance_from_failed_clears",
+    "op": "advance",
+    "output": [
+     "ok",
+     "vpn"
+    ],
+    "state": {
+     "wizard": {
+      "step": "failed:components"
+     }
+    }
+   },
+   {
+    "kwargs": {},
+    "mutated": {
+     "done_at": 1000.0,
+     "notes": {},
+     "results": {},
+     "schema": 2,
+     "skipped": [],
+     "step": "done"
+    },
+    "name": "advance_last_to_done",
+    "op": "advance",
+    "output": [
+     "ok",
+     "done"
+    ],
+    "state": {
+     "wizard": {
+      "step": "autostart"
+     }
+    }
+   },
+   {
+    "kwargs": {},
+    "mutated": {
+     "done_at": 0.0,
+     "notes": {},
+     "results": {},
+     "schema": 2,
+     "skipped": [],
+     "step": "done"
+    },
+    "name": "advance_on_done_noop",
+    "op": "advance",
+    "output": [
+     "ok",
+     "done"
+    ],
+    "state": {
+     "wizard": {
+      "step": "done"
+     }
+    }
+   },
+   {
+    "kwargs": {},
+    "mutated": {
+     "done_at": 0.0,
+     "notes": {},
+     "results": {},
+     "schema": 2,
+     "skipped": [],
+     "step": "components"
+    },
+    "name": "next_first",
+    "op": "next",
+    "output": [
+     "ok",
+     "components"
+    ],
+    "state": {}
+   },
+   {
+    "kwargs": {},
+    "mutated": {
+     "done_at": 1000.0,
+     "notes": {},
+     "results": {},
+     "schema": 2,
+     "skipped": [],
+     "step": "done"
+    },
+    "name": "next_last_to_done",
+    "op": "next",
+    "output": [
+     "ok",
+     "done"
+    ],
+    "state": {
+     "wizard": {
+      "step": "autostart"
+     }
+    }
+   },
+   {
+    "kwargs": {},
+    "mutated": {
+     "done_at": 0.0,
+     "notes": {},
+     "results": {},
+     "schema": 2,
+     "skipped": [],
+     "step": "done"
+    },
+    "name": "next_from_done_error",
+    "op": "next",
+    "output": [
+     "err",
+     "ValueError",
+     "шаг «done» уже последний"
+    ],
+    "state": {
+     "wizard": {
+      "step": "done"
+     }
+    }
+   },
+   {
+    "kwargs": {},
+    "mutated": {
+     "done_at": 0.0,
+     "notes": {},
+     "results": {},
+     "schema": 2,
+     "skipped": [],
+     "step": "components"
+    },
+    "name": "back_middle",
+    "op": "back",
+    "output": [
+     "ok",
+     "components"
+    ],
+    "state": {
+     "wizard": {
+      "step": "vpn"
+     }
+    }
+   },
+   {
+    "kwargs": {},
+    "mutated": {
+     "done_at": 0.0,
+     "notes": {},
+     "results": {},
+     "schema": 2,
+     "skipped": [],
+     "step": "transfer"
+    },
+    "name": "back_first_error",
+    "op": "back",
+    "output": [
+     "err",
+     "ValueError",
+     "это первый шаг мастера"
+    ],
+    "state": {}
+   },
+   {
+    "kwargs": {},
+    "mutated": {
+     "done_at": 0.0,
+     "notes": {},
+     "results": {},
+     "schema": 2,
+     "skipped": [],
+     "step": "done"
+    },
+    "name": "back_done_error",
+    "op": "back",
+    "output": [
+     "err",
+     "ValueError",
+     "шаг «done» не имеет предыдущего"
+    ],
+    "state": {
+     "wizard": {
+      "step": "done"
+     }
+    }
+   },
+   {
+    "kwargs": {},
+    "mutated": {
+     "done_at": 0.0,
+     "notes": {},
+     "results": {},
+     "schema": 2,
+     "skipped": [],
+     "step": "strategy"
+    },
+    "name": "back_clears_failed",
+    "op": "back",
+    "output": [
+     "ok",
+     "strategy"
+    ],
+    "state": {
+     "wizard": {
+      "step": "failed:verify"
+     }
+    }
+   },
+   {
+    "kwargs": {
+     "error": "нет сети",
+     "step": "components"
+    },
+    "mutated": {
+     "done_at": 0.0,
+     "notes": {},
+     "results": {
+      "components": {
+       "error": "нет сети"
+      }
+     },
+     "schema": 2,
+     "skipped": [],
+     "step": "failed:components"
+    },
+    "name": "fail_components",
+    "op": "fail",
+    "output": [
+     "ok",
+     "failed:components"
+    ],
+    "state": {}
+   },
+   {
+    "kwargs": {
+     "error": "x",
+     "step": "мусор"
+    },
+    "mutated": {
+     "done_at": 0.0,
+     "notes": {},
+     "results": {},
+     "schema": 2,
+     "skipped": [],
+     "step": "transfer"
+    },
+    "name": "fail_unknown_error",
+    "op": "fail",
+    "output": [
+     "err",
+     "ValueError",
+     "неизвестный шаг мастера: 'мусор'"
+    ],
+    "state": {}
+   },
+   {
+    "kwargs": {},
+    "mutated": {
+     "done_at": 0.0,
+     "notes": {},
+     "results": {},
+     "schema": 2,
+     "skipped": [],
+     "step": "verify"
+    },
+    "name": "clear_failure",
+    "op": "clear_failure",
+    "output": [
+     "ok",
+     "verify"
+    ],
+    "state": {
+     "wizard": {
+      "step": "failed:verify"
+     }
+    }
+   },
+   {
+    "kwargs": {},
+    "mutated": {
+     "done_at": 0.0,
+     "notes": {},
+     "results": {},
+     "schema": 2,
+     "skipped": [],
+     "step": "vpn"
+    },
+    "name": "clear_failure_not_failed",
+    "op": "clear_failure",
+    "output": [
+     "ok",
+     "vpn"
+    ],
+    "state": {
+     "wizard": {
+      "step": "vpn"
+     }
+    }
+   },
+   {
+    "kwargs": {},
+    "mutated": {
+     "done_at": 0.0,
+     "notes": {},
+     "results": {},
+     "schema": 2,
+     "skipped": [
+      "verify"
+     ],
+     "step": "autostart"
+    },
+    "name": "skip_verify",
+    "op": "skip",
+    "output": [
+     "ok",
+     "autostart"
+    ],
+    "state": {
+     "wizard": {
+      "step": "verify"
+     }
+    }
+   },
+   {
+    "kwargs": {},
+    "mutated": {
+     "done_at": 1000.0,
+     "notes": {},
+     "results": {},
+     "schema": 2,
+     "skipped": [
+      "autostart"
+     ],
+     "step": "done"
+    },
+    "name": "skip_autostart_to_done",
+    "op": "skip",
+    "output": [
+     "ok",
+     "done"
+    ],
+    "state": {
+     "wizard": {
+      "step": "autostart"
+     }
+    }
+   },
+   {
+    "kwargs": {},
+    "mutated": {
+     "done_at": 0.0,
+     "notes": {},
+     "results": {},
+     "schema": 2,
+     "skipped": [],
+     "step": "strategy"
+    },
+    "name": "skip_strategy_error",
+    "op": "skip",
+    "output": [
+     "err",
+     "ValueError",
+     "шаг «strategy» пропустить нельзя"
+    ],
+    "state": {
+     "wizard": {
+      "step": "strategy"
+     }
+    }
+   },
+   {
+    "kwargs": {
+     "step": "verify"
+    },
+    "mutated": {
+     "done_at": 0.0,
+     "notes": {},
+     "results": {},
+     "schema": 2,
+     "skipped": [],
+     "step": "transfer"
+    },
+    "name": "skip_not_current_error",
+    "op": "skip",
+    "output": [
+     "err",
+     "ValueError",
+     "сейчас шаг «transfer», а не «verify»"
+    ],
+    "state": {}
+   },
+   {
+    "kwargs": {
+     "step": "мусор"
+    },
+    "mutated": {
+     "done_at": 0.0,
+     "notes": {},
+     "results": {},
+     "schema": 2,
+     "skipped": [],
+     "step": "transfer"
+    },
+    "name": "skip_unknown_error",
+    "op": "skip",
+    "output": [
+     "err",
+     "ValueError",
+     "неизвестный шаг мастера: 'мусор'"
+    ],
+    "state": {}
+   },
+   {
+    "kwargs": {
+     "payload": {
+      "links_count": 2
+     },
+     "step": "vpn"
+    },
+    "mutated": {
+     "done_at": 0.0,
+     "notes": {},
+     "results": {
+      "vpn": {
+       "links_count": 2
+      }
+     },
+     "schema": 2,
+     "skipped": [],
+     "step": "vpn"
+    },
+    "name": "set_result_vpn",
+    "op": "set_result",
+    "output": [
+     "ok",
+     "vpn"
+    ],
+    "state": {
+     "wizard": {
+      "step": "vpn"
+     }
+    }
+   },
+   {
+    "kwargs": {
+     "payload": 1,
+     "step": "мусор"
+    },
+    "mutated": {
+     "done_at": 0.0,
+     "notes": {},
+     "results": {},
+     "schema": 2,
+     "skipped": [],
+     "step": "vpn"
+    },
+    "name": "set_result_unknown_error",
+    "op": "set_result",
+    "output": [
+     "err",
+     "ValueError",
+     "неизвестный шаг мастера: 'мусор'"
+    ],
+    "state": {
+     "wizard": {
+      "step": "vpn"
+     }
+    }
+   },
+   {
+    "kwargs": {
+     "step": "vpn",
+     "text": "2 сервера"
+    },
+    "mutated": {
+     "done_at": 0.0,
+     "notes": {
+      "vpn": "2 сервера"
+     },
+     "results": {},
+     "schema": 2,
+     "skipped": [],
+     "step": "vpn"
+    },
+    "name": "note_vpn",
+    "op": "note",
+    "output": [
+     "ok",
+     "vpn"
+    ],
+    "state": {
+     "wizard": {
+      "step": "vpn"
+     }
+    }
+   },
+   {
+    "kwargs": {
+     "step": "мусор",
+     "text": "x"
+    },
+    "mutated": {
+     "done_at": 0.0,
+     "notes": {},
+     "results": {},
+     "schema": 2,
+     "skipped": [],
+     "step": "vpn"
+    },
+    "name": "note_unknown_error",
+    "op": "note",
+    "output": [
+     "err",
+     "ValueError",
+     "неизвестный шаг мастера: 'мусор'"
+    ],
+    "state": {
+     "wizard": {
+      "step": "vpn"
+     }
+    }
+   },
+   {
+    "kwargs": {},
+    "mutated": {
+     "done_at": 0.0,
+     "notes": {},
+     "results": {},
+     "schema": 2,
+     "skipped": [],
+     "step": "transfer"
+    },
+    "name": "reset_clears",
+    "op": "reset",
+    "output": [
+     "ok",
+     "transfer"
+    ],
+    "state": {
+     "wizard": {
+      "notes": {
+       "vpn": "ок"
+      },
+      "results": {
+       "vpn": 1
+      },
+      "skipped": [
+       "telegram"
+      ],
+      "step": "verify"
+     }
+    }
+   },
+   {
+    "kwargs": {},
+    "mutated": {
+     "done_at": 0.0,
+     "notes": {},
+     "results": {},
+     "schema": 2,
+     "skipped": [],
+     "step": "transfer"
+    },
+    "name": "to_state_fresh",
+    "op": "to_state",
+    "output": [
+     "ok",
+     {
+      "wizard": {
+       "done_at": 0.0,
+       "notes": {},
+       "results": {},
+       "schema": 2,
+       "skipped": [],
+       "step": "transfer"
+      }
+     }
+    ],
+    "state": {}
+   },
+   {
+    "kwargs": {},
+    "mutated": {
+     "done_at": 0.0,
+     "notes": {},
+     "results": {},
+     "schema": 2,
+     "skipped": [],
+     "step": "vpn"
+    },
+    "name": "to_state_mid",
+    "op": "to_state",
+    "output": [
+     "ok",
+     {
+      "wizard": {
+       "done_at": 0.0,
+       "notes": {},
+       "results": {},
+       "schema": 2,
+       "skipped": [],
+       "step": "vpn"
+      }
+     }
+    ],
+    "state": {
+     "wizard": {
+      "step": "vpn"
+     }
+    }
+   }
   ]
  }
 }
