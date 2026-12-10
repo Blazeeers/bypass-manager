@@ -323,6 +323,25 @@
     6 мутаций (все ловятся), edge-дифф (19 кейсов — расхождений нет);
     golden детерминирован. **Хвосты фазы 4: 4J готов, 4K (сценарии
     новичков) — следующий шаг.**
+32. **Фаза 4, подшаг 4K: presets — сценарии новичков (хвост D-036)** —
+    закрыт по решению владельца (10.12.2026): сценарии чистая логика
+    (каталог + нормализация значений), I/O на вызывающем.
+    `core/domain/presets.py`: каталог `TRAY_SCENARIOS` (just/games/
+    streams/max — копия tray `SCENARIOS` побайтово) + `tray_get_scenario`/
+    `tray_apply_scenario`/`tray_scenario_state` + `TRAY_ZAPRET_MISSING_WARNING`;
+    шов `defaults` — как у `tray_matches`, `zapret_dir` читается из cfg.
+    Нормализаторы сценариев — `core/domain/config.py` (telegram/
+    youtube_ws/game_filter_mode/game_filter + константы; `routing_mode`
+    уже был — 4B). Golden: tray-секция корпуса (get 10 + apply 12 +
+    state 8) → 83 кейса golden (tray 73 + omarchy 10); 98 тестов пресетов.
+    Ядро 1151. Проверки (5 циклов): исчерпывающий дифф нормализаторов
+    (60 значений) + каталог побайтово + 170 комбинаций; фазз 4000 trial
+    (get+apply+state — расхождений нет); 6 мутаций (нормализация
+    game_filter, snapshot, zapret-предупреждение, manual, strip, пробелы
+    фильтра) — все ловятся; edge-дифф (границы game_filter, zapret_dir
+    не-строка, cfg не-словарь, scenario_id — расхождений нет); golden
+    детерминирован. **Хвосты фазы 4 закрыты: 4J (wizard-переходы) + 4K
+    (сценарии).**
 
 ## Фазы PLAN.md (§9)
 
@@ -372,6 +391,7 @@
 | Чистое ядро transfer (фаза 4, 4F, D-035): tray-база (`settings_from` шов `known_keys`; `routes_payload` через routes 4B; `routes_for_export`; `coerce_setting` списки-строки; `mode_setting`) + атомы omarchy (`decode`/`count_links`/`coerce` списки-словари/`profile_map`/`routing_signature`/`enabled_routing_conflicts`/`fail`); оркестрация и зависимые (vpn/profiles) — фаза 5 | `transfer.py` | 68755cb | test_transfer_core.py (86: goldens 78 кейсов + живое сравнение + юниты D-035) |
 | Мастер настройки — чистый FSM (фаза 4, 4H, D-037): канонический omarchy-FSM (`STEPS`/`SKIPPABLE`/`blank`/`normalise`/`report`/`status`/`next`/`back`/`skip`/`finish`/`later`/`reset`/`configured`/`needs_run`; шов Clock `now`) + tray-хелпер `tray_is_done`; tray-переходы — закрыты в 4J (D-039) | `wizard.py` | 2b5c50f | test_wizard_core.py (71: goldens 58 кейсов + живое сравнение + юниты D-037) |
 | Wizard — tray-переходы (фаза 4, 4J, D-039, хвост D-037): функциональные `tray_*`-аналоги вендоренного класса `Wizard` — нормализация schema 1→2, `failed:<step>`, переходы `advance`/`next`/`back`/`fail`/`clear_failure`/`skip`/`set_result`/`note`/`reset`/`to_state`, шов Clock `now`, ошибки — ValueError как в оригинале; прикладной `needs_run` (I/O) остаётся в tray | `core/domain/wizard.py` | ac5ce8d | test_wizard_core.py (130: goldens 107 кейсов + живое сравнение переходов + юниты; фазз 3000 trial, 6 мутаций, edge-дифф) |
+| Пресеты — сценарии новичков (фаза 4, 4K, D-040, хвост D-036): каталог `TRAY_SCENARIOS` (just/games/streams/max — копия tray `SCENARIOS` побайтово) + `tray_get_scenario`/`tray_apply_scenario`/`tray_scenario_state` + `TRAY_ZAPRET_MISSING_WARNING`; нормализаторы сценариев в ядерный config (telegram/youtube_ws/game_filter_mode/game_filter); шов `defaults` — как у `tray_matches`; `zapret_dir` читается из cfg; прикладная оркестрация (файлы/перезапуск/TUN) остаётся в tray | `presets.py`, `config.py` | 29f3a8a | test_presets_tray.py (98: goldens 83 кейса — tray 73 + omarchy 10, сценарных 30 + живое сравнение + юниты; фазз 4000 trial, 6 мутаций, edge-дифф) |
 
 ### Ядро — сервисы (`src/bypass_manager/core/services/`)
 
