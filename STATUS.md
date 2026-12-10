@@ -413,6 +413,19 @@
     портами; ядро 1318+67. Проверки (5 циклов): ревью — три нечестные
     ветки исправлены до коммита; 8 мутаций — все ловятся; edge-ревью
     (+3 теста); достаточность; полная батарея + языковой скан чист.
+37. **Фаза 5, подшаг 5D.2: guardheal — эскалация VPN-серверов**
+    (D-045, коммит 2f63341): `GuardHealPolicy` — машина состояния
+    эскалации (бэкоффы 15/30/60, лимит 5 серверов, оверрайд маршрутов
+    для сломанных сервисов): решения — доменный guard 4D (импорт, не
+    копия), состояние ЯВНОЕ (замена глобалов tray), I/O — швами
+    (network_key_fn/switch_server_fn/tun_running_fn/escalate_fn/clock/
+    on_event). Тексты действий — дословная копия tray (сверка в
+    рантайме; grep-ложняк из-за конкатенации). 21 тест с фейковыми
+    швами; ядро 1339+67. Проверки (5 циклов): рантайм-сверка текстов;
+    8 мутаций — все ловятся; edge-ревью (+3 теста: не-словарь входы/
+    швы; собственный тест переписан после обнаружения бэкофф-логики в
+    утверждении); достаточность; полная батарея. Шаги heal остальных
+    сервисов (tgws/tun/zapret/routes) — на внедрении с адаптерами 5B/5C.
 
 ## Фазы PLAN.md (§9)
 
@@ -474,6 +487,7 @@
 | Загрузчик манифеста через Fs-порт | `manifest/loader.py` | 7e435b1 | test_manifest_installer.py::TestLoader |
 | Установщик компонента: загрузка → sha256 ДО публикации → staging → атомарный rename → бэкап (лимит 3) → отказ при занятом файле (§5.4, D-014); `max_bytes=256 МБ` для ассетов | `manifest/installer.py` | 7e435b1, 8997014 | test_manifest_installer.py: хеш/отказы/прерывание/конкурентный запуск/max_bytes |
 | healthprobe — оркестрация health-проб поверх портов Net/Http/Clock (5D.1, хвост D-032): `HealthProbeRunner.run(cfg, items)` → `{"items", "verdict", "checked", "problems"}`; ветки via direct/proxy/auto + expect (any/2xx/число/подстрока) + tcp-пробы; швы `builtin_probes`/`via_proxy` (per-service вердикт-машины tray health.py — цель внедрения на rollout); решения — домен 4C (verdict/why/custom_item_state/нормализация); честность: не подключено — warn не «ok», мусор от шва — отказ | `core/services/healthprobe.py` | e9dec03 | test_healthprobe_service.py (31: фейковые порты; 8 мутаций ловятся) |
+| guardheal — машина эскалации VPN-серверов (5D.2, хвост D-033): `GuardHealPolicy` (reset/snapshot/sync_network/heal_vpn) — решения доменный guard 4D (бэкоффы 15/30/60, лимит 5, broken_services, escalation_snapshot — импорт), состояние явное (замена глобалов tray), швы network_key_fn/switch_server_fn/tun_running_fn/escalate_fn/clock/on_event; тексты действий — копия tray (сверка в рантайме); TUN-guard, оверрайд маршрутов (сбой не закрепляет, повтор отсекается), exclude host+name | `core/services/guardheal.py` | 2f63341 | test_guardheal_service.py (21: фейковые швы; 8 мутаций ловятся) |
 | Механизм миграции данных на примитивах порта Fs (фаза 4, 4A, §11): `JsonLoad`/`load_json` (битый — копия `*.bak-<stamp>` с дедупликацией по содержимому + заметка; нечитаемый — честная ошибка; исключений наружу нет), `backup_file` (уникальное имя со счётчиком), `migrate_json_file` (чтение → transform → бэкап перед записью → запись только при изменении `json_norm` → отчёт; идемпотентен; ошибки transform не глотает) | `migrate.py` | 501b6fc | test_migrate_service.py (13: чек-лист §11 на фейковом Fs + независимость от расположения) |
 
 ### Платформы
