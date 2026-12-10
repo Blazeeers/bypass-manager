@@ -307,6 +307,22 @@
     `_stream_settings` (параметры как у омальшн-парсеров) + замороженные
     утверждения + аддитивность; 24 теста. Ядро 1054. Проверки: 5 мутаций
     хелпера — все ловятся. **ФАЗА 4 ЗАКРЫТА (чистый объём, 4A–4I).**
+31. **Фаза 4, подшаг 4J: wizard — tray-переходы (хвост D-037)** — закрыт по
+    решению владельца (10.12.2026): tray-переходы чистая логика (модель
+    состояния + `failed:<step>` + schema 1→2), не I/O. `core/domain/
+    wizard.py`: tray-секция — функциональные `tray_*`-аналоги вендоренного
+    класса `Wizard` (нормализация schema 1→2, `failed:<step>`, переходы
+    advance/next/back/fail/clear_failure/skip/set_result/note/reset/
+    to_state; шов Clock `now`; ошибки — ValueError с теми же сообщениями —
+    golden сверяет имя типа). Прикладной `needs_run` (I/O) остаётся в tray.
+    Golden: tray-секция корпуса (`TRAY_NORMALISE_CASES` 12 +
+    `TRAY_WIZARD_CASES` 37 переходов; прогон вендоренного класса с
+    мок-временем против ядра с швом `now`, самосвертка) → 107 кейсов
+    (omarchy 52 + tray 55); 130 тестов. Ядро 1113. Проверки (5 циклов):
+    побайтовый дифф, дифференциальный фазз (3000 trial — расхождений нет),
+    6 мутаций (все ловятся), edge-дифф (19 кейсов — расхождений нет);
+    golden детерминирован. **Хвосты фазы 4: 4J готов, 4K (сценарии
+    новичков) — следующий шаг.**
 
 ## Фазы PLAN.md (§9)
 
@@ -354,7 +370,8 @@
 | Чистое правило владения системным прокси panic (фаза 4, 4D, D-033): `has_port`/`split_proxy_endpoint`/`proxy_server_is_ours`/`proxy_pac_is_ours` + константы; kill по точному пути — контракт порта Process (`kill_exact_path`, суперсет «по имени») | `panic.py` | 9632f25 | test_guard_core.py (goldens + живое сравнение + юниты) |
 | Чистое ядро updates (фаза 4, 4E, D-034): tray-база (`version_tuple`/`is_newer` — отдельный алгоритм от `versions.version_key`; `release_from`; `safe_url`; `parse_release`) + атомы omarchy (`strip_v`/`package_key`/`package_compare`/`is_outdated`; непакетный путь — `versions.version_key`); I/O и сценарии — фаза 5 | `updates.py` | 53951c0 | test_updates_core.py (96: goldens 88 кейсов + живое сравнение + юниты D-034) |
 | Чистое ядро transfer (фаза 4, 4F, D-035): tray-база (`settings_from` шов `known_keys`; `routes_payload` через routes 4B; `routes_for_export`; `coerce_setting` списки-строки; `mode_setting`) + атомы omarchy (`decode`/`count_links`/`coerce` списки-словари/`profile_map`/`routing_signature`/`enabled_routing_conflicts`/`fail`); оркестрация и зависимые (vpn/profiles) — фаза 5 | `transfer.py` | 68755cb | test_transfer_core.py (86: goldens 78 кейсов + живое сравнение + юниты D-035) |
-| Мастер настройки — чистый FSM (фаза 4, 4H, D-037): канонический omarchy-FSM (`STEPS`/`SKIPPABLE`/`blank`/`normalise`/`report`/`status`/`next`/`back`/`skip`/`finish`/`later`/`reset`/`configured`/`needs_run`; шов Clock `now`) + tray-хелпер `tray_is_done`; tray-класс `Wizard` (иная модель) + переходы — фаза 5+ | `wizard.py` | 2b5c50f | test_wizard_core.py (71: goldens 58 кейсов + живое сравнение + юниты D-037) |
+| Мастер настройки — чистый FSM (фаза 4, 4H, D-037): канонический omarchy-FSM (`STEPS`/`SKIPPABLE`/`blank`/`normalise`/`report`/`status`/`next`/`back`/`skip`/`finish`/`later`/`reset`/`configured`/`needs_run`; шов Clock `now`) + tray-хелпер `tray_is_done`; tray-переходы — закрыты в 4J (D-039) | `wizard.py` | 2b5c50f | test_wizard_core.py (71: goldens 58 кейсов + живое сравнение + юниты D-037) |
+| Wizard — tray-переходы (фаза 4, 4J, D-039, хвост D-037): функциональные `tray_*`-аналоги вендоренного класса `Wizard` — нормализация schema 1→2, `failed:<step>`, переходы `advance`/`next`/`back`/`fail`/`clear_failure`/`skip`/`set_result`/`note`/`reset`/`to_state`, шов Clock `now`, ошибки — ValueError как в оригинале; прикладной `needs_run` (I/O) остаётся в tray | `core/domain/wizard.py` | ac5ce8d | test_wizard_core.py (130: goldens 107 кейсов + живое сравнение переходов + юниты; фазз 3000 trial, 6 мутаций, edge-дифф) |
 
 ### Ядро — сервисы (`src/bypass_manager/core/services/`)
 
