@@ -401,6 +401,18 @@
     поймал многострочную f-строку до коммита (матрица CI 3.10-3.13).
     Shell/pystray — отложен до интеграции (обе стороны). Реальные
     windows-механизмы — CI (прецедент issue #2).
+36. **Фаза 5, подшаг 5D.1: healthprobe — оркестрация проб поверх портов**
+    (D-044, коммит e9dec03): `HealthProbeRunner` — I/O-слой проб поверх
+    портов Net/Http/Clock (решения — домен 4C): ветки via
+    direct/proxy/auto, expect (any/2xx/число/подстрока), tcp-пробы, швы
+    `builtin_probes`/`via_proxy` (встроенные пробы tray health.py,
+    1413 строк, переплетены с живыми — цель внедрения на rollout).
+    Честность: не подключено — warn не «ok»; мусор от шва (без числового
+    status) — честный отказ; не-числовой код порта — отказ; cfg
+    не-словарь — как отсутствие health_items. 31 тест с фейковыми
+    портами; ядро 1318+67. Проверки (5 циклов): ревью — три нечестные
+    ветки исправлены до коммита; 8 мутаций — все ловятся; edge-ревью
+    (+3 теста); достаточность; полная батарея + языковой скан чист.
 
 ## Фазы PLAN.md (§9)
 
@@ -461,6 +473,7 @@
 | Порт Locks — сериализация обновлений (§5.4.2, D-013) | `ports.py` | 7e435b1 | test_ports_contract.py |
 | Загрузчик манифеста через Fs-порт | `manifest/loader.py` | 7e435b1 | test_manifest_installer.py::TestLoader |
 | Установщик компонента: загрузка → sha256 ДО публикации → staging → атомарный rename → бэкап (лимит 3) → отказ при занятом файле (§5.4, D-014); `max_bytes=256 МБ` для ассетов | `manifest/installer.py` | 7e435b1, 8997014 | test_manifest_installer.py: хеш/отказы/прерывание/конкурентный запуск/max_bytes |
+| healthprobe — оркестрация health-проб поверх портов Net/Http/Clock (5D.1, хвост D-032): `HealthProbeRunner.run(cfg, items)` → `{"items", "verdict", "checked", "problems"}`; ветки via direct/proxy/auto + expect (any/2xx/число/подстрока) + tcp-пробы; швы `builtin_probes`/`via_proxy` (per-service вердикт-машины tray health.py — цель внедрения на rollout); решения — домен 4C (verdict/why/custom_item_state/нормализация); честность: не подключено — warn не «ok», мусор от шва — отказ | `core/services/healthprobe.py` | e9dec03 | test_healthprobe_service.py (31: фейковые порты; 8 мутаций ловятся) |
 | Механизм миграции данных на примитивах порта Fs (фаза 4, 4A, §11): `JsonLoad`/`load_json` (битый — копия `*.bak-<stamp>` с дедупликацией по содержимому + заметка; нечитаемый — честная ошибка; исключений наружу нет), `backup_file` (уникальное имя со счётчиком), `migrate_json_file` (чтение → transform → бэкап перед записью → запись только при изменении `json_norm` → отчёт; идемпотентен; ошибки transform не глотает) | `migrate.py` | 501b6fc | test_migrate_service.py (13: чек-лист §11 на фейковом Fs + независимость от расположения) |
 
 ### Платформы
