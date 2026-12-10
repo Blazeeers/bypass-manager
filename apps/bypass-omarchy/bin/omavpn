@@ -2978,6 +2978,15 @@ def build_xray(profile_index: int, node_index: int) -> dict:
     # (выше — она про ``get_configs``), теги нод из ``nodes()``, ``warn``
     # для предупреждений, путь ``XRAY_LOG``. Константы портов/тегов передаются
     # явно: значения приложения первичны, дефолты ядра — лишь API-удобство.
+    #
+    # issue #2.1: ядро bypass-manager должно быть импортируемо. В установленной
+    # раскладке install.sh кладёт его в ``~/.local/lib`` (рядом с omavpn_core —
+    # паттерн как у bin/omavpn-agent: ``parents[1]/lib`` на sys.path); в дереве
+    # исходников монорепо ядро берётся из окружения (venv/установка), а этот
+    # каталог просто отсутствует — вставка безвредна.
+    _lib = Path(__file__).resolve().parents[1] / "lib"
+    if _lib.is_dir() and str(_lib) not in sys.path:
+        sys.path.insert(0, str(_lib))
     from bypass_manager.core.domain import xrayconfig
 
     cfg, warnings = xrayconfig.transform_subscription_config(

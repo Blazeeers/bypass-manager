@@ -204,9 +204,7 @@ def _download_core(target: Path, timeout: int = 120) -> bool:
         for leaf, part in staged.items():
             if part.stat().st_size <= 1024 * 1024:
                 return False
-        for leaf, part in staged.items():
-            os.replace(part, target / wanted[leaf])
-        return True
+        return _replace_set(staged, target, wanted)
     except Exception:  # noqa: BLE001
         return False
     finally:
@@ -216,6 +214,55 @@ def _download_core(target: Path, timeout: int = 120) -> bool:
             except OSError:
                 pass
         shutil.rmtree(workdir, ignore_errors=True)
+
+
+def _replace_set(staged: dict[str, Path], target: Path,
+                 wanted: dict[str, str]) -> bool:
+    """Атомарная замена комплекта Xray (issue #2.4).
+
+    Прежний код заменял файлы по одному: сбой ``geoip.dat`` после успешного
+    ``xray.exe`` оставлял новый исполняемый файл со старыми geo-файлами —
+    нербаботоспособный комплект при ``False`` наружу. Теперь: сначала старые
+    файлы отдаляются в ``*.bak-<pid>``, затем заменяется весь набор; при сбое
+    любой замены — откат (прежний рабочий комплект остаётся целым). Успех —
+    бэкапы удаляются. Все переходы — ``os.replace`` (атомарный rename в
+    пределах одного каталога); исключения отката — best-effort.
+    """
+    backed_up: dict[str, Path] = {}
+    placed: list[str] = []
+    try:
+        for leaf in staged:
+            existing = target / wanted[leaf]
+            if existing.is_file():
+                bak = target / f"{existing.name}.bak-{os.getpid()}"
+                os.replace(existing, bak)
+                backed_up[leaf] = bak
+        for leaf, part in staged.items():
+            os.replace(part, target / wanted[leaf])
+            placed.append(leaf)
+    except OSError:
+        for leaf in placed:
+            placed_path = target / wanted[leaf]
+            try:
+                if leaf in backed_up:
+                    os.replace(backed_up[leaf], placed_path)
+                else:
+                    placed_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        for leaf, bak in backed_up.items():
+            if leaf not in placed:
+                try:
+                    os.replace(bak, target / wanted[leaf])
+                except OSError:
+                    pass
+        return False
+    for bak in backed_up.values():
+        try:
+            bak.unlink(missing_ok=True)
+        except OSError:
+            pass
+    return True
 
 
 # ---- ссылки: подписка и свои конфиги --------------------------------------
@@ -742,8 +789,9 @@ def build_config(server: dict, port: int, extra_domains: list[str] | None = None
 
 
 # 3E (D-029): ``_ordered_outbounds``/``_normalise_domains``/``_domain_rule`` —
-# в ядре (``bypass_manager.core.domain.xraygeneration``), копия routes-
-# зависимостей живёт там же до слияния фазы 4.
+# в ядре (``bypass_manager.core.domain.xraygeneration``); его routes-
+# зависимости с фазы 4 (4B) — настоящие модули ядра (``.routes``/``.config``),
+# не копии.
 
 def config_path() -> Path:
     return config.config_dir() / "xray-config.json"

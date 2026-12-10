@@ -665,6 +665,33 @@ warn "Без root установка продолжится: CLI и виджет
 say "Ставлю CLI в $LOCAL_BIN/omavpn"
 install -m 0755 "$HERE/bin/omavpn" "$LOCAL_BIN/omavpn"
 
+# --- Общее ядро bypass-manager (issue #2.1) ---------------------------------
+# CLI ``omavpn`` делегирует ядру генерацию конфига Xray и разбор ссылок (3E);
+# в чистой установке ядра нет — первое подключение падает ModuleNotFoundError.
+# Кладём ядро в ~/.local/lib (рядом с omavpn_core): bin/omavpn добавляет этот
+# каталог на sys.path (паттерн bin/omavpn-agent: parents[1]/lib). Источник —
+# src/ корня монорепо; вне монорепо ядра нет — установка не ломается.
+BYPASS_CORE_LIB="$HOME_DIR/.local/lib"
+BYPASS_SRC="$HERE/../../src/bypass_manager"
+if [ -d "$BYPASS_SRC" ]; then
+  say "Ставлю общее ядро bypass-manager в $BYPASS_CORE_LIB…"
+  install -d -m 0755 "$BYPASS_CORE_LIB"
+  # staging + подмена: копия во временный каталог, затем mv новой версии на
+  # место старой (старая — в .old и удаляется); сбой копирования не оставляет
+  # полурабочего ядра.
+  STAGE_CORE="$BYPASS_CORE_LIB/.bypass_manager.stage.$$"
+  rm -rf "$STAGE_CORE"
+  cp -R "$BYPASS_SRC" "$STAGE_CORE"
+  rm -rf "$BYPASS_CORE_LIB/bypass_manager.old"
+  if [ -d "$BYPASS_CORE_LIB/bypass_manager" ]; then
+    mv "$BYPASS_CORE_LIB/bypass_manager" "$BYPASS_CORE_LIB/bypass_manager.old"
+  fi
+  mv "$STAGE_CORE" "$BYPASS_CORE_LIB/bypass_manager"
+  rm -rf "$BYPASS_CORE_LIB/bypass_manager.old"
+else
+  warn "Ядро bypass-manager не найдено ($BYPASS_SRC) — конфиг Xray не сгенерировать."
+fi
+
 # --- zapret-скрипты ---------------------------------------------------------
 # omavpn-zapret2-install ищет соседей рядом с собой (бандл — bin/../zapret) или
 # в установленной раскладке ~/.local/share/omavpn/zapret. Без этих файлов

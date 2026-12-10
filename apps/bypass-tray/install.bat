@@ -21,6 +21,17 @@ if errorlevel 1 (
   echo Не удалось установить пакет. Приложение всё равно работает через run.bat.
 )
 
+rem issue #2.2: общее ядро bypass-manager (корень монорепо) — приложение
+rem делегирует ему генерацию конфига и разбор ссылок (3E); без ядра чистая
+rem установка падает на первом подключении. run.bat даёт PYTHONPATH только
+rem для src/ этого пакета, поэтому ядро ставится в то же окружение.
+call ".venv\Scripts\pip.exe" install -e ..\..
+if errorlevel 1 (
+  echo.
+  echo Не удалось установить общее ядро bypass-manager (корень монорепо) —
+  echo конфиг Xray генерироваться не будет (issue #2).
+)
+
 echo.
 echo Готово. Запуск: run.bat
 echo Проверка статусов без трея: ".venv\Scripts\python.exe" -m bypass_tray --status

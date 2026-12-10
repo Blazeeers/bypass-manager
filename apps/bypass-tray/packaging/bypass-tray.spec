@@ -14,22 +14,36 @@ DATA = ROOT / "data"
 WEB = SRC / "bypass_tray" / "web"
 ICON = ROOT / "packaging" / "bypass-tray.ico"
 VERSION_FILE = ROOT / "packaging" / "version_info.txt"
+# Manifest bypass-manager (единый источник пинов компонентов): в исходном
+# дереве manager.find_manifest_path ищет его вверх от __file__, но в собранном
+# приложении (__file__ внутри _MEIPASS) поиска «вверх» нет — манифест должен
+# лежать в bundle. Корень монорепо — ROOT.parent.parent (ROOT = apps/bypass-tray).
+MANIFEST = ROOT.parent.parent / "manifest" / "components.json"
+# issue #2.2: общее ядро bypass-manager (корень монорепо, src-layout) —
+# приложение делегирует ему генерацию конфига/разбор ссылок (3E); в собранном
+# архиве ядро должно быть импортируемо, поэтому src монорепо на pathex, а
+# подмодули (ленивые импорты PyInstaller сам не видит) — в hiddenimports.
+MONOREPO_SRC = ROOT.parent.parent / "src"
 
 # web/ кладём в корень сборки: web_window.web_root() ищет <_MEIPASS>/web и
 # <exe>/web. pywebview тянет pythonnet/clr в рантайме — их подмодули и данные
 # PyInstaller сам не видит, поэтому собираем явно.
 hiddenimports = (collect_submodules("pystray")
                  + collect_submodules("webview")
+                 + collect_submodules("bypass_manager")
                  + ["PIL._tkinter_finder", "clr", "clr_loader", "pythonnet"])
 
 a = Analysis(
     [str(LAUNCHER)],
-    pathex=[str(SRC)],
+    pathex=[str(SRC), str(MONOREPO_SRC)],
     binaries=[],
     datas=[(str(BIN), "bin"), (str(DATA), "data"),
            (str(WEB), "web"),
            (str(ROOT / "LICENSE"), "."),
-           (str(ROOT / "THIRD_PARTY.md"), ".")]
+           (str(ROOT / "THIRD_PARTY.md"), "."),
+           # issue #2.3: манифест в bundle — иначе find_manifest_path в
+           # frozen-сборке не находит его вне дерева исходников
+           (str(MANIFEST), "manifest")]
           + collect_data_files("webview"),
     hiddenimports=hiddenimports,
     hookspath=[],

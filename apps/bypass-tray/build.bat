@@ -27,9 +27,14 @@ call ".venv\Scripts\pip.exe" install -r requirements.txt -r requirements-build.t
 if errorlevel 1 ( echo [!] Не удалось поставить зависимости & pause & exit /b 1 )
 
 echo [3/5] Готовлю bin: ядро Xray и список Re:filter...
-set "PYTHONPATH=%CD%\src"
-call ".venv\Scripts\python.exe" -c "from bypass_tray import blocked, xray; blocked.ensure(); print('xray:', xray.ensure_core())"
-if errorlevel 1 ( echo [!] Не удалось подготовить bin & pause & exit /b 1 )
+rem issue #2.2: общее ядро bypass_manager живёт в корне монорепо (src/) —
+rem на пути сборки, иначе ленивый импорт в xray/_download_core падает.
+set "PYTHONPATH=%CD%\src;%CD%\..\..\src"
+rem issue #2.2: сборка обязана ПАДАТЬ внятно, если Xray не подготовлен
+rem (раньше print('xray:', None) завершался кодом 0 и сборка молча шла
+rem дальше без ядра).
+call ".venv\Scripts\python.exe" -c "from bypass_tray import blocked, xray; blocked.ensure(); import sys; _core = xray.ensure_core(); print('xray:', _core); sys.exit(0 if _core else 1)"
+if errorlevel 1 ( echo [!] Не удалось подготовить bin (ядро Xray) & pause & exit /b 1 )
 
 echo [4/5] Рисую иконку...
 call ".venv\Scripts\python.exe" packaging\make_icon.py
