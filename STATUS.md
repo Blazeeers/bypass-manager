@@ -426,6 +426,20 @@
     швы; собственный тест переписан после обнаружения бэкофф-логики в
     утверждении); достаточность; полная батарея. Шаги heal остальных
     сервисов (tgws/tun/zapret/routes) — на внедрении с адаптерами 5B/5C.
+38. **Фаза 5, подшаг 5D.3: panicrun — движок аварийного выключения**
+    (D-046, коммит 6abdf7a): `PanicRunner.disable_all(steps)` — отчёт
+    по шагам с изоляцией, честный skipped (нет обработчика/отказ прав/
+    дедлайн), пробой в конце (omarchy _probe_step — проба не валит
+    отчёт); **дедлайн 200 с** (PLAN §4/§9) — бюджет запуска шагов,
+    зависший обработчик вытеснить нельзя (таймауты — дело швов).
+    Лексика результата — tray ok/error/skipped (канон); omarchy
+    done/failed → ok/error на внедрении; порядок шагов — дело
+    вызывающего (стороны различаются). Тексты omarchy — дословно (7 из
+    7 сверены). 18 тестов с фейковыми часами/пробой/прогрессом; ядро
+    1357+67. Проверки (5 циклов): сверка текстов/решений с обеими
+    сторонами; 8 мутаций — все ловятся; edge-ревью (+3 теста: пустой
+    план, None id/title, не-булев ответ пробы); достаточность; полная
+    батарея + языковой скан чист.
 
 ## Фазы PLAN.md (§9)
 
@@ -488,6 +502,7 @@
 | Установщик компонента: загрузка → sha256 ДО публикации → staging → атомарный rename → бэкап (лимит 3) → отказ при занятом файле (§5.4, D-014); `max_bytes=256 МБ` для ассетов | `manifest/installer.py` | 7e435b1, 8997014 | test_manifest_installer.py: хеш/отказы/прерывание/конкурентный запуск/max_bytes |
 | healthprobe — оркестрация health-проб поверх портов Net/Http/Clock (5D.1, хвост D-032): `HealthProbeRunner.run(cfg, items)` → `{"items", "verdict", "checked", "problems"}`; ветки via direct/proxy/auto + expect (any/2xx/число/подстрока) + tcp-пробы; швы `builtin_probes`/`via_proxy` (per-service вердикт-машины tray health.py — цель внедрения на rollout); решения — домен 4C (verdict/why/custom_item_state/нормализация); честность: не подключено — warn не «ok», мусор от шва — отказ | `core/services/healthprobe.py` | e9dec03 | test_healthprobe_service.py (31: фейковые порты; 8 мутаций ловятся) |
 | guardheal — машина эскалации VPN-серверов (5D.2, хвост D-033): `GuardHealPolicy` (reset/snapshot/sync_network/heal_vpn) — решения доменный guard 4D (бэкоффы 15/30/60, лимит 5, broken_services, escalation_snapshot — импорт), состояние явное (замена глобалов tray), швы network_key_fn/switch_server_fn/tun_running_fn/escalate_fn/clock/on_event; тексты действий — копия tray (сверка в рантайме); TUN-guard, оверрайд маршрутов (сбой не закрепляет, повтор отсекается), exclude host+name | `core/services/guardheal.py` | 2f63341 | test_guardheal_service.py (21: фейковые швы; 8 мутаций ловятся) |
+| panicrun — движок аварийного выключения (5D.3, хвост D-033; PLAN §4/§9 «дедлайн 200 с»): `PanicRunner.disable_all(steps)` → отчёт {"ok", "steps", "internet_direct", "internet_note", "deadline", "elapsed"}; дедлайн — бюджет запуска шагов (после исчерпания — честный skipped); изоляция шагов (tray disable_all + omarchy _run_guard/_needs_privileges/_probe_step — тексты дословно); лексика tray ok/error/skipped (omarchy done/failed → ok/error на внедрении); ok-итог: ни одного error + интернет не ответил ошибкой | `core/services/panicrun.py` | 6abdf7a | test_panicrun_service.py (18: фейковые часы/проба/прогресс; 8 мутаций ловятся) |
 | Механизм миграции данных на примитивах порта Fs (фаза 4, 4A, §11): `JsonLoad`/`load_json` (битый — копия `*.bak-<stamp>` с дедупликацией по содержимому + заметка; нечитаемый — честная ошибка; исключений наружу нет), `backup_file` (уникальное имя со счётчиком), `migrate_json_file` (чтение → transform → бэкап перед записью → запись только при изменении `json_norm` → отчёт; идемпотентен; ошибки transform не глотает) | `migrate.py` | 501b6fc | test_migrate_service.py (13: чек-лист §11 на фейковом Fs + независимость от расположения) |
 
 ### Платформы
