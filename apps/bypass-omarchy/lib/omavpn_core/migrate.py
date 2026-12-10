@@ -11,7 +11,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 import time
 from pathlib import Path
@@ -27,32 +26,30 @@ __all__ = ["migrate_legacy"]
 _DIRECT_FILES = ("direct_domains.txt", "direct_cidrs.txt", "direct_processes.txt")
 
 
+def _core():
+    """Атомы миграции — в ядре (4A.2/D-048: побайтовые копии живым сравнением
+    сверены с вендоренным оригиналом). Ленивый импорт — паттерн 3E: приложение
+    не ломается на импорте без установленного ядра; миграция без ядра всё
+    равно не выполнима, ImportError поднимется на первом вызове."""
+    from bypass_manager.core.domain import migrate as core_migrate
+    return core_migrate
+
+
 def _truthy(value: Any) -> bool:
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, (int, float)):
-        return bool(value)
-    if isinstance(value, str):
-        return value.strip().lower() in {"1", "true", "yes", "on", "да"}
-    return False
+    """Значение старого файла как bool (логика — ядро, 4A.2/D-048)."""
+    return _core().truthy(value)
 
 
 def _as_int(value: Any, default: int = 0) -> int:
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return default
+    return _core().as_int(value, default)
 
 
 def _as_float(value: Any, default: float = 0.0) -> float:
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return default
+    return _core().as_float(value, default)
 
 
 def _json_norm(value: Any) -> str:
-    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return _core().json_norm(value)
 
 
 def _state_body(state: dict) -> str:
@@ -61,7 +58,11 @@ def _state_body(state: dict) -> str:
 
 
 def _count_entries(path: Path, notes: list[str]) -> int:
-    """Строк-записей в direct-списке: без пустых и комментариев (в т.ч. в конце)."""
+    """Строк-записей в direct-списке: без пустых и комментариев (в т.ч. в конце).
+
+    Чтение файла и заметки — прикладные (ядерный атом принимает текст);
+    подсчёт — ядро (4A.2/D-048).
+    """
     try:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
@@ -69,46 +70,21 @@ def _count_entries(path: Path, notes: list[str]) -> int:
     except OSError as exc:
         notes.append(f"{path.name}: не читается ({exc}) — пропущен")
         return 0
-    count = 0
-    for line in text.splitlines():
-        entry = line.split("#", 1)[0].strip()
-        if entry:
-            count += 1
-    return count
+    return _core().count_entries(text)
 
 
 def _norm_domain(value: Any) -> str:
-    return str(value or "").strip().lower().rstrip(".")
+    return _core().norm_domain(value)
 
 
 def _route_overrides(raw: Any, notes: list[str]) -> list[dict]:
-    """Старый ``route_overrides.json`` → список записей ``state.routes.overrides``."""
-    if not isinstance(raw, dict):
-        return []
-    result: list[dict] = []
-    for domain, value in raw.items():
-        name = _norm_domain(domain)
-        if not name:
-            continue
-        if isinstance(value, str):
-            value = {"path": value}
-        if not isinstance(value, dict):
-            notes.append(f"route_overrides.json: запись {name} не объект — пропущена")
-            continue
-        path = str(value.get("path") or "").strip().lower()
-        if path not in ("direct", "proxy"):
-            notes.append(f"route_overrides.json: у {name} неизвестный путь {path!r} — пропущена")
-            continue
-        result.append(
-            {
-                "domain": name,
-                "path": path,
-                "reason": str(value.get("reason") or "").strip(),
-                "since": _as_int(value.get("ts"), 0),
-            }
-        )
-    result.sort(key=lambda item: item["domain"])
-    return result
+    """Старый ``route_overrides.json`` → список записей ``state.routes.overrides``.
+
+    Логика — ядро (побайтовая копия, 4A.2/D-048): строковое значение →
+    ``{"path": value}``; не-объекты и неизвестные пути — заметка и пропуск;
+    сортировка по домену.
+    """
+    return _core().route_overrides(raw, notes)
 
 
 def _telegram_summary(probe: dict) -> dict:

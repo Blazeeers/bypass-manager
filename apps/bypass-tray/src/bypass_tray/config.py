@@ -792,16 +792,15 @@ def normalise_tun_enabled(value) -> bool:
 
 
 def normalise_auto_update_components(value) -> bool:
-    """Автообновление компонентов. Мусор выключает, а не включает."""
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, (int, float)):
-        return bool(value)
-    if isinstance(value, str):
-        # Ручной config.json пишут и строками: "true"/"1" должны включать,
-        # а не молча выключать фоновую установку.
-        return value.strip().lower() in ("1", "true")
-    return False
+    """Автообновление компонентов. Мусор выключает, а не включает.
+
+    4A.2 (D-030/D-048): логика — в ядре (``bypass_manager.core.domain.migrate``,
+    побайтовая копия этого тела); ленивый импорт — паттерн 3E.
+    """
+    from bypass_manager.core.domain.migrate import (
+        normalise_auto_update_components as _core_normalise,
+    )
+    return _core_normalise(value)
 
 
 def normalise_tgws_manual_off(value) -> bool:
@@ -966,18 +965,23 @@ def _migrate_routes(cfg: dict) -> None:
     direct берётся из ``xray_direct_domains``, proxy — из
     ``xray_extra_domains``; при конфликте побеждает direct. Старые ключи
     очищаются, чтобы правила больше не дублировались.
+
+    4A.2 (D-048): доменные атомы — ядро (``core.domain.routes`` —
+    побайтовая копия tray-базы, 4B); импорт в точке использования — по
+    образцу прежнего локального (config.py грузится рано, модульные связи
+    не плодим).
     """
-    from . import routes  # локальный импорт: routes сам импортирует config
+    from bypass_manager.core.domain import routes as core_routes
 
     mapping: dict[str, str] = {}
     for raw in cfg.get("xray_direct_domains") or []:
-        ok, _reason = routes.is_valid_domain(raw)
-        name = routes.normalize_user_domain(raw)
+        ok, _reason = core_routes.is_valid_domain(raw)
+        name = core_routes.normalize_user_domain(raw)
         if ok and name:
             mapping.setdefault(name, "direct")
     for raw in cfg.get("xray_extra_domains") or []:
-        ok, _reason = routes.is_valid_domain(raw)
-        name = routes.normalize_user_domain(raw)
+        ok, _reason = core_routes.is_valid_domain(raw)
+        name = core_routes.normalize_user_domain(raw)
         if ok and name and name not in mapping:
             mapping[name] = "proxy"
     cfg["xray_routes"] = mapping
