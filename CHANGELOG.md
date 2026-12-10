@@ -6,6 +6,42 @@
 
 ## [Unreleased]
 
+### Добавлено (фаза 5, подшаг 5A: platforms/common.py — реализации портов)
+- Начало фазы 5 (решение владельца 10.12.2026: «добивать фазу 5
+  полностью»); план подшагов 5A–5H озвучен до кода (D-041). Место
+  реализаций диктуют правила импортов CI: прямой I/O запрещён в
+  `core/*` и в `platforms/base.py` — значит кроссплатформенные
+  реализации портов живут в `platforms/common.py`.
+- `platforms/common.py` (491 строка): `SystemClock`, `LocalFs`
+  (атомарная запись temp+`os.replace`, бэкапы bak1..bakN с лимитом),
+  `AppPaths` (явные каталоги + `from_xdg` XDG/песочница + `from_appdata`
+  %APPDATA%; HOME — из того же `environ`), `LockFileLocks` (O_CREAT|
+  O_EXCL, stale 300 с, санитизация ключа), `UrllibHttp` (HTTPError→
+  (код, пустое тело), max_bytes→OSError, UA — параметр), `SocketNet`
+  (`tcp_probe` сокетом мс/-1; `default_gateway`: ip → route -n →
+  route print, ошибка → None), `SubprocessProcess` (run/start;
+  `kill_exact_path` только по точному пути exe: POSIX `/proc/<pid>/exe`
+  + «(deleted)» + SIGTERM, Windows PowerShell Get-CimInstance+Stop-Process;
+  `list_by_name`: /proc comm/tasklist CSV), `LoggingNotify`,
+  `FileSecretsStore` (JSON через Fs, chmod 0600 POSIX, битый файл —
+  честная ошибка).
+- База LocalFs/LockFileLocks/UrllibHttp — tray `manager.py` (шаг A,
+  D-017): AST-дифф — LocalFs/LockFileLocks идентичны оригиналу,
+  UrllibHttp — только обобщение UA. Дедупликация с manager.py — на
+  шагах внедрения (5E/5F).
+- `tests/test_platforms_common.py` (45 тестов): контракт (isinstance
+  каждого протокола) + реальное POSIX-поведение (tmp-каталоги,
+  локальный сокет, /proc, сигналы) + Windows-ветки мок-тестами
+  (конструкция команд, разбор вывода, диспетчер os.name).
+- Ядро 1196 passed + 67 подтестов; правила импортов 6 passed; ruff
+  чисто; приложения на базе (не менялись). Проверки (5 циклов):
+  AST-дифф с manager.py; 9 мутаций во все классы — все ловятся;
+  edge-ревью (ветка «(deleted)» exe, root_env пустой; исправлена
+  автономность `environ` — HOME читался из процесса); ручной разбор
+  ветвей (остаток — защитные OSError); полная батарея. Windows-ветки —
+  мок-верификация конструкции/разбора, реальная платформа — CI windows
+  (прецедент issue #2).
+
 ### Добавлено (фаза 4, подшаг 4K: presets — сценарии новичков, хвост D-036)
 - Хвост D-036 закрыт по решению владельца (10.12.2026): сценарии
   новичков — чистая логика (каталог + нормализация значений), I/O на

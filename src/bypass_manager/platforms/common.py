@@ -1,0 +1,491 @@
+"""Кроссплатформенные реализации портов ядра (PLAN.md §7, фаза 5, подшаг 5A).
+
+Правила слоёв (tests/test_import_rules.py): ``core`` чист, ``platforms/
+base.py`` — только сигнатуры; прямой I/O в ``platforms`` разрешён. Здесь —
+реализации портов (``core.services.ports``), не зависящие от
+платформенных механизмов ОС: их приложения подставляют в сервисы ядра
+(или платформенные адаптеры ``platforms.linux``/``platforms.windows``
+переопределяют отдельные методы нативными механизмами).
+
+База LocalFs/LockFileLocks/UrllibHttp — ``bypass-tray manager.py`` (фаза 1,
+шаг A, D-017): код обкатан сьютoм tray; здесь обобщён (User-Agent —
+параметр конструктора). Дедупликация с manager.py — на шаге внедрения
+(сьют tray зелёный после каждого шага).
+
+Windows-ветки (шлюз, kill/list по имени) верифицируются мок-тестами
+конструкции команд и разбора вывода; реальная платформа — CI windows
+(прецедент issue #2). POSIX-ветки (``/proc``, сигналы) исполнимы и
+проверяемы на Linux напрямую.
+"""
+
+from __future__ import annotations
+
+import csv
+import io
+import json
+import logging
+import os
+import re
+import shutil
+import signal
+import socket
+import subprocess
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+#: Имя каталога лок-файлов по умолчанию (стабильно для пользователя).
+LOCK_DIR_NAME = "bypass-manager-locks"
+#: Лок-файл старше этого времени считается брошенным мёртвым процессом.
+LOCK_STALE_SECONDS = 300.0
+#: User-Agent загрузок по умолчанию (приложения передают свой).
+DEFAULT_USER_AGENT = "bypass-manager"
+#: Таймаут служебных команд (шлюз, tasklist, PowerShell) в секундах.
+_SERVICE_CMD_TIMEOUT = 10.0
+_WIN_CMD_TIMEOUT = 30.0
+
+
+class SystemClock:
+    """Порт Clock: системное время и паузы (ядро не зовёт time напрямую)."""
+
+    def now(self) -> float:
+        return time.time()
+
+    def sleep(self, seconds: float) -> None:
+        time.sleep(seconds)
+
+
+class LocalFs:
+    """Порт Fs на pathlib. Атомарная запись — временный файл + ``os.replace``
+    (на Windows ``Path.rename`` существующую цель НЕ заменяет — WinError 183,
+    урок CI 09.12.2026)."""
+
+    def read_text(self, path: Path) -> str:
+        return path.read_text(encoding="utf-8")
+
+    def read_bytes(self, path: Path) -> bytes:
+        return path.read_bytes()
+
+    def write_text(self, path: Path, text: str, *,
+                   atomic: bool = True) -> None:
+        self._write(path, text.encode("utf-8"), atomic)
+
+    def write_bytes(self, path: Path, data: bytes, *,
+                    atomic: bool = True) -> None:
+        self._write(path, data, atomic)
+
+    def _write(self, path: Path, data: bytes, atomic: bool) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if not atomic:
+            path.write_bytes(data)
+            return
+        temp = path.with_name(path.name + f".tmp-{os.getpid()}")
+        try:
+            temp.write_bytes(data)
+            os.replace(temp, path)
+        finally:
+            try:
+                temp.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    def exists(self, path: Path) -> bool:
+        return path.exists()
+
+    def remove(self, path: Path, *, missing_ok: bool = True) -> None:
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            if not missing_ok:
+                raise
+
+    def mkdir(self, path: Path, *, parents: bool = True) -> None:
+        path.mkdir(parents=parents, exist_ok=True)
+
+    def rename(self, src: Path, dst: Path) -> None:
+        os.replace(src, dst)
+
+    def listdir(self, path: Path) -> list[Path]:
+        return sorted(path.iterdir())
+
+    def backup(self, path: Path, *, limit: int = 3) -> None:
+        """Копии ``<файл>.bak1`` (свежайшая) … ``<файл>.bak<limit>``."""
+        if not path.is_file():
+            return
+        for index in range(limit, 1, -1):
+            older = path.with_name(f"{path.name}.bak{index - 1}")
+            newer = path.with_name(f"{path.name}.bak{index}")
+            if older.is_file():
+                os.replace(older, newer)
+        shutil.copy2(path, path.with_name(f"{path.name}.bak1"))
+
+
+class AppPaths:
+    """Порт Paths: каталоги данных/состояния/кэшей.
+
+    Конструктор принимает явные каталоги (приложение решает само — tray
+    portable: ``bin``/``data`` рядом с exe). Фабрики — конвенции PLAN §11:
+    ``from_xdg`` (Linux: XDG-переменные + песочница через env-корень,
+    семантика omarchy ``paths.py``) и ``from_appdata`` (Windows: %APPDATA%).
+    Каталоги не создаются: создание — дело ``Fs.mkdir`` при первом использовании.
+    """
+
+    def __init__(self, data_dir: Path | str, state_dir: Path | str | None = None,
+                 cache_dir: Path | str | None = None) -> None:
+        self._data = Path(data_dir)
+        self._state = Path(state_dir) if state_dir is not None \
+            else self._data / "state"
+        self._cache = Path(cache_dir) if cache_dir is not None \
+            else self._data / "cache"
+
+    def data_dir(self) -> Path:
+        return self._data
+
+    def state_dir(self) -> Path:
+        return self._state
+
+    def cache_dir(self) -> Path:
+        return self._cache
+
+    @classmethod
+    def from_xdg(cls, app_name: str, *, root_env: str | None = None,
+                 environ: dict[str, str] | None = None) -> AppPaths:
+        """XDG-конвенция Linux; ``root_env`` задан и установлен — все
+        каталоги строго под песочницей (иначе тест с XDG-* мог бы записать
+        в рабочий конфиг — семантика omarchy ``paths.py``)."""
+        env = os.environ if environ is None else environ
+        root_value = env.get(root_env, "").strip() if root_env else ""
+        if root_value:
+            root = Path(root_value).expanduser()
+            return cls(root / ".config" / app_name,
+                       root / ".local" / "state" / app_name,
+                       root / ".cache" / app_name)
+
+        def _home() -> Path:
+            # HOME из того же окружения, что и остальные переменные
+            # (параметр ``environ`` автономен: тест не зависит от процесса)
+            value = env.get("HOME", "").strip()
+            return Path(value).expanduser() if value else Path.home()
+
+        def _xdg(var: str, home_suffix: Path) -> Path:
+            value = env.get(var, "").strip()
+            base = Path(value).expanduser() if value \
+                else _home() / home_suffix
+            return base / app_name
+
+        return cls(_xdg("XDG_CONFIG_HOME", Path(".config")),
+                   _xdg("XDG_STATE_HOME", Path(".local") / "state"),
+                   _xdg("XDG_CACHE_HOME", Path(".cache")))
+
+    @classmethod
+    def from_appdata(cls, app_name: str,
+                     environ: dict[str, str] | None = None) -> AppPaths:
+        """Windows-конвенция: %APPDATA%/<app> (state/cache — внутри)."""
+        env = os.environ if environ is None else environ
+        appdata = env.get("APPDATA", "").strip()
+        if appdata:
+            base = Path(appdata)
+        else:
+            home = env.get("HOME", "").strip()
+            base = (Path(home) if home else Path.home()) \
+                / "AppData" / "Roaming"
+        root = base / app_name
+        return cls(root, root / "state", root / "cache")
+
+
+class LockFileLocks:
+    """Порт Locks: лок-файл в стабильном каталоге, ожидание до timeout.
+
+    Лок-файл старше ``LOCK_STALE_SECONDS`` считается брошенным мёртвым
+    процессом и отбирается. Механика portable (O_CREAT|O_EXCL) — работает
+    и на Windows, и на Linux без fcntl/msvcrt (копия tray manager.py).
+    """
+
+    def __init__(self, lock_dir: Path | None = None) -> None:
+        self._dir = lock_dir or (
+            Path(tempfile.gettempdir()) / LOCK_DIR_NAME)
+
+    def _path(self, key: str) -> Path:
+        safe = re.sub(r"[^A-Za-z0-9._-]+", "_", key)
+        return self._dir / f"{safe}.lock"
+
+    def acquire(self, key: str, timeout: float = 10.0) -> bool:
+        path = self._path(key)
+        deadline = time.monotonic() + max(float(timeout), 0.0)
+        try:
+            self._dir.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            return False
+        while True:
+            try:
+                descriptor = os.open(
+                    path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            except FileExistsError:
+                try:
+                    age = time.time() - path.stat().st_mtime
+                except OSError:
+                    age = 0.0
+                if age > LOCK_STALE_SECONDS:
+                    try:
+                        path.unlink()
+                        continue
+                    except OSError:
+                        pass
+                if time.monotonic() >= deadline:
+                    return False
+                time.sleep(0.05)
+                continue
+            except OSError:
+                return False
+            try:
+                os.write(descriptor, f"{os.getpid()}\n".encode("utf-8"))
+            finally:
+                os.close(descriptor)
+            return True
+
+    def release(self, key: str) -> None:
+        try:
+            self._path(key).unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+class UrllibHttp:
+    """Порт Http на urllib: HTTPError → ``(code, пустое тело)``.
+
+    Сетевые ошибки (URLError и производные — потомки OSError) подымаются
+    наверх: ядровой обвязке они видны как «сеть недоступна». User-Agent —
+    параметр (приложения передают свой: tray — ``bypass-tray``).
+    """
+
+    def __init__(self, user_agent: str = DEFAULT_USER_AGENT) -> None:
+        self._user_agent = user_agent
+
+    def get(self, url: str, *, timeout: float = 25.0,
+            max_bytes: int = 512 * 1024) -> tuple[int, bytes]:
+        request = urllib.request.Request(
+            url, headers={"User-Agent": self._user_agent})
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                data = response.read(max_bytes + 1)
+        except urllib.error.HTTPError as exc:
+            return exc.code, b""
+        if len(data) > max_bytes:
+            raise OSError(f"ответ больше {max_bytes} байт: {url}")
+        return 200, data
+
+
+class SocketNet:
+    """Порт Net: TCP-пробы сокетом + шлюз по умолчанию служебной командой.
+
+    ``tcp_probe`` — чистый socket (кроссплатформенно); ``default_gateway`` —
+    разбор вывода ``ip -4 route``/``route -n`` (POSIX) или ``route print``
+    (Windows); при любой ошибке — ``None`` (ядро не падает).
+    """
+
+    def tcp_probe(self, host: str, port: int, *,
+                  timeout: float = 5.0) -> int:
+        started = time.monotonic()
+        try:
+            with socket.create_connection((host, port), timeout=timeout):
+                pass
+        except OSError:
+            return -1
+        return max(0, int((time.monotonic() - started) * 1000))
+
+    def default_gateway(self) -> str | None:
+        try:
+            if os.name == "nt":
+                return self._win_gateway()
+            return self._posix_gateway()
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return None
+
+    @staticmethod
+    def _run(cmd: list[str]) -> str:
+        completed = subprocess.run(cmd, capture_output=True, text=True,
+                                   timeout=_SERVICE_CMD_TIMEOUT)
+        if completed.returncode != 0:
+            raise ValueError(f"команда {cmd[0]} вернула "
+                             f"{completed.returncode}")
+        return completed.stdout
+
+    def _posix_gateway(self) -> str | None:
+        # основная команда: ip (iproute2); при отказе — фолбэк route -n
+        # (net-tools): любая ошибка одной не отменяет проверку другой
+        try:
+            tokens = self._run(["ip", "-4", "route", "show",
+                                "default"]).split()
+            for index, token in enumerate(tokens):
+                if token == "via" and index + 1 < len(tokens):
+                    return tokens[index + 1]
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+        try:
+            for line in self._run(["route", "-n"]).splitlines():
+                parts = line.split()
+                if len(parts) >= 2 and parts[0] == "0.0.0.0" \
+                        and "UG" in line:
+                    return parts[1]
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+        return None
+
+    def _win_gateway(self) -> str | None:
+        for line in self._run(["route", "print", "0.0.0.0"]).splitlines():
+            parts = line.split()
+            if len(parts) >= 3 and parts[0] == "0.0.0.0" \
+                    and parts[1] == "0.0.0.0":
+                return parts[2]
+        return None
+
+
+class SubprocessProcess:
+    """Порт Process: запуск/остановка через subprocess.
+
+    ``kill_exact_path`` — ТОЛЬКО по точному пути исполняемого файла
+    (урок bypass-omarchy 4.0.12: убийство по имени задевает чужие
+    процессы): POSIX — сверка ``/proc/<pid>/exe`` + SIGTERM; Windows —
+    PowerShell Get-CimInstance по точному ExecutablePath + Stop-Process.
+    Платформенные адаптеры могут переопределить нативными механизмами.
+    """
+
+    def run(self, argv: list[str], *,
+            timeout: float | None = None) -> tuple[int, str, str]:
+        """Синхронный запуск: (код, stdout, stderr). По таймауту —
+        ``subprocess.TimeoutExpired`` (решение о реакции — на вызывающем)."""
+        completed = subprocess.run(argv, capture_output=True, text=True,
+                                   timeout=timeout)
+        return completed.returncode, completed.stdout, completed.stderr
+
+    def start(self, argv: list[str]) -> int:
+        """Фоновый запуск, возврат PID."""
+        return subprocess.Popen(argv).pid
+
+    def kill_exact_path(self, path: Path) -> bool:
+        """Убить процессы с ТОЧНЫМ путём exe; True — убит хотя бы один."""
+        if os.name == "nt":
+            return self._win_kill_exact_path(path)
+        return self._posix_kill_exact_path(path)
+
+    def list_by_name(self, name: str) -> list[int]:
+        """PID процессов с именем ``name`` (без убийства)."""
+        if os.name == "nt":
+            return self._win_list_by_name(name)
+        return self._posix_list_by_name(name)
+
+    @staticmethod
+    def _posix_kill_exact_path(path: Path) -> bool:
+        target = str(Path(path).resolve())
+        killed = False
+        for entry in Path("/proc").iterdir():
+            if not entry.name.isdigit():
+                continue
+            try:
+                exe = os.readlink(entry / "exe")
+            except OSError:
+                continue
+            if exe != target and exe != target + " (deleted)":
+                continue
+            try:
+                os.kill(int(entry.name), signal.SIGTERM)
+                killed = True
+            except OSError:
+                pass
+        return killed
+
+    @staticmethod
+    def _posix_list_by_name(name: str) -> list[int]:
+        # comm — basename исполняемого файла, обрезан ядром до 15 символов
+        base = Path(str(name)).name
+        pids: list[int] = []
+        for entry in Path("/proc").iterdir():
+            if not entry.name.isdigit():
+                continue
+            try:
+                comm = (entry / "comm").read_text().strip()
+            except OSError:
+                continue
+            if comm and (comm == base or comm == str(name)):
+                pids.append(int(entry.name))
+        return pids
+
+    @staticmethod
+    def _win_kill_exact_path(path: Path) -> bool:
+        target = str(Path(path))
+        base = Path(target).name
+        script = (
+            "Get-CimInstance Win32_Process -Filter \"Name='{}'\" | "
+            "Where-Object {{ $_.ExecutablePath -eq '{}' }} | "
+            "ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force; "
+            "$_.ProcessId }}"
+        ).format(base.replace("'", "''"), target.replace("'", "''"))
+        completed = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", script],
+            capture_output=True, text=True, timeout=_WIN_CMD_TIMEOUT)
+        return bool(completed.stdout.strip())
+
+    @staticmethod
+    def _win_list_by_name(name: str) -> list[int]:
+        completed = subprocess.run(
+            ["tasklist", "/FI", f"IMAGENAME eq {name}", "/FO", "CSV", "/NH"],
+            capture_output=True, text=True, timeout=_WIN_CMD_TIMEOUT)
+        pids: list[int] = []
+        for row in csv.reader(io.StringIO(completed.stdout)):
+            if len(row) >= 2 and row[1].strip().isdigit():
+                pids.append(int(row[1].strip()))
+        return pids
+
+
+class LoggingNotify:
+    """Порт Notify в журнал: ядро не рисует UI, приложение маршрутизирует
+    уведомления в свой канал (трей/бар)."""
+
+    def __init__(self, logger_name: str = "bypass_manager.notify") -> None:
+        self._log = logging.getLogger(logger_name)
+
+    def info(self, text: str) -> None:
+        self._log.info(text)
+
+    def warn(self, text: str) -> None:
+        self._log.warning(text)
+
+
+class FileSecretsStore:
+    """Порт SecretsStore: JSON-файл через Fs-порт. Значения ядро не логирует;
+    на POSIX файл хранится с режимом 0600. Битый файл — честная ошибка
+    (молча сбрасывать секреты нельзя)."""
+
+    def __init__(self, fs: Any, path: Path) -> None:
+        self._fs = fs
+        self._path = Path(path)
+
+    def _load(self) -> dict[str, str]:
+        if not self._fs.exists(self._path):
+            return {}
+        try:
+            data = json.loads(self._fs.read_text(self._path))
+        except ValueError as exc:
+            raise ValueError(f"файл секретов повреждён: {self._path}") \
+                from exc
+        if not isinstance(data, dict):
+            raise ValueError(f"файл секретов повреждён: {self._path}")
+        return {str(key): str(value) for key, value in data.items()}
+
+    def put(self, key: str, value: str) -> None:
+        data = self._load()
+        data[str(key)] = str(value)
+        self._fs.write_text(self._path,
+                            json.dumps(data, ensure_ascii=False,
+                                       sort_keys=True) + "\n")
+        if os.name != "nt":
+            try:
+                os.chmod(self._path, 0o600)
+            except OSError:
+                pass
+
+    def get(self, key: str) -> str | None:
+        return self._load().get(str(key))
