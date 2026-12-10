@@ -6,6 +6,60 @@
 
 ## [Unreleased]
 
+### Добавлено (фаза 5, подшаг 5C: platforms/windows — адаптеры из tray)
+- Адаптеры протоколов `platforms/base.py` на windows-механиках из
+  вендоренного bypass-tray v2.0.3.1 (`actions.py`/`tun.py`/`xray.py`);
+  швы (runner/elevate_fn/is_admin_fn/popen/terminate/alive_fn/
+  winreg_module/shell_execute_fn/refresh_fn) — точки подмены контрактных
+  тестов: реальные sc.exe/UAC/winreg тесты не зовут; реальная платформа —
+  CI windows (прецедент issue #2) (D-043).
+- **Перенос в common**: ОС-независимые адаптеры протоколов перенесены из
+  `platforms/linux` в `platforms.common` — `GatewayPollingWatch` (опрос
+  шлюза диспетчеризуется по ОС) и `ManifestComponentInstaller`
+  (манифестная установка); реэкспорт в `platforms.linux` сохраняет
+  совместимость импортов.
+- `services.py`: `_decode` (OEM-цепочка utf-8→cp866→cp1251→replace —
+  AST-идентичен tray `actions._decode`), `_default_runner`
+  (CREATE_NO_WINDOW с платформенным guard), `WindowsServices` (query —
+  4 состояния tray `service_state`; state — протокольное отображение;
+  start/stop/restart — sc.exe + швы элевации), `WinwsDpiBypass` (служба
+  «zapret», стратегия швами reader/writer, честный install-дефолт +
+  шов install_command).
+- `tun.py`: `Tun2SocksTun` (state-файл `{"pid","started"}` — паттерн tray
+  tun.py; остановка — terminate-шов (дефолт nt: `taskkill /f /pid`, POSIX:
+  SIGTERM); alive_fn (nt: tasklist по pid; POSIX: /proc); идемпотентный
+  запуск; wintun/маршруты/DNS — оркестрация приложения, не дублируется).
+- `proxy.py`: `RegistrySystemProxy` (достоверное изъятие tray
+  `xray.set_system_proxy`: HKCU Internet Settings; own="host:port";
+  бэкап ОДИН РАЗ и только для чужих настроек; disable — «не наш» не
+  трогаем, бэкап возвращаем; ProxyOverride — параметр (политика
+  приложения); refresh_fn — `_refresh_wininet`; winreg ленивый + шов
+  winreg_module (FakeWinreg)).
+- `elevation.py`: `UacElevation` (ShellExecuteW «runas», успех > 32,
+  ретрай 3/0.8 — константы tray `_elevate`; batch-.bat надёжнее длинного
+  cmd /c, .bat не удаляется сразу, stale-уборка 120 с; шов
+  shell_execute_fn — дефолт ctypes windll только Windows, вне — честно
+  False).
+- `processes.py`: `WindowsProcesses` (nt-ветка common: Get-CimInstance по
+  точному ExecutablePath + Stop-Process; tasklist CSV; вне протокола —
+  `kill_pid`: `taskkill /f /pid` паттерн tray tun.py).
+- Протокол `Shell` (pystray) — отложен до интеграции (как Quickshell в
+  D-042): маппинг на UI-архитектуру — дело приложения.
+- `tests/test_platforms_windows.py` (48 тестов): isinstance протоколов;
+  общая идентичность ОС-независимых адаптеров; OEM-декод; состояния
+  query/порядок; элевация сервисов; валидация; dpi-шов; tun state +
+  идемпотентность + nt-ветка alive; proxy — бэкап один раз/«не наш»/
+  восстановление/память/refresh best-effort/отказ бэкапа; elevation —
+  ретрай/порог/bat/stale/честный отказ вне Windows; taskkill.
+- Ядро 1287 passed + 67 подтестов; правила импортов 6 passed; ruff
+  чисто (цель py310 поймала многострочную f-строку в `_own` — на Python
+  3.10 она невалидна, матрица CI 3.10-3.13); приложения на базе (не
+  менялись). Проверки (5 циклов): AST-дифф `_decode` идентичен +
+  константы элевации сверены с tray; 12 мутаций на пять модулей — все
+  ловятся; edge-ревью (+6 тестов); достаточность (тавтология исправлена,
+  языковой скан чист — два инцидента вставших слов пойманы ревью);
+  полная батарея.
+
 ### Добавлено (фаза 5, подшаг 5B: platforms/linux — адаптеры из omarchy)
 - Адаптеры протоколов `platforms/base.py` на linux-механиках из
   вендоренного omarchy 4.1.2; швы (`runner`/`popen`/`terminate`/`environ`/

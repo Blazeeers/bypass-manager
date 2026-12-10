@@ -31,11 +31,18 @@ import signal
 import socket
 import subprocess
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+
+from bypass_manager.core.domain.manifest import is_safe_file_name
+from bypass_manager.core.services.manifest import ManifestError
+from bypass_manager.core.services.manifest.installer import ComponentInstaller
+from bypass_manager.core.services.ports import Fs, Http, Locks
 
 #: Имя каталога лок-файлов по умолчанию (стабильно для пользователя).
 LOCK_DIR_NAME = "bypass-manager-locks"
@@ -489,3 +496,129 @@ class FileSecretsStore:
 
     def get(self, key: str) -> str | None:
         return self._load().get(str(key))
+
+
+# ---- ОС-независимые адаптеры протоколов (перенесены из platforms/linux, 5C) -
+#
+# Механизмы без платформенной специфики: опрос шлюза (SocketNet.default_gateway
+# диспетчеризуется по ОС) и установка компонентов по манифесту (ComponentInstaller
+# фаза 1). Платформенные обёртки/наследники — в ``platforms.linux``/``windows``.
+
+
+class GatewayPollingWatch:
+    """Протокол ``NetworkWatch``: опрос шлюза daemon-потоком.
+
+    ``on_change(callback)`` подписывает и запускает поток (идемпотентно);
+    первый опрос считает текущим состоянием и тоже передаётся подписчику,
+    дальше — только изменения. Ошибка ``gateway_fn`` пропускает тик (поток
+    жив), ошибка callback глотается (поток наблюдателя не убивает баг
+    подписчика). ``stop()`` — вне протокола: остановка потока.
+    """
+
+    def __init__(self, *, gateway_fn: Callable[[], str | None] | None = None,
+                 interval: float = 5.0) -> None:
+        self._gateway_fn = gateway_fn or SocketNet().default_gateway
+        self._interval = max(0.01, float(interval))
+        self._callback: Callable[[str | None], None] | None = None
+        self._thread: threading.Thread | None = None
+        self._stop_event = threading.Event()
+        self._lock = threading.Lock()
+
+    def on_change(self, callback: Callable[[str | None], None]) -> None:
+        with self._lock:
+            self._callback = callback
+            if self._thread is not None and self._thread.is_alive():
+                return
+            self._stop_event.clear()
+            self._thread = threading.Thread(
+                target=self._loop, name="bm-net-watch", daemon=True)
+            self._thread.start()
+
+    def stop(self) -> None:
+        self._stop_event.set()
+        thread = self._thread
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=self._interval + 1.0)
+
+    def _loop(self) -> None:
+        last: Any = object()  # сентинел: первый тик всегда «изменение»
+        while not self._stop_event.wait(self._interval):
+            try:
+                current = self._gateway_fn()
+            except Exception:  # noqa: BLE001 — тик пропускаем, поток жив
+                continue
+            if current == last:
+                continue
+            last = current
+            callback = self._callback
+            if callback is None:
+                continue
+            try:
+                callback(current)
+            except Exception:  # noqa: BLE001 — баг подписчика не убивает поток
+                pass
+
+
+class ManifestComponentInstaller:
+    """Протокол ``Installer``: установка/удаление файлов релизов манифеста.
+
+    ``install_component`` — ``ComponentInstaller`` фаза 1 (загрузка → sha256 ДО
+    публикации → staging → атомарный rename → бэкап, лок-сериализация):
+    адаптер только переводит ``ManifestError`` в честный ``(False, причина)``
+    протокола. ``remove_component`` — честное удаление опубликованного файла
+    по имени из манифеста (``is_safe_file_name`` ДО удаления — подменённый
+    манифест не уведёт удаление за пределы целевого каталога).
+    Пакетные/системные компоненты — дело shell-части приложений.
+    """
+
+    def __init__(self, manifest: dict, *, http: Http, fs: Fs,
+                 locks: Locks, target_dir: Path,
+                 platform_key: str) -> None:
+        self._manifest = manifest
+        self._fs = fs
+        self._target = Path(target_dir)
+        self._platform_key = platform_key
+        self._installer = ComponentInstaller(
+            manifest, http=http, fs=fs, locks=locks)
+
+    def install_component(self, name: str) -> tuple[bool, str]:
+        """Установить компонент; ``(True, путь)`` или ``(False, причина)``."""
+        try:
+            result = self._installer.install(name, self._platform_key,
+                                             self._target)
+        except ManifestError as exc:
+            return (False, str(exc))
+        return (True, str(result.get("file") or ""))
+
+    def remove_component(self, name: str) -> bool:
+        """Удалить опубликованный файл компонента.
+
+        True — файл удалён или отсутствовал (цель достигнута); False —
+        компонент/имя файла неразрешимы или удаление не удалось.
+        """
+        file_name = self._file_name(name)
+        if file_name is None:
+            return False
+        try:
+            self._fs.remove(self._target / file_name, missing_ok=True)
+        except OSError:
+            return False
+        return True
+
+    def _file_name(self, name: str) -> str | None:
+        """Имя файла компонента из манифеста; небезопасное — None."""
+        component = (self._manifest.get("components") or {}).get(name)
+        if not isinstance(component, dict):
+            return None
+        if "file" in component:
+            file_name = str(component.get("file") or "").strip()
+        elif "assets" in component:
+            asset = (component.get("assets") or {}).get(self._platform_key)
+            if not isinstance(asset, dict):
+                return None
+            file_name = str(asset.get("file") or "").strip()
+        else:
+            return None
+        if not file_name or not is_safe_file_name(file_name):
+            return None
+        return file_name

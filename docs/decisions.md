@@ -1250,3 +1250,95 @@ linux-механиках, изъятые из вендоренного bypass-om
   (PLAN §8: транспорт не унифицируется; Windows-сторона — pystray в 5C).
 - Следующее: 5C (адаптеры Windows из tray); интеграция с приложением
   omarchy (агент, shell-часть установки) — шаги внедрения фазы 5.
+
+## D-043. Фаза 5, подшаг 5C: platforms/windows — адаптеры из tray (10.12.2026)
+
+Продолжение фазы 5 (планы D-041/D-042). Адаптеры протоколов
+`platforms/base.py` на windows-механиках; источник — вендоренный
+bypass-tray v2.0.3.1 (`actions.py`, `tun.py`, `xray.py`). Швы (runner/
+elevate_fn/is_admin_fn/popen/terminate/alive_fn/winreg_module/
+shell_execute_fn/refresh_fn) — точки подмены контрактных тестов: реальные
+sc.exe/UAC/winreg тесты не зовут (PLAN §9). Реальная платформа — CI
+windows (прецедент issue #2).
+
+**Перенос в common (5C).** ОС-независимые адаптеры протоколов перенесены
+из `platforms/linux` в `platforms.common`: `GatewayPollingWatch` (опрос
+шлюза — `SocketNet.default_gateway` диспетчеризуется по ОС) и
+`ManifestComponentInstaller` (манифестная установка — без ОС-специфики).
+Реэкспорт в `platforms.linux` сохраняет совместимость импортов. Урок
+ruff: re-export в system.py без защиты `__all__` снят `--fix` как F401 —
+`linux/__init__.py` теперь импортирует напрямую из common.
+
+Доставка (821 строка, 6 модулей; тесты 680 строк/48):
+- `services.py`: `_decode` (OEM-цепочка utf-8→cp866→cp1251→replace —
+  AST-идентичен tray `actions._decode`; cp866 — полная однобайтовая
+  кодовая страница, хвост цепочки практически недостижим — свойство
+  оригинала сохранено побайтово), `_default_runner` (CREATE_NO_WINDOW с
+  платформенным guard: без guard subprocess на POSIX отклоняет
+  ненулевые creationflags), `WindowsServices` (Services: `query` — четыре
+  состояния tray `service_state` (RUNNING/STOPPED/PENDING), `state` —
+  протокольное отображение (pending/absent→unknown), start/stop/restart —
+  sc.exe через runner, политика элевации швами is_admin_fn/elevate_fn;
+  оркестрация `control_service` (драйверы WinDivert, повторы, ожидание
+  состояния) — дело приложения на внедрении), `WinwsDpiBypass` (DpiBypass:
+  служба «zapret» (tray `status.ZAPRET_SERVICE`), стратегия швами
+  strategy_reader/writer — командная строка winws длинная, валидация
+  дело хранилища; install — честный дефолт + шов install_command).
+- `tun.py`: `Tun2SocksTun` (Tun — state-файл `{"pid","started"}` паттерн
+  tray tun.py; запуск run_argv (разрешение bin_dir — приложение);
+  остановка — шов terminate (дефолт nt: `taskkill /f /pid`, POSIX:
+  SIGTERM — тестопригодность); alive_fn (дефолт nt: tasklist по pid,
+  POSIX: /proc); идемпотентный запуск при живом pid; wintun-адаптер/
+  маршруты/DNS — оркестрация приложения (tun.py), не дублируется).
+- `proxy.py`: `RegistrySystemProxy` (SystemProxy — достоверное изъятие
+  tray `xray.set_system_proxy`: HKCU Internet Settings (права администратора
+  не нужны); own="host:port"; бэкап пишется ОДИН РАЗ и только для чужих
+  настроек (файл backup_path — tray `proxy_backup.json`; без пути —
+  память); disable — «не наш» не трогаем, бэкап возвращаем, если
+  пользовательских настроек с тех пор не касались; ProxyOverride — политика
+  приложения (параметр override); refresh_fn — tray `_refresh_wininet`
+  (InternetSetOptionW); winreg — ленивый импорт + шов winreg_module
+  (FakeWinreg в тестах)).
+- `elevation.py`: `UacElevation` (Elevation — ShellExecuteW «runas»,
+  успех — код > 32, код 5 (SE_ERR_ACCESSDENIED) бывает транзиентным —
+  повторы attempts=3/delay=0.8 (константы сверены с tray `_elevate`);
+  batch-режим — временный .bat (@echo off + \r\n, CR/LF внутри строк
+  вырезаны) надёжнее длинного cmd /c; .bat НЕ удаляется сразу
+  (ShellExecute асинхронный), старые вычищаются при следующем вызове
+  (BATCH_STALE_SECONDS=120); шов shell_execute_fn (дефолт — ctypes
+  windll, только Windows; на других ОС честно False)).
+- `processes.py`: `WindowsProcesses` (Processes — nt-ветка common
+  (Get-CimInstance по точному ExecutablePath + Stop-Process; tasklist
+  CSV); вне протокола — `kill_pid`: паттерн `taskkill /f /pid` (tray
+  tun.py — остановка tun2socks по найденному pid)).
+- Протокол `Shell` (pystray-жизненный цикл) — отложен до интеграции
+  (как Quickshell в D-042): маппинг на UI-архитектуру — дело приложения.
+
+Тесты (`tests/test_platforms_windows.py`, 48): isinstance протоколов;
+ОС-независимые адаптеры — одни и те же объекты в common/linux/windows;
+OEM-декод; состояния query и порядок; элевация сервисов (admin vs
+elevate_fn); валидация имени; dpi-шов стратегии; tun state-файл +
+идемпотентность + nt-ветка alive (подмена os.name в тесте); proxy — бэкап
+один раз/«не наш» не тронут/восстановление/бэкап в памяти/refresh
+best-effort/отказ бэкапа не блокирует enable; elevation — ретрай/порог/
+bat/stale-уборка/честный отказ вне Windows; taskkill-конструкция.
+FakeWinreg — реестр HKCU на словаре.
+
+Ядро 1287 passed + 67 подтестов; правила импортов 6 passed; ruff чисто
+(цель py310 — матрица CI 3.10-3.13: многострочная f-строка в `_own`
+поймана ruff до коммита — на 3.10 она невалидна); приложения на базе
+(не менялись). Проверки (5 циклов): (1) AST-дифф `_decode` — идентичен;
+константы элевации (attempts=3/delay=0.8/BATCH_STALE=120/порог >32)
+сверены с tray (первое «6» в grep — чужая функция `_hide_later`);
+(2) мутации — 12 на пять модулей (ветка элевации, валидация, порядок
+состояний, шов стратегии, идемпотентность tun, terminate, бэкап proxy,
+«не наш» proxy, is_ours, порог элевации, stale-уборка, taskkill /f) —
+все ловятся; (3) edge-ревью — +6 тестов (исключение install, popen без
+pid, nt-ветка alive, исключение refresh, отказ записи бэкапа);
+(4) достаточность — тавтология исправлена при написании, языковой скан
+чист (два инцидента чужих слов в докстрингах — китайский иероглиф в
+processes.py и испанское слово в комментариях tests — пойманы ревью и
+исправлены; литералы намеренно не воспроизводятся, чтобы скан-гейт не
+ложно срабатывал на документ); (5) полная батарея.
+- Реальные windows-механизмы (sc.exe/UAC/winreg/taskkill/PowerShell) —
+  CI windows; локальная верификация — моки + статика (прецедент issue #2).

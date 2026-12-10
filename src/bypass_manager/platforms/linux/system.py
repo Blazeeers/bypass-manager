@@ -5,9 +5,8 @@
 * ``PkexecElevation`` — элевация одним запросом (pkexec/sudo). Политика
   omarchy «pkexec не зовём из автоциклов — человек жмёт кнопку» сохраняется
   на вызывающей стороне (fsm/auto-loop не зовёт); адаптер даёт механизм;
-* ``GatewayPollingWatch`` — наблюдение за сетью опросом шлюза (PLAN §7:
-  «опрос шлюза / NM-dispatcher»; NM-хуки omarchy ставит shell-часть —
-  python-механизм здесь опрос);
+* ``GatewayPollingWatch`` — перенесён в ``platforms.common`` (5C: механизм
+  ОС-независим); здесь re-export для совместимости импортов;
 * ``LinuxProcesses`` — протокол ``Processes`` на /proc-механике
   ``common.SubprocessProcess`` (урок bypass-omarchy 4.0.12: убийство
   только по точному пути exe).
@@ -16,11 +15,12 @@
 from __future__ import annotations
 
 import subprocess
-import threading
 from collections.abc import Callable, Sequence
 from typing import Any
 
-from bypass_manager.platforms.common import SocketNet, SubprocessProcess
+from bypass_manager.platforms.common import (
+    SubprocessProcess,
+)
 
 
 def _run_command(command: Sequence[str], timeout: float):
@@ -77,60 +77,6 @@ class PkexecElevation:
         except (OSError, subprocess.SubprocessError, ValueError):
             return False
         return bool(done.returncode == 0)
-
-
-class GatewayPollingWatch:
-    """Наблюдение за сетью: daemon-поток опрашивает шлюз и зовёт callback.
-
-    ``on_change(callback)`` подписывает и запускает поток (идемпотентно);
-    первый опрос считает текущим состоянием и тоже передаётся подписчику,
-    дальше — только изменения. Ошибка ``gateway_fn`` пропуск тика (поток
-    жив), ошибка callback глотается (поток наблюдателя не убивает баг
-    подписчика). ``stop()`` — вне протокола: остановка потока.
-    """
-
-    def __init__(self, *, gateway_fn: Callable[[], str | None] | None = None,
-                 interval: float = 5.0) -> None:
-        self._gateway_fn = gateway_fn or SocketNet().default_gateway
-        self._interval = max(0.01, float(interval))
-        self._callback: Callable[[str | None], None] | None = None
-        self._thread: threading.Thread | None = None
-        self._stop_event = threading.Event()
-        self._lock = threading.Lock()
-
-    def on_change(self, callback: Callable[[str | None], None]) -> None:
-        with self._lock:
-            self._callback = callback
-            if self._thread is not None and self._thread.is_alive():
-                return
-            self._stop_event.clear()
-            self._thread = threading.Thread(
-                target=self._loop, name="bm-net-watch", daemon=True)
-            self._thread.start()
-
-    def stop(self) -> None:
-        self._stop_event.set()
-        thread = self._thread
-        if thread is not None and thread.is_alive():
-            thread.join(timeout=self._interval + 1.0)
-
-    def _loop(self) -> None:
-        last: Any = object()  # сентинел: первый тик всегда «изменение»
-        while not self._stop_event.wait(self._interval):
-            try:
-                current = self._gateway_fn()
-            except Exception:  # noqa: BLE001 — тик пропускаем, поток жив
-                continue
-            if current == last:
-                continue
-            last = current
-            callback = self._callback
-            if callback is None:
-                continue
-            try:
-                callback(current)
-            except Exception:  # noqa: BLE001 — баг подписчика не убивает поток
-                pass
 
 
 class LinuxProcesses(SubprocessProcess):
