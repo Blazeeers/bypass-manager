@@ -378,6 +378,29 @@
     детерминированно); edge-ревью (+4 теста); достаточность; полная
     батарея + 3 прогона без флейков. В decisions.md исправлен порядок:
     D-041 переставлен в конец (якорь правки совпал с концом D-039).
+35. **Фаза 5, подшаг 5C: platforms/windows — адаптеры из tray**
+    (D-043, коммит d897357): WindowsServices (sc.exe: query 4 состояния
+    tray service_state, start/stop/restart + швы элевации), WinwsDpiBypass
+    (служба «zapret», стратегия швами), Tun2SocksTun (state-файл pid,
+    terminate-шов nt: taskkill /f /pid, POSIX: SIGTERM), RegistrySystemProxy
+    (достоверное изъятие xray.set_system_proxy: бэкап чужих ОДИН РАЗ,
+    «не наш — не трогаем», восстановление, refresh best-effort),
+    UacElevation (runas >32, ретрай 3/0.8, batch-.bat + stale-уборка),
+    WindowsProcesses (nt-ветка common + kill_pid). _decode OEM —
+    AST-идентичен tray actions._decode; константы элевации сверены.
+    **Перенос в common**: ОС-независимые адаптеры протоколов
+    (GatewayPollingWatch, ManifestComponentInstaller) — из linux в common,
+    реэкспорт сохраняет совместимость (урок ruff: re-export без __all__
+    снят --fix как F401). 48 тестов (FakeWinreg — реестр на словаре;
+    nt-ветки — подмена os.name через monkeypatch). Ядро 1287+67. Проверки (5
+    циклов): AST-дифф + константы; 12 мутаций на пять модулей — все
+    ловятся; edge-ревью (+6 тестов); достаточность (тавтология
+    исправлена; языковой скан: два инцидента чужих слов — CJK-иероглиф
+    и испанское слово — пойманы ревью, исправлены; литералы в записи не
+    воспроизводятся, чтобы гейт не ложно срабатывал); ruff цель py310
+    поймал многострочную f-строку до коммита (матрица CI 3.10-3.13).
+    Shell/pystray — отложен до интеграции (обе стороны). Реальные
+    windows-механизмы — CI (прецедент issue #2).
 
 ## Фазы PLAN.md (§9)
 
@@ -447,7 +470,8 @@
 | Протоколы адаптеров: Services, DpiBypass, Tun, SystemProxy, Elevation, Shell (вместо Tray — D-006), NetworkWatch, Processes, Installer | `platforms/base.py` | b1fc58f | test_ports_contract.py; test_import_rules.py (только сигнатуры) |
 | Кроссплатформенные реализации портов (5A): SystemClock/LocalFs (атомарная запись, бэкапы)/AppPaths (XDG+песочница+APPDATA)/LockFileLocks (O_EXCL, stale)/UrllibHttp (UA-параметр, max_bytes)/SocketNet (tcp_probe, gateway ip→route→route print)/SubprocessProcess (kill только по точному пути exe: /proc+«(deleted)»/PowerShell)/LoggingNotify/FileSecretsStore (0600, битый файл — ошибка); база — tray manager.py (AST-дифф) | `platforms/common.py` | b134afc | test_platforms_common.py (45: контракт isinstance + реальное POSIX + Windows-ветки мок-тестами; 9 мутаций ловятся) |
 | Адаптеры Linux из omarchy (5B): SystemdServices (systemctl, маркеры прав, enable --now, is-active), Zapret2DpiBypass (выбор юнита, стратегия-JSON, честный install), SingBoxTun (pid-файл, идемпотентность), NoopSystemProxy (PLAN §7), PkexecElevation (pkexec/sudo -n), GatewayPollingWatch (опрос шлюза потоком), LinuxProcesses (/proc, урок 4.0.12), ManifestComponentInstaller (is_safe_file_name до удаления); швы runner/popen/terminate/environ/reload_fn/gateway_fn; Shell/Quickshell — до интеграции (шина событий агента, PLAN §8) | `platforms/linux/` | 99c0600 | test_platforms_linux.py (43: протоколы + конструкции команд + pid-файл с живым процессом + детерминизм watch + инсталлер; 10 мутаций ловятся) |
-| Реализация windows (платформенная специфика) | — | — | 5C |
+| Адаптеры Windows из tray (5C): WindowsServices (sc.exe query 4 состояния + start/stop/restart, швы элевации is_admin_fn/elevate_fn), WinwsDpiBypass (служба «zapret», стратегия швами reader/writer), Tun2SocksTun (state-файл pid, taskkill/SIGTERM, nt/POSIX alive), RegistrySystemProxy (HKCU, бэкап чужих ОДИН РАЗ, «не наш — не трогаем», восстановление), UacElevation (runas >32, ретрай 3/0.8, batch-.bat + stale-уборка 120 с), WindowsProcesses (nt-ветка common + kill_pid taskkill /f /pid); _decode OEM AST-идентичен tray; ОС-независимые адаптеры (GatewayPollingWatch/ManifestComponentInstaller) перенесены в common | `platforms/windows/` | d897357 | test_platforms_windows.py (48: FakeWinreg/runner/shell-шов; 12 мутаций ловятся; ruff py310 поймал многострочную f-строку) |
+| Реализация Shell/pystray (жизненный цикл UI) | — | — | внедрение (Shell отложен на обеих сторонах: D-042/D-043) |
 
 ### Манифест (`manifest/components.json`)
 
