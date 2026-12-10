@@ -6,6 +6,42 @@
 
 ## [Unreleased]
 
+### Добавлено (фаза 5, подшаг 5B: platforms/linux — адаптеры из omarchy)
+- Адаптеры протоколов `platforms/base.py` на linux-механиках из
+  вендоренного omarchy 4.1.2; швы (`runner`/`popen`/`terminate`/`environ`/
+  `reload_fn`/`gateway_fn`) — точки подмены контрактных тестов: реальные
+  systemctl/sing-box/pkexec тесты не зовут (D-042).
+- `services.py`: `SystemdServices` (копия паттерна `actions._systemctl`:
+  маркеры прав, честное `needs_privileges`, `enable --now`/`disable --now`
+  при autostart, `--user`, разбор `is-active`, валидация имени юнита);
+  `Zapret2DpiBypass` (выбор юнита копия `_zapret_unit`: override →
+  zapret2.service → откат zapret1; стратегия-JSON с валидацией `zapret_set`;
+  `install()` — честный отказ «shell-часть» по умолчанию + шов
+  `install_command`); `SingBoxTun` (pid-файловый паттерн `bin/omavpn`:
+  запуск `sing-box run -c <config>`, сигнал живому pid, идемпотентность,
+  `refresh_anti_loop` → шов `reload_fn`).
+- `system.py`: `NoopSystemProxy` (на Linux нет глобального прокси — честное
+  «не применимо», PLAN §7); `PkexecElevation` (карта команд, pkexec или
+  `sudo -n`; политика «pkexec не зовём из автоциклов» — на вызывающем);
+  `GatewayPollingWatch` (опрос шлюза потоком: первый тик — состояние, далее
+  изменения; ошибка пробы пропускает тик, баг подписчика не убивает поток);
+  `LinuxProcesses` (/proc-механика из `common`, урок 4.0.12 вшит).
+- `installer.py`: `ManifestComponentInstaller` (Installer поверх
+  `ComponentInstaller` фазы 1; `remove_component` — честное удаление
+  опубликованного файла с `is_safe_file_name` ДО удаления).
+- `tests/test_platforms_linux.py` (43 теста): isinstance всех протоколов;
+  конструкции команд; маркеры прав; разбор состояний; выбор юнита;
+  валидация стратегии; pid-файл (включая живой жизненный цикл настоящего
+  дочернего процесса); детерминизм watch; инсталлер на настоящем
+  ComponentInstaller + LocalFs + фейковых http/locks.
+- Ядро 1239 passed + 67 подтестов; правила импортов 6 passed; ruff чисто;
+  приложения на базе (не менялись). Проверки (5 циклов): сверка
+  констант с `actions.py` (юниты/таймаут/маркеры/каталоги — точное
+  совпадение); 10 мутаций — все ловятся (первый прогон выявил гонку в
+  тесте watch — тесты переписаны детерминированно); edge-ревью (+4 теста:
+  мусорный pid-файл, pid=0, пустая команда, платформенная форма remove);
+  достаточность; полная батарея + 3 прогона без флейков.
+
 ### Добавлено (фаза 5, подшаг 5A: platforms/common.py — реализации портов)
 - Начало фазы 5 (решение владельца 10.12.2026: «добивать фазу 5
   полностью»); план подшагов 5A–5H озвучен до кода (D-041). Место

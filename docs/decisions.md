@@ -1067,6 +1067,58 @@ I/O) остаётся в приложении. Общий словарь шаг�
   не-строковый ключ notes, ``done_at=True``, вложенный results, falsy
   result — 19 кейсов, расхождений нет).
 
+## D-040. Фаза 4, подшаг 4K: presets — сценарии новичков (хвост D-036) (10.12.2026)
+
+D-036 откладывал подсистему сценариев новичков (``get_scenario``/
+``apply_scenario``/``scenario_state``) в «фаза 5+» как tray-специфичную и
+переплетённую с ``config``. Решение владельца (10.12.2026): закрыть хвост
+фазы 4 — сценарии чистая логика (каталог + нормализация значений), I/O на
+вызывающем (сам сценарий не пишет файлы и не перезапускает сервисы).
+
+**Метод — tray-секция + шов ``defaults``.** Ядро несёт каталог сценариев
+новичков (``TRAY_SCENARIOS`` — копия tray ``SCENARIOS`` побайтово) +
+``tray_*``-функции (``tray_get_scenario``/``tray_apply_scenario``/
+``tray_scenario_state``). Нормализаторы ``_scenario_value`` перенесены в
+ядерный ``config`` (подшаг 4K): ``telegram``/``youtube_ws``/
+``game_filter_mode``/``game_filter`` (``routing_mode`` уже был — 4B);
+``GAME_FILTER_RANGE_DEFAULT`` не переносится (нормализаторы его не
+используют — UI-дефолт). Шов ``defaults`` — как у ``tray_matches`` (D-036):
+tray берёт отсутствующие ключи из ``DEFAULTS`` приложения, ядро — из
+параметра. ``zapret_dir`` читается из ``cfg``; ``ZAPRET_MISSING_WARNING`` —
+ядерная константа ``TRAY_ZAPRET_MISSING_WARNING``. Прикладная оркестрация
+(запись файлов, перезапуск сервисов, включение TUN через
+``app.set_tun_enabled``) остаётся в приложении.
+
+Доставка:
+- ``core/domain/config.py``: ``import re`` + tray-секция —
+  ``TELEGRAM_MODES``/``YOUTUBE_WS_MODES``/``YOUTUBE_WS_DEFAULT``/
+  ``GAME_FILTER_MODES`` + regex полосы портов + ``normalise_telegram_mode``/
+  ``normalise_youtube_ws_mode``/``normalise_game_filter_mode``/
+  ``normalise_game_filter`` (копия tray ``config.py`` побайтово).
+- ``core/domain/presets.py``: ``TRAY_SCENARIOS`` (4 сценария: just/games/
+  streams/max) + ``TRAY_ZAPRET_MISSING_WARNING`` + ``_tray_scenario_value``
+  + ``tray_get_scenario``/``tray_apply_scenario``/``tray_scenario_state``.
+- Golden с обеих сторон (паттерн 3C/…/4G): ``tests/presets_corpus.py``
+  (``TRAY_GET_SCENARIO_CASES`` 10 + ``TRAY_SCENARIO_APPLY_CASES`` 12 +
+  ``TRAY_SCENARIO_STATE_CASES`` 8) + ``tools/capture_goldens_presets.py``
+  (прогон вендоренного ``presets`` против ядра с subset-дефолтами,
+  самосвертка) → ``tests/goldens/presets_corpus.json`` (83 кейса: tray 73 +
+  omarchy 10); ``tests/test_presets_tray.py`` (98 тестов: goldens + живое
+  сравнение сценариев + юниты — шов ``defaults``, zapret-предупреждение,
+  тот же ``cfg`` при неизвестном id, ``manual``, нормализация фильтра,
+  побайтовое равенство каталога).
+- Ядро 1151 passed; ruff чисто; приложения на базе (не менялись — чистый
+  объём, переключение обёрток-делегатов фаза 5).
+- Проверки (5 циклов): исчерпывающий дифф нормализаторов (60 значений, в т.ч.
+  границы ``normalise_game_filter``) + каталог побайтово + 170 комбинаций
+  сценариев (17 cfg × 10 id); дифференциальный фазз (4000 trial ×
+  get+apply+state — расхождений нет); 6 мутаций (нормализация game_filter,
+  ``scenario_snapshot``, zapret-предупреждение, ``manual``, strip в
+  get_scenario, пробелы в game_filter) — все ловятся; edge-дифф
+  (границы game_filter, ``zapret_dir`` не-строка, cfg не-словарь при
+  валидном сценарии, не-строковый ``scenario_id`` — расхождений нет);
+  golden детерминирован (перезахват — хеш совпал).
+
 ## D-041. Фаза 5, подшаг 5A: platforms/common.py — кроссплатформенные реализации портов (10.12.2026)
 
 Решение владельца 10.12.2026: «давай добивать фазу 5 полностью. Не
@@ -1129,54 +1181,72 @@ UrllibHttp отличается только обобщением User-Agent (п
   не позволяет прогон, но статическая верификация + mocks — принятый
   ранее стандарт).
 
-## D-040. Фаза 4, подшаг 4K: presets — сценарии новичков (хвост D-036) (10.12.2026)
+## D-042. Фаза 5, подшаг 5B: platforms/linux — адаптеры из omarchy (10.12.2026)
 
-D-036 откладывал подсистему сценариев новичков (``get_scenario``/
-``apply_scenario``/``scenario_state``) в «фаза 5+» как tray-специфичную и
-переплетённую с ``config``. Решение владельца (10.12.2026): закрыть хвост
-фазы 4 — сценарии чистая логика (каталог + нормализация значений), I/O на
-вызывающем (сам сценарий не пишет файлы и не перезапускает сервисы).
+Продолжение фазы 5 (план D-041). Адаптеры протоколов `platforms/base.py` на
+linux-механиках, изъятые из вендоренного bypass-omarchy 4.1.2; швы
+(`runner`/`popen`/`terminate`/`environ`/`reload_fn`/`gateway_fn`) — точки
+подмены контрактных тестов: реальные systemctl/sing-box/pkexec тесты не
+зовут (PLAN §9: «контрактные тесты адаптеров с фейковой платформой»).
 
-**Метод — tray-секция + шов ``defaults``.** Ядро несёт каталог сценариев
-новичков (``TRAY_SCENARIOS`` — копия tray ``SCENARIOS`` побайтово) +
-``tray_*``-функции (``tray_get_scenario``/``tray_apply_scenario``/
-``tray_scenario_state``). Нормализаторы ``_scenario_value`` перенесены в
-ядерный ``config`` (подшаг 4K): ``telegram``/``youtube_ws``/
-``game_filter_mode``/``game_filter`` (``routing_mode`` уже был — 4B);
-``GAME_FILTER_RANGE_DEFAULT`` не переносится (нормализаторы его не
-используют — UI-дефолт). Шов ``defaults`` — как у ``tray_matches`` (D-036):
-tray берёт отсутствующие ключи из ``DEFAULTS`` приложения, ядро — из
-параметра. ``zapret_dir`` читается из ``cfg``; ``ZAPRET_MISSING_WARNING`` —
-ядерная константа ``TRAY_ZAPRET_MISSING_WARNING``. Прикладная оркестрация
-(запись файлов, перезапуск сервисов, включение TUN через
-``app.set_tun_enabled``) остаётся в приложении.
-
-Доставка:
-- ``core/domain/config.py``: ``import re`` + tray-секция —
-  ``TELEGRAM_MODES``/``YOUTUBE_WS_MODES``/``YOUTUBE_WS_DEFAULT``/
-  ``GAME_FILTER_MODES`` + regex полосы портов + ``normalise_telegram_mode``/
-  ``normalise_youtube_ws_mode``/``normalise_game_filter_mode``/
-  ``normalise_game_filter`` (копия tray ``config.py`` побайтово).
-- ``core/domain/presets.py``: ``TRAY_SCENARIOS`` (4 сценария: just/games/
-  streams/max) + ``TRAY_ZAPRET_MISSING_WARNING`` + ``_tray_scenario_value``
-  + ``tray_get_scenario``/``tray_apply_scenario``/``tray_scenario_state``.
-- Golden с обеих сторон (паттерн 3C/…/4G): ``tests/presets_corpus.py``
-  (``TRAY_GET_SCENARIO_CASES`` 10 + ``TRAY_SCENARIO_APPLY_CASES`` 12 +
-  ``TRAY_SCENARIO_STATE_CASES`` 8) + ``tools/capture_goldens_presets.py``
-  (прогон вендоренного ``presets`` против ядра с subset-дефолтами,
-  самосвертка) → ``tests/goldens/presets_corpus.json`` (83 кейса: tray 73 +
-  omarchy 10); ``tests/test_presets_tray.py`` (98 тестов: goldens + живое
-  сравнение сценариев + юниты — шов ``defaults``, zapret-предупреждение,
-  тот же ``cfg`` при неизвестном id, ``manual``, нормализация фильтра,
-  побайтовое равенство каталога).
-- Ядро 1151 passed; ruff чисто; приложения на базе (не менялись — чистый
-  объём, переключение обёрток-делегатов фаза 5).
-- Проверки (5 циклов): исчерпывающий дифф нормализаторов (60 значений, в т.ч.
-  границы ``normalise_game_filter``) + каталог побайтово + 170 комбинаций
-  сценариев (17 cfg × 10 id); дифференциальный фазз (4000 trial ×
-  get+apply+state — расхождений нет); 6 мутаций (нормализация game_filter,
-  ``scenario_snapshot``, zapret-предупреждение, ``manual``, strip в
-  get_scenario, пробелы в game_filter) — все ловятся; edge-дифф
-  (границы game_filter, ``zapret_dir`` не-строка, cfg не-словарь при
-  валидном сценарии, не-строковый ``scenario_id`` — расхождений нет);
-  golden детерминирован (перезахват — хеш совпал).
+Доставка (626 строк, 4 модуля):
+- `services.py`: `SystemdServices` (протокол Services — копия паттерна
+  `actions._systemctl`: маркеры прав, честное различение
+  `needs_privileges` и обычного отказа, `enable --now`/`disable --now` при
+  autostart (семантика zapret: намерение переживает ребут), `--user`
+  (семантика tg-ws-proxy), разбор `is-active` в running/stopped/unknown,
+  валидация имени юнита — аргумент с ведущим дефисом/пробелами в командную
+  строку не попадёт); `Zapret2DpiBypass` (DpiBypass — выбор юнита копия
+  `actions._zapret_unit`: override-переменная → `zapret2.service` в
+  каталогах юнитов → откат `zapret.service`; стратегия — JSON-файл с
+  валидацией `zapret_set` (120 символов, управляющие символы); `install()`
+  — по умолчанию честный отказ «shell-часть: install.sh из терминала
+  (root)», шов `install_command` подключает фактическую команду);
+  `SingBoxTun` (Tun — pid-файловый паттерн `bin/omavpn`: запуск
+  `sing-box run -c <config>` → pid-файл, остановка → сигнал живому pid,
+  идемпотентный запуск при живом процессе, `refresh_anti_loop` → шов
+  `reload_fn` или no-op — пересборка конфига дело приложения).
+- `system.py`: `NoopSystemProxy` (PLAN §7: на Linux нет глобального прокси
+  — честное «не применимо», ядро не падает); `PkexecElevation`
+  (elevate(action) — карта команд, единый запрос pkexec или неинтерактивный
+  `sudo -n`; политика omarchy «pkexec не зовём из автоциклов — человек
+  жмёт кнопку» сохраняется на вызывающей стороне); `GatewayPollingWatch`
+  (NetworkWatch — опрос шлюза daemon-потоком: первый тик — текущее
+  состояние, далее только изменения; ошибка пробы пропускает тик, баг
+  подписчика не убивает поток; `stop()` — вне протокола);
+  `LinuxProcesses` (Processes — /proc-механика `common.SubprocessProcess`;
+  урок 4.0.12 «только точный путь exe» вшит в базу).
+- `installer.py`: `ManifestComponentInstaller` (Installer — `ComponentInstaller`
+  фаза 1 (sha256 до публикации, атомарный rename, бэкапы);
+  `remove_component` — честное удаление опубликованного файла по имени из
+  манифеста с `is_safe_file_name` ДО удаления (урок установщика: подменённый
+  манифест не уведёт удаление за пределы целевого каталога)).
+- `tests/test_platforms_linux.py` (43 теста): isinstance всех протоколов;
+  конструкции команд (system/--user, enable --now, restart без автозапуска);
+  маркеры прав; разбор состояний; выбор юнита; валидация стратегии; pid-файл
+  (включая живой жизненный цикл настоящего дочернего процесса — /proc-жизнь
+  честно, зомби убирает тест); детерминизм watch (смена изнутри колбэка +
+  стабилизация — лишние тики не проходят); инсталлер на настоящем
+  ComponentInstaller + LocalFs + фейковых http/locks.
+- Ядро 1239 passed + 67 подтестов; правила импортов 6 passed (направление
+  platforms → core разрешено); ruff чисто; приложения на базе (не менялись).
+- Проверки (5 циклов): (1) сверка констант с вендоренным `actions.py` —
+  юниты, `SYSTEMCTL_TIMEOUT=30`, маркеры прав (6), каталоги юнитов (4) —
+  совпадение точное; `TGWS_UNITS` не дублируется (политика имён юнитов —
+  дело приложения); (2) мутации — 10 на три модуля (autostart, маркеры
+  прав, ведущий дефис, inactive, выбор zapret2, валидация стратегии,
+  идемпотентность tun, pid-файл, тик watch, безопасное имя) — все ловятся;
+  первый прогон выявил ГОНКУ в тесте watch (смена состояния опережала
+  второй тик — мутация «тик всегда» проходила) — тесты переписаны
+  детерминированно (смена изнутри колбэка, проверка стабилизации);
+  (3) edge-ревью — добавлены мусорный pid-файл, pid=0, пустая команда
+  elevation, платформенная форма remove (итого 43); (4) достаточность —
+  тавтологии нет, остаток непокрытого — дефолтные runner-ы (subprocess/
+  pkexec/systemctl: в юнитах не воспроизводимы, закрыты моками);
+  (5) полная батарея + 3 стабильных прогона без флейков.
+- Протокол `Shell` (Quickshell-агент) — ОТЛОЖЕН до интеграции: сопоставление
+  show/hide/update_icon/update_menu с шиной событий агента (`events.py`
+  EventBus, JSON-RPC unix-сокет) — дело архитектуры приложения, не изъятие
+  (PLAN §8: транспорт не унифицируется; Windows-сторона — pystray в 5C).
+- Следующее: 5C (адаптеры Windows из tray); интеграция с приложением
+  omarchy (агент, shell-часть установки) — шаги внедрения фазы 5.

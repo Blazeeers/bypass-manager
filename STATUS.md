@@ -371,7 +371,7 @@
 | 2 Листовые модули | ✅ готово (в чистом объёме) | 09.12.2026 | перенесены: secrets, версии, blocked, пресеты (механика), шаблоны — 5 модулей; transfer/links-остаток/слияние пресетов отложены: метод «копирование» неприменим, зависимости — фаза 4/5 (D-023) |
 | 3 Конфиг Xray | ✅ готово | 09.12.2026 | 3A–3E готовы (трансформация D-024; links D-025; генерация D-026; суперсет-аудит D-027; CI xray -test D-028; переключение приложений D-029); E5 (share-парсеры omavpn) — отложение, слияние в фазе 4 |
 | 4 Поведение | ✅ чистый объём готов (4A–4I); хвосты закрыты | 10.12.2026 | 4A–4I готовы (миграция §11 D-030; routes D-031; health D-032; guard/panic D-033; updates D-034; transfer D-035; пресеты D-036; wizard D-037; E5-транспорты D-038). Хвосты закрыты (решение владельца 10.12.2026): tray-Wizard-переходы — 4J (D-039); сценарии новичков — 4K (D-040). Отложено в фазу 5 (I/O-оркестрация через порты): health-пробы, guard-heal, panic-дедлайн, transfer/updates-оркестрация, слияние контрактов пресетов |
-| 5 Адаптеры и внедрение | 🟡 в работе | 10.12.2026 | подшаги 5A–5H (план озвучен 10.12.2026, D-041); 5A готов (`platforms/common.py` — реализации портов, 45 тестов, ядро 1196+67); дальше 5B/5C — платформенные адаптеры |
+| 5 Адаптеры и внедрение | 🟡 в работе | 10.12.2026 | подшаги 5A–5H (план озвучен 10.12.2026, D-041); 5A готов (`platforms/common.py` — реализации портов, 45 тестов); 5B готов (`platforms/linux` — 8 из 9 протоколов, 43 теста, ядро 1239+67, D-042; Shell — до интеграции); дальше 5C — адаптеры Windows |
 | 6 UI-контракт и релизы | ❌ не начата | — | CONTRACT финал, docs/support, подпись |
 
 ## Реестр готовых функций
@@ -636,10 +636,17 @@
     manager.py (AST-дифф: идентичность + обобщение UA); 45 тестов
     (контракт + реальное POSIX-поведение + Windows-ветки мок-тестами);
     ядро 1196+67; D-041.
-  - [ ] 5B: `platforms/linux` — адаптеры из omarchy (Services/systemctl,
-    DpiBypass/zapret2+nfqueue, Tun/sing-box, SystemProxy/no-op,
-    Elevation/pkexec+sudo, Shell/Quickshell-агент, NetworkWatch/NM,
-    Processes/proc, Installer поверх manifest); контрактные тесты с фейками.
+  - [x] 5B: `platforms/linux` — 8 из 9 протоколов (D-042):
+    SystemdServices (systemctl, маркеры прав, enable --now/--user),
+    Zapret2DpiBypass (выбор юнита, стратегия-JSON, честный install),
+    SingBoxTun (pid-файл, идемпотентность), NoopSystemProxy,
+    PkexecElevation (pkexec/sudo -n), GatewayPollingWatch (опрос шлюза),
+    LinuxProcesses (/proc), ManifestComponentInstaller (поверх manifest,
+    is_safe_file_name до удаления); 43 теста с фейковой платформой (швы
+    runner/popen/terminate/environ/reload_fn/gateway_fn); ядро 1239+67;
+    10 мутаций ловятся; гонка теста watch найдена в цикле 2 — тесты
+    переписаны детерминированно. Shell/Quickshell — отложен до интеграции
+    (маппинг на шину событий агента — дело архитектуры приложения, D-042).
   - [ ] 5C: `platforms/windows` — адаптеры из tray (Services/sc.exe,
     DpiBypass/winws2+WinDivert, Tun/tun2socks+wintun, SystemProxy/HKCU,
     Elevation/UAC, Shell/pystray, NetworkWatch/опрос шлюза,
