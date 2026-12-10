@@ -342,6 +342,23 @@
     не-строка, cfg не-словарь, scenario_id — расхождений нет); golden
     детерминирован. **Хвосты фазы 4 закрыты: 4J (wizard-переходы) + 4K
     (сценарии).**
+33. **Фаза 5 НАЧАТА — подшаг 5A: platforms/common.py, реализации портов**
+    (решение владельца 10.12.2026: «добивать фазу 5 полностью»; план
+    подшагов 5A–5H озвучен до кода). Место реализаций диктуют правила
+    импортов CI (прямой I/O запрещён в core/* и platforms/base.py) —
+    кроссплатформенные реализации портов в `platforms/common.py`
+    (491 строка): SystemClock, LocalFs, AppPaths (XDG/песочница/APPDATA),
+    LockFileLocks, UrllibHttp, SocketNet, SubprocessProcess,
+    LoggingNotify, FileSecretsStore. База LocalFs/LockFileLocks/
+    UrllibHttp — tray manager.py (шаг A): AST-дифф — идентичность +
+    обобщение UA; дедупликация с manager.py — на шагах внедрения 5E/5F.
+    Тесты (45): контракт isinstance + реальное POSIX-поведение (tmp,
+    сокет, /proc, сигналы) + Windows-ветки мок-тестами. Ядро 1196+67.
+    Проверки (5 циклов): AST-дифф; 9 мутаций — все ловятся; edge-ревью
+    (ветка «(deleted)» exe, пустой root_env; исправлена автономность
+    environ — HOME из параметра, не из процесса); ручной разбор ветвей;
+    полная батарея (правила импортов 6 passed, ruff чисто, приложения не
+    тронуты). Windows-реальная платформа — CI (прецедент issue #2).
 
 ## Фазы PLAN.md (§9)
 
@@ -409,7 +426,8 @@
 | Функция | Где | Коммит | Тесты |
 |---|---|---|---|
 | Протоколы адаптеров: Services, DpiBypass, Tun, SystemProxy, Elevation, Shell (вместо Tray — D-006), NetworkWatch, Processes, Installer | `platforms/base.py` | b1fc58f | test_ports_contract.py; test_import_rules.py (только сигнатуры) |
-| Реализации (windows/linux) | — | — | фаза 5 |
+| Кроссплатформенные реализации портов (5A): SystemClock/LocalFs (атомарная запись, бэкапы)/AppPaths (XDG+песочница+APPDATA)/LockFileLocks (O_EXCL, stale)/UrllibHttp (UA-параметр, max_bytes)/SocketNet (tcp_probe, gateway ip→route→route print)/SubprocessProcess (kill только по точному пути exe: /proc+«(deleted)»/PowerShell)/LoggingNotify/FileSecretsStore (0600, битый файл — ошибка); база — tray manager.py (AST-дифф) | `platforms/common.py` | b134afc | test_platforms_common.py (45: контракт isinstance + реальное POSIX + Windows-ветки мок-тестами; 9 мутаций ловятся) |
+| Реализации windows/linux (платформенная специфика) | — | — | 5B/5C |
 
 ### Манифест (`manifest/components.json`)
 
