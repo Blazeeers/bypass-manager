@@ -276,7 +276,9 @@ def test_live_tray_wizard_match_core() -> None:
 def test_live_tray_wizard_transitions_match_core() -> None:
     tray_wizard = _load_tray()
     for name, op, state, kwargs in corpus.TRAY_WIZARD_CASES:
-        with mock.patch.object(tray_wizard.time, "time", return_value=NOW):
+        # 5F: tray-мастер делегирует в ядро — ``time`` живёт в ядре,
+        # мокируется глобально (ядерная сторона получает now=NOW швом).
+        with mock.patch("time.time", return_value=NOW):
             fresh_v = copy.deepcopy(state)
             w = tray_wizard.Wizard.load(fresh_v)
             try:

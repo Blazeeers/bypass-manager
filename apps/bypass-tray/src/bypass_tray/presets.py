@@ -10,9 +10,7 @@
 
 from __future__ import annotations
 
-from .config import (DEFAULTS, normalise_game_filter, normalise_game_filter_mode,
-                     normalise_routing_mode, normalise_telegram_mode,
-                     normalise_youtube_ws_mode)
+from .config import DEFAULTS, normalise_routing_mode
 
 #: Упорядоченный список сценариев.
 #:
@@ -273,32 +271,23 @@ SCENARIOS: list[dict] = [
     },
 ]
 
-_SCENARIO_BY_ID: dict[str, dict] = {item["id"]: item for item in SCENARIOS}
-
 #: Значение предупреждения, когда zapret ещё не установлен.
 ZAPRET_MISSING_WARNING = "сначала установите zapret"
 
 
-def _scenario_value(key: str, value):
-    """Значение ключа в сравнимом виде: те же нормализаторы, что у конфига."""
-    if key == "routing_mode":
-        return normalise_routing_mode(value)
-    if key == "youtube_ws_mode":
-        return normalise_youtube_ws_mode(value)
-    if key == "game_filter_mode":
-        return normalise_game_filter_mode(value)
-    if key in ("game_filter_tcp", "game_filter_udp"):
-        return normalise_game_filter(value)
-    if key == "telegram_mode":
-        return normalise_telegram_mode(value)
-    if isinstance(value, bool):
-        return bool(value)
-    return value
+def _core():
+    """Атомы сценариев — в ядре (4K/5F: каталог и логика — побайтовые копии,
+    сверены живым сравнением с вендоренным оригиналом). Ленивый импорт —
+    паттерн 3E: приложение не ломается на импорте без установленного ядра;
+    сценарии без ядра всё равно не выполнимы, ImportError поднимется на
+    первом вызове."""
+    from bypass_manager.core.domain import presets as core_presets
+    return core_presets
 
 
 def get_scenario(scenario_id) -> dict | None:
     """Сценарий по id или ``None``."""
-    return _SCENARIO_BY_ID.get(str(scenario_id or "").strip())
+    return _core().tray_get_scenario(scenario_id)
 
 
 def apply_scenario(cfg: dict, scenario_id) -> dict:
@@ -312,31 +301,11 @@ def apply_scenario(cfg: dict, scenario_id) -> dict:
     ``max`` просит ``tun_enabled=True``; сам TUN включает вызывающий через
     ``app.set_tun_enabled`` (он же гасит zapret) — в ``restart`` для этого
     есть элемент ``"tun"``. Неизвестный id возвращает **тот же** ``cfg``.
+
+    4K/5F: логика — ядро (``tray_apply_scenario`` с швом ``defaults``);
+    отсутствующие ключи берутся из ``DEFAULTS`` приложения.
     """
-    scenario = get_scenario(scenario_id)
-    if scenario is None or not isinstance(cfg, dict):
-        return {"cfg": cfg, "files": {}, "restart": (), "changed": [],
-                "warnings": [f"неизвестный сценарий: {scenario_id}"]}
-    values = dict(scenario["values"])
-    changed: list[str] = []
-    for key, want in values.items():
-        got = cfg.get(key, DEFAULTS.get(key))
-        if _scenario_value(key, got) != _scenario_value(key, want):
-            changed.append(key)
-    merged = dict(cfg)
-    merged.update(values)
-    merged["scenario_id"] = str(scenario["id"])
-    merged["scenario_snapshot"] = dict(values)
-    warnings = [str(text) for text in scenario.get("warn") or []]
-    if not str(merged.get("zapret_dir") or "").strip():
-        warnings.append(ZAPRET_MISSING_WARNING)
-    return {
-        "cfg": merged,
-        "files": dict(scenario.get("files") or {}),
-        "restart": tuple(scenario.get("restart") or ()),
-        "changed": sorted(changed),
-        "warnings": warnings,
-    }
+    return _core().tray_apply_scenario(cfg, scenario_id, DEFAULTS)
 
 
 def scenario_state(cfg: dict) -> dict:
@@ -345,15 +314,8 @@ def scenario_state(cfg: dict) -> dict:
     ``manual`` — ключи из ``scenario_snapshot``, чьё текущее значение уже не
     совпадает с применённым сценарием: по ним панель показывает «изменено».
     Ничего не бросает: без снимка список пуст.
+
+    4K/5F: логика — ядро (``tray_scenario_state`` с швом ``defaults`` —
+    ``DEFAULTS`` приложения).
     """
-    if not isinstance(cfg, dict):
-        return {"id": "", "manual": []}
-    scenario_id = str(cfg.get("scenario_id") or "").strip()
-    snapshot = cfg.get("scenario_snapshot")
-    manual: list[str] = []
-    if isinstance(snapshot, dict):
-        for key, want in snapshot.items():
-            got = cfg.get(key, DEFAULTS.get(key))
-            if _scenario_value(key, got) != _scenario_value(key, want):
-                manual.append(key)
-    return {"id": scenario_id, "manual": sorted(manual)}
+    return _core().tray_scenario_state(cfg, DEFAULTS)

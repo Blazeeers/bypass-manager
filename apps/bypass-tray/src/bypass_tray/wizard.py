@@ -20,8 +20,6 @@ telegram → profiles → strategy → verify → autostart → done``. Сами
 
 from __future__ import annotations
 
-import time
-
 from . import zapret_core
 
 #: Порядок шагов мастера.
@@ -34,26 +32,18 @@ SKIPPABLE = tuple(step for step in STEPS if step != "strategy")
 SCHEMA = 2
 
 
-def _blank() -> dict:
-    return {"schema": SCHEMA, "step": STEPS[0], "done_at": 0.0,
-            "skipped": [], "results": {}, "notes": {}}
-
-
-def _copy(data: dict) -> dict:
-    """Копия состояния без общих изменяемых объектов."""
-    result = dict(data)
-    result["skipped"] = list(data.get("skipped") or [])
-    results = data.get("results")
-    result["results"] = dict(results) if isinstance(results, dict) else {}
-    notes = data.get("notes")
-    result["notes"] = dict(notes) if isinstance(notes, dict) else {}
-    return result
+def _core():
+    """Атомы tray-мастера — в ядре (4J/5F: побайтовые копии сверены с
+    вендоренным оригиналом живым сравнением). Ленивый импорт — паттерн 3E:
+    приложение не ломается на импорте без установленного ядра; переходы без
+    ядра всё равно не выполнимы, ImportError поднимется на первом вызове."""
+    from bypass_manager.core.domain import wizard as core_wizard
+    return core_wizard
 
 
 def is_done(state: dict | None) -> bool:
     """Мастер пройден полностью."""
-    raw = (state or {}).get("wizard") if isinstance(state, dict) else None
-    return isinstance(raw, dict) and str(raw.get("step") or "") == "done"
+    return _core().tray_is_done(state)
 
 
 def needs_run(state: dict | None, cfg: dict | None = None) -> bool:
@@ -83,33 +73,11 @@ class Wizard:
 
     @staticmethod
     def _normalise(data: dict | None) -> dict:
-        base = _blank()
-        if not isinstance(data, dict):
-            return base
-        # Имена шагов схемы 1 есть в новом кортеже: шаг находится по имени,
-        # поэтому его индекс пересчитывается по STEPS, а пройденное не рвётся.
-        step = str(data.get("step") or "")
-        if step == "done" or step in STEPS:
-            base["step"] = step
-        elif step.startswith("failed:") and step.split(":", 1)[1] in STEPS:
-            base["step"] = step
-        try:
-            base["done_at"] = float(data.get("done_at") or 0)
-        except (TypeError, ValueError):
-            base["done_at"] = 0.0
-        skipped = data.get("skipped")
-        if isinstance(skipped, (list, tuple)):
-            base["skipped"] = [str(item) for item in skipped
-                               if str(item) in SKIPPABLE]
-        results = data.get("results")
-        if isinstance(results, dict):
-            base["results"] = dict(results)
-        notes = data.get("notes")
-        if isinstance(notes, dict):
-            base["notes"] = {str(step_name): str(text)
-                             for step_name, text in notes.items()
-                             if str(step_name) in STEPS}
-        return base
+        """Нормализация сохранённого состояния к схеме 2 (копия логики —
+        ядро ``tray_normalise``; 4J/5F). Имена шагов схемы 1 есть в новом
+        кортеже: шаг находится по имени, поэтому его индекс пересчитывается
+        по ``STEPS``, а пройденное не рвётся."""
+        return _core().tray_normalise(data)
 
     @classmethod
     def load(cls, state: dict | None) -> "Wizard":
@@ -121,53 +89,37 @@ class Wizard:
         return cls(raw)
 
     def current_step(self) -> str:
-        """Текущий шаг без отметки ``failed:``."""
-        step = str(self.data.get("step") or "")
-        if step.startswith("failed:"):
-            return step.split(":", 1)[1]
-        return step
+        """Текущий шаг без отметки ``failed:`` (копия логики — ядро, 4J/5F)."""
+        return _core().tray_current_step(self.data)
 
     def to_state(self) -> dict:
         """Срез для записи: ``{"wizard": {...}}`` — смёржить в state.json."""
-        return {"wizard": _copy(self.data)}
+        return _core().tray_to_state(self.data)
 
     def can_back(self) -> bool:
         """Есть ли предыдущий шаг: с первого и с ``done`` — нет."""
-        step = self.current_step()
-        return step in STEPS and STEPS.index(step) > 0
+        return _core().tray_can_back(self.data)
 
     def can_next(self) -> bool:
         """Есть ли следующий шаг; последний закрывает «Завершить»."""
-        if str(self.data.get("step") or "").startswith("failed:"):
-            return False
-        step = self.current_step()
-        return step in STEPS and STEPS.index(step) < len(STEPS) - 1
-
-    @staticmethod
-    def _known(step) -> str:
-        name = str(step or "")
-        if name not in STEPS:
-            raise ValueError(f"неизвестный шаг мастера: {name!r}")
-        return name
+        return _core().tray_can_next(self.data)
 
     def set_result(self, step, payload) -> str:
         """Запомнить результат шага, не двигая мастер (для шагов без перехода)."""
-        name = self._known(step)
-        results = self.data.setdefault("results", {})
-        results[name] = payload
-        return name
+        return _core().tray_set_result(self.data, step, payload)
 
     def note(self, step, text) -> str:
         """Заметка шага для UI: чем закончился, что осталось."""
-        name = self._known(step)
-        notes = self.data.setdefault("notes", {})
-        notes[name] = str(text)
-        return name
+        return _core().tray_note(self.data, step, text)
 
     def reset(self) -> str:
-        """Начать мастер заново: шаг, результаты, пропуски и заметки — пустые."""
-        self.data = _blank()
-        return self.data["step"]
+        """Начать мастер заново: шаг, результаты, пропуски и заметки — пустые.
+
+        Ядерный ``tray_reset`` затирает состояние на месте (оригинал заменял
+        словарь новым): для класса это одно и то же — ``data`` живёт только
+        внутри мастера, наружу уходит копия ``to_state``.
+        """
+        return _core().tray_reset(self.data)
 
     def advance(self, result=None) -> str:
         """Шаг пройден: запомнить результат и перейти дальше.
@@ -175,22 +127,7 @@ class Wizard:
         Повторный вызов на ``done`` ничего не меняет. После неудачи
         (``failed:<шаг>``) успешный вызов стирает отметку и идёт дальше.
         """
-        step = self.current_step()
-        if step == "done":
-            return "done"
-        if step not in STEPS:
-            self.data["step"] = STEPS[0]
-            return self.data["step"]
-        if result is not None:
-            results = self.data.setdefault("results", {})
-            results[step] = result
-        index = STEPS.index(step)
-        if index + 1 < len(STEPS):
-            self.data["step"] = STEPS[index + 1]
-        else:
-            self.data["step"] = "done"
-            self.data["done_at"] = time.time()
-        return self.data["step"]
+        return _core().tray_advance(self.data, result)
 
     def next(self) -> str:
         """Перейти к следующему шагу, ничего не устанавливая («Далее»).
@@ -198,31 +135,15 @@ class Wizard:
         Установку и подбор по-прежнему делает вызывающий; этот переход нужен,
         когда компоненты уже актуальны и повторная установка не требуется.
         """
-        step = self.current_step()
-        if step not in STEPS:
-            raise ValueError(f"шаг «{step}» уже последний")
-        return self.advance()
+        return _core().tray_next(self.data)
 
     def back(self) -> str:
         """Вернуться на предыдущий шаг; с первого шага и с ``done`` — отказ."""
-        step = self.current_step()
-        if step not in STEPS:
-            raise ValueError(f"шаг «{step}» не имеет предыдущего")
-        index = STEPS.index(step)
-        if index == 0:
-            raise ValueError("это первый шаг мастера")
-        self.data["step"] = STEPS[index - 1]
-        return self.data["step"]
+        return _core().tray_back(self.data)
 
     def fail(self, step: str, error: str = "") -> str:
         """Шаг не удался: отметить ``failed:<шаг>`` и запомнить причину."""
-        step = str(step or "")
-        if step not in STEPS:
-            raise ValueError(f"неизвестный шаг мастера: {step!r}")
-        self.data["step"] = f"failed:{step}"
-        results = self.data.setdefault("results", {})
-        results[step] = {"error": str(error)}
-        return self.data["step"]
+        return _core().tray_fail(self.data, step, error)
 
     def clear_failure(self) -> str:
         """Снять отметку ``failed:``, оставшись на том же шаге.
@@ -230,22 +151,8 @@ class Wizard:
         Нужна повторной проверке: новый прогон доказывает, что шаг жив, и
         «Далее» снова должна работать без обязательного «Назад».
         """
-        step = self.current_step()
-        if str(self.data.get("step") or "").startswith("failed:"):
-            self.data["step"] = step
-        return self.data["step"]
+        return _core().tray_clear_failure(self.data)
 
     def skip(self, step: str | None = None) -> str:
         """Пропустить шаг. Подбор стратегии пропускать нельзя."""
-        step = str(step or self.current_step())
-        if step not in STEPS:
-            raise ValueError(f"неизвестный шаг мастера: {step!r}")
-        if step not in SKIPPABLE:
-            raise ValueError(f"шаг «{step}» пропустить нельзя")
-        if self.current_step() != step:
-            raise ValueError(
-                f"сейчас шаг «{self.current_step()}», а не «{step}»")
-        skipped = self.data.setdefault("skipped", [])
-        if step not in skipped:
-            skipped.append(step)
-        return self.advance()
+        return _core().tray_skip(self.data, step)
