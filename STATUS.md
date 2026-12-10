@@ -359,6 +359,25 @@
     environ — HOME из параметра, не из процесса); ручной разбор ветвей;
     полная батарея (правила импортов 6 passed, ruff чисто, приложения не
     тронуты). Windows-реальная платформа — CI (прецедент issue #2).
+34. **Фаза 5, подшаг 5B: platforms/linux — адаптеры из omarchy**
+    (D-042, коммит 99c0600): 8 из 9 протоколов — SystemdServices (копия
+    паттерна actions._systemctl: маркеры прав, enable --now, is-active),
+    Zapret2DpiBypass (выбор юнита _zapret_unit + стратегия-JSON + честный
+    install «shell-часть»), SingBoxTun (pid-файл bin/omavpn +
+    идемпотентность), NoopSystemProxy (PLAN §7), PkexecElevation
+    (pkexec/sudo -n; политика «pkexec не зовём из автоциклов» — на
+    вызывающей стороне), GatewayPollingWatch (опрос шлюза, живучесть
+    потока), LinuxProcesses (/proc, урок 4.0.12),
+    ManifestComponentInstaller (is_safe_file_name до удаления).
+    Shell/Quickshell — отложен до интеграции (маппинг на шину событий
+    агента — дело архитектуры приложения, PLAN §8). 43 теста с фейковой
+    платформой (швы runner/popen/terminate/environ/reload_fn/gateway_fn);
+    ядро 1239+67. Проверки (5 циклов): сверка констант с actions.py
+    (юниты/таймаут/маркеры/каталоги — точное совпадение); 10 мутаций —
+    все ловятся (первый прогон выявил гонку теста watch — переписан
+    детерминированно); edge-ревью (+4 теста); достаточность; полная
+    батарея + 3 прогона без флейков. В decisions.md исправлен порядок:
+    D-041 переставлен в конец (якорь правки совпал с концом D-039).
 
 ## Фазы PLAN.md (§9)
 
@@ -427,7 +446,8 @@
 |---|---|---|---|
 | Протоколы адаптеров: Services, DpiBypass, Tun, SystemProxy, Elevation, Shell (вместо Tray — D-006), NetworkWatch, Processes, Installer | `platforms/base.py` | b1fc58f | test_ports_contract.py; test_import_rules.py (только сигнатуры) |
 | Кроссплатформенные реализации портов (5A): SystemClock/LocalFs (атомарная запись, бэкапы)/AppPaths (XDG+песочница+APPDATA)/LockFileLocks (O_EXCL, stale)/UrllibHttp (UA-параметр, max_bytes)/SocketNet (tcp_probe, gateway ip→route→route print)/SubprocessProcess (kill только по точному пути exe: /proc+«(deleted)»/PowerShell)/LoggingNotify/FileSecretsStore (0600, битый файл — ошибка); база — tray manager.py (AST-дифф) | `platforms/common.py` | b134afc | test_platforms_common.py (45: контракт isinstance + реальное POSIX + Windows-ветки мок-тестами; 9 мутаций ловятся) |
-| Реализации windows/linux (платформенная специфика) | — | — | 5B/5C |
+| Адаптеры Linux из omarchy (5B): SystemdServices (systemctl, маркеры прав, enable --now, is-active), Zapret2DpiBypass (выбор юнита, стратегия-JSON, честный install), SingBoxTun (pid-файл, идемпотентность), NoopSystemProxy (PLAN §7), PkexecElevation (pkexec/sudo -n), GatewayPollingWatch (опрос шлюза потоком), LinuxProcesses (/proc, урок 4.0.12), ManifestComponentInstaller (is_safe_file_name до удаления); швы runner/popen/terminate/environ/reload_fn/gateway_fn; Shell/Quickshell — до интеграции (шина событий агента, PLAN §8) | `platforms/linux/` | 99c0600 | test_platforms_linux.py (43: протоколы + конструкции команд + pid-файл с живым процессом + детерминизм watch + инсталлер; 10 мутаций ловятся) |
+| Реализация windows (платформенная специфика) | — | — | 5C |
 
 ### Манифест (`manifest/components.json`)
 
