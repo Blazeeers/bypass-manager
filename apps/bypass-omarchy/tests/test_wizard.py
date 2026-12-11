@@ -5,8 +5,8 @@ from __future__ import annotations
 import copy
 
 import pytest
-
-from omavpn_core import state as state_mod, wizard
+from omavpn_core import state as state_mod
+from omavpn_core import wizard
 
 
 def _state() -> dict:
@@ -199,3 +199,38 @@ def config_defaults() -> dict:
     from omavpn_core import config
 
     return config.default_settings()
+
+
+# ---- делегирование ядру FSM (5G.2/D-058): дрейф и идентичность -------------
+
+def _core_wizard():
+    from bypass_manager.core.domain import wizard as core_wizard
+    return core_wizard
+
+
+def test_wizard_constants_match_core():
+    # литералы приложения — побайтовые копии ядерных (DRIFT-пин)
+    core = _core_wizard()
+    assert wizard.STEPS == core.STEPS
+    assert wizard.SKIPPABLE == core.SKIPPABLE
+    assert wizard.SNOOZE_SECONDS == core.SNOOZE_SECONDS
+
+
+def test_wizard_error_is_core_class():
+    # идентичность класса: ``except`` в api.py ловит тот же класс, что
+    # поднимает ядро (PEP 562 __getattr__ в модуле-обёртке)
+    core = _core_wizard()
+    assert wizard.WizardError is core.WizardError
+    snapshot = _state()
+    _advance_to(snapshot, "strategy")
+    with pytest.raises(wizard.WizardError):
+        wizard.skip(snapshot)  # стратегию пропустить нельзя
+
+
+def test_delegation_wiring_matches_core():
+    # проводка: прикладные функции равны ядерным атомам на том же входе
+    core = _core_wizard()
+    assert wizard.blank() == core.blank()
+    assert wizard.status(_state()) == core.status(_state())
+    assert wizard.next(_state()) == core.next(_state())
+    assert wizard.reset() == core.reset()
