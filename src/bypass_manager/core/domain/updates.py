@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import re
 import urllib.parse
+from typing import Any
 
 from bypass_manager.core.domain.versions import version_key
 
@@ -75,6 +76,23 @@ def is_newer(installed: str, latest: str) -> bool:
     have += (0,) * (size - len(have))
     want += (0,) * (size - len(want))
     return have < want
+
+
+def core_outdated(installed: Any, pinned: Any) -> bool:
+    """«Ядро устарело» (PLAN §13, D-054): закреплённая версия новее
+    установленной.
+
+    Сравнение — доменный ``is_newer`` (числовые точечные кортежи,
+    префикс ``v`` и пререлиз отбрасываются); битая/пустая версия —
+    ``False`` (нельзя подтвердить устаревание — честный отказ, апдейтер
+    платформы не должен ломаться на мусоре). Вызывающий (платформенный
+    апдейтер: ``app_update.py``/install.sh) передаёт установленную
+    версию ядра (``bypass_manager.__version__``) и закреплённый тег/
+    версию, которую пинит приложение. PLAN §13 называл место
+    «core/services/updates» — сравнение чистое, атом живёт в домене
+    (сервисный слой I/O не добавляет; D-054).
+    """
+    return is_newer(str(installed or ""), str(pinned or ""))
 
 
 def release_from(data: dict) -> dict:

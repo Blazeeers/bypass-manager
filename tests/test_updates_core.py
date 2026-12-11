@@ -220,3 +220,33 @@ def test_is_outdated_empty_is_not_outdated() -> None:
     # G5: пустая версия — не устарела
     assert core_updates.is_outdated("", "1.0.8") is False
     assert core_updates.is_outdated("1.0.8", "") is False
+
+
+# ---- «ядро устарело» (PLAN §13, D-054) -------------------------------------
+
+def test_core_outdated_pinned_newer() -> None:
+    # закреплённая версия новее установленной — ядро устарело
+    assert core_updates.core_outdated("0.1.0", "0.2.0") is True
+    assert core_updates.core_outdated("v0.1.0", "v0.2.0") is True  # префикс v
+    assert core_updates.core_outdated("0.1", "0.1.1") is True  # дополнение нулей
+
+
+def test_core_outdated_not_outdated() -> None:
+    assert core_updates.core_outdated("0.2.0", "0.2.0") is False  # равны
+    assert core_updates.core_outdated("0.2.1", "0.2.0") is False  # свежее
+    assert core_updates.core_outdated("0.3.0", "0.2.9") is False
+
+
+def test_core_outdated_junk_is_honest_false() -> None:
+    # битая/пустая версия — нельзя подтвердить устаревание (честный отказ)
+    assert core_updates.core_outdated("", "0.1.0") is False
+    assert core_updates.core_outdated(None, "0.2.0") is False
+    assert core_updates.core_outdated("мусор", "0.2.0") is False
+    assert core_updates.core_outdated("0.1.0", "") is False
+    assert core_updates.core_outdated("0.1.0", None) is False
+
+
+def test_core_outdated_prerelease_dropped() -> None:
+    # пререлиз отбрасывается (такие релизы не ставим — семантика is_newer)
+    assert core_updates.core_outdated("0.2.0-beta1", "0.2.0") is False
+    assert core_updates.core_outdated("0.2.0", "0.2.0-rc1") is False
