@@ -1,0 +1,143 @@
+{
+  "schema": 1,
+  "kind": "bypass-manager-support-contract",
+  "purpose": "Машинный контракт монорепо bypass-manager для сторонних ИИ-агентов: что читать, что можно трогать, как выглядит отчёт. Образец — docs/support bypass-omarchy (bypass-release-4111); скоуп — монорепо (оба приложения).",
+  "program": {
+    "name": "bypass-manager",
+    "label": "bypass-manager (монорепо: общее ядро + bypass-tray + bypass-omarchy)",
+    "version": "0.2.0",
+    "repo": "Blazeeers/bypass-manager",
+    "license": "MIT",
+    "version_source": "src/bypass_manager/__init__.py __version__ (единый источник; дрейф-пин tests/test_support_contract.py)",
+    "apps": {
+      "windows": {
+        "name": "bypass-tray",
+        "path": "apps/bypass-tray",
+        "version_snapshot": "v2.0.3.1",
+        "transport": "pywebview-мост in-process (API-фасад apps/bypass-tray/src/bypass_tray/api.py)",
+        "config": "config.json рядом с bin (portable) — apps/bypass-tray",
+        "docs": "apps/bypass-tray/README.md"
+      },
+      "linux": {
+        "name": "bypass-omarchy",
+        "path": "apps/bypass-omarchy",
+        "version_snapshot": "v4.1.2",
+        "transport": "JSON-RPC 2.0 на unix-сокете ($XDG_RUNTIME_DIR/omavpn/agent.sock; песочница — $OMAVPN_ROOT/.run/omavpn/agent.sock)",
+        "config": "~/.config/omavpn (settings.json, state.json, route_overrides.json)",
+        "docs": "apps/bypass-omarchy/README.md"
+      }
+    },
+    "manifest": "manifest/components.json",
+    "manifest_note": "единый источник версий/хеши компонентов обеих ОС; schema_version 1"
+  },
+  "contract": {
+    "rpc_table": "docs/CONTRACT.md §5 — ЕДИНЫЙ источник полных таблиц действий (tray 71 + omarchy 85); здесь — только классификация для агентов, таблицы не дублируются",
+    "drift_pin": "tests/test_contract_table.py (имена §5 == ACTIONS/диспетч)",
+    "refusal_rules": "tray: конверт {accepted, job, error}; omarchy: JSON-RPC error (invalid_params/method_not_found/...); неизвестное действие — отказ, молчаливого успеха нет",
+    "secrets": "секреты через контракт в снимке не передаются — только по явному действию и с маскированием в журнале (CONTRACT §1.4)"
+  },
+  "invariants": {
+    "healthy": [
+      "VPN-туннель поднят и интернет проходит через него (пробы доменов)",
+      "конфиг xray/sing-box валиден (xray -test / запуск без ошибок)",
+      "zapret (zapret2/zapret1) активен, если включён обход DPI",
+      "tg-ws-proxy активен, если выбран режим Telegram через tg-ws",
+      "снимок состояния (status.snapshot / tray status) отдаёт актуальные данные"
+    ],
+    "unhealthy_signals": [
+      "сервис/юнит в failed (systemctl --user / sc.exe query)",
+      "нет интернета при включённом VPN (пробы)",
+      "конфиг не проходит валидацию (xray -test / health-пробы bad)",
+      "агент не отвечает на status.get при живом юните и сокете",
+      "panic-отчёт: шаги error или прямой интернет не ответил ошибкой"
+    ],
+    "not_health_evidence": [
+      "устаревший state.json сам по себе не доказательство поломки VPN",
+      "«latest»-релизы GitHub — информация, не evidence состояния (D-018)",
+      "секреты/подписки в отчёте не раскрываются (маскирование)"
+    ]
+  },
+  "actions": {
+    "levels": {
+      "read_only": "можно всегда: сбор отчёта и чтение состояния (статусы/списки/снимки/превью/парсинг)",
+      "network_read": "чтение с походом в сеть (пробы/проверка обновлений) — только с согласия человека на сетевую активность",
+      "needs_confirmation": "агент может выполнить только после явного согласия человека на конкретное действие; в отчёте — suggestions[] с action/command/why/impact/needs_confirmation/reversible",
+      "forbidden": "нельзя даже с согласия: секреты, удаление настроек/подписки, произвольные команды из state, запись в чужие юниты/реестр, uninstall"
+    },
+    "classification_note": "полная классификация — по столбцу «побочные эффекты» таблицы CONTRACT.md §5; здесь — уровни для семейств и типичные действия агента",
+    "classification": {
+      "read_only": [
+        "omarchy: status.get, status.snapshot, checks.list, preset.state, vpn.profiles, vpn.nodes, profile.list, profile.active, profile.template, history.get, diagnose.get, jobs.list, job.status, updates.get, wizard.status, wizard.dpi_plan, vpn.subscription.get",
+        "tray: components_status, scenario_preview, profile_templates, profile_export, wizard_transfer_status, vpn_import, vpn_servers, telegram_config (готовые значения)"
+      ],
+      "network_read": [
+        "omarchy: health.get, checks.run, vpn.best (job), vpn.probe (job), updates.check, refilter.update",
+        "tray: health_check (job), check_target (job), components_check (job), updates_check, check_app_update (job), vpn_subscription_refresh, sweep_strategies (job), zapret_recheck (job)"
+      ],
+      "needs_confirmation": [
+        "omarchy: vpn.on/off/restart, vpn.mode, vpn.select, vpn.strict, vpn.subscription.set, preset.apply, profile.apply/create/update/delete/remove, route.set/unset, route.audit_apply, telegram.mode/config/secret, theme.set, quiet.set, autoconnect.set, autoheal.set, local_recovery.set, youtube.via_vpn, discord.via, zapret.start/stop/restart/set/rescan, tgws.start/stop/restart, refilter.on/off, wizard.next/back/skip/finish/later/reset/quick_setup/vpn_setup/dpi_prepare/dpi_install, transfer.import, updates.update_all/update_component/auto, app.uninstall_plan (план — read), restart-agent (ниже)",
+        "tray: proxy_connect/disconnect/restart, select_server, pick_best_server, connect_best, zapret_set, set_strategy, tun_set, droute_set, telegram_mode, set_youtube_via_vpn, set_system_proxy, set_discord_via, scenario_apply, profile_apply/remove/create/update/delete/from_template/import, install_components (job), components_update/ensure (job), set_auto_update_components, update_all (job), update_zapret (job), set_theme, set_autostart, set_quiet, export_settings, import_settings, wizard_install/finish/skip/next/back/install_all/vpn_save/transfer/reset, relaunch_elevated, set_youtube_ws, set_game_filter, update_app, disable_all (panic), vpn_save, vpn_clear"
+      ],
+      "forbidden": [
+        "uninstall / app.uninstall (удаление программы — только человек вручную)",
+        "экспорт/передача секретов (include_secrets, telegram.secret в отчёт) — без явного запроса человека и маскирования",
+        "удаление настроек/подписки/профлей наобум; правка manifest/components.json и state-файлов напрямую; произвольные команды/argv из state; запись в чужие юниты/реестр"
+      ]
+    },
+    "restart_mechanisms": {
+      "omarchy": {
+        "id": "restart-agent",
+        "command": "systemctl --user restart omavpn-agent.service",
+        "affects": ["omavpn-agent.service"],
+        "does_not_affect": ["VPN-туннель и sing-box/xray", "zapret", "tg-ws-proxy", "settings.json и route_overrides.json", "сетевые маршруты"],
+        "when": "агент не отвечает на status.get, сокет есть и юнит активен, либо state.json не обновляется",
+        "when_not": "VPN не поднимается, нет интернета при VPN, zapret failed, нет прав — это human_only",
+        "level": "needs_confirmation",
+        "requires_confirmation": true
+      },
+      "tray": {
+        "id": "relaunch",
+        "command": "перезапуск приложения из панели (relaunch_elevated — с повышением через UAC)",
+        "affects": ["процесс bypass-tray"],
+        "does_not_affect": ["xray/запущенные службы при штатном выходе"],
+        "when": "панель не отвечает, мост pywebview завис",
+        "when_not": "не поднимается VPN / нет интернета — это диагностика, не перезапуск",
+        "level": "needs_confirmation",
+        "requires_confirmation": true
+      }
+    }
+  },
+  "report": {
+    "omarchy": {
+      "command": "omavpnctl report [--live] [--output FILE]",
+      "mechanism": "apps/bypass-omarchy/lib/omavpn_core/support.py (сборка read-only отчёта; detect_source installed/repo)",
+      "read_only": true,
+      "live_network": "--live ходит в сеть по своим проверкам — только с согласия человека",
+      "exit_codes": {"0": "отчёт собран", "1": "отчёт не собран (ошибка чтения)"}
+    },
+    "tray": {
+      "command": "— (GUI-приложение: диагностика через API-фасад)",
+      "mechanism": "снимки статуса/health через API (health_check/check_target/components_status/status-снимок) + журнал activity; отчёт для агента — через чтение логов/конфига portable-каталога",
+      "read_only": "чтение снимков — да; jobs с сетью — см. network_read"
+    },
+    "setup_plan": {
+      "omarchy": "omavpnctl setup-plan [--output FILE] — read-only план установки для текущего состояния (без агента и сети)",
+      "tray": "план — по шагам мастера (wizard.status/wizard_transfer_status — read-only)"
+    },
+    "redaction": "в отчёте: домашние пути сокращаются до ~; секреты/подписки маскируются; ссылки не печатаются (CONTRACT §1.4)"
+  },
+  "setup": {
+    "doc": "docs/support/setup.md",
+    "omarchy": "apps/bypass-omarchy/install.sh (полная установка; --plugin-only — только QML-панель)",
+    "tray": "apps/bypass-tray: install.bat/build.bat (сборка/установка из монорепо) + мастер первого запуска"
+  },
+  "runbook": {
+    "doc": "docs/support/runbook.md",
+    "format": "симптом → вопрос человеку → диагностика (read-only) → действие (уровень) → если не помогло"
+  },
+  "agent_permissions": {
+    "always": ["чтение репозитория/документов/отчётов (read_only)", "omavpnctl report без --live", "omavpnctl setup-plan"],
+    "with_human_consent": ["network_read (пробы/проверки обновлений)", "needs_confirmation (конкретное действие из списка)", "restart-agent/relaunch"],
+    "never": ["forbidden (даже с согласия)", "push/теги/релизы без явной просьбы владельца", "правка manifest/components.json и пининг-хешей"]
+  }
+}

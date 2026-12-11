@@ -2040,3 +2040,54 @@ install корня; архивный бутстрап — пункт C2); мех
 Проверки: ядро 1374+67 (1370+4); ruff чисто; CJK-скан чист; версия
 0.2.0 (``import bypass_manager``).
 - Следующее: 6D — docs/support (контракт для ИИ-агентов).
+
+## D-055. Фаза 6, подшаг 6D: docs/support — контракт для ИИ-агентов (11.12.2026)
+
+PLAN.md §9 фаза 6: «docs/support (контракт для ИИ-агентов по образцу
+bypass-omarchy: report/setup-plan/runbook)». Образец —
+``bypass-release-4111/docs/support`` (contract.json 1037 строк +
+README + setup + runbook + механика ``support.py``/``omavpnctl
+report/setup-plan/restart-agent``); скоуп — монорепо (оба приложения).
+
+**Пакет ``docs/support/``** (4 файла + дрейф-пин):
+* ``contract.json`` — машинный контракт: ``program`` (монорепо +
+  приложения: tray v2.0.3.1 pywebview-мост in-process, omarchy v4.1.2
+  JSON-RPC unix-сокет; ``version`` == ``__version__`` — дрейф-пин),
+  ``contract`` (ссылка на CONTRACT.md §5 как ЕДИНЫЙ источник таблиц —
+  таблицы не дублируются), ``invariants`` (healthy/unhealthy/
+  not_health_evidence — «latest — информация, не evidence» D-018),
+  ``actions`` (4 уровня: read_only/network_read/needs_confirmation/
+  forbidden + классификация семейств по обеим сторонам + механики
+  перезапуска: omarchy restart-agent, tray relaunch_elevated —
+  affects/does_not_affect/when/when_not), ``report`` (omarchy
+  ``omavpnctl report`` + tray диагностика через API-фасад;
+  setup-plan: omavpnctl / wizard read-only), ``agent_permissions``
+  (always/with_human_consent/never — push/теги/манифест — никогда без
+  владельца).
+* ``README.md`` — обзор + что разрешено агенту (report/setup-plan
+  read-only; рестарт — только после подтверждения; уровни).
+* ``setup.md`` — установка с нуля (обе ОС): omarchy install.sh
+  (порядок: каталоги → бинари по манифесту → ядро ~/.local/lib
+  staging+подмена → CLI/агент/ctl → zapret-скрипты → панель;
+  --plugin-only), настройка (подписка → сценарий → профиль → VPN →
+  обход → проверки); tray install.bat/setup.bat/build.bat/run.bat
+  (venv+pip; ядро из корня монорепо; PyInstaller-обвязка issue #2),
+  мастер 8 шагов, повседневная настройка.
+* ``runbook.md`` — 7 сценариев (нет интернета при VPN; VPN не
+  поднимается; обход DPI не работает; Telegram не работает;
+  агент/панель не отвечает; обновления/«ядро устарело»; отказ UAC) +
+  общие правила эскалации (read-only сначала; уровни; panic — не
+  средство диагностики; эскалация человеку).
+* Дрейф-пин ``tests/test_support_contract.py`` (5 тестов, 19 subtests):
+  секции; версия == ``__version__``; ссылки существуют (доки/манифест/
+  приложения); уровни согласованы; приложения/манифест.
+
+Механика отчётов НЕ новая: omarchy — ``support.py``/``omavpnctl``
+(вендорены в apps/); tray — диагностика через API-фасад (снимки/журнал);
+новая отчётная механика для tray — интеграция (отдельный шаг при
+желании).
+
+Проверки: ядро 1379 passed + 86 subtests (1374+5 support-тестов);
+ruff чисто; CJK-скан чист (contract.json/README/setup/runbook/тест).
+- Следующее: 6E — модель доверия (решение владельца уже есть:
+  манифест внутри релиза ядра) + подпись Windows-сборки.

@@ -8,6 +8,33 @@
 
 ### Добавлено
 
+#### Фаза 6, подшаг 6D: docs/support — контракт для ИИ-агентов (D-055)
+- **`docs/support/contract.json`** — машинный контракт монорепо для
+  сторонних ИИ-агентов (образец — bypass-omarchy): приложения (tray
+  v2.0.3.1 pywebview-мост; omarchy v4.1.2 JSON-RPC unix-сокет;
+  `version` == `__version__`), ссылка на CONTRACT.md §5 как единый
+  источник таблиц, инварианты (healthy/unhealthy/not_health_evidence),
+  4 уровня действий (read_only/network_read/needs_confirmation/
+  forbidden) + классификация семейств обеих сторон + механики
+  перезапуска (omarchy restart-agent, tray relaunch_elevated), отчёты
+  (omavpnctl report/setup-plan; tray — API-фасад), agent_permissions
+  (push/теги/манифест — никогда без владельца).
+- **`docs/support/README.md`** — обзор + что разрешено агенту
+  (report/setup-plan read-only; рестарт — только после подтверждения).
+- **`docs/support/setup.md`** — установка с нуля (обе ОС): install.sh
+  (порядок шагов, --plugin-only), настройка (подписка → сценарий →
+  профиль → VPN → обход → проверки); tray install/setup/build/run.bat,
+  мастер 8 шагов.
+- **`docs/support/runbook.md`** — 7 сценариев (симптом → вопрос →
+  диагностика read-only → действие уровня → если не помогло) + общие
+  правила эскалации.
+- **Дрейф-пин `tests/test_support_contract.py`** (5 тестов): секции;
+  версия == `__version__`; ссылки существуют; уровни согласованы.
+- Механика отчётов не новая: omarchy — `support.py`/`omavpnctl`
+  (вендорены); tray — диагностика через API-фасад. Новая отчётная
+  механика для tray — интеграция (отдельный шаг).
+- Ядро 1379+86; ruff чисто; CJK-скан чист.
+
 #### Фаза 6, подшаг 6C: версионирование + подготовка релиза + «ядро устарело» (D-054)
 - **Схема версий** (D-002 продолжение): единый источник `__version__`
   (pyproject `attr`); SemVer; теги `v*`; CHANGELOG — секция на версию.
