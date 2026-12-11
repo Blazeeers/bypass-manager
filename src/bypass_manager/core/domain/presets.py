@@ -30,7 +30,8 @@
 владельца 10.12.2026 — единый контракт «чистота + снимок»; каталог —
 параметр ``catalog``: omarchy и tray имеют продуктовые каталоги). Склад
 ``tray_*`` первого слоя (D-036: «новый словарь + matching-active») —
-устаревший, удаление 5H; сценарный слой (4K) — живой.
+УДАЛЁН в 5H (приложения делегировали первый слой единым функциям, 5G.3);
+сценарный слой (4K) — живой.
 """
 
 from __future__ import annotations
@@ -50,13 +51,9 @@ __all__ = [
     "title",
     "apply",
     "active",
-    # tray-сторона (D-036): каталог; matching-атомы устарели (D-050), 5H
+    # tray-сторона (D-036 → 5H): эталонный каталог; атомы первого слоя
+    # удалены (приложения делегировали первый слой единым функциям, 5G.3)
     "TRAY_PRESETS",
-    "tray_get",
-    "tray_title",
-    "tray_apply",
-    "tray_matches",
-    "tray_active",
     # tray-сценарии новичков (хвост D-036, подшаг 4K)
     "TRAY_SCENARIOS",
     "TRAY_ZAPRET_MISSING_WARNING",
@@ -273,16 +270,18 @@ def active(settings: dict[str, Any], *,
     }
 
 
-# ---- tray-сторона: каталог и устаревший matching-склад (D-036 → D-050) ----
+# ---- tray-сторона: каталог (D-036 → D-050 → 5H) ----------------------------
 #
 # D-050 (решение владельца 10.12.2026): контракты слиты — единые
 # ``apply``/``active`` выше («чистота + снимок», каталог — параметр).
-# Атомы первого слоя с префиксом ``tray_`` (``tray_get``/``tray_title``/
-# ``tray_apply``/``tray_matches``/``tray_active``) несут СТАРУЮ tray-
-# семантику («новый словарь + matching-active», снимка нет) — устарели,
-# удаление 5H. ``TRAY_PRESETS`` остаётся: каталог для tray-приложения
-# (передаётся в ``catalog``) + golden. Шов ``defaults`` — тот же, что у
-# единого контракта. Подсистема сценариев новичков (``tray_get_scenario``/
+# Склад tray_-атомов первого слоя (``tray_get``/``tray_title``/
+# ``tray_apply``/``tray_matches``/``tray_active`` — СТАРАЯ tray-семантика
+# «новый словарь + matching-active») УДАЛЁН в 5H: приложения делегировали
+# первый слой единым функциям (5G.3), пинили его drift-пинами и
+# проводкой; золотые секции атомов удалены вместе с атомами.
+# ``TRAY_PRESETS`` остаётся: эталонный каталог tray (golden-секции
+# ``unified`` с ``catalog="tray"`` + drift-пин литерала приложения).
+# Подсистема сценариев новичков (``tray_get_scenario``/
 # ``tray_apply_scenario``/``tray_scenario_state``) — в секции ниже
 # (подшаг 4K, хвост D-036) — живая, унификации не подлежит.
 
@@ -337,80 +336,6 @@ TRAY_PRESETS: list[dict[str, Any]] = [
     },
 ]
 
-_TRAY_BY_ID: dict[str, dict] = {preset["id"]: preset for preset in TRAY_PRESETS}
-
-
-def tray_get(preset_id: Any) -> dict[str, Any] | None:
-    """Сценарий tray по id или ``None`` (копия tray ``get``)."""
-    return _TRAY_BY_ID.get(str(preset_id or "").strip())
-
-
-def tray_title(preset_id: Any) -> str:
-    """Название сценария tray для журнала; неизвестный id — пустая строка."""
-    preset = tray_get(preset_id)
-    return str(preset["title"]) if preset else ""
-
-
-def tray_apply(cfg: dict, preset_id: Any) -> dict:
-    """Конфиг со значениями сценария — НОВЫЙ словарь, ``cfg`` не меняется.
-
-    Копия tray ``apply``: переносятся все ключи как есть (сценарий не
-    касается ``xray_routes``/``xray_links``). Неизвестный id — возвращается
-    **тот же** объект ``cfg`` (признак «не применено»: ``tray_apply(cfg,
-    "нет") is cfg``). ОТЛИЧИЕ от omarchy ``apply`` (мутация + snapshot +
-    ``PresetError``) — контракты сторон несовместимы (D-036).
-    """
-    preset = tray_get(preset_id)
-    if preset is None or not isinstance(cfg, dict):
-        return cfg
-    merged = dict(cfg)
-    merged.update(preset["values"])
-    return merged
-
-
-def tray_matches(cfg: dict, values: dict,
-                 defaults: dict[str, Any] | None = None) -> bool:
-    """Совпадает ли конфиг со значениями сценария по его ключам.
-
-    Копия tray ``_matches`` с швом ``defaults``: tray берёт отсутствующие
-    ключи из ``DEFAULTS`` приложения, ядро — из параметра. ``routing_mode``
-    сравнивается через ``normalise_routing_mode`` (ядерный config 4B);
-    булево значение из строки правленого вручную config.json не должно
-    читаться как «включено» только потому, что оно непустое.
-    """
-    defaults = defaults or {}
-    for key, want in values.items():
-        got = cfg.get(key, defaults.get(key))
-        if key == "routing_mode":
-            if core_config.normalise_routing_mode(got) != want:
-                return False
-        elif isinstance(want, bool):
-            if isinstance(got, str):
-                got = got.strip().lower() in ("1", "true", "yes", "on")
-            if bool(got) != want:
-                return False
-        elif got != want:
-            return False
-    return True
-
-
-def tray_active(cfg: dict,
-                defaults: dict[str, Any] | None = None) -> str | None:
-    """id сценария tray, которому соответствует конфиг, иначе ``None``.
-
-    Копия tray ``active`` (matching-active): сравниваются только ключи
-    сценария; отсутствующий ключ берётся из ``defaults`` (шов). Ничего не
-    бросает: битое значение просто не совпадёт. ОТЛИЧИЕ от omarchy
-    ``active`` (снимок ``scenario_snapshot`` + ``changed``) — D-036.
-    """
-    if not isinstance(cfg, dict):
-        return None
-    for preset in TRAY_PRESETS:
-        if tray_matches(cfg, preset["values"], defaults):
-            return str(preset["id"])
-    return None
-
-
 # ---- tray-сценарии новичков (подшаг 4K, хвост D-036) ----------------------
 #
 # Второй, независимый слой (bypass-tray ``presets.py``): сценарий знает про
@@ -418,8 +343,8 @@ def tray_active(cfg: dict,
 # ``values`` — по-прежнему только ключи конфига; ``files`` — содержимое
 # ``utils\*.enabled``; ``restart`` — что перезапустить после применения.
 # Сценарий сам ничего не пишет: сохранение, файлы и перезапуск — дело
-# вызывающего. Шов ``defaults`` — как у ``tray_matches`` (D-036): tray берёт
-# отсутствующие ключи из ``DEFAULTS`` приложения, ядро — из параметра.
+# вызывающего. Шов ``defaults`` — как у единого контракта (D-050): tray
+# берёт отсутствующие ключи из ``DEFAULTS`` приложения, ядро — из параметра.
 # ``zapret_dir`` читается из ``cfg``; нормализаторы — из ядерного ``config``
 # (подшаг 4K). Каталог — копия tray ``presets.py`` ``SCENARIOS`` побайтово.
 

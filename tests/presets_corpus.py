@@ -9,73 +9,22 @@ D-050 (решение владельца 10.12.2026): контракты apply/a
 ``scenario_snapshot``) в ``"settings"``, неизвестный id — ``PresetError``;
 ``active`` — по снимку; каталог — параметр. Секции ``UNIFIED_*`` —
 golden единого контракта (захват из ядра с самосверкой инвариантов:
-чистота, round-trip, каталог-изоляция). Секции ``TRAY_*`` первого слоя —
-склад tray_-атомов (устарели, удаление 5H) — goldens живы, пока живы
-атомы. ``OMARCHY_APPLY_CASES`` — только живое сравнение (вендоренный
-omarchy до делегирования 5G.2); его golden-секция заменена ``UNIFIED_*``.
-Шов ``defaults``: subset-дефолты хранятся в golden (тест самодостаточен).
+чистота, round-trip, каталог-изоляция). 5H: секции первого слоя
+``TRAY_APPLY/GET/MATCHES/ACTIVE_CASES`` удалены вместе с tray_-атомами
+(склад D-036); tray-секции живы только сценарные (4K). ``OMARCHY_APPLY_CASES``
+— только живое сравнение (вендоренный omarchy до делегирования 5G.2);
+его golden-секция заменена ``UNIFIED_*``. Шов ``defaults``: subset-
+дефолты хранятся в golden (тест самодостаточен).
 """
 
 from __future__ import annotations
 
 # ---------------------------------------------------------------- tray
-
-#: Входы ``tray_apply``: (cfg, preset_id). apply не требует defaults.
-TRAY_APPLY_CASES: list[tuple[dict, object]] = [
-    ("empty_zapret", {}, "zapret"),
-    ("empty_vpn", {}, "vpn"),
-    ("with_extra_keys", {"xray_port": 10808, "routing_mode": "all"}, "telegram"),
-    ("override_existing", {"routing_mode": "all", "youtube_via_vpn": True},
-     "zapret"),
-    ("unknown_id", {"routing_mode": "blocked"}, "нет-такого"),
-    ("empty_id", {}, ""),
-    ("none_id", {}, None),
-    ("not_dict", "мусор", "zapret"),
-    ("max", {}, "max"),
-]
-
-#: Входы ``tray_get``/``tray_title``: preset_id. ``" zapret "`` — проба
-#: strip-шева (пробелы + верный регистр → совпадение; регистр не нормализуется).
-TRAY_GET_CASES: list[object] = [
-    "zapret", "vpn", "telegram", "max", "нет-такого", "", None, 42,
-    " ZAPRET ", " zapret ",
-]
-
-#: Входы ``tray_matches``/``tray_active``: cfg (defaults — subset в golden).
-TRAY_MATCHES_CASES: list[tuple[str, dict, str]] = [
-    # (name, cfg, preset_id для values)
-    ("matches_zapret", {"routing_mode": "blocked", "youtube_via_vpn": False,
-                        "blocked_list_enabled": True}, "zapret"),
-    ("matches_vpn", {"routing_mode": "all", "youtube_via_vpn": True,
-                     "blocked_list_enabled": False}, "vpn"),
-    ("no_match", {"routing_mode": "all", "youtube_via_vpn": False,
-                  "blocked_list_enabled": True}, "zapret"),
-    ("routing_mode_mixed_case", {"routing_mode": " BLOCKED ",
-                                 "youtube_via_vpn": False,
-                                 "blocked_list_enabled": True}, "zapret"),
-    ("bool_from_string", {"routing_mode": "blocked", "youtube_via_vpn": "true",
-                          "blocked_list_enabled": "1"}, "zapret"),
-    ("bool_string_false_not_truthy", {"routing_mode": "blocked",
-                                      "youtube_via_vpn": "непустая строка",
-                                      "blocked_list_enabled": True}, "zapret"),
-    ("missing_keys_use_defaults", {}, "zapret"),  # все ключи из defaults
-]
-
-#: Входы ``tray_active``: cfg (matching по всему каталогу).
-TRAY_ACTIVE_CASES: list[tuple[str, dict]] = [
-    ("zapret_cfg", {"routing_mode": "blocked", "youtube_via_vpn": False,
-                    "blocked_list_enabled": True}),
-    ("vpn_cfg", {"routing_mode": "all", "youtube_via_vpn": True,
-                 "blocked_list_enabled": False}),
-    ("telegram_cfg", {"routing_mode": "blocked", "youtube_via_vpn": False,
-                      "blocked_list_enabled": False}),
-    ("max_cfg", {"routing_mode": "all", "youtube_via_vpn": True,
-                 "blocked_list_enabled": True}),
-    ("no_preset_matches", {"routing_mode": "мусор", "youtube_via_vpn": None,
-                           "blocked_list_enabled": None}),
-    ("not_dict", "мусор"),
-    ("empty_cfg", {}),  # defaults решат — зависит от subset
-]
+#
+# 5H: секции первого слоя (TRAY_APPLY/GET/MATCHES/ACTIVE_CASES) удалены
+# вместе с tray_-атомами (склад D-036; приложения делегировали первый
+# слой единым функциям — 5G.3). Живой секции атомов больше нет; единый
+# контракт пинится секциями ``UNIFIED_*`` ниже, сценарный слой 4K — ниже.
 
 #: Входы ``get_scenario``: scenario_id. ``" just "`` — проба strip-шева
 #: (регистр НЕ нормализуется: каталог в нижнем регистре, ``" JUST "`` → None).

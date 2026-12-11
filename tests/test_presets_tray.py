@@ -3,9 +3,9 @@
 D-050 (решение владельца 10.12.2026): контракты слиты — единые apply/
 active («чистота + снимок», каталог — параметр). Секция goldens
 ``unified`` — захват из ядра с самосверкой инвариантов (чистота,
-round-trip, каталог-изоляция); секции ``tray_*`` первого слоя — склад
-D-036 (устарели, удаление 5H) — живы, пока живы атомы; omarchy ``apply``
-(мутация) — заменён unified.
+round-trip, каталог-изоляция); 5H: секции первого слоя и tray_-атомы
+удалены (склад D-036 — приложения делегировали первый слой единому
+контракту, 5G.3); omarchy ``apply`` (мутация) — заменён unified.
 
 Три слоя сверки (паттерн 3C/4B/…/4F):
 1. замороженные goldens (``tests/goldens/presets_corpus.json`` — захват
@@ -58,41 +58,11 @@ def _load_omarchy():
 
 
 # ---------------------------------------------------------------- goldens
-
-@pytest.mark.parametrize("case", GOLDEN["tray"]["tray_apply"],
-                         ids=[item["name"] for item in GOLDEN["tray"]["tray_apply"]])
-def test_golden_tray_apply(case) -> None:
-    cfg, preset_id = case["input"]
-    assert core_presets.tray_apply(cfg, preset_id) == case["output"]
-
-
-@pytest.mark.parametrize("case", GOLDEN["tray"]["tray_get"],
-                         ids=[str(item["input"]) for item
-                              in GOLDEN["tray"]["tray_get"]])
-def test_golden_tray_get(case) -> None:
-    assert core_presets.tray_get(case["input"]) == case["output"]
-
-
-@pytest.mark.parametrize("case", GOLDEN["tray"]["tray_title"],
-                         ids=[str(item["input"]) for item
-                              in GOLDEN["tray"]["tray_title"]])
-def test_golden_tray_title(case) -> None:
-    assert core_presets.tray_title(case["input"]) == case["output"]
-
-
-@pytest.mark.parametrize("case", GOLDEN["tray"]["tray_matches"],
-                         ids=[item["name"] for item in GOLDEN["tray"]["tray_matches"]])
-def test_golden_tray_matches(case) -> None:
-    assert core_presets.tray_matches(case["input"], case["values"],
-                                     case["defaults"]) == case["output"]
-
-
-@pytest.mark.parametrize("case", GOLDEN["tray"]["tray_active"],
-                         ids=[item["name"] for item in GOLDEN["tray"]["tray_active"]])
-def test_golden_tray_active(case) -> None:
-    assert core_presets.tray_active(case["input"],
-                                    case["defaults"]) == case["output"]
-
+#
+# 5H: golden-секции первого слоя (tray_apply/tray_get/tray_title/
+# tray_matches/tray_active) удалены вместе с tray_-атомами (склад D-036);
+# вендоренный первый слой делегирован единому контракту (5G.3) — его пинят
+# живое сравнение ``test_live_tray_presets_match_core`` и юниты tray.
 
 @pytest.mark.parametrize("case", GOLDEN["tray"]["tray_get_scenario"],
                          ids=[str(item["input"])
@@ -173,10 +143,23 @@ def test_live_tray_presets_match_core() -> None:
     config, presets_mod = _load_tray()
     # D-050/5G.3: вендоренный первый слой делегирован ядру единого
     # контракта — сравнение с едиными функциями (каталог — литерал
-    # приложения, defaults — DEFAULTS, как в обёртке). Старые tray_-атомы
-    # (склад D-036, удаление 5H) пиннятся golden-секциями ``tray_*``.
+    # приложения, defaults — DEFAULTS, как в обёртке). tray_-атомы
+    # (склад D-036) удалены в 5H вместе с корпусными секциями — входы
+    # берутся из UNIFIED-подмножеств каталога tray; get/title — пробники.
     catalog = presets_mod.PRESETS
-    for name, cfg, preset_id in corpus.TRAY_APPLY_CASES:
+
+    # Пробники get/title: id каталога, неизвестный, strip-пробы, мусор.
+    probes = ["zapret", "vpn", "telegram", "max", "нет-такого", "", None, 42,
+              " ZAPRET ", " zapret "]
+    for index, preset_id in enumerate(probes):
+        assert presets_mod.get(preset_id) == \
+            core_presets.get(preset_id, catalog=catalog), index
+        assert presets_mod.title(preset_id) == \
+            core_presets.title(preset_id, catalog=catalog), index
+
+    tray_apply_cases = [case for case in corpus.UNIFIED_APPLY_CASES
+                        if case[3] == "tray"]
+    for name, cfg, preset_id, _catalog_name in tray_apply_cases:
         base = copy.deepcopy(cfg) if isinstance(cfg, dict) else cfg
         base2 = copy.deepcopy(cfg) if isinstance(cfg, dict) else cfg
         try:
@@ -193,12 +176,10 @@ def test_live_tray_presets_match_core() -> None:
         # D-050: ядерный apply ЧИСТ — вход не меняется.
         assert base2 == (copy.deepcopy(cfg) if isinstance(cfg, dict)
                          else cfg), name
-    for index, preset_id in enumerate(corpus.TRAY_GET_CASES):
-        assert presets_mod.get(preset_id) == \
-            core_presets.get(preset_id, catalog=catalog), index
-        assert presets_mod.title(preset_id) == \
-            core_presets.title(preset_id, catalog=catalog), index
-    for name, cfg in corpus.TRAY_ACTIVE_CASES:
+
+    tray_active_cases = [case for case in corpus.UNIFIED_ACTIVE_CASES
+                         if case[2] == "tray"]
+    for name, cfg, _catalog_name in tray_active_cases:
         assert presets_mod.active(cfg) == \
             core_presets.active(cfg, catalog=catalog,
                                 defaults=config.DEFAULTS), name
@@ -266,7 +247,7 @@ def test_live_omarchy_presets_match_core() -> None:
 
 def test_unified_contract_purity_and_error() -> None:
     # D-050: единый контракт — чистота + снимок + PresetError;
-    # каталог — параметр (tray_-атомы — устаревший склад, 5H)
+    # каталог — параметр (tray_-атомы удалены в 5H)
     cfg = {"routing_mode": "all"}
     result = core_presets.apply(cfg, "just")
     assert cfg == {"routing_mode": "all"}               # чистота
@@ -278,38 +259,17 @@ def test_unified_contract_purity_and_error() -> None:
         core_presets.apply(cfg, "нет-такого")
 
 
-def test_tray_apply_atom_is_stale_until_5h() -> None:
-    # Склад D-036: tray_apply — СТАРАЯ семантика (новый словарь без
-    # снимка; неизвестный id — тот же объект). Живёт до 5H.
-    cfg = {"routing_mode": "blocked"}
-    tray_out = core_presets.tray_apply(cfg, "zapret")
-    assert cfg == {"routing_mode": "blocked"}
-    assert tray_out is not cfg
-    assert tray_out["routing_mode"] == "blocked"
-    assert core_presets.tray_apply(cfg, "нет-такого") is cfg
-
-
 def test_omarchy_apply_unknown_id_raises_preset_error() -> None:
     with pytest.raises(core_presets.PresetError):
         core_presets.apply({}, "нет-такого")
 
 
-def test_tray_active_atom_is_matching_unified_is_snapshot() -> None:
-    # Склад D-036: tray_active — matching (устарел, 5H);
-    # единый active — по scenario_snapshot
+def test_unified_active_without_snapshot_is_not_active() -> None:
+    # 5H: matching-атомы удалены; единый active — по снимку: без
+    # scenario_snapshot не активен, даже если значения совпадают.
     cfg = {"routing_mode": "blocked", "youtube_via_vpn": False,
            "blocked_list_enabled": True}
-    assert core_presets.tray_active(cfg, {}) == "zapret"  # matching
-    # единый контракт: без snapshot — не активен, даже если значения совпадают
     assert core_presets.active(cfg)["active"] is False
-
-
-def test_tray_defaults_seam() -> None:
-    # шов defaults: отсутствующие ключи берутся из defaults (не из приложения)
-    defaults = {"routing_mode": "blocked", "youtube_via_vpn": False,
-                "blocked_list_enabled": True}
-    assert core_presets.tray_matches({}, defaults, defaults) is True
-    assert core_presets.tray_active({}, defaults) == "zapret"
 
 
 # ------------------------------------------- tray-сценарии (подшаг 4K, D-036)

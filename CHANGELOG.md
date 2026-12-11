@@ -6,6 +6,37 @@
 
 ## [Unreleased]
 
+### Удалено
+
+#### Фаза 5, подшаг 5H: старый склад tray_-атомов первого слоя + аудит (D-051)
+- **Ядро ``core/domain/presets.py``** (+15/−90): удалены атомы
+  первого слоя ``tray_get``/``tray_title``/``tray_apply``/``tray_matches``/
+  ``tray_active`` + ``_TRAY_BY_ID`` (склад D-036: СТАРАЯ tray-семантика
+  «новый словарь + matching-active»). Приложения делегировали первый слой
+  единому контракту (5G.3) — атомы никому не нужны. ``TRAY_PRESETS``
+  сохранён: эталонный каталог tray (golden-секции ``unified`` с
+  ``catalog="tray"`` + drift-пин литерала приложения). Сценарный слой 4K
+  (``tray_get_scenario``/``tray_apply_scenario``/``tray_scenario_state``)
+  — живой, не удаляется.
+- **Корпус** ``tests/presets_corpus.py``: удалены секции первого слоя
+  ``TRAY_APPLY_CASES``/``TRAY_GET_CASES``/``TRAY_MATCHES_CASES``/
+  ``TRAY_ACTIVE_CASES`` (входы для живого сравнения перенесены: apply/
+  active — UNIFIED-подмножества каталога tray, get/title — пробники).
+- **Goldens**: 99 → 56 кейсов (−43: секции ``tray_apply``/``tray_get``/
+  ``tray_title``/``tray_matches``/``tray_active`` удалены); перезахват с
+  самосверкой (tray сценарные 30 + unified 22 + omarchy active 4).
+- **Тесты** ``tests/test_presets_tray.py``: 114 → 69 (−45: golden 43 +
+  юниты ``test_tray_apply_atom_is_stale_until_5h``/
+  ``test_tray_active_atom_is_matching_unified_is_snapshot``/
+  ``test_tray_defaults_seam``; +1 ``test_unified_active_without_snapshot_
+  is_not_active``); живое сравнение tray-side перестроено на UNIFIED-
+  подмножества + пробники get/title.
+- **Аудит сессии (итог фазы 5)**: ядро 1368+67; omarchy 1532; tray 1420
+  (дифф к базе пуст — 62 платформозависимых); ruff (src/tests/tools)
+  чисто; правила импортов 6; CJK-скан чист; ленивость обеих обёрток
+  проверена (чистый процесс). Мутации 5H — 4/4 (нечистота apply, дрейф
+  TRAY_PRESETS, потеря PresetError, пропуск снимка).
+
 ### Изменено
 
 #### Фаза 5, подшаг 5G: единый контракт apply/active пресетов — чистота + снимок (D-050)

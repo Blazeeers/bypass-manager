@@ -20,8 +20,9 @@ active («чистота + снимок», каталог — параметр).
 ``PresetError`` — тип и текст. Секция omarchy ``apply`` (мутация) —
 удалена: семантика заменена unified; живое сравнение вендоренного
 omarchy с ядром (общие поля плана) живёт в ``test_presets_tray.py`` до
-делегирования 5G.2. Tray_-атомы первого слоя (склад D-036) — golden-
-секции живы, пока живы атомы (удаление 5H).
+делегирования 5G.2. 5H: golden-секции и корпус первого слоя (tray_-атомы,
+склад D-036) удалены вместе с атомами — приложения делегировали первый
+слой единым контракту (5G.3), его пинит живое сравнение.
 """
 
 from __future__ import annotations
@@ -74,56 +75,11 @@ def _tray_defaults_subset(presets_mod, config, value_keys) -> dict:
 
 
 def capture_tray(config, presets_mod) -> dict:
+    # 5H: секции первого слоя (tray_apply/tray_get/tray_title/tray_matches/
+    # tray_active) удалены вместе с tray_-атомами (склад D-036); живой
+    # вендоренный первый слой делегирован единым контракту — его пинит
+    # живое сравнение в test_presets_tray.py. Живут сценарные секции 4K.
     out: dict = {}
-
-    out["tray_apply"] = []
-    for name, cfg, preset_id in corpus.TRAY_APPLY_CASES:
-        base = copy.deepcopy(cfg) if isinstance(cfg, dict) else cfg
-        vendored = presets_mod.apply(base, preset_id)
-        core_out = core_presets.tray_apply(
-            copy.deepcopy(cfg) if isinstance(cfg, dict) else cfg, preset_id)
-        out["tray_apply"].append({"name": name, "input": [cfg, preset_id],
-                                  "output": vendored})
-        compare("tray", "tray_apply", name, vendored, core_out)
-
-    out["tray_get"] = []
-    for index, preset_id in enumerate(corpus.TRAY_GET_CASES):
-        vendored = presets_mod.get(preset_id)
-        out["tray_get"].append({"input": preset_id, "output": vendored})
-        compare("tray", "tray_get", str(index), vendored,
-                core_presets.tray_get(preset_id))
-
-    out["tray_title"] = []
-    for index, preset_id in enumerate(corpus.TRAY_GET_CASES):
-        vendored = presets_mod.title(preset_id)
-        out["tray_title"].append({"input": preset_id, "output": vendored})
-        compare("tray", "tray_title", str(index), vendored,
-                core_presets.tray_title(preset_id))
-
-    out["tray_matches"] = []
-    for name, cfg, preset_id in corpus.TRAY_MATCHES_CASES:
-        preset = presets_mod.get(preset_id)
-        values = preset["values"] if preset else {}
-        subset = _tray_defaults_subset(presets_mod, config, values.keys())
-        vendored = presets_mod._matches(cfg, values)
-        out["tray_matches"].append({"name": name, "input": cfg,
-                                    "preset_id": preset_id, "values": values,
-                                    "defaults": subset, "output": vendored})
-        compare("tray", "tray_matches", name, vendored,
-                core_presets.tray_matches(cfg, values, subset))
-
-    out["tray_active"] = []
-    value_keys = set()
-    for preset in presets_mod.PRESETS:
-        value_keys.update(preset["values"].keys())
-    active_subset = _tray_defaults_subset(presets_mod, config, value_keys)
-    for name, cfg in corpus.TRAY_ACTIVE_CASES:
-        vendored = presets_mod.active(cfg)
-        out["tray_active"].append({"name": name, "input": cfg,
-                                   "defaults": active_subset,
-                                   "output": vendored})
-        compare("tray", "tray_active", name, vendored,
-                core_presets.tray_active(cfg, active_subset))
 
     # tray-сценарии новичков (подшаг 4K, хвост D-036)
     scenario_keys = set()
