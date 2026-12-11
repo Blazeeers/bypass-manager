@@ -12,19 +12,27 @@
 Профили, серверы, подписку и пользовательские маршруты сценарий не знает и не
 трогает: какие сайты вести через VPN и каким сервером — выбор пользователя.
 
-Модуль чистый: :func:`apply` меняет только переданный словарь и ничего не
-пишет на диск. Сохранение — дело вызывающего (``api`` зовёт ``save_settings``),
+Модуль чистый: apply возвращает НОВЫЙ словарь (D-050: единый контракт
+«чистота + снимок» — переданный словарь не меняется) и ничего не пишет на
+диск. Сохранение — дело вызывающего (``api`` зовёт ``save_settings``),
 поэтому сценарий можно примерить до нажатия «Сохранить».
 
 Активный сценарий определяется по ``settings.scenario_snapshot`` — снимку
-значений, который положил :func:`apply`. Если пользователь потом поменял один
-из ключей руками, :func:`active` сообщает ``changed=True`` и перечисляет
-изменённые ключи; сам снимок при этом не переписывается.
+значений, который положил apply. Если пользователь потом поменял один из
+ключей руками, active сообщает ``changed=True`` и перечисляет изменённые
+ключи; сам снимок при этом не переписывается.
+
+Происхождение (PLAN.md §4, D-022): база — bypass-omarchy 4.1.2
+``presets.py``; 5G.2/D-050: логика делегирована ядерным атомам единого
+контракта (каталог и семантика — побайтовые копии; литералы ``PRESETS``/
+``PRESET_KEYS`` — прикладные константы, дрейф с ядром пиннится тестом).
+Ленивый импорт — паттерн 3E: приложение не ломается на импорте без ядра;
+``PresetError`` — PEP 562 ``__getattr__`` (идентичность класса с ядром —
+``except`` в api.py должен ловить тот же класс).
 """
 
 from __future__ import annotations
 
-import copy
 from typing import Any
 
 from .config import DEFAULT_SETTINGS
@@ -32,12 +40,31 @@ from .config import DEFAULT_SETTINGS
 __all__ = [
     "PRESETS",
     "PRESET_KEYS",
-    "PresetError",
+    "PresetError",  # noqa: F822 — PEP 562 __getattr__ (идентичность с ядром)
     "presets",
     "get",
     "apply",
     "active",
 ]
+
+
+def _core():
+    """Атомы сценариев — в ядре (4G/5G.2, D-050: единый контракт
+    «чистота + снимок»). Ленивый импорт — паттерн 3E: приложение не
+    ломается на импорте без установленного ядра; сценарии без ядра всё
+    равно не выполнимы, ImportError поднимется на первом вызове."""
+    from bypass_manager.core.domain import presets as core_presets
+    return core_presets
+
+
+def __getattr__(name: str) -> Any:
+    # PresetError — идентичность класса с ядром (``except`` в api.py
+    # должен ловить тот же класс); модульный уровень — импорт ядра
+    # сломал бы ленивость импорта.
+    if name == "PresetError":
+        return _core().PresetError
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 #: Ключи, которые сценарий имеет право менять. Всё остальное — не его дело.
 PRESET_KEYS = (
@@ -82,91 +109,30 @@ PRESETS: tuple[dict[str, Any], ...] = (
     },
 )
 
-_BY_ID: dict[str, dict[str, Any]] = {item["id"]: item for item in PRESETS}
-
-
-class PresetError(ValueError):
-    """Неизвестный сценарий или некорректный словарь настроек."""
-
 
 def presets() -> list[dict[str, Any]]:
     """Копии всех сценариев — вызывающий может править без побочек."""
-    return [copy.deepcopy(item) for item in PRESETS]
+    return _core().presets(catalog=PRESETS)
 
 
 def get(preset_id: Any) -> dict[str, Any] | None:
     """Сценарий по id или ``None``."""
-    key = str(preset_id or "").strip()
-    item = _BY_ID.get(key)
-    return copy.deepcopy(item) if item is not None else None
-
-
-def _normalise(key: str, value: Any) -> Any:
-    """Значение в сравнимом виде: те же правила, что у ``config``.
-
-    Загруженные настройки уже нормализованы, но ``active`` может получить
-    сырой словарь (тест, будущий вызов из CLI) — строка ``"true"`` в булевом
-    ключе не должна выглядеть как «пользователь поменял».
-    """
-    if key in ("youtube_via_vpn", "blocked_list_enabled"):
-        if isinstance(value, str):
-            text = value.strip().lower()
-            if text in ("1", "true", "yes", "on", "да"):
-                return True
-            if text in ("0", "false", "no", "off", "нет"):
-                return False
-        return bool(value)
-    if key == "routing_mode":
-        return str(value or "").strip().lower()
-    if key == "discord_via":
-        return str(value or "").strip().lower()
-    return value
-
-
-def _same(key: str, got: Any, want: Any) -> bool:
-    return _normalise(key, got) == _normalise(key, want)
-
-
-def _matches(values: dict[str, Any], target: dict[str, Any]) -> bool:
-    """Совпадает ли набор значений со значениями сценария по его ключам."""
-    for key, want in target.items():
-        if not _same(key, values.get(key, DEFAULT_SETTINGS.get(key)), want):
-            return False
-    return True
+    return _core().get(preset_id, catalog=PRESETS)
 
 
 def apply(settings: dict[str, Any], preset_id: Any) -> dict[str, Any]:
     """Применить сценарий к словарю настроек и запомнить снимок.
 
-    Меняются только ключи из :data:`PRESET_KEYS`; остальные значения (профили,
-    серверы, маршруты, подписка) остаются нетронутыми. ``cfg`` меняется на
-    месте — вызывающий сам решает, когда сохранять.
+    Меняются только ключи сценария; остальные значения (профили, серверы,
+    маршруты, подписка) остаются нетронутыми. D-050: apply ЧИСТАЯ —
+    ``settings`` не меняется, новый словарь (значения + снимок)
+    возвращается в ``"settings"``; сохранение — дело вызывающего.
 
-    Возвращает ``{"ok", "id", "title", "values", "changed"}``, где ``changed``
-    — ключи, чьё значение действительно изменилось. Неизвестный id —
-    :class:`PresetError`, настройки при этом не тронуты.
+    Возвращает ``{"ok", "id", "title", "values", "changed", "settings"}``.
+    Неизвестный id — ``PresetError``, настройки при этом не тронуты.
     """
-    preset = get(preset_id)
-    if preset is None:
-        raise PresetError(f"неизвестный сценарий: {preset_id!r}")
-    if not isinstance(settings, dict):
-        raise PresetError("настройки должны быть объектом")
-
-    values = dict(preset["values"])
-    changed = [
-        key
-        for key, want in values.items()
-        if not _same(key, settings.get(key, DEFAULT_SETTINGS.get(key)), want)
-    ]
-    settings.update(values)
-    settings["scenario_snapshot"] = dict(values)
-    return {
-        "ok": True,
-        "id": preset["id"],
-        "title": preset["title"],
-        "values": dict(values),
-        "changed": changed,
-    }
+    return _core().apply(settings, preset_id, catalog=PRESETS,
+                         defaults=DEFAULT_SETTINGS)
 
 
 def active(settings: dict[str, Any]) -> dict[str, Any]:
@@ -180,34 +146,5 @@ def active(settings: dict[str, Any]) -> dict[str, Any]:
 
     Ничего не бросает: битый снимок — это «сценария нет».
     """
-    if not isinstance(settings, dict):
-        return {"id": "", "active": False, "changed": False,
-                "changed_keys": [], "values": {}}
-
-    snapshot = settings.get("scenario_snapshot")
-    if not isinstance(snapshot, dict) or not snapshot:
-        return {"id": "", "active": False, "changed": False,
-                "changed_keys": [], "values": {}}
-
-    applied_id = ""
-    for preset in PRESETS:
-        if _matches(snapshot, preset["values"]):
-            applied_id = preset["id"]
-            break
-
-    changed_keys = [
-        key
-        for key, want in snapshot.items()
-        if not _same(key, settings.get(key, DEFAULT_SETTINGS.get(key)), want)
-    ]
-    values = {
-        key: settings.get(key, DEFAULT_SETTINGS.get(key))
-        for key in snapshot
-    }
-    return {
-        "id": applied_id,
-        "active": bool(applied_id),
-        "changed": bool(changed_keys),
-        "changed_keys": changed_keys,
-        "values": values,
-    }
+    return _core().active(settings, catalog=PRESETS,
+                          defaults=DEFAULT_SETTINGS)

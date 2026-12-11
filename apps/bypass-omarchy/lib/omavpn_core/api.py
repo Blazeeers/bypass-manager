@@ -417,6 +417,9 @@ class Api:
             result = presets.apply(settings, preset_id)
         except presets.PresetError as exc:
             raise RpcError(ERROR_CODES["invalid_params"], str(exc)) from None
+        # D-050: apply чистая — новый конфиг в плане («settings»); RPC-ответ
+        # формы не меняет: снимок сохранённого вызывающий пишет сам.
+        settings = result.pop("settings")
         try:
             config.save_settings(settings, self.root)
         except config.SettingsError as exc:
@@ -599,6 +602,8 @@ class Api:
             with config.settings_lock(self.root):
                 settings = config.load_settings(self.root).data
                 applied = presets.apply(settings, preset_id.strip())
+                # D-050: apply чистая — сохраняем новый конфиг из плана.
+                settings = applied.pop("settings")
                 config.save_settings(settings, self.root)
             note("preset", True, str(applied.get("title") or preset_id))
         except Exception as exc:  # noqa: BLE001

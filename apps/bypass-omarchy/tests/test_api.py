@@ -988,6 +988,17 @@ def test_wizard_vpn_setup_leaves_zapret_alone(tmp_path, monkeypatch, method):
     assert "zapret" not in by_id
     assert res["ok"] is True
     assert res["wizard"]["needed"] is False         # мастер закрыт
+    # D-050/5G.2: setup сохранил НОВЫЙ конфиг (чистый apply — значения
+    # сценария + снимок; без снимка setup «сохранил бы старые настройки»)
+    saved = config.load_settings(tmp_path).data
+    assert saved["routing_mode"] == "normal"
+    assert saved["scenario_snapshot"] == {
+        "routing_mode": "normal",
+        "youtube_via_vpn": False,
+        "blocked_list_enabled": True,
+        "discord_via": "zapret",
+        "strict_route": False,
+    }
 
 
 def test_updates_auto_applies_via_cli(tmp_path, monkeypatch):
