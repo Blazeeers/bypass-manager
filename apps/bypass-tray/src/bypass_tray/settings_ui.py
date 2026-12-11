@@ -304,6 +304,9 @@ class SettingsPage(tk.Frame):
         #: тот остаётся ``{домен: маршрут}``, как его ждут окно и тесты.
         self.rule_servers: dict[str, str | None] = {}
         self._saved_rule_servers: dict[str, str | None] = {}
+        #: Снимок сценария с последнего клика по чипу: apply чистая (D-050),
+        #: снимок сам в cfg не попадает — живёт здесь до «Сохранить».
+        self._preset_pending_snapshot: dict | None = None
         self._blocked_busy = False
         self._blocked_result = None
         self._blocked_text = ""
@@ -1681,6 +1684,9 @@ class SettingsPage(tk.Frame):
         Несохранённые правки маршрутов не затираются: иначе добавленное
         правило исчезало при повторном открытии настроек.
         """
+        # D-050: форма перечитана из cfg — ожидающий снимок с кликов по
+        # чипам устарел (форма уже не отражает клик).
+        self._preset_pending_snapshot = None
         cfg = dict(self.controller.cfg or {})
         if "xray_subscription" in self.vars:
             self.vars["xray_subscription"].set(_text_value(cfg, "xray_subscription"))
@@ -1894,29 +1900,55 @@ class SettingsPage(tk.Frame):
             "blocked_list_enabled": bool(self.blocked_toggle.get()),
         }
 
+    def _preset_state(self) -> dict:
+        """Значения формы + снимок сценария: ожидающий (клик по чипу) или
+        из сохранённого cfg (D-050: apply чистая — снимок в cfg попадает
+        только по «Сохранить»)."""
+        state = self._preset_values()
+        snapshot = self._preset_pending_snapshot
+        if snapshot is None and isinstance(self.controller.cfg, dict):
+            snapshot = self.controller.cfg.get("scenario_snapshot")
+        if isinstance(snapshot, dict) and snapshot:
+            state["scenario_snapshot"] = dict(snapshot)
+        return state
+
     def _refresh_preset_chips(self) -> None:
-        """Подсветить чип сценария, который сейчас собран в форме."""
+        """Подсветить чип ПРИМЕНЁННОГО сценария (снимок — D-050)."""
         buttons = getattr(self, "preset_buttons", None)
         if not buttons:
             return
-        current = presets.active(self._preset_values())
+        current = presets.active(self._preset_state())
+        current_id = (str(current.get("id") or "")
+                      if isinstance(current, dict) else "")
         for preset_id, button in buttons.items():
-            button.set_kind("primary" if preset_id == current else "secondary")
+            button.set_kind("primary" if preset_id == current_id else "secondary")
         status = getattr(self, "preset_status", None)
-        if status is not None and current is None:
-            # Набор на экране больше не совпадает ни с одним сценарием —
-            # оставленный текст «нажмите Сохранить» был бы враньём.
+        if status is not None and not current_id:
+            # Применённого сценария нет — оставленный текст «нажмите
+            # Сохранить» был бы враньём.
             status.configure(text="", fg=self.theme.text_faint)
 
     def _apply_preset(self, preset_id) -> None:
         """Подставить сценарий в форму, не записывая config.json.
 
         Маршруты (``self.rules``) и выбранные серверы (``self.rule_servers``)
-        не трогаются: сценарий меняет только режим и два тумблера.
+        не трогаются: сценарий меняет только режим и два тумблера. D-050:
+        apply чистая — новый конфиг в плане ``settings``, снимок живёт в
+        ``_preset_pending_snapshot`` до «Сохранить».
         """
         current = self._preset_values()
-        merged = presets.apply(current, preset_id)
-        if merged is current or merged == current:
+        try:
+            plan = presets.apply(current, preset_id)
+        except presets.PresetError:
+            # Неизвестный id — чипы приходят из каталога, это баг; форму
+            # не роняем.
+            self._refresh_preset_chips()
+            return
+        merged = plan["settings"]
+        # Клик по чипу — намерение применить сценарий: снимок живёт до
+        # «Сохранить» (подсветка чипа — по нему же).
+        self._preset_pending_snapshot = dict(merged.get("scenario_snapshot") or {})
+        if not plan["changed"]:
             # Тот же набор уже в форме — писать в журнал нечего.
             self._refresh_preset_chips()
             return
@@ -2477,6 +2509,8 @@ class SettingsPage(tk.Frame):
         proxy_before = _proxy_signature(cfg)
         previous_mode = config.normalise_routing_mode(cfg.get("routing_mode"))
         preset_before = presets.active(cfg)
+        preset_before_id = (str(preset_before.get("id") or "")
+                            if isinstance(preset_before, dict) else "")
         port, port_error = _parse_port(self.vars["xray_port"].get())
         if port is None:
             self._mark_entry_error("xray_port", True)
@@ -2513,6 +2547,10 @@ class SettingsPage(tk.Frame):
         # Проверки сервисов сохраняются вместе с остальными настройками:
         # состав, порядок и тумблеры — тот же список, что и на экране.
         cfg["health_items"] = [dict(record) for record in self.health_items]
+        # D-050: ожидающий снимок с клика по чипу — в cfg (apply чистая:
+        # сам снимок в конфиг не попал бы никогда).
+        if self._preset_pending_snapshot is not None:
+            cfg["scenario_snapshot"] = dict(self._preset_pending_snapshot)
         if not config.save_config(cfg):
             self.progress_label.configure(
                 text="Не сохранено: config.json недоступен", fg=self.theme.warn)
@@ -2520,10 +2558,14 @@ class SettingsPage(tk.Frame):
         self.controller.cfg = cfg
         self._saved_rules = dict(self.rules)
         self._saved_rule_servers = dict(self.rule_servers)
+        # Сохранено: ожидающий снимок больше не нужен — в cfg его снимок.
+        self._preset_pending_snapshot = None
         preset_after = presets.active(cfg)
-        if preset_after is not None and preset_after != preset_before:
+        preset_after_id = (str(preset_after.get("id") or "")
+                           if isinstance(preset_after, dict) else "")
+        if preset_after_id and preset_after_id != preset_before_id:
             activity.log(
-                f"сценарий: {presets.title(preset_after)} — сохранён",
+                f"сценарий: {presets.title(preset_after_id)} — сохранён",
                 kind="info")
         # Перечитываем тумблеры/поля из сохранённого cfg: старые галочки
         # не должны оставаться после смены настроек.

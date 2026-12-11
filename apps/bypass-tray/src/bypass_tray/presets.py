@@ -4,13 +4,34 @@
 ``xray_routes``, ``xray_links`` и список серверов он не знает и не трогает:
 какие сайты вести через VPN и каким сервером — выбор пользователя.
 
-Модуль чистый: :func:`apply` не пишет файлов и не меняет переданный конфиг,
-поэтому форму настроек можно менять сценарием до нажатия «Сохранить».
+Модуль чистый: :func:`apply` не пишет файлов и не меняет переданный конфиг
+(D-050: единый контракт «чистота + снимок» — новый конфиг в ответе
+``"settings"``, снимок — ``scenario_snapshot``), поэтому форму настроек
+можно менять сценарием до нажатия «Сохранить».
 """
 
 from __future__ import annotations
 
-from .config import DEFAULTS, normalise_routing_mode
+from .config import DEFAULTS
+
+
+def _core():
+    """Атомы сценариев — в ядре (первый слой: 5G.3/D-050 единый контракт
+    «чистота + снимок»; сценарный слой: 4K/5F побайтовые копии, сверены
+    живым сравнением с вендоренным оригиналом). Ленивый импорт — паттерн 3E:
+    приложение не ломается на импорте без установленного ядра; сценарии без
+    ядра всё равно не выполнимы, ImportError поднимется на первом вызове."""
+    from bypass_manager.core.domain import presets as core_presets
+    return core_presets
+
+
+def __getattr__(name: str):
+    # PresetError — идентичность класса с ядром (D-050: apply бросает
+    # ядерный PresetError; вызывающий ловит presets.PresetError);
+    # модульный импорт ядра сломал бы ленивость импорта.
+    if name == "PresetError":
+        return _core().PresetError
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 #: Упорядоченный список сценариев.
 #:
@@ -67,67 +88,35 @@ PRESETS: list[dict] = [
     },
 ]
 
-_BY_ID: dict[str, dict] = {preset["id"]: preset for preset in PRESETS}
-
-
 def get(preset_id) -> dict | None:
     """Сценарий по id или ``None``."""
-    return _BY_ID.get(str(preset_id or "").strip())
+    return _core().get(preset_id, catalog=PRESETS)
 
 
 def title(preset_id) -> str:
     """Название сценария для журнала; неизвестный id — пустая строка."""
-    preset = get(preset_id)
-    return str(preset["title"]) if preset else ""
+    return _core().title(preset_id, catalog=PRESETS)
 
 
 def apply(cfg: dict, preset_id) -> dict:
-    """Конфиг со значениями сценария — новый словарь, ``cfg`` не меняется.
+    """Применить сценарий: план ``{ok, id, title, values, changed, settings}``.
 
-    Переносятся все ключи как есть, включая ``xray_routes`` и ``xray_links``:
-    сценарий их не касается. Неизвестный id — возвращается **тот же** объект
-    ``cfg`` без изменений; проверка ``apply(cfg, "нет") is cfg`` и есть
-    признак «не применено».
+    D-050: apply ЧИСТАЯ — ``cfg`` не меняется, новый конфиг (значения
+    сценария + ``scenario_snapshot``) в ответе ``"settings"``; чужие ключи
+    (``xray_routes``, ``xray_links``) переносятся как есть. Неизвестный id —
+    ``PresetError`` (раньше: тот же объект ``cfg`` без изменений).
     """
-    preset = get(preset_id)
-    if preset is None or not isinstance(cfg, dict):
-        return cfg
-    merged = dict(cfg)
-    merged.update(preset["values"])
-    return merged
+    return _core().apply(cfg, preset_id, catalog=PRESETS, defaults=DEFAULTS)
 
 
-def _matches(cfg: dict, values: dict) -> bool:
-    """Совпадает ли конфиг со значениями сценария по его ключам."""
-    for key, want in values.items():
-        got = cfg.get(key, DEFAULTS.get(key))
-        if key == "routing_mode":
-            if normalise_routing_mode(got) != want:
-                return False
-        elif isinstance(want, bool):
-            # Строка из правленого вручную config.json не должна читаться
-            # как «включено» только потому, что она непустая.
-            if isinstance(got, str):
-                got = got.strip().lower() in ("1", "true", "yes", "on")
-            if bool(got) != want:
-                return False
-        elif got != want:
-            return False
-    return True
+def active(cfg: dict) -> dict:
+    """Активный сценарий по снимку: ``{id, active, changed, changed_keys, values}``.
 
-
-def active(cfg: dict) -> str | None:
-    """id сценария, которому соответствует конфиг, иначе ``None``.
-
-    Сравниваются только ключи сценария; отсутствующий ключ берётся из
-    ``DEFAULTS``. Ничего не бросает: битое значение просто не совпадёт.
+    D-050: раньше — matching по значениям (id или ``None``); теперь —
+    снимок ``scenario_snapshot`` (единый контракт). Ничего не бросает:
+    битый снимок — «сценария нет».
     """
-    if not isinstance(cfg, dict):
-        return None
-    for preset in PRESETS:
-        if _matches(cfg, preset["values"]):
-            return str(preset["id"])
-    return None
+    return _core().active(cfg, catalog=PRESETS, defaults=DEFAULTS)
 
 
 # ---- сценарии для новичков ------------------------------------------------
@@ -273,16 +262,6 @@ SCENARIOS: list[dict] = [
 
 #: Значение предупреждения, когда zapret ещё не установлен.
 ZAPRET_MISSING_WARNING = "сначала установите zapret"
-
-
-def _core():
-    """Атомы сценариев — в ядре (4K/5F: каталог и логика — побайтовые копии,
-    сверены живым сравнением с вендоренным оригиналом). Ленивый импорт —
-    паттерн 3E: приложение не ломается на импорте без установленного ядра;
-    сценарии без ядра всё равно не выполнимы, ImportError поднимется на
-    первом вызове."""
-    from bypass_manager.core.domain import presets as core_presets
-    return core_presets
 
 
 def get_scenario(scenario_id) -> dict | None:

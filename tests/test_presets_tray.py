@@ -11,8 +11,9 @@ D-036 (устарели, удаление 5H) — живы, пока живы а
 1. замороженные goldens (``tests/goldens/presets_corpus.json`` — захват
    ``tools/capture_goldens_presets.py``);
 2. живое сравнение с вендоренными ``bypass_tray.presets`` и
-   ``omavpn_core.presets`` (омarchy apply — общие поля плана: до
-   делегирования 5G.2 вендоренный apply мутантный);
+   ``omavpn_core.presets`` (оба первых слоя делегированы ядру: 5G.2/5G.3 —
+   сравнение тавтологично, но структурно живёт; omarchy apply — общие
+   поля плана: вендоренный apply до делегирования был мутантным);
 3. юниты: чистота/PresetError/каталог-изоляция единого контракта и шов
    ``defaults``.
 Подсистема сценариев новичков (4K) — живая, унификации не подлежит.
@@ -170,31 +171,37 @@ def test_golden_omarchy_active(case) -> None:
 
 def test_live_tray_presets_match_core() -> None:
     config, presets_mod = _load_tray()
+    # D-050/5G.3: вендоренный первый слой делегирован ядру единого
+    # контракта — сравнение с едиными функциями (каталог — литерал
+    # приложения, defaults — DEFAULTS, как в обёртке). Старые tray_-атомы
+    # (склад D-036, удаление 5H) пиннятся golden-секциями ``tray_*``.
+    catalog = presets_mod.PRESETS
     for name, cfg, preset_id in corpus.TRAY_APPLY_CASES:
         base = copy.deepcopy(cfg) if isinstance(cfg, dict) else cfg
-        assert presets_mod.apply(base, preset_id) == \
-            core_presets.tray_apply(
-                copy.deepcopy(cfg) if isinstance(cfg, dict) else cfg,
-                preset_id), name
+        base2 = copy.deepcopy(cfg) if isinstance(cfg, dict) else cfg
+        try:
+            vendored = ("ok", presets_mod.apply(base, preset_id))
+        except Exception as exc:  # noqa: BLE001
+            vendored = ("err", type(exc).__name__, str(exc))
+        try:
+            core_out = ("ok", core_presets.apply(base2, preset_id,
+                                                 catalog=catalog,
+                                                 defaults=config.DEFAULTS))
+        except Exception as exc:  # noqa: BLE001
+            core_out = ("err", type(exc).__name__, str(exc))
+        assert vendored == core_out, name
+        # D-050: ядерный apply ЧИСТ — вход не меняется.
+        assert base2 == (copy.deepcopy(cfg) if isinstance(cfg, dict)
+                         else cfg), name
     for index, preset_id in enumerate(corpus.TRAY_GET_CASES):
-        assert presets_mod.get(preset_id) == core_presets.tray_get(preset_id), index
+        assert presets_mod.get(preset_id) == \
+            core_presets.get(preset_id, catalog=catalog), index
         assert presets_mod.title(preset_id) == \
-            core_presets.tray_title(preset_id), index
-    for name, cfg, preset_id in corpus.TRAY_MATCHES_CASES:
-        preset = presets_mod.get(preset_id)
-        values = preset["values"] if preset else {}
-        subset = {key: config.DEFAULTS[key] for key in values
-                  if key in config.DEFAULTS}
-        assert presets_mod._matches(cfg, values) == \
-            core_presets.tray_matches(cfg, values, subset), name
-    value_keys = set()
-    for preset in presets_mod.PRESETS:
-        value_keys.update(preset["values"].keys())
-    active_subset = {key: config.DEFAULTS[key] for key in value_keys
-                     if key in config.DEFAULTS}
+            core_presets.title(preset_id, catalog=catalog), index
     for name, cfg in corpus.TRAY_ACTIVE_CASES:
         assert presets_mod.active(cfg) == \
-            core_presets.tray_active(cfg, active_subset), name
+            core_presets.active(cfg, catalog=catalog,
+                                defaults=config.DEFAULTS), name
 
 
 def test_live_tray_scenarios_match_core() -> None:
