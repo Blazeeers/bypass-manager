@@ -40,8 +40,10 @@ class PanicRunner:
 
     ``steps`` — упорядоченный кортеж ``(id, title, handler | None)``;
     ``handler`` — функция без аргументов с результатом-словарём
-    (``{"ok", "reason"/"message"/"error", "skipped", "needs_privileges"}``)
-    или ``True``/``False``. ``probe`` — проба прямого интернета
+    (``{"ok", "reason"/"message"/"error", "needs_privileges"}``) или
+    ``True``/``False``. ``skipped`` — итог ШАГА (нет обработчика, отказ
+    прав, дедлайн), а не ключ результата обработчика. ``probe`` — проба
+    прямого интернета
     (``True``/``False``/``None``); шов не задан — честное «не удалось
     проверить». ``on_progress(done, total, item)`` — прогресс (баг
     колбэка не рвёт выключение — семантика tray ``_notify``).

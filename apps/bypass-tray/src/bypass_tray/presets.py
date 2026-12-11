@@ -88,6 +88,7 @@ PRESETS: list[dict] = [
     },
 ]
 
+
 def get(preset_id) -> dict | None:
     """Сценарий по id или ``None``."""
     return _core().get(preset_id, catalog=PRESETS)
