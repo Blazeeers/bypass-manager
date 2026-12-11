@@ -68,7 +68,7 @@
     "classification": {
       "read_only": [
         "omarchy: status.get, status.snapshot, checks.list, preset.state, vpn.profiles, vpn.nodes, profile.list, profile.active, profile.template, history.get, diagnose.get, jobs.list, job.status, updates.get, wizard.status, wizard.dpi_plan, vpn.subscription.get",
-        "tray: components_status, scenario_preview, profile_templates, profile_export, wizard_transfer_status, vpn_import, vpn_servers, telegram_config (готовые значения)"
+        "tray: components_status, scenario_preview, profile_templates, profile_export, wizard_transfer_status, vpn_import, vpn_servers"
       ],
       "network_read": [
         "omarchy: health.get, checks.run, vpn.best (job), vpn.probe (job), updates.check, refilter.update",
@@ -76,7 +76,7 @@
       ],
       "needs_confirmation": [
         "omarchy: vpn.on/off/restart, vpn.mode, vpn.select, vpn.strict, vpn.subscription.set, preset.apply, profile.apply/create/update/delete/remove, route.set/unset, route.audit_apply, telegram.mode/config/secret, theme.set, quiet.set, autoconnect.set, autoheal.set, local_recovery.set, youtube.via_vpn, discord.via, zapret.start/stop/restart/set/rescan, tgws.start/stop/restart, refilter.on/off, wizard.next/back/skip/finish/later/reset/quick_setup/vpn_setup/dpi_prepare/dpi_install, transfer.import, updates.update_all/update_component/auto, app.uninstall_plan (план — read), restart-agent (ниже)",
-        "tray: proxy_connect/disconnect/restart, select_server, pick_best_server, connect_best, zapret_set, set_strategy, tun_set, droute_set, telegram_mode, set_youtube_via_vpn, set_system_proxy, set_discord_via, scenario_apply, profile_apply/remove/create/update/delete/from_template/import, install_components (job), components_update/ensure (job), set_auto_update_components, update_all (job), update_zapret (job), set_theme, set_autostart, set_quiet, export_settings, import_settings, wizard_install/finish/skip/next/back/install_all/vpn_save/transfer/reset, relaunch_elevated, set_youtube_ws, set_game_filter, update_app, disable_all (panic), vpn_save, vpn_clear"
+        "tray: proxy_connect/disconnect/restart, select_server, pick_best_server, connect_best, zapret_set, set_strategy, tun_set, droute_set, telegram_mode, telegram_config (ответ содержит секрет — намеренно для пользователя, не в снимок/журнал; агент без согласия не зовёт), set_youtube_via_vpn, set_system_proxy, set_discord_via, scenario_apply, profile_apply/remove/create/update/delete/from_template/import, install_components (job), components_update/ensure (job), set_auto_update_components, update_all (job), update_zapret (job), set_theme, set_autostart, set_quiet, export_settings, import_settings, wizard_install/finish/skip/next/back/install_all/vpn_save/transfer/reset, relaunch_elevated, set_youtube_ws, set_game_filter, update_app, disable_all (panic), vpn_save, vpn_clear"
       ],
       "forbidden": [
         "uninstall / app.uninstall (удаление программы — только человек вручную)",

@@ -166,7 +166,7 @@ SystemProxy/Processes); proxy/tunnel/routes/updates/history — домен 4A–
 | `tun_set` | enabled, value | accepted | TUN (tun2socks) вкл/выкл | |
 | `droute_set` | enabled, value | accepted | служба droute вкл/выкл | |
 | `telegram_mode` | mode | accepted | маршрут Telegram (xray API / tg-ws) + перезапуск | |
-| `telegram_config` | — | accepted/value | готовые значения Telegram (конфиг) | |
+| `telegram_config` | — | accepted/value | готовые значения Telegram (чтение моста; секрет — в ответе намеренно, для пользователя, не в снимок/журнал) | |
 | `set_youtube_via_vpn` | enabled, value | accepted | конфиг + перегенерация конфига xray | |
 | `set_system_proxy` | enabled, value | accepted/ok/error/port/running | реестровый прокси (свой/бэкап чужих) | |
 | `set_discord_via` | discord_via, value | accepted | конфиг (маршрут Discord: zapret/vpn) | |
