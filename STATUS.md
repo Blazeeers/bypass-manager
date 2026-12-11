@@ -685,6 +685,38 @@
     сравнение чистое, атом в домене (отклонение зафиксировано). Тесты
     +4. Сьюты: ядро 1374+67 (1370+4); ruff чисто; CJK-скан чист.
     Дальше 6D — docs/support (контракт для ИИ-агентов).
+47. **Фаза 6, подшаг 6D: docs/support — контракт для ИИ-агентов**
+    (D-055, коммит 3a31645): PLAN §9 «docs/support (контракт для
+    ИИ-агентов по образцу bypass-omarchy: report/setup-plan/runbook)».
+    Образец — `bypass-release-4111/docs/support` (contract.json 1037
+    строк + README + setup + runbook + механика `support.py`/
+    `omavpnctl report/setup-plan/restart-agent`); скоуп — монорепо.
+    Пакет `docs/support/`: **contract.json** (программа: tray v2.0.3.1
+    pywebview-мост in-process / omarchy v4.1.2 JSON-RPC unix-сокет,
+    `version` == `__version__` — дрейф-пин; CONTRACT.md §5 — ЕДИНЫЙ
+    источник таблиц, не дублируется; инварианты healthy/unhealthy/
+    not_health_evidence — «latest — информация, не evidence» D-018;
+    4 уровня действий read_only/network_read/needs_confirmation/
+    forbidden + классификация семейств обеих сторон + механики
+    перезапуска omarchy restart-agent / tray relaunch_elevated —
+    affects/does_not_affect/when/when_not; отчёты omavpnctl report/
+    setup-plan + tray API-фасад; agent_permissions always/with_
+    human_consent/never — push/теги/манифест никогда без владельца),
+    **README.md** (что разрешено агенту), **setup.md** (установка с
+    нуля: install.sh порядок шагов + --plugin-only; настройка
+    подписка → сценарий → профиль → VPN → обход → проверки; tray
+    install/setup/build/run.bat + мастер 8 шагов), **runbook.md**
+    (7 сценариев: нет интернета при VPN / VPN не поднимается / обход
+    DPI / Telegram / агент не отвечает / обновления + «ядро устарело»
+    / отказ UAC + правила эскалации: read-only сначала, уровни, panic
+    — не средство диагностики). Дрейф-пин `test_support_contract.py`
+    (5 тестов, 19 subtests: секции; версия; ссылки; уровни;
+    приложения/манифест). Механика отчётов НЕ новая: omarchy —
+    support.py/omavpnctl вендорены; tray — диагностика через
+    API-фасад; новая отчётная механика для tray — интеграция
+    (отдельный шаг). Сьюты: ядро 1379+86 (1374+5); ruff/CJK чисто.
+    Дальше 6E — модель доверия (решение владельца есть: манифест
+    внутри релиза ядра) + подпись Windows-сборки.
 
 ## Фазы PLAN.md (§9)
 
