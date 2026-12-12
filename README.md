@@ -29,7 +29,6 @@ tray (windows), omarchy (ubuntu).
 - Реестр готовых функций и фаз — [STATUS.md](STATUS.md)
 - Контракт API (черновик) — [docs/CONTRACT.md](docs/CONTRACT.md)
 - Журнал решений — [docs/decisions.md](docs/decisions.md)
-- Промт создания ядра — [PROMPT.md](PROMPT.md)
 
 ## Сборка и тесты
 
