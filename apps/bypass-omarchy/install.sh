@@ -686,7 +686,18 @@ if [ -d "$BYPASS_SRC" ]; then
   if [ -d "$BYPASS_CORE_LIB/bypass_manager" ]; then
     mv "$BYPASS_CORE_LIB/bypass_manager" "$BYPASS_CORE_LIB/bypass_manager.old"
   fi
-  mv "$STAGE_CORE" "$BYPASS_CORE_LIB/bypass_manager"
+  # issue #3, пункт 3: сбой второго mv не должен оставлять штатный путь
+  # пустым и убирать резерв — при set -e скрипт вышел бы с пустым
+  # bypass_manager и потерянным прежним ядром. Возвращаем .old на место
+  # и прерываем установку с внятной ошибкой.
+  if ! mv "$STAGE_CORE" "$BYPASS_CORE_LIB/bypass_manager"; then
+    rm -rf "$STAGE_CORE"
+    if [ -d "$BYPASS_CORE_LIB/bypass_manager.old" ]; then
+      mv "$BYPASS_CORE_LIB/bypass_manager.old" "$BYPASS_CORE_LIB/bypass_manager"
+    fi
+    warn "Не удалось поставить ядро bypass-manager — прежнее ядро возвращено на место."
+    exit 1
+  fi
   rm -rf "$BYPASS_CORE_LIB/bypass_manager.old"
 else
   warn "Ядро bypass-manager не найдено ($BYPASS_SRC) — конфиг Xray не сгенерировать."

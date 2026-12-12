@@ -25,6 +25,7 @@ import time
 from pathlib import Path
 
 from . import actions, config, health, status, zapret_core
+from .console import safe_print
 
 PROBE_MARKER = "ZAPRET_CMD"
 PROBE_PREFIX = "_bypass_probe_"
@@ -720,20 +721,20 @@ def read_report(path: Path) -> dict:
 def run_sweep(path: Path, zapret_dir: Path, bats: list[str] | None = None) -> int:
     """Точка входа процесса, запускаемого с UAC."""
     if not actions.is_admin():
-        print("Требуются права администратора.", flush=True)
+        safe_print("Требуются права администратора.")
         return 2
     names = bats or default_bats(zapret_dir)
     try:
-        report = sweep(zapret_dir, names, log=lambda m: print(m, flush=True))
+        report = sweep(zapret_dir, names, log=lambda m: safe_print(m))
     except Exception as exc:  # noqa: BLE001
         # Отчёт нужен даже после катастрофы: без файла UI ждёт 900 секунд.
         report = {"started": time.time(), "finished": time.time(),
                   "results": [], "best": "", "installed": False,
                   "restored": False, "error": f"{type(exc).__name__}: {exc}"}
-        print(f"Перебор не выполнен: {exc}", flush=True)
+        safe_print(f"Перебор не выполнен: {exc}")
     if report.get("skipped"):
         # Пропуск из-за чужого перебора — не результат: файла быть не должно,
         # иначе наблюдатель посчитает перебор завершённым.
-        print(report.get("error") or "Перебор уже идёт", flush=True)
+        safe_print(report.get("error") or "Перебор уже идёт")
         return 0
     return 0 if write_report(report, path) else 1

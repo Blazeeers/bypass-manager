@@ -387,6 +387,18 @@ def test_program_targets_cover_all_cli_copies(tmp_path):
         assert ".local/bin/" + name in targets
 
 
+def test_program_targets_include_kernel(tmp_path):
+    # issue #3, пункт 3: список восстановления «program» обязан включать
+    # общее ядро bypass_manager (install.sh ставит его в ~/.local/lib рядом
+    # с omavpn_core). Без него после отката остаётся несовместимая пара
+    # «новый omavpn_core + старое ядро» (и наоборот).
+    home = tmp_path / "home"
+    targets = {path.relative_to(home).as_posix()
+               for path in core._component_targets("program", home)}
+    assert ".local/lib/omavpn_core" in targets
+    assert ".local/lib/bypass_manager" in targets
+
+
 class _Bundle:
     def __init__(self, root: Path):
         self.root = str(root)

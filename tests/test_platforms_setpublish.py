@@ -114,3 +114,135 @@ def test_replace_set_rollback_on_missing_part(tmp_path) -> None:
     assert (target / "b.dat").read_text() == "old-b"
     # Откат потребил бэкапы <имя>.bak-<pid>.
     assert not list(target.glob("*.bak-*"))
+
+
+# --- issue #3, пункт 5: прерывание процесса и восстановление -------------
+# replace_set не атомарна на уровне процесса: убийство между бэкапом и
+# заменой оставляет рабочий комплект в .bak-<pid>. Следующий вызов
+# восстанавливает прежний комплект из осиротевших бэкапов.
+
+
+def test_recover_orphaned_backups_restores_previous_set(tmp_path) -> None:
+    target = tmp_path / "bin"
+    target.mkdir()
+    (target / "a.exe.bak-111").write_text("old-a")
+    (target / "b.dat.bak-222").write_text("old-b")
+
+    setpublish._recover_orphaned_backups(target)
+
+    assert (target / "a.exe").read_text() == "old-a"
+    assert (target / "b.dat").read_text() == "old-b"
+    assert not list(target.glob("*.bak-*"))
+
+
+def test_recover_orphaned_backups_ignores_foreign_suffixes(tmp_path) -> None:
+    # Чужие *.bak-* (например, штамп времени store) не трогаем: восстанавливаем
+    # только .bak-<число> — схему replace_set.
+    target = tmp_path / "bin"
+    target.mkdir()
+    (target / "a.exe.bak-20261212-223222").write_text("store-backup")
+
+    setpublish._recover_orphaned_backups(target)
+
+    assert (target / "a.exe.bak-20261212-223222").is_file()
+    assert not (target / "a.exe").exists()
+
+
+def _interrupt_after(monkeypatch, setpublish, threshold: int):
+    """Подменить os.replace так, чтобы он поднял KeyboardInterrupt на
+    threshold-м вызове (имитация убийства процесса: обработчик OSError не
+    выполнится). Возвращает (real_replace, calls)."""
+    real_replace = os.replace
+    calls = {"n": 0}
+
+    def interrupting(src, dst, *args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] > threshold:
+            raise KeyboardInterrupt("process interrupted")
+        return real_replace(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(setpublish.os, "replace", interrupting)
+    return real_replace
+
+
+def test_recover_after_interrupt_after_backup(tmp_path, monkeypatch) -> None:
+    target = tmp_path / "bin"
+    target.mkdir()
+    (target / "a.exe").write_text("old-a")
+    (target / "b.dat").write_text("old-b")
+    staged_a = tmp_path / "stage-a"
+    staged_a.write_text("new-a")
+    staged_b = tmp_path / "stage-b"
+    staged_b.write_text("new-b")
+
+    real_replace = _interrupt_after(monkeypatch, setpublish, 2)
+    with pytest.raises(KeyboardInterrupt):
+        setpublish.replace_set({"a": staged_a, "b": staged_b}, target,
+                               {"a": "a.exe", "b": "b.dat"})
+    monkeypatch.setattr(setpublish.os, "replace", real_replace)
+
+    # Прервано после бэкапа: целевых путей нет, старые файлы в бэкапах.
+    assert not (target / "a.exe").exists()
+    assert not (target / "b.dat").exists()
+    assert len(list(target.glob("*.bak-*"))) == 2
+
+    setpublish._recover_orphaned_backups(target)
+    assert (target / "a.exe").read_text() == "old-a"
+    assert (target / "b.dat").read_text() == "old-b"
+    assert not list(target.glob("*.bak-*"))
+
+
+def test_recover_after_interrupt_after_first_replace(
+        tmp_path, monkeypatch) -> None:
+    target = tmp_path / "bin"
+    target.mkdir()
+    (target / "a.exe").write_text("old-a")
+    (target / "b.dat").write_text("old-b")
+    staged_a = tmp_path / "stage-a"
+    staged_a.write_text("new-a")
+    staged_b = tmp_path / "stage-b"
+    staged_b.write_text("new-b")
+
+    real_replace = _interrupt_after(monkeypatch, setpublish, 3)
+    with pytest.raises(KeyboardInterrupt):
+        setpublish.replace_set({"a": staged_a, "b": staged_b}, target,
+                               {"a": "a.exe", "b": "b.dat"})
+    monkeypatch.setattr(setpublish.os, "replace", real_replace)
+
+    # Прервано после первой замены: a.exe новый, b.dat отсутствует,
+    # оба старых файла в бэкапах.
+    assert (target / "a.exe").read_text() == "new-a"
+    assert not (target / "b.dat").exists()
+    assert len(list(target.glob("*.bak-*"))) == 2
+
+    setpublish._recover_orphaned_backups(target)
+    assert (target / "a.exe").read_text() == "old-a"
+    assert (target / "b.dat").read_text() == "old-b"
+    assert not list(target.glob("*.bak-*"))
+
+
+def test_replace_set_next_call_recovers_interrupted(
+        tmp_path, monkeypatch) -> None:
+    # Следующий вызов replace_set восстанавливает прерванную операцию на
+    # входе и доводит новую до конца (осиротевших бэкапов не остаётся).
+    target = tmp_path / "bin"
+    target.mkdir()
+    (target / "a.exe").write_text("old-a")
+    (target / "b.dat").write_text("old-b")
+    staged_a = tmp_path / "stage-a"
+    staged_a.write_text("new-a")
+    staged_b = tmp_path / "stage-b"
+    staged_b.write_text("new-b")
+
+    real_replace = _interrupt_after(monkeypatch, setpublish, 2)
+    with pytest.raises(KeyboardInterrupt):
+        setpublish.replace_set({"a": staged_a, "b": staged_b}, target,
+                               {"a": "a.exe", "b": "b.dat"})
+    monkeypatch.setattr(setpublish.os, "replace", real_replace)
+
+    result = setpublish.replace_set({"a": staged_a, "b": staged_b}, target,
+                                    {"a": "a.exe", "b": "b.dat"})
+    assert result is True
+    assert (target / "a.exe").read_text() == "new-a"
+    assert (target / "b.dat").read_text() == "new-b"
+    assert not list(target.glob("*.bak-*"))

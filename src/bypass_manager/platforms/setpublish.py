@@ -95,6 +95,37 @@ def swap_staged(staged: str | os.PathLike[str],
             pass
 
 
+def _recover_orphaned_backups(target_dir: Path) -> None:
+    """Восстановить прежний комплект из осиротевших бэкапов ``<имя>.bak-<pid>``.
+
+    issue #3, пункт 5: ``replace_set`` не атомарна на уровне процесса — если
+    процесс убит между бэкапом и заменой (или во время неё), обработчик
+    OSError не выполнится, и рабочий комплект останется в бэкапах, а целевые
+    пути будут отсутствовать или частично новыми. Следующий вызов
+    ``replace_set`` перед началом новой операции восстанавливает прежний
+    комплект из осиротевших бэкапов (атомарный ``os.replace`` на каждый файл).
+
+    Ошибки восстановления — best-effort: сбой восстановления одного бэкапа
+    не должен ронять новую операцию. Бэкапы с суффиксом ``.bak-<число>``
+    принадлежат именно ``replace_set`` (схема tray); чужие ``*.bak-*``
+    (например, штамп времени store) не трогаем.
+    """
+    try:
+        entries = list(target_dir.iterdir())
+    except OSError:
+        return
+    for entry in entries:
+        base, separator, suffix = entry.name.rpartition(".bak-")
+        if not separator or not base or not suffix.isdigit():
+            continue
+        if not entry.is_file():
+            continue
+        try:
+            os.replace(entry, target_dir / base)
+        except OSError:
+            pass
+
+
 def replace_set(staged: Mapping[str, str | os.PathLike[str]],
                 target_dir: str | os.PathLike[str],
                 names: Mapping[str, str]) -> bool:
@@ -109,9 +140,22 @@ def replace_set(staged: Mapping[str, str | os.PathLike[str]],
     удаляются. Все переходы — ``os.replace``; исключения отката —
     best-effort.
 
+    Границы гарантии атомарности (issue #3, пункт 5): замена атомарна
+    ОТНОСИТЕЛЬНО ИСКЛЮЧЕНИЙ (откат возвращает прежний комплект), но НЕ
+    атомарна относительно убийства процесса. Прерывание между бэкапом и
+    заменой (или во время неё) оставляет рабочий комплект в бэкапах
+    ``.bak-<pid>``; следующий вызов ``replace_set`` восстанавливает прежний
+    комплект из осиротевших бэкапов до начала новой операции. Прерывание
+    после полной замены, но до очистки бэкапов, на следующем вызове
+    откатит на прежний комплект — обновление будет повторено (целостность
+    важнее единоразовости).
+
     При сбое — ``False`` после отката (прежний комплект цел).
     """
     target_path = Path(target_dir)
+    #issue #3, пункт 5: восстановить прежний комплект, если предыдущая
+    # операция была прервана убийством процесса (осиротевшие .bak-<pid>).
+    _recover_orphaned_backups(target_path)
     backed_up: dict[str, Path] = {}
     placed: list[str] = []
     try:

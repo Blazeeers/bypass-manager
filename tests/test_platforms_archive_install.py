@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import os
 import zipfile
 
 from bypass_manager.platforms import archive_install
@@ -132,3 +133,42 @@ def test_install_archive_set_nested_member_path(tmp_path) -> None:
     assert result is True
     assert (target / "xray.exe").read_bytes() == b"exe"
     assert not list(tmp_path.glob(".archive-staging-*"))
+
+
+def test_install_archive_set_preserves_foreign_staging(tmp_path) -> None:
+    # issue #3, пункт 4: заранее созданный staging-каталог (тот же stem и
+    # pid, что у старого детерминированного имени) не используется и не
+    # удаляется — mkdtemp даёт уникальное имя, чужой каталог и маркер целы.
+    archive = tmp_path / "core.zip"
+    _make_zip(archive, {"xray.exe": b"exe"})
+    target = tmp_path / "bin"
+    target.mkdir()
+    foreign = tmp_path / f".archive-staging-core-{os.getpid()}"
+    foreign.mkdir()
+    marker = foreign / "marker.txt"
+    marker.write_text("do not touch", encoding="utf-8")
+
+    result = archive_install.install_archive_set(
+        archive, target, members=["xray.exe"])
+
+    assert result is True
+    assert (target / "xray.exe").read_bytes() == b"exe"
+    assert marker.is_file()
+    assert marker.read_text(encoding="utf-8") == "do not touch"
+
+
+def test_install_archive_set_target_is_file_returns_false(tmp_path) -> None:
+    # issue #3, пункт 4: обычный файл вместо каталога цели — False (контракт:
+    # любая неудача есть False), а не проброшенный FileExistsError; файл цел.
+    archive = tmp_path / "core.zip"
+    _make_zip(archive, {"xray.exe": b"exe"})
+    target = tmp_path / "bin"
+    target.write_text("i am a file, not a directory", encoding="utf-8")
+
+    result = archive_install.install_archive_set(
+        archive, target, members=["xray.exe"])
+
+    assert result is False
+    assert target.is_file()
+    assert target.read_text(encoding="utf-8") == \
+        "i am a file, not a directory"

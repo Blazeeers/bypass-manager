@@ -31,6 +31,14 @@ def skipped_report() -> dict:
     }
 
 
+def skipped_report_no_error() -> dict:
+    # Ветка фолбэка: skipped без поля error — печатается «Перебор уже идёт».
+    return {
+        "started": 1.0, "finished": 2.0, "results": [], "baseline": None,
+        "best": "", "installed": False, "restored": False, "skipped": True,
+    }
+
+
 def good_report() -> dict:
     return {
         "started": 1.0, "finished": 2.0,
@@ -74,6 +82,44 @@ class MainSweepSkippedTests(TempData):
         self.assertEqual(written.get("best"), "general.bat")
         progress = json.loads(self.report_path.read_text(encoding="utf-8"))
         self.assertTrue(progress.get("done"))
+
+    # --- issue #3, пункт 1: печать при stdout в CP1252 и UTF-8 -----------
+    # Раннер CI windows-latest (локаль en-US) даёт stdout в CP1252, где
+    # кириллица непредставима: сырой print ронял процесс UnicodeEncodeError
+    # до штатного возврата 0. safe_print заменяет непредставимые символы,
+    # процесс возвращает 0, прежний отчёт не тронут.
+
+    def _run_with_stdout_encoding(self, report: dict, encoding: str) -> int:
+        import io
+
+        buffer = io.BytesIO()
+        stream = io.TextIOWrapper(buffer, encoding=encoding, errors="strict")
+        old = sys.stdout
+        sys.stdout = stream
+        try:
+            return self.run_main(report)
+        finally:
+            sys.stdout = old
+            stream.flush()
+
+    def test_skipped_cp1252_error_branch_exits_zero(self) -> None:
+        self.out.write_text("previous", encoding="utf-8")
+        code = self._run_with_stdout_encoding(skipped_report(), "cp1252")
+        self.assertEqual(code, 0)
+        self.assertEqual(self.out.read_text(encoding="utf-8"), "previous")
+
+    def test_skipped_cp1252_fallback_branch_exits_zero(self) -> None:
+        self.out.write_text("previous", encoding="utf-8")
+        code = self._run_with_stdout_encoding(
+            skipped_report_no_error(), "cp1252")
+        self.assertEqual(code, 0)
+        self.assertEqual(self.out.read_text(encoding="utf-8"), "previous")
+
+    def test_skipped_utf8_exits_zero_and_keeps_report(self) -> None:
+        self.out.write_text("previous", encoding="utf-8")
+        code = self._run_with_stdout_encoding(skipped_report(), "utf-8")
+        self.assertEqual(code, 0)
+        self.assertEqual(self.out.read_text(encoding="utf-8"), "previous")
 
 
 class RunSweepSkippedTests(TempData):

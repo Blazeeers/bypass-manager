@@ -642,11 +642,12 @@ def main() -> int:
 
     if args.sweep_strategies:
         from . import strategy
+        from .console import safe_print
 
         cfg = config.load_config()
         zapret_raw = str(cfg.get("zapret_dir") or "").strip()
         if not zapret_raw:
-            print("Папка zapret не задана в конфиге.", flush=True)
+            safe_print("Папка zapret не задана в конфиге.")
             return 2
         zapret_dir = Path(zapret_raw)
         out = Path(args.out) if args.out else Path(config.config_dir() / "sweep-result.json")
@@ -665,7 +666,7 @@ def main() -> int:
                 pass
 
         def log(message: str) -> None:
-            print(message, flush=True)
+            safe_print(message)
             progress_state["message"] = message
             progress_state["at"] = time.time()
             write_progress()
@@ -676,10 +677,10 @@ def main() -> int:
             write_progress()
 
         if not zapret_dir.is_dir():
-            print(f"Папка zapret не найдена: {zapret_dir}", flush=True)
+            safe_print(f"Папка zapret не найдена: {zapret_dir}")
             return 2
         if not strategy.actions.is_admin():
-            print("Требуются права администратора.", flush=True)
+            safe_print("Требуются права администратора.")
             return 3
 
         report = strategy.sweep(
@@ -691,7 +692,7 @@ def main() -> int:
         if report.get("skipped"):
             # Чужой перебор уже идёт: своего результата нет. Ни отчёт, ни
             # прогресс не пишем — оба файла принадлежат живому перебору.
-            print(report.get("error") or "Перебор уже идёт", flush=True)
+            safe_print(report.get("error") or "Перебор уже идёт")
             return 0
         strategy.write_report(report, out)
         progress_state["message"] = "Готово"

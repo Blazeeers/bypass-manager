@@ -266,16 +266,57 @@ def test_cli_program_stale_release_is_manual_without_launch(
 
 
 # --- Агент: делегирование установленному omavpn-updater ----------------------
-def _installed_prefix(tmp_path: Path) -> Path:
-    """Установленная раскладка: пакет без install.sh рядом."""
+def _installed_prefix(tmp_path: Path, *, with_kernel: bool = True) -> Path:
+    """Установленная раскладка: пакет без install.sh рядом.
+
+    issue #3, пункт 2: раскладка должна быть самодостаточной. С
+    ``with_kernel=True`` (положительный кейс) копируется и общее ядро
+    bypass_manager — импорт ``omavpn_core.updater`` (который тянет store →
+    ядро) не зависит от site-packages с editable-установкой. С
+    ``with_kernel=False`` (отрицательный кейс) ядра нет — импорт updater
+    обязан упасть ModuleNotFoundError, и проверка program отказывает.
+    """
     prefix = tmp_path / "prefix"
     shutil.copytree(
         REPO_ROOT / "lib" / "omavpn_core",
         prefix / "lib" / "omavpn_core",
         ignore=shutil.ignore_patterns("__pycache__"),
     )
+    if with_kernel:
+        kernel_src = REPO_ROOT.parent.parent / "src" / "bypass_manager"
+        assert kernel_src.is_dir(), f"нет исходников ядра: {kernel_src}"
+        shutil.copytree(
+            kernel_src,
+            prefix / "lib" / "bypass_manager",
+            ignore=shutil.ignore_patterns("__pycache__"),
+        )
     assert not (prefix / "install.sh").exists()
     return prefix
+
+
+def test_program_check_needs_kernel(tmp_path):
+    # issue #3, пункт 2: проверка program обязана детектировать отсутствие
+    # общего ядра — импорт omavpn_core.updater тянет store → bypass_manager.
+    # python -S изолирует от site-packages (в CI ядро там есть через
+    # editable-установку): проверяется целевая раскладка, а не окружение.
+    def _import_updater(prefix: Path) -> subprocess.CompletedProcess:
+        env = dict(os.environ)
+        env["PYTHONPATH"] = str(prefix / "lib")
+        return subprocess.run(
+            [sys.executable, "-S", "-c", "import omavpn_core.updater"],
+            capture_output=True, text=True, env=env, timeout=60,
+            cwd=str(tmp_path),
+        )
+
+    # Положительный кейс: установлены оба пакета — импорт проходит.
+    pos = _installed_prefix(tmp_path / "pos", with_kernel=True)
+    assert _import_updater(pos).returncode == 0
+
+    # Отрицательный кейс: ядро убрано — импорт падает, имя в ошибке.
+    neg = _installed_prefix(tmp_path / "neg", with_kernel=False)
+    done = _import_updater(neg)
+    assert done.returncode != 0
+    assert "bypass_manager" in done.stderr
 
 
 def _fake_cli(root: Path, body: str) -> Path:

@@ -1402,8 +1402,13 @@ def _default_verify(
         env = dict(os.environ)
         env["PYTHONPATH"] = lib + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
         try:
+            # issue #3, пункт 2: импортируем updater, а не пустой
+            # omavpn_core — updater на уровне модуля тянет store, а store —
+            # общее ядро bypass_manager. Поэтому проверка честно детектит
+            # чистую установку без ядра (ModuleNotFoundError → False),
+            # а не подтверждает неполную установку пустым импортом.
             done = subprocess.run(
-                [sys.executable, "-c", "import omavpn_core"],
+                [sys.executable, "-c", "import omavpn_core.updater"],
                 capture_output=True,
                 timeout=_VERIFY_TIMEOUT,
                 env=env,
@@ -1550,8 +1555,13 @@ def _component_targets(
         # поэтому после отката человек обязан запустить ./install.sh (root он
         # запросит сам, только для своей части) — об этом говорит и текст
         # сообщения об откате.
+        # issue #3, пункт 3: общее ядро bypass_manager ставит install.sh в
+        # ~/.local/lib рядом с omavpn_core — оно входит в ту же транзакцию
+        # установки и обязано быть в откате, иначе после сбоя остаётся
+        # несовместимая пара «новый omavpn_core + старое ядро» (и наоборот).
         return [
             home / ".local" / "lib" / "omavpn_core",
+            home / ".local" / "lib" / "bypass_manager",
             home / ".local" / "bin" / "omavpn",
             home / ".local" / "bin" / "omavpn-net-rebuild",
             home / ".local" / "bin" / "omavpn-agent",

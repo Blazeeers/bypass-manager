@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import tempfile
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
@@ -56,10 +57,19 @@ def install_archive_set(
     """
     archive_path = Path(archive)
     target_path = Path(target)
-    target_path.mkdir(parents=True, exist_ok=True)
-    staging = target_path.parent / \
-        f".archive-staging-{archive_path.stem}-{os.getpid()}"
+    staging: Path | None = None
     try:
+        # mkdir внутри try: обычный файл вместо цели даёт FileExistsError,
+        # который здесь превращается в False (контракт — любая неудача есть
+        # False, рабочий комплект цел), а не пробрасывается наружу.
+        target_path.mkdir(parents=True, exist_ok=True)
+        # Уникальный staging (mkdtemp) на той же ФС — в каталоге-родителе
+        # цели. Имя со случайным суффиксом: два вызова в одном процессе с
+        # одинаковым stem архива не сталкиваются, а заранее созданный чужой
+        # каталог рядом с целью не удаляется (issue #3, пункт 4).
+        staging = Path(tempfile.mkdtemp(
+            prefix=f".archive-staging-{archive_path.stem}-",
+            dir=target_path.parent))
         placed = archives.extract(archive_path, staging, members=members)
         if min_file_bytes:
             for path in placed:
@@ -75,4 +85,5 @@ def install_archive_set(
     except (ArchiveError, OSError):
         return False
     finally:
-        shutil.rmtree(staging, ignore_errors=True)
+        if staging is not None:
+            shutil.rmtree(staging, ignore_errors=True)
