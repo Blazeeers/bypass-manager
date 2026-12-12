@@ -8,6 +8,41 @@
 
 ### Добавлено
 
+#### Хвост D-014/§5.4: распаковка/комплект — примитивы и хелпер в ``platforms/``, делегирование tray и omavpn (D-060)
+Решение владельца 12.12.2026: скоуп «C — полная интеграция», проводка —
+«платформенный хелпер». Граница D-014 не изменилась: ядровой
+``ComponentInstaller`` ставит ОДИН ассет; распаковка/комплект —
+платформенная забота.
+- **``platforms/archives.py`` (184)**: безопасная распаковка zip/tar.gz —
+  zip-slip/tar-traversal (путь member внутри dest), отказ спецфайлов tar
+  (symlink/hardlink/char/blk/fifo), ``data_filter`` (3.11.4+), выборка
+  members по leaf-имени, ``format`` (явная ветка — артефакты с ненадёжным
+  именем: омальшн URL-suffix), ``ArchiveError`` — честный отказ.
+- **``platforms/setpublish.py`` (149)**: ``swap_staged`` (одна цель;
+  схема omavpn — свободный сосед с префиксом, при сбое исключение) +
+  ``replace_set`` (уровень комплекта; схема tray — бэкапы
+  ``<имя>.bak-<pid>``, откат набора, при сбое ``False``). Схемы бэкапов
+  вендоренные по Source-приложению, соглашения об ошибках = потребители.
+- **``platforms/archive_install.py`` (78)**: ``install_archive_set`` —
+  распаковка members в staging (каталог-родитель цели — атомарный rename
+  в одной ФС) → порог размера → ``replace_set``; загрузка — на
+  вызывающем.
+- **tray (делегирование, нейтральное)**: ``xray._download_core`` →
+  хелпер (CORE_FILES, порог 1 МиБ); ``xray._replace_set`` → обёртка на
+  ``replace_set`` (сигнатура сохранена); ``components._extract_archive``
+  (новый шов) ×3; ``components_auto._install_xray`` → ``archives.extract``.
+  Ленивые импорты; замена каталога zapret (race-guard WinError 32)
+  осталась вендоренной.
+- **omavpn (делегирование, нейтральное)**: ``_safe_members_zip``/
+  ``_safe_extract_tar`` удалены → ``archives.extract`` (zapret —
+  ``format`` через ``is_zipfile``-сниффинг); ``_swap_staged`` → обёртка
+  ``swap_staged`` (вендоренный префикс сохранён); ``_restore_*``/
+  ``_install_file`` остались вендоренными (композиции).
+- **Тесты**: ядро +27 (archives 14 + setpublish 6 + archive_install 7);
+  мутации 10/10 пойманы. Батарея: ядро 1417+86; omarchy 1536; tray
+  (unittest discover, Linux) — дифф к baseline до правок пуст (1748 ran,
+  37F/27E/5skip платформозависимые; приоритетные 64 OK).
+
 #### Хвост D-048/5E: ядерный store (``platforms/store.py``) + делегирование omarchy (D-059)
 Решение владельца 12.12.2026 «строить ядерный store + делегировать».
 - **``platforms/store.py`` (+274)**: побайтовый перенос omarchy

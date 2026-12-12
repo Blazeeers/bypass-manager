@@ -845,6 +845,61 @@
     (self_update/UAC — скоуп); Shell-шина (интеграция, скоуп); smoke-
     сборки (первая сборка/CI); Authenticode (сертификат — инфраструктура);
     удаление старых ядер из апстрима (апстрим заморожен, D-016).
+52. **Хвост распаковка/комплект §5.4 (D-014): примитивы и хелпер в
+    `platforms/`, делегирование tray и omavpn** (D-060): инструкция
+    владельца 12.12.2026 «продолжи закрывать хвосты по остальным фазам»,
+    скоуп «C — полная интеграция» (примитивы + проводка в инсталлер +
+    делегирование приложений), проводка — «платформенный хелпер».
+    Граница D-014 не изменилась: ядровой `ComponentInstaller` ставит
+    ОДИН ассет; распаковка/комплект — платформенная забота (примитивы в
+    `platforms/`, дисциплина core/services — только порты; прецеденты
+    `FileSecretsStore`/`store.py`). **Примитивы (6G.1)**:
+    `platforms/archives.py` (184) — безопасная распаковка zip/tar.gz
+    (zip-slip/tar-traversal, отказ спецфайлов tar, `data_filter` 3.11.4+,
+    выборка по leaf, `format` — явная ветка для артефактов с ненадёжным
+    именем: омальшн URL-suffix, `ArchiveError`); `platforms/setpublish.py`
+    (149) — `swap_staged` (одна цель; схема omavpn — свободный сосед с
+    префиксом, при сбое исключение) + `replace_set` (уровень комплекта;
+    схема tray — бэкапы `<имя>.bak-<pid>`, откат набора, при сбое
+    `False`): схемы бэкапов вендоренные по Source-приложению (имена
+    пинятся тестами приложений), соглашения об ошибках = потребители
+    (минимальный дифф делегирования). **Хелпер (6G.2)**:
+    `platforms/archive_install.py` (78) — `install_archive_set`:
+    распаковка members в staging (каталог-родитель цели — атомарный
+    rename внутри одной ФС) → порог размера каждого файла →
+    `replace_set`; загрузка — на вызывающем (механики разные).
+    **Делегирование (6G.3/6G.4, нейтральное)**: tray — `xray.
+    _download_core` → хелпер (CORE_FILES, 1 МиБ), `xray._replace_set` →
+    обёртка на `replace_set` (сигнатура сохранена), `components.
+    _extract_archive` (новый шов по образцу `_fetch_verified`) ×3,
+    `components_auto._install_xray` → `archives.extract` (замена с
+    `.old` осталась вендоренной — пинится тестами); ленивые импорты
+    (дисциплина tray); замена каталога zapret (race-guard WinError 32)
+    осталась вендоренной. омальшн — `_safe_members_zip`/`_safe_extract_tar`
+    удалены (мёртвы) → `archives.extract` (zapret — `format` через
+    `is_zipfile`-сниффинг), `_swap_staged` → обёртка на `swap_staged`
+    (вендоренный префикс `.omavpn-restore-old-`); `_restore_*`/
+    `_install_file`/`_unique_sibling`/`_remove_path` остались вендоренными
+    (композиции). Контракт ошибок: `ArchiveError` уходит в общий catch
+    `update_component` — тесты пинят подстроку, defensive-регрессии
+    (symlink/hardlink/device/fifo + plain tar) прошли без правок.
+    Известные микроотличия tray (зафиксированы в D-060): хелпер требует
+    все members (вендоренный код — только xray.exe; итог тот же —
+    `ensure()` отказывает), имена целей из leaf архива, хелпер mkdir-ит
+    target. Тесты: ядро +27 (archives 14 + setpublish 6 + archive_install
+    7). Батарея: ядро **1417+86**; omarchy **1536**; tray (unittest
+    discover, Linux) — дифф к baseline до правок пуст (1748 ran,
+    37F/27E/5skip — все платформозависимые: winreg/windivert/mutex/UAC/
+    pywebview; приоритетные 64 — OK). Мутации 10/10. ruff: ядро чисто;
+    состав вендоренных файлов идентичен HEAD (xray −1 pre-existing B007);
+    CJK-скан чист. 5 циклов на подшаг.
+    **Обновлённые открытые хвосты** (распаковка/комплект ЗАКРЫТ, D-060;
+    заблокированы решением/скоупом владельца): тег v0.2.0 + публикация
+    (решение о пуше); C2-бутстрап (решение об упаковке); установка
+    обновлений (self_update/UAC — скоуп); Shell-шина (интеграция,
+    скоуп); smoke-сборки (первая сборка/CI); Authenticode (сертификат —
+    инфраструктура); удаление старых ядер из апстрима (апстрим заморожен,
+    D-016).
 
 ## Фазы PLAN.md (§9)
 
@@ -921,6 +976,9 @@
 | Адаптеры Linux из omarchy (5B): SystemdServices (systemctl, маркеры прав, enable --now, is-active), Zapret2DpiBypass (выбор юнита, стратегия-JSON, честный install), SingBoxTun (pid-файл, идемпотентность), NoopSystemProxy (PLAN §7), PkexecElevation (pkexec/sudo -n), GatewayPollingWatch (опрос шлюза потоком), LinuxProcesses (/proc, урок 4.0.12), ManifestComponentInstaller (is_safe_file_name до удаления); швы runner/popen/terminate/environ/reload_fn/gateway_fn; Shell/Quickshell — до интеграции (шина событий агента, PLAN §8) | `platforms/linux/` | 99c0600 | test_platforms_linux.py (43: протоколы + конструкции команд + pid-файл с живым процессом + детерминизм watch + инсталлер; 10 мутаций ловятся) |
 | Адаптеры Windows из tray (5C): WindowsServices (sc.exe query 4 состояния + start/stop/restart, швы элевации is_admin_fn/elevate_fn), WinwsDpiBypass (служба «zapret», стратегия швами reader/writer), Tun2SocksTun (state-файл pid, taskkill/SIGTERM, nt/POSIX alive), RegistrySystemProxy (HKCU, бэкап чужих ОДИН РАЗ, «не наш — не трогаем», восстановление), UacElevation (runas >32, ретрай 3/0.8, batch-.bat + stale-уборка 120 с), WindowsProcesses (nt-ветка common + kill_pid taskkill /f /pid); _decode OEM AST-идентичен tray; ОС-независимые адаптеры (GatewayPollingWatch/ManifestComponentInstaller) перенесены в common | `platforms/windows/` | d897357 | test_platforms_windows.py (48: FakeWinreg/runner/shell-шов; 12 мутаций ловятся; ruff py310 поймал многострочную f-строку) |
 | Атомарный JSON-store (хвост D-048/5E, D-059): `JsonLoad`/`atomic_write` (temp+fsync+replace, ретраи 3, права 0600/каталог 0700)/`file_lock` (flock на соседнем `.lock`, Windows no-op)/`load_json` (битый файл → бэкап `*.bak-<ts>` + дедупликация + `ok=False`)/`save_json` (UTF-8, отступ 2, завершающий перевод)/`backup_file` (штамп + счётчик)/`bump_rev`; побайтовый перенос omarchy `store.py` (платформенный примитив — права/лок/fsync/штампы не абстрагируются Fs-портом; дисциплина core/services — только порты); omarchy `store.py` → module-level re-export (потребители не меняются) | `platforms/store.py` | dcddfe4 | test_platforms_store.py (11: порт 9 omarchy-тестов + 2 `file_lock` эксклюзивность flock — POSIX-права под гардом; ядро ubuntu+windows) + omarchy test_store.py (10: 9 через делегирование + identity-пин); мутации S1–S6 ловятся (S6 «лок отключён» — закрыт file_lock-тестом) |
+| Безопасная распаковка архивов компонентов (хвост D-014/§5.4, 6G.1a, D-060): `extract` — zip/tar.gz, zip-slip/tar-traversal (путь member внутри dest), отказ спецфайлов tar (symlink/hardlink/char/blk/fifo), `data_filter` (3.11.4+), выборка по leaf-имени (пути сохраняются), `format` (явная ветка — омальшн именует артефакты по suffix URL), `ArchiveError` — честный отказ (распаковка в staging); источники: omavpn `_safe_members_zip`/`_safe_extract_tar` + tray выборка CORE_FILES | `platforms/archives.py` | 16b1ff4, 76223b1 | test_platforms_archives.py (14: весь архив/выборка, zip-slip, traversal, спецфайлы, битый архив, format ×3; мутации — no-op zip-slip/отказ спецфайлов ловятся) |
+| Атомарная замена с бэкапом и откатом (хвост D-014/§5.4, 6G.1b, D-060): `swap_staged` — одна цель (файл/каталог/symlink; схема omavpn `_swap_staged` — свободный сосед с префиксом, при сбое исключение); `replace_set` — уровень комплекта (схема tray `_replace_set` — бэкапы `<имя>.bak-<pid>`, откат набора, при сбое `False`); схемы вендоренные по Source-приложению (имена пинятся тестами приложений), соглашения об ошибках = потребители | `platforms/setpublish.py` | 92a0304, 007fd07 | test_platforms_setpublish.py (6: замена + очистка бэкапа, симлинк, откат при естественном сбое, частично новый комплект; мутация — откат «не восстанавливает» ловится) |
+| Хелпер установки комплекта из архива (хвост D-014/§5.4, 6G.2, D-060): `install_archive_set` — распаковка members в staging (каталог-родитель цели — атомарный rename внутри одной ФС), порог размера каждого файла, `replace_set`; любая неудача — `False` (рабочий комплект цел, staging убран); загрузка — на вызывающем (механики разные: tray ComponentInstaller / omavpn свой download) | `platforms/archive_install.py` | e10be69 | test_platforms_archive_install.py (7: установка + очистка staging, замена старого + очистка бэкапа, отказ по порогу с сохранением комплекта, битый архив, отсутствующий member, отображение имён, вложенный путь; мутация — порог убран ловится) |
 | Реализация Shell/pystray (жизненный цикл UI) | — | — | внедрение (Shell отложен на обеих сторонах: D-042/D-043) |
 
 ### Манифест (`manifest/components.json`)
