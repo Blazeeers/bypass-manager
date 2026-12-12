@@ -436,18 +436,47 @@ def _proc_state(pid: int) -> str | None:
     return text.split(") ")[-1].split()[0]
 
 
-@pytest.mark.skipif(not POSIX or not SLEEP_BIN, reason="нужен POSIX и sleep")
+def _spawn_unique_long_running(
+        tmp_path: Path, prefix: str,
+) -> tuple[int, Path, subprocess.Popen] | None:
+    """Долгоживущий процесс с уникальным путём exe: (pid, unique, child).
+
+    ``/proc/<pid>/exe`` и comm берутся из пути execve (проверено
+    эмпирически) — уникальность даёт КАТАЛОГ, а leaf остаётся каноническим:
+    multicall-coreutils на части раннеров диспетчеризует утилиту по своему
+    пути файла (копия с произвольным именем отклоняется: «coreutils:
+    unknown program …» — ни argv[0], ни ``executable=`` не спасают).
+    Основной кандидат — системный sleep; запасной — копия интерпретатора
+    с проверкой выживания реальным запуском (poll через 0.3 с). None —
+    ни один вариант не исполним в этом окружении.
+    """
+    unique_dir = tmp_path / f"{prefix}-{os.getpid()}"
+    unique_dir.mkdir()
+    for source, argv in ((SLEEP_BIN, ["30"]),
+                         (sys.executable,
+                          ["-c", "import time; time.sleep(30)"])):
+        if not source:
+            continue
+        unique = unique_dir / Path(source).name
+        shutil.copy(source, unique)
+        child = subprocess.Popen([str(unique), *argv])
+        time.sleep(0.3)
+        if child.poll() is None:
+            return child.pid, unique, child
+        child.kill()
+        child.wait(timeout=2)
+        unique.unlink(missing_ok=True)
+    return None
+
+
+@pytest.mark.skipif(not POSIX, reason="нужен POSIX (/proc)")
 def test_process_kill_and_list_by_exact_path(tmp_path: Path) -> None:
-    # comm обрезается ядром до 15 символов — имя короче
-    unique = tmp_path / f"bm-ts-{os.getpid()}"
-    shutil.copy(SLEEP_BIN, unique)
+    # comm обрезается ядром до 15 символов — «sleep» влезает заведомо
+    spawned = _spawn_unique_long_running(tmp_path, "bm-ts")
+    if spawned is None:
+        pytest.skip("нет исполнимого бинарника для уникального пути exe")
+    pid, unique, _child = spawned
     proc = common.SubprocessProcess()
-    # argv[0] — метка «sleep»: coreutils multicall на части раннеров
-    # отклоняет чужой argv[0] («coreutils: unknown program …»), а /proc
-    # exe и comm берутся из filename execve — уникальный путь сохраняется
-    # (проверено эмпирически: comm/exe — от execve-пути, не от argv[0]).
-    pid = subprocess.Popen([Path(SLEEP_BIN).name, "30"],
-                           executable=str(unique)).pid
     other = proc.start([sys.executable, "-c", "import time; time.sleep(30)"])
     try:
         pids = proc.list_by_name(unique.name)
@@ -467,17 +496,15 @@ def test_process_kill_and_list_by_exact_path(tmp_path: Path) -> None:
     unique.unlink(missing_ok=True)
 
 
-@pytest.mark.skipif(not POSIX or not SLEEP_BIN, reason="нужен POSIX и sleep")
+@pytest.mark.skipif(not POSIX, reason="нужен POSIX (/proc)")
 def test_process_kill_deleted_exe(tmp_path: Path) -> None:
     # бинарник удалён после запуска: /proc/<pid>/exe даёт «путь (deleted)» —
     # ветка сверки с суффиксом обязана находить процесс
-    unique = tmp_path / f"bm-del-{os.getpid()}"
-    shutil.copy(SLEEP_BIN, unique)
+    spawned = _spawn_unique_long_running(tmp_path, "bm-del")
+    if spawned is None:
+        pytest.skip("нет исполнимого бинарника для уникального пути exe")
+    pid, unique, _child = spawned
     proc = common.SubprocessProcess()
-    # argv[0] — метка «sleep» (multicall-раннеры отклоняют чужой argv[0];
-    # exe/comm берутся из execve-пути — см. соседний тест).
-    pid = subprocess.Popen([Path(SLEEP_BIN).name, "30"],
-                           executable=str(unique)).pid
     try:
         unique.unlink()  # исполняемый файл удалён, процесс жив
         assert proc.kill_exact_path(unique) is True
