@@ -802,6 +802,49 @@
     на LocalFs один-к-одному); Shell-шина (интеграция, скоуп); smoke-
     сборки (первая сборка/CI); Authenticode (сертификат — инфраструктура);
     удаление старых ядер из апстрима (апстрим заморожен, D-016).
+51. **Хвосты после фазы 6: фикс регрессии wizard + store-миграция omarchy
+    в ядро** (D-058 фикс `0d71eaa`; D-059/store `dcddfe4`):
+    **Регрессия wizard-хвоста (D-058)**: core-тест
+    ``test_live_omarchy_wizard_match_core`` сравнивал ``wz._normalise``/
+    ``wz._configured``/``wz.time`` — D-058 удалил эти приватные хелперы и
+    ``import time`` из omarchy wizard.py (мёртвый код после делегирования),
+    а core-тест их использовал. **Пропуск верификации:** после
+    wizard-хвоста прогнан только omarchy-сьют (1535), core — не
+    перезапускался, регрессия не ловилась (committed broken). Фикс:
+    сравнение приведено к пост-делегировательному состоянию (убраны
+    устаревшие сравнения приватных хелперов — их эквивалентность ядерным
+    атомам пиннится golden-тестами ядра; время мокируется ГЛОБАЛЬНО
+    ``mock.patch("time.time")`` — прецедент tray-сравнения/паттерн 5F).
+    **Урок процесса:** после прикладных делегирующих изменений, на которые
+    ссылаются core live-сравнения, перезапускать core-сьют, не только
+    сьют приложения.
+    **Store-миграция (хвост D-048/5E, решение владельца 12.12.2026
+    «строить ядерный store + делегировать»)**: ``platforms/store.py``
+    (+274) — побайтовый перенос omarchy ``lib/omavpn_core/store.py`` в
+    ядро (платформенный примитив: семантика прав 0600/0700, fcntl-лок,
+    fsync, штампованные бэкапы, ретраи не абстрагируются Fs-портом;
+    прецедент ``FileSecretsStore``; дисциплина ``core/services`` — только
+    порты). API: ``JsonLoad``/``atomic_write``/``file_lock``/``load_json``/
+    ``save_json``/``backup_file``/``bump_rev``. POSIX-first, деградация на
+    Windows (fcntl no-op). omarchy ``store.py`` (+29/−243) — module-level
+    re-export (потребители config/history/state/transfer/migrate не
+    меняются; отклонение от ленивого 3E обосновано: потребители
+    импортируют функции ИМЕНАМИ на уровне модуля, ядро — жёсткая
+    зависимость, тест «импортируемость без ядра» отсутствует). Тесты:
+    ядро ``test_platforms_store.py`` (+172: порт 9 omarchy-тестов с
+    POSIX-гардом + 2 теста ``file_lock`` — эксклюзивность flock закрывает
+    пробел мутации S6 «лок отключён»); omarchy ``test_store.py`` (+12:
+    identity-пин). Эквивалентность: логика побайтово идентична (diff),
+    identity-пин, мутации S1–S6 ловятся. Батарея: ядро **1390+86**,
+    omarchy **1536**, tray **1422** (дифф к базе пуст — tray не
+    использует omavpn_core.store); ruff/CJK чисто. 5 циклов.
+    **Обновлённые открытые хвосты** (Store-миграция ЗАКРЫТА, D-059;
+    заблокированы решением/скоупом владельца): тег v0.2.0 + публикация
+    (решение о пуше); C2-бутстрап (решение об упаковке); распаковка/
+    комплект §5.4 (D-014 — дизайн адаптеров); установка обновлений
+    (self_update/UAC — скоуп); Shell-шина (интеграция, скоуп); smoke-
+    сборки (первая сборка/CI); Authenticode (сертификат — инфраструктура);
+    удаление старых ядер из апстрима (апстрим заморожен, D-016).
 
 ## Фазы PLAN.md (§9)
 
@@ -877,6 +920,7 @@
 | Кроссплатформенные реализации портов (5A): SystemClock/LocalFs (атомарная запись, бэкапы)/AppPaths (XDG+песочница+APPDATA)/LockFileLocks (O_EXCL, stale)/UrllibHttp (UA-параметр, max_bytes)/SocketNet (tcp_probe, gateway ip→route→route print)/SubprocessProcess (kill только по точному пути exe: /proc+«(deleted)»/PowerShell)/LoggingNotify/FileSecretsStore (0600, битый файл — ошибка); база — tray manager.py (AST-дифф) | `platforms/common.py` | b134afc | test_platforms_common.py (45: контракт isinstance + реальное POSIX + Windows-ветки мок-тестами; 9 мутаций ловятся) |
 | Адаптеры Linux из omarchy (5B): SystemdServices (systemctl, маркеры прав, enable --now, is-active), Zapret2DpiBypass (выбор юнита, стратегия-JSON, честный install), SingBoxTun (pid-файл, идемпотентность), NoopSystemProxy (PLAN §7), PkexecElevation (pkexec/sudo -n), GatewayPollingWatch (опрос шлюза потоком), LinuxProcesses (/proc, урок 4.0.12), ManifestComponentInstaller (is_safe_file_name до удаления); швы runner/popen/terminate/environ/reload_fn/gateway_fn; Shell/Quickshell — до интеграции (шина событий агента, PLAN §8) | `platforms/linux/` | 99c0600 | test_platforms_linux.py (43: протоколы + конструкции команд + pid-файл с живым процессом + детерминизм watch + инсталлер; 10 мутаций ловятся) |
 | Адаптеры Windows из tray (5C): WindowsServices (sc.exe query 4 состояния + start/stop/restart, швы элевации is_admin_fn/elevate_fn), WinwsDpiBypass (служба «zapret», стратегия швами reader/writer), Tun2SocksTun (state-файл pid, taskkill/SIGTERM, nt/POSIX alive), RegistrySystemProxy (HKCU, бэкап чужих ОДИН РАЗ, «не наш — не трогаем», восстановление), UacElevation (runas >32, ретрай 3/0.8, batch-.bat + stale-уборка 120 с), WindowsProcesses (nt-ветка common + kill_pid taskkill /f /pid); _decode OEM AST-идентичен tray; ОС-независимые адаптеры (GatewayPollingWatch/ManifestComponentInstaller) перенесены в common | `platforms/windows/` | d897357 | test_platforms_windows.py (48: FakeWinreg/runner/shell-шов; 12 мутаций ловятся; ruff py310 поймал многострочную f-строку) |
+| Атомарный JSON-store (хвост D-048/5E, D-059): `JsonLoad`/`atomic_write` (temp+fsync+replace, ретраи 3, права 0600/каталог 0700)/`file_lock` (flock на соседнем `.lock`, Windows no-op)/`load_json` (битый файл → бэкап `*.bak-<ts>` + дедупликация + `ok=False`)/`save_json` (UTF-8, отступ 2, завершающий перевод)/`backup_file` (штамп + счётчик)/`bump_rev`; побайтовый перенос omarchy `store.py` (платформенный примитив — права/лок/fsync/штампы не абстрагируются Fs-портом; дисциплина core/services — только порты); omarchy `store.py` → module-level re-export (потребители не меняются) | `platforms/store.py` | dcddfe4 | test_platforms_store.py (11: порт 9 omarchy-тестов + 2 `file_lock` эксклюзивность flock — POSIX-права под гардом; ядро ubuntu+windows) + omarchy test_store.py (10: 9 через делегирование + identity-пин); мутации S1–S6 ловятся (S6 «лок отключён» — закрыт file_lock-тестом) |
 | Реализация Shell/pystray (жизненный цикл UI) | — | — | внедрение (Shell отложен на обеих сторонах: D-042/D-043) |
 
 ### Манифест (`manifest/components.json`)
