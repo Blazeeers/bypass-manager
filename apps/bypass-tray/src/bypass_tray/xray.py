@@ -24,7 +24,6 @@ import threading
 import time
 import urllib.parse
 import urllib.request
-import zipfile
 from pathlib import Path
 
 from . import actions, activity, config
@@ -173,46 +172,32 @@ def _download_core(target: Path, timeout: int = 120) -> bool:
 
     Источник — манифест bypass-manager (фаза 1): тег закреплён в манифесте,
     sha256 сверяется до публикации — «latest без хеша» больше нет.
-    ``timeout`` сохранён для совместимости API: у манифест-установщика
-    свой фиксированный 120 секунд. При обрыве сети, несовпадении хеша или
+    Распаковка, проверка размера и атомарная замена делегированы ядру
+    (``platforms.archive_install`` + ``platforms.setpublish``, хвост
+    D-014/§5.4, 6G.3): выбранные ``CORE_FILES`` распаковываются во
+    временный staging, файл меньше 1 МБ отклоняется, замена комплекта —
+    атомарная (бэкап ``*.bak-<pid>``, откат при сбое). ``timeout``
+    сохранён для совместимости API: у манифест-установщика свой
+    фиксированный 120 секунд. При обрыве сети, несовпадении хеша или
     битом архиве старые файлы остаются нетронутыми.
     """
     workdir = target / f"core-{os.getpid()}"
-    staged: dict[str, Path] = {}
     try:
         workdir.mkdir(parents=True, exist_ok=True)
         try:
             # Ленивый импорт: tray не ломается, если ядро не установлено.
+            from bypass_manager.platforms import archive_install
+
             from . import manager
             archive = manager.fetch_verified_asset("xray", workdir)
         except Exception:  # noqa: BLE001 - старый контракт: любая неудача = False
             return False
-        wanted = {name.lower(): name for name in CORE_FILES}
-        with zipfile.ZipFile(archive) as bundle:
-            members: dict[str, str] = {}
-            for member in bundle.namelist():
-                leaf = member.rsplit("/", 1)[-1].lower()
-                if leaf in wanted and leaf not in members:
-                    members[leaf] = member
-            if "xray.exe" not in members:
-                return False
-            for leaf, member in members.items():
-                part = target / f"{wanted[leaf]}.part-{os.getpid()}"
-                with bundle.open(member) as src, open(part, "wb") as dst:
-                    shutil.copyfileobj(src, dst)
-                staged[leaf] = part
-        for leaf, part in staged.items():
-            if part.stat().st_size <= 1024 * 1024:
-                return False
-        return _replace_set(staged, target, wanted)
+        return archive_install.install_archive_set(
+            archive, target, members=CORE_FILES,
+            min_file_bytes=1024 * 1024)
     except Exception:  # noqa: BLE001
         return False
     finally:
-        for part in staged.values():
-            try:
-                part.unlink(missing_ok=True)
-            except OSError:
-                pass
         shutil.rmtree(workdir, ignore_errors=True)
 
 
@@ -222,47 +207,20 @@ def _replace_set(staged: dict[str, Path], target: Path,
 
     Прежний код заменял файлы по одному: сбой ``geoip.dat`` после успешного
     ``xray.exe`` оставлял новый исполняемый файл со старыми geo-файлами —
-    нербаботоспособный комплект при ``False`` наружу. Теперь: сначала старые
+    нербаботоспособный комплект при ``False`` наружу. Сначала старые
     файлы отдаляются в ``*.bak-<pid>``, затем заменяется весь набор; при сбое
     любой замены — откат (прежний рабочий комплект остаётся целым). Успех —
     бэкапы удаляются. Все переходы — ``os.replace`` (атомарный rename в
     пределах одного каталога); исключения отката — best-effort.
+
+    Реализация делегирована ядру (``platforms.setpublish.replace_set``,
+    хвост D-014/§5.4, 6G.3): поведение побайтово то же (схема бэкапов
+    ``*.bak-<pid>`` — вендоренная), сигнатура сохранена — вызывающие и
+    тесты не меняются.
     """
-    backed_up: dict[str, Path] = {}
-    placed: list[str] = []
-    try:
-        for leaf in staged:
-            existing = target / wanted[leaf]
-            if existing.is_file():
-                bak = target / f"{existing.name}.bak-{os.getpid()}"
-                os.replace(existing, bak)
-                backed_up[leaf] = bak
-        for leaf, part in staged.items():
-            os.replace(part, target / wanted[leaf])
-            placed.append(leaf)
-    except OSError:
-        for leaf in placed:
-            placed_path = target / wanted[leaf]
-            try:
-                if leaf in backed_up:
-                    os.replace(backed_up[leaf], placed_path)
-                else:
-                    placed_path.unlink(missing_ok=True)
-            except OSError:
-                pass
-        for leaf, bak in backed_up.items():
-            if leaf not in placed:
-                try:
-                    os.replace(bak, target / wanted[leaf])
-                except OSError:
-                    pass
-        return False
-    for bak in backed_up.values():
-        try:
-            bak.unlink(missing_ok=True)
-        except OSError:
-            pass
-    return True
+    # Ленивый импорт: tray не ломается, если ядро не установлено.
+    from bypass_manager.platforms import setpublish
+    return setpublish.replace_set(staged, target, wanted)
 
 
 # ---- ссылки: подписка и свои конфиги --------------------------------------

@@ -14,7 +14,6 @@ import json
 import os
 import shutil
 import time
-import zipfile
 from pathlib import Path
 
 from . import activity, components, runtime, updates, xray, zapret_core
@@ -337,8 +336,11 @@ def _install_xray(cfg: dict | None = None, on_progress=None) -> dict:
         _emit(on_progress, "xray", "распаковываю архив…", 55)
         shutil.rmtree(staging, ignore_errors=True)
         staging.mkdir(parents=True)
-        with zipfile.ZipFile(archive) as bundle:
-            bundle.extractall(staging)
+        # Распаковка делегирована ядру (platforms.archives, хвост
+        # D-014/§5.4, 6G.3): zip-slip-проверка путей + data_filter.
+        # Ленивый импорт: tray не ломается, если ядро не установлено.
+        from bypass_manager.platforms import archives
+        archives.extract(archive, staging)
         if _leaf(staging, "xray.exe") is None:
             raise ValueError("в архиве нет xray.exe")
         _emit(on_progress, "xray", "заменяю файлы ядра…", 75)

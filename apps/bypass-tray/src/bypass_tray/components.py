@@ -12,7 +12,6 @@ import os
 import shutil
 import time
 import urllib.request
-import zipfile
 from pathlib import Path
 
 from . import actions, runtime, zapret_core
@@ -125,6 +124,16 @@ def _pinned_version(component: str) -> str:
     return manager.pinned_version(component)
 
 
+def _extract_archive(archive: Path, staging: Path) -> None:
+    """Шов bypass-manager (хвост D-014/§5.4, 6G.3): безопасная распаковка
+    архива — zip-slip-проверка путей, отказ спецфайлов tar, ``data_filter``.
+
+    Ленивый импорт: tray не ломается, если ядро не установлено.
+    """
+    from bypass_manager.platforms import archives
+    archives.extract(archive, staging)
+
+
 def _flatten(root: Path) -> None:
     """Если архив распаковался в одну вложенную папку — поднимаем содержимое."""
     entries = [p for p in root.iterdir()]
@@ -169,8 +178,7 @@ def install_zapret(progress=None, target: Path | None = None) -> dict:
         fetch_dir.mkdir(parents=True, exist_ok=True)
         archive = _fetch_verified("zapret", fetch_dir)
         staging.mkdir(parents=True)
-        with zipfile.ZipFile(archive) as bundle:
-            bundle.extractall(staging)
+        _extract_archive(archive, staging)
         _flatten(staging)
 
         bats = sorted(p.name for p in staging.glob("general*.bat"))
@@ -685,8 +693,7 @@ def _update_zapret_isolated(target: Path, steps: list, emit) -> dict:
         emit("распаковываю архив…", 55, "extract")
         shutil.rmtree(staging, ignore_errors=True)
         staging.mkdir(parents=True)
-        with zipfile.ZipFile(archive) as bundle:
-            bundle.extractall(staging)
+        _extract_archive(archive, staging)
         _flatten(staging)
         if (staging / "bin" / "winws2.exe").is_file() and (
                 list(staging.glob("general*.bat"))):
@@ -788,8 +795,7 @@ def update_zapret(cfg: dict | None = None, on_progress=None) -> dict:
         archive = _fetch_verified("zapret", fetch_dir)
         emit("распаковываю архив…", 55, "extract")
         staging.mkdir(parents=True)
-        with zipfile.ZipFile(archive) as bundle:
-            bundle.extractall(staging)
+        _extract_archive(archive, staging)
         _flatten(staging)
         if not (staging / "bin" / "winws2.exe").is_file():
             return fail("в архиве нет ядра 2.0 (bin\\winws2.exe) — каталог не тронут")
