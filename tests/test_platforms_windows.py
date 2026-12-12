@@ -371,12 +371,18 @@ def test_tun_stop_terminate_failure(tmp_path: Path) -> None:
     assert tun.stop() is False
 
 
-def test_tun_status_and_default_alive(tmp_path: Path) -> None:
+def test_tun_status_state_file(tmp_path: Path) -> None:
     tun = _tun(tmp_path, alive_fn=lambda pid: pid == os.getpid())
     assert tun.status()["running"] is False
     (tmp_path / "tun-state.json").write_text(json.dumps({"pid": os.getpid()}))
     status = tun.status()
     assert status["running"] is True and status["pid"] == os.getpid()
+
+
+@pytest.mark.skipif(os.name == "nt",
+                    reason="на nt _default_alive идёт через tasklist раннером — "
+                           "POSIX-ветка /proc пинится только на POSIX")
+def test_tun_default_alive_posix_uses_proc() -> None:
     # дефолтная alive-проверка на POSIX — /proc (runner не нужен)
     runner = RecordingRunner()
     from bypass_manager.platforms.windows.tun import _default_alive

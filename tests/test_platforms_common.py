@@ -442,7 +442,12 @@ def test_process_kill_and_list_by_exact_path(tmp_path: Path) -> None:
     unique = tmp_path / f"bm-ts-{os.getpid()}"
     shutil.copy(SLEEP_BIN, unique)
     proc = common.SubprocessProcess()
-    pid = proc.start([str(unique), "30"])
+    # argv[0] — метка «sleep»: coreutils multicall на части раннеров
+    # отклоняет чужой argv[0] («coreutils: unknown program …»), а /proc
+    # exe и comm берутся из filename execve — уникальный путь сохраняется
+    # (проверено эмпирически: comm/exe — от execve-пути, не от argv[0]).
+    pid = subprocess.Popen([Path(SLEEP_BIN).name, "30"],
+                           executable=str(unique)).pid
     other = proc.start([sys.executable, "-c", "import time; time.sleep(30)"])
     try:
         pids = proc.list_by_name(unique.name)
@@ -469,7 +474,10 @@ def test_process_kill_deleted_exe(tmp_path: Path) -> None:
     unique = tmp_path / f"bm-del-{os.getpid()}"
     shutil.copy(SLEEP_BIN, unique)
     proc = common.SubprocessProcess()
-    pid = proc.start([str(unique), "30"])
+    # argv[0] — метка «sleep» (multicall-раннеры отклоняют чужой argv[0];
+    # exe/comm берутся из execve-пути — см. соседний тест).
+    pid = subprocess.Popen([Path(SLEEP_BIN).name, "30"],
+                           executable=str(unique)).pid
     try:
         unique.unlink()  # исполняемый файл удалён, процесс жив
         assert proc.kill_exact_path(unique) is True

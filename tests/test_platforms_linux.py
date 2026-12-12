@@ -22,6 +22,8 @@ import threading
 import time
 from pathlib import Path
 
+import pytest
+
 from bypass_manager.core.services import ports
 from bypass_manager.platforms import base
 from bypass_manager.platforms.common import LocalFs
@@ -38,6 +40,13 @@ from bypass_manager.platforms.linux import (
 
 PAYLOAD = b"payload-bytes"
 PAYLOAD_SHA = hashlib.sha256(PAYLOAD).hexdigest()
+
+# Тесты Linux-адаптера с живой проверкой через /proc (свой pid/дочерний
+# процесс) имеют смысл только на POSIX — на nt /proc нет, и «живость»
+# всегда читается как «мертвая» (урок CI 12.12.2026: матрица windows).
+POSIX = os.name != "nt"
+_LIVENESS_SKIP = pytest.mark.skipif(
+    not POSIX, reason="Linux-адаптер: проверка жизни через /proc")
 
 
 class FakeCompleted:
@@ -282,6 +291,7 @@ def test_zapret_install_command_exception() -> None:
 
 # ----------------------------------------------------------- SingBoxTun
 
+@_LIVENESS_SKIP
 def test_tun_start_argv_and_pid_file(tmp_path: Path) -> None:
     config = tmp_path / "singbox.json"
     config.write_text("{}")
@@ -318,6 +328,7 @@ def test_tun_custom_argv(tmp_path: Path) -> None:
     assert captured == [["sing-box", "run", "--check"]]
 
 
+@_LIVENESS_SKIP
 def test_tun_start_idempotent_when_alive(tmp_path: Path) -> None:
     pid_path = tmp_path / "singbox.pid"
     pid_path.write_text(f"{os.getpid()}\n")  # свой же pid — точно жив
@@ -354,6 +365,7 @@ def test_tun_stop_dead_pid_cleans_file(tmp_path: Path) -> None:
     assert not pid_path.exists()
 
 
+@_LIVENESS_SKIP
 def test_tun_real_child_lifecycle(tmp_path: Path) -> None:
     # настоящий дочерний процесс: /proc-жизнь проверяется честно
     config = tmp_path / "singbox.json"
@@ -633,10 +645,10 @@ def test_installer_remove_rejects_unsafe_name(tmp_path: Path) -> None:
     # подменённый манифест не уведёт удаление за пределы каталога
     manifest = _manifest("../evil.dat")
     victim = tmp_path.parent / "evil.dat"
-    victim.write_text("цел")
+    victim.write_text("цел", encoding="utf-8")
     try:
         assert _installer(tmp_path, manifest).remove_component("refilter") \
             is False
-        assert victim.read_text() == "цел"
+        assert victim.read_text(encoding="utf-8") == "цел"
     finally:
         victim.unlink(missing_ok=True)

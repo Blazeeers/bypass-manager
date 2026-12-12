@@ -67,7 +67,11 @@ def test_swap_staged_with_symlink(tmp_path) -> None:
     setpublish.swap_staged(staged_link, target, backup_prefix=".bak-")
 
     assert target.is_symlink()
-    assert os.readlink(str(target)) == str(real)
+    link = os.readlink(str(target))
+    if link.startswith("\\\\?\\"):
+        # Windows: readlink возвращает extended-length путь с \\?\ префиксом.
+        link = link[4:]
+    assert link == str(real)
     assert not list(tmp_path.glob(".bak-*"))
 
 
