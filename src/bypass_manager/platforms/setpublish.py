@@ -14,11 +14,11 @@ rename атомарны только в пределах одной ФС), с с
   файла, замена всего набора, при сбое любой замены — откат набора (прежний
   рабочий комплект цел).
 
-Имя бэкапа параметризовано (``backup_prefix``): у приложений свои схемы
-(tray ``*.bak-<pid>``, omavpn ``.omavpn-restore-old-*``), но примитив
-использует свободный сосед (коллизий нет) — точное имя бэкапа деталь
-реализации, наблюдаемое поведение (прежняя версия сохранена, откат при сбое)
-сохраняется.
+Схемы бэкапов — вендоренные, по Source-приложению: ``swap_staged`` —
+свободный сосед с префиксом (omavpn ``.omavpn-restore-old-*``),
+``replace_set`` — ``<имя>.bak-<pid>`` рядом с целью (tray ``*.bak-*``);
+имена пинятся тестами приложений (6G.3), наблюдаемое поведение
+(прежняя версия сохранена, откат при сбое) — байтово то же.
 
 Соглашения об ошибках соответствуют потребителям (минимальный дифф
 делегирования): :func:`swap_staged` после отката бросает исключение (omavpn
@@ -97,17 +97,17 @@ def swap_staged(staged: str | os.PathLike[str],
 
 def replace_set(staged: Mapping[str, str | os.PathLike[str]],
                 target_dir: str | os.PathLike[str],
-                names: Mapping[str, str], *,
-                backup_prefix: str) -> bool:
+                names: Mapping[str, str]) -> bool:
     """Атомарно заменить комплект файлов (tray ``_replace_set``).
 
     ``staged[leaf]`` — путь к отложенному файлу; ``names[leaf]`` — имя файла
-    цели в ``target_dir``. Сначала отдаляются в свободных соседях все старые
-    версии, затем заменяется весь набор; при сбое любой замены — откат
-    (прежний рабочий комплект цел: установленные файлы возвращаются из
-    бэкапов или удаляются, неотставленные бэкапы возвращаются на место). При
-    успехе — бэкапы удаляются. Все переходы — ``os.replace``; исключения
-    отката — best-effort.
+    цели в ``target_dir``. Сначала все старые версии отдаляются в бэкапы
+    ``<имя>.bak-<pid>`` рядом с целью (вендоренная схема tray), затем
+    заменяется весь набор; при сбое любой замены — откат (прежний рабочий
+    комплект цел: установленные файлы возвращаются из бэкапов или удаляются,
+    неотставленные бэкапы возвращаются на место). При успехе — бэкапы
+    удаляются. Все переходы — ``os.replace``; исключения отката —
+    best-effort.
 
     При сбое — ``False`` после отката (прежний комплект цел).
     """
@@ -118,7 +118,7 @@ def replace_set(staged: Mapping[str, str | os.PathLike[str]],
         for leaf in staged:
             existing = target_path / names[leaf]
             if existing.is_file():
-                bak = _unique_sibling(existing, backup_prefix)
+                bak = target_path / f"{existing.name}.bak-{os.getpid()}"
                 os.replace(existing, bak)
                 backed_up[leaf] = bak
         for leaf, part in staged.items():
@@ -143,7 +143,7 @@ def replace_set(staged: Mapping[str, str | os.PathLike[str]],
         return False
     for bak in backed_up.values():
         try:
-            _remove_path(bak)
+            bak.unlink(missing_ok=True)
         except OSError:
             pass
     return True

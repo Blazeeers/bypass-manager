@@ -40,15 +40,13 @@ def install_archive_set(
     members: Sequence[str],
     names: Mapping[str, str] | None = None,
     min_file_bytes: int = 0,
-    backup_prefix: str = ".bak-",
 ) -> bool:
     """Распаковать комплект из ``archive`` и атомарно поставить в ``target``.
 
     ``members`` — leaf-имена файлов для распаковки (как ``archives.extract``);
     ``names`` — отображение leaf → имя файла цели в ``target`` (``None`` — имя
     цели равно leaf); ``min_file_bytes`` — минимальный размер каждого файла
-    (``0`` — проверка отключена; файл меньше или равен порогу — отказ);
-    ``backup_prefix`` — префикс бэкапа заменяемых файлов (``setpublish``).
+    (``0`` — проверка отключена; файл меньше или равен порогу — отказ).
 
     Возвращает ``True`` при успехе, ``False`` при любой неудаче (битый
     архив/небезопасный путь/спецфайл/отсутствующий member/малый файл/ошибка
@@ -73,8 +71,7 @@ def install_archive_set(
                    else leaf)
             for leaf in staged
         }
-        return setpublish.replace_set(
-            staged, target_path, resolved, backup_prefix=backup_prefix)
+        return setpublish.replace_set(staged, target_path, resolved)
     except (ArchiveError, OSError):
         return False
     finally:

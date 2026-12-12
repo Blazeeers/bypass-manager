@@ -82,12 +82,13 @@ def test_replace_set_success_cleans_backups(tmp_path) -> None:
 
     result = setpublish.replace_set(
         {"a": staged_a, "c": staged_c}, target,
-        {"a": "a.exe", "c": "c.dat"}, backup_prefix=".bak-")
+        {"a": "a.exe", "c": "c.dat"})
 
     assert result is True
     assert (target / "a.exe").read_text() == "new-a"
     assert (target / "c.dat").read_text() == "new-c"
-    assert not list(target.glob(".bak-*"))  # бэкапы удалены
+    # Вендоренная схема tray: бэкапы <имя>.bak-<pid> удалены после успеха.
+    assert not list(target.glob("*.bak-*"))
 
 
 def test_replace_set_rollback_on_missing_part(tmp_path) -> None:
@@ -101,10 +102,11 @@ def test_replace_set_rollback_on_missing_part(tmp_path) -> None:
 
     result = setpublish.replace_set(
         {"a": staged_a, "b": staged_b}, target,
-        {"a": "a.exe", "b": "b.dat"}, backup_prefix=".bak-")
+        {"a": "a.exe", "b": "b.dat"})
 
     assert result is False
     # Откат набора: прежний рабочий комплект цел.
     assert (target / "a.exe").read_text() == "old-a"
     assert (target / "b.dat").read_text() == "old-b"
-    assert not list(target.glob(".bak-*"))
+    # Откат потребил бэкапы <имя>.bak-<pid>.
+    assert not list(target.glob("*.bak-*"))

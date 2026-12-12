@@ -55,8 +55,8 @@ def test_install_archive_set_replaces_old_and_cleans_backup(tmp_path) -> None:
 
     assert result is True
     assert (target / "xray.exe").read_text() == "new"
-    # Бэкап старого заменён и убран (setpublish чистит после успеха).
-    assert not list(target.glob(".bak-*"))
+    # Бэкап старого (<имя>.bak-<pid>, схема tray) убран после успеха.
+    assert not list(target.glob("*.bak-*"))
 
 
 def test_install_archive_set_size_check_rejects_and_preserves_old(
