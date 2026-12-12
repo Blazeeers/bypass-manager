@@ -55,6 +55,14 @@ jobs:
       - name: Установка ядра (bypass-manager)
         # manager.py tray импортирует bypass_manager (фаза 1 интеграции).
         run: python -m pip install -e .
+      - name: Установка зависимостей tray
+        # Сьют импортирует app.py → icons.py (Pillow), плюс pystray/
+        # psutil/pywebview — вендоренный requirements.txt приложения.
+        # Без него 27 тест-модулей падали с ModuleNotFoundError: No
+        # module named 'PIL' (прогоны 09–10.12.2026: красный apps-tray
+        # при зелёной остальной матрице).
+        working-directory: apps/bypass-tray
+        run: python -m pip install -r requirements.txt
       - name: unittest (офлайн)
         working-directory: apps/bypass-tray
         run: python -m unittest discover -s tests -p "test_*.py" -v
