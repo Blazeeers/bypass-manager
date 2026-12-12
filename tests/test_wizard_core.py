@@ -223,14 +223,17 @@ def test_golden_tray_wizard(case) -> None:
 # ------------------------------------------------------------ живое сравнение
 
 def test_live_omarchy_wizard_match_core() -> None:
+    # Хвост wizard (D-058): omarchy-мастер делегирует ядру FSM — сравниваем
+    # ПУБЛИЧНЫЙ API (status/next/back/skip/finish/later/needs_run); это
+    # smoke-тест проводки делегирования. Приватные хелперы (``_normalise``/
+    # ``_configured``) из omarchy-мастера удалены (делегирование) — их
+    # эквивалентность ядерным атомам пиннится golden-тестами ядра. Время
+    # мокируется ГЛОБАЛЬНО: omarchy делегирует ядру, ядерные переходы
+    # берут time.time() (now=None) или шов now (прецедент — tray-сравнение
+    # ниже, паттерн 5F).
     wz = _load_omarchy()
-    for index, (raw,) in enumerate(corpus.NORMALISE_CASES):
-        assert wz._normalise(copy.deepcopy(raw) if isinstance(raw, dict)
-                             else raw) == \
-            core_wizard.normalise(copy.deepcopy(raw) if isinstance(raw, dict)
-                                  else raw), index
     for name, op, state, kwargs in corpus.TRANSITION_CASES:
-        with mock.patch.object(wz.time, "time", return_value=NOW):
+        with mock.patch("time.time", return_value=NOW):
             fresh_v = copy.deepcopy(state)
             try:
                 vend = ("ok", _vend_trans(wz, op, fresh_v, kwargs))
@@ -243,9 +246,6 @@ def test_live_omarchy_wizard_match_core() -> None:
     for name, settings, state, now in corpus.NEEDS_RUN_CASES:
         assert wz.needs_run(settings, state, now=now) == \
             core_wizard.needs_run(settings, state, now=now), name
-    for name, state, settings in corpus.CONFIGURED_CASES:
-        assert wz._configured(state, settings) == \
-            core_wizard.configured(state, settings), name
 
 
 def _vend_trans(wz, op, state, kwargs):
