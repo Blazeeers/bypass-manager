@@ -5,7 +5,6 @@ from __future__ import annotations
 import stat
 
 import pytest
-
 from omavpn_core import store
 
 
@@ -118,3 +117,15 @@ def test_load_utf16_file_is_corrupt_not_exception(tmp_path):
     assert result.backup.read_bytes() == raw
     assert "UTF-8" in result.error
     assert target.read_bytes() == raw
+
+
+def test_store_delegates_to_core_identity():
+    """Делегирование (хвост D-048/5E): omarchy store реэкспортирует API ядра
+    (``bypass_manager.platforms.store``) — идентичность каждой публичной
+    функции и класса ``JsonLoad`` (реэкспорт, не копия). Дрейф-пин: если
+    реэкспорт сломается, потребители (config/history/state/transfer/migrate)
+    получат чужой объект."""
+    from bypass_manager.platforms import store as core_store
+
+    for name in store.__all__:
+        assert getattr(store, name) is getattr(core_store, name), name
