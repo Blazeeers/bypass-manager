@@ -71,11 +71,11 @@
       "repo": "",
       "url_base": "https://www.wintun.net/builds",
       "pinned": "0.14.1",
-      "note": "только windows; вне GitHub — хеш сверен локально 2026-12-09",
+      "note": "только windows; вне GitHub — хеш исправлен по ревью 13.12.2026 (сверка со скачанным ZIP и опубликованной разработчиком суммой)",
       "assets": {
         "windows/amd64": {
           "file": "wintun-0.14.1.zip",
-          "sha256": "960ac78dd01620a72888969e1fcb94b11b70ed47ee62deeae90caf058536efe0"
+          "sha256": "07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51"
         }
       }
     },

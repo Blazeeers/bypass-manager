@@ -18,8 +18,10 @@ import re
 
 #: Первая «похожая на версию» подстрока — запасной разбор, если строка
 #: начинается не с числа («Xray 26.3.27 (test)»). Минимум одна точка,
-#: чтобы не принять за версию «64» или «v2».
-_ANYWHERE_RE = re.compile(r"\d+(?:\.\d+)+")
+#: чтобы не принять за версию «64» или «v2». ``[0-9]`` вместо ``\d``:
+#: юникод-цифры (``²``) — не цифры версии, ``int`` их не берёт
+#: (issue #3 ревью, H07).
+_ANYWHERE_RE = re.compile(r"[0-9]+(?:\.[0-9]+)+")
 
 
 def version_key(text: str) -> tuple[int, ...] | None:
@@ -35,7 +37,10 @@ def version_key(text: str) -> tuple[int, ...] | None:
     for chunk in value.split("."):
         digits = ""
         for char in chunk:
-            if not char.isdigit():
+            # issue #3 ревью, H07: ``char.isdigit`` принимает юникод-цифры
+            # (``²``), которые ``int`` не берёт — Value вместо разбора.
+            # Формат версии — только ASCII-цифры.
+            if not char.isascii() or not char.isdigit():
                 break
             digits += char
         if not digits:

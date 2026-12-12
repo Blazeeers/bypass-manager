@@ -119,9 +119,13 @@ class UpdatesChecker:
         перечитать.
         """
         now = float(self._clock.now())
-        repo_key = str(repo)
+        # Решение зависит от installed и kind (issue #3 ревью, H05): ключ
+        # кэша обязан их включать, иначе смена установленной версии (или
+        # kind) возвращала бы из кэша решение, вычисленное для прежних
+        # аргументов, — «обновлено/откат» в пределах TTL считались бы неверно.
+        cache_key = f"{repo}\x1f{installed}\x1f{kind}"
         cache = self._read_cache() or {}
-        entry = cache.get(repo_key)
+        entry = cache.get(cache_key)
         if isinstance(entry, dict) and not force:
             result = entry.get("result")
             if isinstance(result, dict):
@@ -133,8 +137,8 @@ class UpdatesChecker:
                     at = 0.0
                 if now - at < ttl:
                     return {**result, "cached": True}
-        result = self._check_fresh(repo_key, installed, kind)
-        cache[repo_key] = {"at": now, "result": result}
+        result = self._check_fresh(str(repo), installed, kind)
+        cache[cache_key] = {"at": now, "result": result}
         self._write_cache(cache)
         return {**result, "cached": False}
 
@@ -174,12 +178,23 @@ class UpdatesChecker:
         results: dict[str, dict] = {}
         for name, source in (sources or {}).items():
             source = source if isinstance(source, Mapping) else {}
-            results[str(name)] = self.check(
-                str(source.get("repo") or name),
-                str(source.get("installed") or ""),
-                kind=str(source.get("kind") or "package"),
-                force=bool(source.get("force", False)),
-            )
+            # issue #3 ревью, H06: сбой одного источника (повреждённые
+            # метаданные и т.п.) не должен обрывать агрегат — источник
+            # помечается непроверенным (outdated=None с причиной), остальные
+            # проверяются дальше и partial формируется честно.
+            try:
+                results[str(name)] = self.check(
+                    str(source.get("repo") or name),
+                    str(source.get("installed") or ""),
+                    kind=str(source.get("kind") or "package"),
+                    force=bool(source.get("force", False)),
+                )
+            except Exception as exc:  # noqa: BLE001 — изоляция источника
+                results[str(name)] = {
+                    "outdated": None, "tag": "", "version": "",
+                    "reason": f"сбой проверки источника: "
+                              f"{type(exc).__name__}",
+                }
         partial = any(result.get("outdated") is None
                       for result in results.values())
         return {"results": results, "partial": partial,

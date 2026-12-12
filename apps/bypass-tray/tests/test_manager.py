@@ -236,8 +236,9 @@ class TestLocalFs(unittest.TestCase):
 
 
 class _FakeResponse:
-    def __init__(self, data: bytes) -> None:
+    def __init__(self, data: bytes, status: int = 200) -> None:
         self._data = data
+        self.status = status
 
     def read(self, size: int) -> bytes:
         return self._data[:size]

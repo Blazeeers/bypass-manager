@@ -15,12 +15,23 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
 from bypass_manager.core.domain.links.parsing import parse_link as _parse_link
 from bypass_manager.core.services.ports import Clock, Fs
+
+#: URL-подобная подстрока (схема+тело). В кэше не должно быть ни ссылки, ни
+#: URL подписки с токеном — вырезаем их из имени узла и текста ошибки
+#: (issue #3 ревью, S05). Шире, чем маскировка в ``secrets``: там схемы
+#: привязаны к ключу/протоколу, а здесь любое ``схема://…``.
+_URL_RE = re.compile(r"[a-z][a-z0-9+.-]*://[^\s\"'<>`,;]+", re.IGNORECASE)
+
+
+def _redact_urls(text: str) -> str:
+    return _URL_RE.sub("[url]", str(text or ""))
 
 
 class SubscriptionCache:
@@ -55,8 +66,10 @@ class SubscriptionCache:
             number = int(port) if port is not None else None
         except (TypeError, ValueError):
             number = None
-        return {"name": name, "protocol": protocol, "host": host,
-                "port": number}
+        # issue #3 ревью, S05: имя узла приходит из fragment ссылки и может
+        # оказаться целым URL с токеном — вырезаем URL-подстроки.
+        return {"name": _redact_urls(name), "protocol": protocol,
+                "host": _redact_urls(host), "port": number}
 
     def _empty(self, state: str = "empty", at: float = 0.0, error: str = "",
                servers: list[dict] | None = None) -> dict:
@@ -77,8 +90,10 @@ class SubscriptionCache:
 
     def _write(self, state: str, servers: list[dict], error: str = "",
                at: float | None = None) -> dict:
+        # issue #3 ревью, S05: текст ошибки может нести URL подписки с
+        # токеном — в файл пишем только безопасную подпись.
         data = self._empty(state, self._now() if at is None else at,
-                           error, servers)
+                           _redact_urls(error), servers)
         try:
             self._fs.write_text(
                 self._path, json.dumps(data, ensure_ascii=False, indent=2))
@@ -100,16 +115,21 @@ class SubscriptionCache:
             return self._empty()
         if not isinstance(data, dict):
             return self._empty()
+        # issue #3 ревью, S06: «servers» обязан быть списком — для
+        # {"servers": 42} прежнее `for item in data.get("servers") or []`
+        # бросало TypeError и ломало load/summary/save_failed целиком.
+        raw_servers = data.get("servers")
         servers: list[dict] = []
-        for item in data.get("servers") or []:
-            if not isinstance(item, dict):
-                continue
-            servers.append(self._entry(
-                str(item.get("name") or ""),
-                str(item.get("protocol") or ""),
-                str(item.get("host") or ""),
-                item.get("port"),
-            ))
+        if isinstance(raw_servers, list):
+            for item in raw_servers:
+                if not isinstance(item, dict):
+                    continue
+                servers.append(self._entry(
+                    str(item.get("name") or ""),
+                    str(item.get("protocol") or ""),
+                    str(item.get("host") or ""),
+                    item.get("port"),
+                ))
         state = str(data.get("state") or "")
         if state not in self.STATES:
             state = "saved" if servers else "empty"
@@ -117,7 +137,10 @@ class SubscriptionCache:
             at = float(data.get("at") or 0.0)
         except (TypeError, ValueError):
             at = 0.0
-        return self._empty(state, at, str(data.get("error") or ""), servers)
+        # issue #3 ревью, S05: старый кэш мог записать ошибку с URL нето.
+        return self._empty(state, at,
+                           _redact_urls(str(data.get("error") or "")),
+                           servers)
 
     def nodes(self) -> list[dict]:
         """Только узлы подписки — без состояния и служебных полей."""

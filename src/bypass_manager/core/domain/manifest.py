@@ -93,7 +93,9 @@ def _validate_platform_component(name: str, component: dict,
         if fname and not is_safe_file_name(fname):
             errors.append(f"{where}.{platform}: небезопасное имя файла "
                           f"«{fname}» — нужно простое имя без пути")
-        pinned = str(sub.get("pinned") or "")
+        # issue #3 ревью, M02: нормализация перед сверкой (пробелы вокруг
+        # «latest» не должны обманывать проверку).
+        pinned = str(sub.get("pinned") or "").strip()
         if pinned in _FORBIDDEN_PINNED:
             if pinned == "":
                 errors.append(f"{where}.{platform}: нет pinned")
@@ -115,16 +117,18 @@ def _validate_file_component(name: str, component: dict,
     elif not is_safe_file_name(fname):
         errors.append(f"{where}: небезопасное имя файла «{fname}» — "
                       f"нужно простое имя без пути")
-    # sha256 для формы file необязателен, но если есть — формату быть обязан.
-    if "sha256" in component:
-        sha = component.get("sha256")
-        if not isinstance(sha, str) or not sha.strip():
-            errors.append(f"{where}: sha256 пустой")
-        elif sha == "TODO":
-            todos.append(f"{where}: sha256 TODO")
-        elif not _SHA256_RE.fullmatch(sha):
-            errors.append(f"{where}: sha256 не формат sha256 "
-                          f"(64 строчных hex): {sha!r}")
+    # issue #3 ревью, M02: sha256 для формы file обязателен — установщик
+    # его требует (иначе компонент недоступен), а валидатор молча выпускал
+    # запись без хеша. Формат проверки — как у assets: нет/пусто — ошибка,
+    # TODO — строка чек-листа §5.2.1.
+    sha = component.get("sha256")
+    if not isinstance(sha, str) or not sha.strip():
+        errors.append(f"{where}: нет sha256")
+    elif sha == "TODO":
+        todos.append(f"{where}: sha256 TODO")
+    elif not _SHA256_RE.fullmatch(sha):
+        errors.append(f"{where}: sha256 не формат sha256 "
+                      f"(64 строчных hex): {sha!r}")
 
 
 def validate(manifest: dict) -> tuple[list[str], list[str]]:
@@ -161,7 +165,10 @@ def validate(manifest: dict) -> tuple[list[str], list[str]]:
         if ("assets" in component or "file" in component) \
                 and "pinned" not in component:
             errors.append(f"components.{name}: нет pinned")
-        pinned = str(component.get("pinned") or "")
+        # issue #3 ревью, M02: нормализуем значение ПЕРЕД сверкой —
+        # пробелы вокруг «latest» обманывали проверку _FORBIDDEN_PINNED,
+        # а asset_url уже приводит тег к нормализованному виду.
+        pinned = str(component.get("pinned") or "").strip()
         if "pinned" in component:
             if pinned in _FORBIDDEN_PINNED:
                 if pinned == "":
@@ -171,6 +178,12 @@ def validate(manifest: dict) -> tuple[list[str], list[str]]:
                                   f"запрещён (§5.2.2)")
             elif pinned == "TODO":
                 todos.append(f"components.{name}: pinned TODO")
+        # issue #3 ревью, M02: release_tag — фактический тег загрузки;
+        # «latest» там так же недопустим (иначе URL уходит на …/latest/).
+        release_tag = str(component.get("release_tag") or "").strip()
+        if release_tag and release_tag in _FORBIDDEN_PINNED:
+            errors.append(f"components.{name}: release_tag «{release_tag}» "
+                          f"запрещён (§5.2.2)")
     return errors, todos
 
 

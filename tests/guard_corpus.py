@@ -113,7 +113,10 @@ PROXY_PAC_OURS_CASES: list[tuple[object, int]] = [
     ("http://[::1]:10818/proxy.pac", 10818),
     ("http://pac.local/10818.pac", 10818),   # чужой (не локальный хост)
     ("http://127.0.0.1:10819/proxy.pac", 10818),  # другой порт
-    ("http://bypass-tray/10818.pac", 10818),  # метка
+    # issue #3 ревью, W05: метка вне локального адреса/пути — не «наше».
+    ("http://bypass-tray/10818.pac", 10818),  # метка в чужом хосте
+    ("https://corp.test/bypass-tray.pac", 10818),  # метка в имени чужого файла
+    ("http://127.0.0.1:9999/pac?ref=bypass-tray", 10818),  # метка в параметрах
     ("", 10818),
     (None, 10818),
     ("http://[bad", 10818),

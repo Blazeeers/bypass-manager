@@ -48,7 +48,9 @@ class JsonLoad:
     ``data`` — прочитанный объект либо ``default``. ``missing`` — файла не было
     вовсе (это не ошибка). ``ok=False`` — файл был, но не читается или не JSON;
     тогда ``backup`` — путь сохранённой копии (если удалось), ``error`` —
-    причина.
+    причина. ``unreadable`` — файл не читается по-другому (права, OSError):
+    это НЕ порча, содержимое могло быть валидным, поэтому миграция такой файл
+    не заменяет (issue #3 ревью, F01).
     """
 
     data: Any
@@ -56,6 +58,7 @@ class JsonLoad:
     missing: bool = False
     backup: Path | None = None
     error: str = ""
+    unreadable: bool = False
 
 
 @dataclass
@@ -140,7 +143,9 @@ def load_json(fs: Fs, path: Path, default: Any = None,
         return _corrupt(fs, path, default, stamp, f"не UTF-8: {exc}")
     except OSError as exc:
         # Нечитаемо (права и т.п.) — это не порча: копии нет, честная ошибка.
-        return JsonLoad(data=default, ok=False, error=f"не читается: {exc}")
+        # unreadable=True — миграция не имеет права заменять такой файл.
+        return JsonLoad(data=default, ok=False, unreadable=True,
+                        error=f"не читается: {exc}")
     try:
         parsed = json.loads(raw)
     except (ValueError, UnicodeDecodeError) as exc:
@@ -204,12 +209,36 @@ def migrate_json_file(
     elif load.missing:
         report.notes.append(missing_note or f"{path.name} нет — создаю умолчания")
 
+    # issue #3 ревью, F01: нечитаемый файл (права/OSError) — это не порча,
+    # его содержимое могло быть валидным. Запись прекращаем (иначе default
+    # затёр бы данные, которые просто не удалось прочитать), но transform к
+    # умолчаниям применяем — вызывающий получает значение и честный отчёт
+    # (written=False, заметка о причине), как в штатной семантике.
+    if load.unreadable:
+        return transform(load.data, report.notes), report
+
     data = load.data
+    # issue #3 ревью, F08: снимок ДО вызова transform. Преобразователь, меняющий
+    # данные на месте и возвращающий тот же объект, делал сравнение
+    # json_norm(data) != json_norm(new) сравнением объекта с самим собой:
+    # written=False, и файл оставался со старым содержимым.
+    before = json_norm(data)
     new = transform(data, report.notes)
     changed = (load.missing or not load.ok
-               or json_norm(data) != json_norm(new))
+               or before != json_norm(new))
     if not changed:
         return new, report
+
+    # issue #3 ревью, F01: битый файл заменяем только после подтверждённой
+    # копии — новой (``load.backup`` из ``_corrupt``) либо проверенного
+    # совпадения с уже существующим бэкапом. Без этого запись затёрла бы
+    # повреждённые байты без возможности восстановления.
+    if not load.ok and not load.missing and load.backup is None:
+        if not _same_content_backup_exists(fs, path):
+            report.notes.append(
+                f"{path.name}: битый файл без подтверждённой копии — "
+                f"содержимое не заменяю")
+            return new, report
 
     if load.ok and not load.missing and stamp:
         backup = backup_file(fs, path, stamp)

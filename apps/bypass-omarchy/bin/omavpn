@@ -2930,7 +2930,11 @@ def _is_telegram_api_rule(rule) -> bool:
         return True
     if isinstance(tags, list) and TELEGRAM_API_TAG in [str(t) for t in tags]:
         return True
-    return rule.get("domain") == [TELEGRAM_API_DOMAIN]
+    # issue #3 ревью, R04: ядро пишет точное имя как `full:<домен>`; прежнее
+    # правило `domain == [домен]` больше не совпадает, но и старый формат
+    # (конфиги до перехода) распознаём.
+    return rule.get("domain") in ([TELEGRAM_API_DOMAIN],
+                                  ["full:" + TELEGRAM_API_DOMAIN])
 
 
 def _strip_telegram_api(cfg: dict) -> None:

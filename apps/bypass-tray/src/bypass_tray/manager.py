@@ -56,12 +56,20 @@ class UrllibHttp:
         try:
             with urllib.request.urlopen(request, timeout=timeout) as response:
                 data = response.read(max_bytes + 1)
+                # issue #3 ревью, H02: фактический статус (204/206 не
+                # подменяем на 200) — синхронно с ядровым портом Http.
+                code = response.status
         except urllib.error.HTTPError as exc:
-            return exc.code, b""
+            # issue #3 ревью, H02: тело ошибки не теряем (ограничиваем размер).
+            try:
+                body = exc.read(max_bytes + 1)
+            except OSError:
+                body = b""
+            return exc.code, body[:max_bytes]
         if len(data) > max_bytes:
             raise OSError(
                 f"ответ больше {max_bytes} байт: {url}")
-        return 200, data
+        return code, data
 
 
 class LocalFs:

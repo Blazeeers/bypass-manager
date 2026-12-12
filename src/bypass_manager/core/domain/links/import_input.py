@@ -54,6 +54,10 @@ def _subscription_url(text: str) -> str:
     try:
         parts = urllib.parse.urlsplit(line)
         host = parts.hostname
+        # issue #3 ревью, I05: `.hostname` не трогает порт, и URL вида
+        # https://node.test:bad/a принимался подпиской. `.port` бросает
+        # ValueError на невалидном — так порт тоже проверяется.
+        _ = parts.port
     except ValueError:
         return ""
     return line if host else ""
@@ -84,7 +88,7 @@ def _servers_from_links(links: list[str],
     for position, link in enumerate(links):
         try:
             parsed = parse_link(link)
-        except (ValueError, KeyError, TypeError) as exc:
+        except (ValueError, KeyError, TypeError, OverflowError) as exc:
             number = lines[position] if lines else 0
             where = f"строка {number}" if number else f"ссылка {position + 1}"
             warnings.append(f"{where}: {exc}")

@@ -97,22 +97,23 @@ def proxy_server_is_ours(server, port: int) -> bool:
 
 
 def proxy_pac_is_ours(url, port: int) -> bool:
-    """Наш ли PAC: локальный адрес **и** метка или порт Xray.
+    """Наш ли PAC: точный локальный адрес **и** метка в пути или порт Xray.
 
-    Копия tray ``proxy_pac_is_ours``. Корпоративный PAC с именем вида
-    ``http://pac.local/10818.pac`` чужим и остаётся: мало одного числа,
-    нужен локальный хост. Хост берётся из URL целиком (``urlsplit``), а не
-    поиском подстроки.
+    Копия tray ``proxy_pac_is_ours``. issue #3 ревью, W05: точный локальный
+    адрес проверяется ПЕРВЫМ — прежняя подстрока с меткой во всём URL
+    срабатывала и на чужом хосте (``https://corp.test/bypass-tray.pac`` →
+    True), и tray удалял чужой AutoConfigURL. Метка ищется в пути (наш PAC
+    отдаётся по пути с меткой), а не в параметрах запроса.
     """
     text = str(url or "").strip().lower()
     if not text:
         return False
-    if PROXY_MARKER in text:
-        return True
     try:
         parts = urlsplit(text)
     except ValueError:
         return False
     if (parts.hostname or "").casefold() not in LOCAL_HOSTS_BARE:
         return False
+    if PROXY_MARKER in (parts.path or ""):
+        return True
     return has_port(text, int(port))

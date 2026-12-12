@@ -108,6 +108,17 @@ def _json_stream_query(item: dict) -> dict[str, str]:
         host = (headers or {}).get("Host") if isinstance(headers, dict) else None
         if host:
             query["host"] = str(host)
+    elif network in ("xhttp", "httpupgrade"):
+        # issue #3 ревью, I03: path/host/mode xhttp и httpupgrade раньше не
+        # переносились в query — ссылка их теряла, и обратный разбор собирал
+        # outbound с дефолтами (path=/, host=адрес узла, mode пропал).
+        settings = stream.get(f"{network}Settings")
+        settings = settings if isinstance(settings, dict) else {}
+        query["path"] = str(settings.get("path") or "/")
+        if settings.get("host"):
+            query["host"] = str(settings["host"])
+        if network == "xhttp" and settings.get("mode"):
+            query["mode"] = str(settings["mode"])
     elif network == "grpc":
         grpc = stream.get("grpcSettings")
         grpc = grpc if isinstance(grpc, dict) else {}
@@ -280,6 +291,20 @@ def links_from_text(text: str) -> list[str]:
                 for item in data:
                     if isinstance(item, str):
                         take(item, depth + 1)
+                    elif isinstance(item, dict):
+                        # issue #3 ревью, I06: массив объектов молча
+                        # отбрасывался, хотя та же запись в ``outbounds``
+                        # распознавалась. Запись сервера и конфиг с
+                        # outbounds/servers разбираем поштучно.
+                        try:
+                            link = _json_server_link(item)
+                        except (TypeError, ValueError):
+                            link = None
+                        if link:
+                            take(link, depth + 1)
+                        else:
+                            for sub in _links_from_json_object(item):
+                                take(sub, depth + 1)
                 return
             if isinstance(data, dict):
                 # Конфиг Xray (outbounds) или список серверов: конвертируем
@@ -369,18 +394,43 @@ def _add_monolith_transport(stream: dict, transport, params: dict,
             "path": [path], "headers": {"Host": [hdr_host]}}}}
 
 
+def _link_port(parts, default: int, proto: str) -> int:
+    """Порт ссылки: нет порта → ``default``, неверный → ValueError.
+
+    issue #3 ревью, I05: конструкция ``parts.port or default`` принимала явный
+    ``:0`` за отсутствие порта и молча подставляла default, а невалидный порт
+    (буквы, выход за диапазон) мог дать необработанное исключение. Различаем
+    «порта нет» (None → default) и «порт неверный» (отказ); допустимы конечные
+    целые 1–65535.
+    """
+    try:
+        port = parts.port
+    except ValueError:
+        raise ValueError(f"неверный порт в ссылке {proto}") from None
+    if port is None:
+        return default
+    if not 1 <= port <= 65535:
+        raise ValueError(f"неверный порт в ссылке {proto}: "
+                         "допустимы целые 1–65535")
+    return port
+
+
 def parse_vless(link: str) -> dict:
     """Разбирает ``vless://`` в описание сервера и outbound для Xray."""
     parts = urllib.parse.urlsplit(link)
+    # issue #3 ревью, I01: обязательные поля проверяем ДО создания
+    # дескриптора. Пустые адрес/id Xray отвергает кодом 23, а ядро не должно
+    # пускать такую ссылку в servers (иначе пустой список затирает рабочий).
+    host = parts.hostname
+    if not host:
+        raise ValueError("vless: в ссылке нет адреса сервера")
+    user_id = urllib.parse.unquote(parts.username or "")
+    if not user_id:
+        raise ValueError("vless: в ссылке нет идентификатора (id)")
     query = dict(urllib.parse.parse_qsl(parts.query))
-    name = urllib.parse.unquote(parts.fragment or "") or (parts.hostname or "сервер")
-    try:
-        port = int(parts.port or 443)
-    except ValueError:
-        # Адрес в сообщение не попадает целиком: в netloc был бы id.
-        raise ValueError(
-            f"неверный порт в ссылке vless: {parts.netloc.rsplit('@', 1)[-1]}"
-        ) from None
+    name = urllib.parse.unquote(parts.fragment or "") or host
+    # issue #3 ревью, I05: :0 — не «порт по умолчанию», а неверный порт.
+    port = _link_port(parts, 443, "vless")
 
     transport = query.get("type", "tcp")
     stream: dict = {
@@ -427,10 +477,10 @@ def parse_vless(link: str) -> dict:
         "protocol": "vless",
         "settings": {
             "vnext": [{
-                "address": parts.hostname,
+                "address": host,
                 "port": port,
                 "users": [{
-                    "id": urllib.parse.unquote(parts.username or ""),
+                    "id": user_id,
                     "encryption": "none",
                     "flow": flow,
                 }],
@@ -440,7 +490,7 @@ def parse_vless(link: str) -> dict:
     }
     return {
         "name": name,
-        "host": parts.hostname,
+        "host": host,
         "port": port,
         "outbound": outbound,
         "link": link,
@@ -463,8 +513,10 @@ def parse_vmess(link: str) -> dict:
     host = str(data.get("add") or "").strip()
     try:
         # Порт встречается и числом, и строкой, и как 443.0 из чужого JSON.
+        # issue #3 ревью, I05: «1e400» → float=inf → int(inf) бросает
+        # OverflowError, который не ловился и рвал смешанный импорт.
         port = int(float(str(data.get("port") or 0)))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         port = 0
     user_id = str(data.get("id") or "").strip()
     if not host:
@@ -539,10 +591,8 @@ def parse_trojan(link: str) -> dict:
     """Разбирает ``trojan://`` в описание сервера и outbound."""
     parts = urllib.parse.urlsplit(link.strip())
     query = dict(urllib.parse.parse_qsl(parts.query))
-    try:
-        port = int(parts.port or 443)
-    except ValueError:
-        raise ValueError("trojan: неверный порт") from None
+    # issue #3 ревью, I05: :0 — не «порт по умолчанию», а неверный порт.
+    port = _link_port(parts, 443, "trojan")
     host = parts.hostname or ""
     password = urllib.parse.unquote(parts.username or "")
     if not host or not password:
@@ -675,10 +725,8 @@ def parse_ss(link: str) -> dict:
         raise ValueError("ss: в ссылке нет метода и пароля")
     method, password = credentials
     address = urllib.parse.urlsplit("//" + location)
-    try:
-        port = int(address.port or 8388)
-    except ValueError:
-        raise ValueError("ss: неверный порт") from None
+    # issue #3 ревью, I05: :0 — не «порт по умолчанию», а неверный порт.
+    port = _link_port(address, 8388, "ss")
     host = address.hostname or ""
     if not host:
         raise ValueError("ss: в ссылке нет адреса сервера")
@@ -727,10 +775,8 @@ def parse_socks(link: str) -> dict:
     неверный порт — ValueError в стиле ядра, а не пустой адрес в конфиге.
     """
     parts = urllib.parse.urlsplit(link.strip())
-    try:
-        port = int(parts.port or 1080)
-    except ValueError:
-        raise ValueError("неверный порт в ссылке socks") from None
+    # issue #3 ревью, I05: :0 — не «порт по умолчанию» (1080), а неверный порт.
+    port = _link_port(parts, 1080, "socks")
     host = parts.hostname or ""
     if not host:
         raise ValueError("socks: в ссылке нет адреса сервера")

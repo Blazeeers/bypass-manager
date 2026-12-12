@@ -29,6 +29,7 @@ rename атомарны только в пределах одной ФС), с с
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import time
@@ -95,21 +96,96 @@ def swap_staged(staged: str | os.PathLike[str],
             pass
 
 
-def _recover_orphaned_backups(target_dir: Path) -> None:
-    """Восстановить прежний комплект из осиротевших бэкапов ``<имя>.bak-<pid>``.
+#: Имя журнала операции ``replace_set`` в целевом каталоге. Журнал фиксирует
+#: ТОЧНЫЕ пути бэкапов операции и её фазу — по нему восстановление не трогает
+#: чужие копии и не смешивает версии (issue #3 ревью, F02/F03).
+_JOURNAL_NAME = ".replace-set-journal.json"
 
-    issue #3, пункт 5: ``replace_set`` не атомарна на уровне процесса — если
-    процесс убит между бэкапом и заменой (или во время неё), обработчик
-    OSError не выполнится, и рабочий комплект останется в бэкапах, а целевые
-    пути будут отсутствовать или частично новыми. Следующий вызов
-    ``replace_set`` перед началом новой операции восстанавливает прежний
-    комплект из осиротевших бэкапов (атомарный ``os.replace`` на каждый файл).
 
-    Ошибки восстановления — best-effort: сбой восстановления одного бэкапа
-    не должен ронять новую операцию. Бэкапы с суффиксом ``.bak-<число>``
-    принадлежат именно ``replace_set`` (схема tray); чужие ``*.bak-*``
-    (например, штамп времени store) не трогаем.
+def _write_journal(target_dir: Path, phase: str, entries: list[dict]) -> None:
+    """Best-effort запись журнала операции (фаза + точные пути бэкапов).
+
+    Пишем без ``os.replace``: журнал — вспомогательный след, а не атомарная
+    цель. При убийстве процесса он может остаться недописанным — восстановление
+    трактует нечитаемый журнал как «операции не было» и ничего не возвращает
+    (безопаснее, чем действовать по полузаписи).
     """
+    try:
+        (target_dir / _JOURNAL_NAME).write_text(
+            json.dumps({"phase": phase, "backups": entries},
+                       ensure_ascii=False),
+            encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _remove_journal(target_dir: Path) -> None:
+    try:
+        (target_dir / _JOURNAL_NAME).unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _recover_journal(target_dir: Path) -> None:
+    """Восстановить прерванный ``replace_set`` по журналу операции.
+
+    issue #3 ревью, F02/F03: журнал хранит ТОЧНЫЕ бэкапы операции, поэтому
+    восстановление не трогает чужие копии (например, штамп времени store —
+    его просто нет в журнале) и не смешивает версии:
+
+    * фаза ``backed_up`` (замена не завершена) — возвращаем прежний комплект
+      из записанных бэкапов;
+    * фаза ``placed`` (все файлы на месте, прервана только очистка) —
+      только завершаем очистку (удаляем бэкапы), успешную замену НЕ откатываем.
+
+    Ошибки восстановления — best-effort: сбой одного бэкапа не роняет новую
+    операцию. Журнал удаляется в любом случае (операция обработана).
+    """
+    path = target_dir / _JOURNAL_NAME
+    if not path.exists():
+        return
+    try:
+        journal = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        journal = None
+    if isinstance(journal, dict):
+        entries = journal.get("backups")
+        if isinstance(entries, list):
+            if journal.get("phase") == "placed":
+                for entry in entries:
+                    if not isinstance(entry, dict):
+                        continue
+                    backup = entry.get("backup")
+                    if backup:
+                        try:
+                            os.unlink(backup)
+                        except OSError:
+                            pass
+            else:
+                for entry in entries:
+                    if not isinstance(entry, dict):
+                        continue
+                    backup = entry.get("backup")
+                    original = entry.get("original")
+                    if backup and original:
+                        try:
+                            os.replace(backup, original)
+                        except OSError:
+                            pass
+    _remove_journal(target_dir)
+
+
+def _recover_orphaned_backups(target_dir: Path) -> None:
+    """Восстановить прерванный ``replace_set`` из осиротевших бэкапов.
+
+    Точка входа: если есть журнал операции — восстанавливаем строго по нему
+    (ТОЧНЫЕ бэкапы, чужие копии не трогаем — issue #3 ревью, F02); если
+    журнала нет — legacy-скан ``.bak-<число>`` для осиротевших бэкапов версий
+    до введения журнала.
+    """
+    if (target_dir / _JOURNAL_NAME).exists():
+        _recover_journal(target_dir)
+        return
     try:
         entries = list(target_dir.iterdir())
     except OSError:
@@ -142,22 +218,39 @@ def replace_set(staged: Mapping[str, str | os.PathLike[str]],
 
     Границы гарантии атомарности (issue #3, пункт 5): замена атомарна
     ОТНОСИТЕЛЬНО ИСКЛЮЧЕНИЙ (откат возвращает прежний комплект), но НЕ
-    атомарна относительно убийства процесса. Прерывание между бэкапом и
-    заменой (или во время неё) оставляет рабочий комплект в бэкапах
-    ``.bak-<pid>``; следующий вызов ``replace_set`` восстанавливает прежний
-    комплект из осиротевших бэкапов до начала новой операции. Прерывание
-    после полной замены, но до очистки бэкапов, на следующем вызове
-    откатит на прежний комплект — обновление будет повторено (целостность
-    важнее единоразовости).
+    атомарна относительно убийства процесса. Прерывание оставляет журнал
+    операции ``.replace-set-journal.json`` с ТОЧНЫМИ путями бэкапов и фазой;
+    следующий вызов ``replace_set`` восстанавливает прежний комплект строго
+    по журналу до начала новой операции (чужие ``.bak-*`` рядом не
+    трогает — issue #3 ревью, F02) и не смешивает версии: фаза ``placed``
+    (все файлы уже на месте) только завершает очистку бэкапов, успешную
+    замену не откатывает (F03).
 
     При сбое — ``False`` после отката (прежний комплект цел).
     """
     target_path = Path(target_dir)
-    #issue #3, пункт 5: восстановить прежний комплект, если предыдущая
-    # операция была прервана убийством процесса (осиротевшие .bak-<pid>).
-    _recover_orphaned_backups(target_path)
+    # issue #3 ревью, F04: карта имён проверяется ДО первой операции. Иначе
+    # KeyError по ключу без имени возник уже после перемещения первого файла
+    # в бэкап, а KeyError — не OSError — минул откат, и рабочий путь отсутствовал.
+    if not staged:
+        return True
+    nameless = [str(leaf) for leaf in staged if leaf not in names]
+    if nameless:
+        raise ValueError("replace_set: неполная карта имён — нет целевого "
+                         "имени для ключей: " + ", ".join(nameless))
+    target_names = [str(names[leaf]) for leaf in staged]
+    if len(set(target_names)) != len(target_names):
+        raise ValueError("replace_set: дубли целевых имён в комплекте")
+    if any(not os.path.exists(part) for part in staged.values()):
+        # Отсутствующий исходник — отказ до каких-либо перемещений: каталог
+        # остаётся неизменным (прежний откат и так сохранял комплект).
+        return False
+    #issue #3 ревью, F02/F03: восстановить прерванную операцию по журналу
+    # (журнал хранит точные бэкапы — чужие копии не восстанавливаются).
+    _recover_journal(target_path)
     backed_up: dict[str, Path] = {}
     placed: list[str] = []
+    entries: list[dict] = []
     try:
         for leaf in staged:
             existing = target_path / names[leaf]
@@ -165,9 +258,15 @@ def replace_set(staged: Mapping[str, str | os.PathLike[str]],
                 bak = target_path / f"{existing.name}.bak-{os.getpid()}"
                 os.replace(existing, bak)
                 backed_up[leaf] = bak
+                entries.append({"original": str(existing),
+                                "backup": str(bak)})
+        # Журнал: все старые версии в бэкапах, замена ещё не началась.
+        _write_journal(target_path, "backed_up", entries)
         for leaf, part in staged.items():
             os.replace(Path(part), target_path / names[leaf])
             placed.append(leaf)
+        # Журнал: весь комплект на месте, осталась только очистка бэкапов.
+        _write_journal(target_path, "placed", entries)
     except OSError:
         for leaf in placed:
             placed_path = target_path / names[leaf]
@@ -184,10 +283,12 @@ def replace_set(staged: Mapping[str, str | os.PathLike[str]],
                     os.replace(bak, target_path / names[leaf])
                 except OSError:
                     pass
+        _remove_journal(target_path)
         return False
     for bak in backed_up.values():
         try:
             bak.unlink(missing_ok=True)
         except OSError:
             pass
+    _remove_journal(target_path)
     return True

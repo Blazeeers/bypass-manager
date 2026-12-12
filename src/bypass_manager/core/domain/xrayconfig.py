@@ -144,6 +144,32 @@ def balancer_covers_nodes(cfg: dict, node_tags: list[str]) -> bool:
     return any(selector_matches(tag, sel) for sel in selectors for tag in node_tags)
 
 
+def _balancer_refs_cover_nodes(cfg: dict, balancer_rules: list,
+                               node_tags: list[str]) -> bool:
+    """Покрывает ли каждая ССЫЛКА ``balancerTag`` правила хотя бы одну ноду.
+
+    В отличие от ``balancer_covers_nodes`` (объединяет селекторы всех групп и
+    наблюдателей), проверяем именно те группы, на которые ссылается правило:
+    посторонняя группа не должна маскировать пустой набор у активной — иначе
+    xray уводит трафик этой группы в её ``fallbackTag`` (``direct``), а статус
+    покажет «VPN подключён» (issue #3 ревью, R01). Пустой набор нод — не
+    приговор: судить не о чем, считаем покрытым.
+    """
+    if not node_tags:
+        return True
+    routing = cfg.get("routing") if isinstance(cfg.get("routing"), dict) else {}
+    by_tag = {str(b.get("tag")): b
+              for b in (routing.get("balancers") or []) if isinstance(b, dict)}
+    for rule in balancer_rules:
+        tag = rule.get("balancerTag") if isinstance(rule, dict) else None
+        if not tag:
+            continue
+        bal = by_tag.get(str(tag))
+        if bal is None or not balancer_selects_nodes(bal, node_tags):
+            return False
+    return True
+
+
 def transform_subscription_config(
         cfg: dict,
         node_tags: list[str],
@@ -198,17 +224,43 @@ def transform_subscription_config(
     balancer_rules = [rule for rule in (routing.get("rules") or [])
                       if isinstance(rule, dict) and "balancerTag" in rule]
     has_balancers = bool(routing.get("balancers"))
+
+    # Block-выход (blackhole) определяем ДО маршрутов: на него ссылаются и
+    # правило Bot API, и гашение висячих balancerTag (issue #3 ревью, R05).
+    outbounds = cfg.get("outbounds")
+    outbounds = outbounds if isinstance(outbounds, list) else []
+    block_tag = ""
+    for outbound in outbounds:
+        if (isinstance(outbound, dict) and outbound.get("protocol") == "blackhole"
+                and outbound.get("tag")):
+            block_tag = str(outbound["tag"])
+            break
+    if not block_tag:
+        # issue #3 ревью, R05: имя служебного block обязано быть свободным —
+        # если подписка принесла ЛЮБОЙ outbound с тегом telegram-api-block
+        # (например, freedom), дубль тега отверг бы весь конфиг («existing tag
+        # found»). Резервируем свободное имя.
+        block_tag = telegram_api_block_tag
+        used = {str(o.get("tag")) for o in outbounds if isinstance(o, dict)}
+        suffix = 1
+        while block_tag in used:
+            block_tag = f"{telegram_api_block_tag}-{suffix}"
+            suffix += 1
+        outbounds.append({"tag": block_tag, "protocol": "blackhole"})
+    cfg["outbounds"] = outbounds
+
     target = nd[node_index] if node_index >= 0 else ""
     if not target and balancer_rules and not has_balancers:
         # Правило ссылается на балансировщик, которого в подписке нет: xray такой
         # конфиг не примет, поэтому остаётся только первая нода.
         target = nd[0] if nd else ""
     if not target and has_balancers and balancer_rules and \
-            not balancer_covers_nodes(cfg, nd):
-        # «Авто», но selector балансировщика не совпал ни с одной нодой: xray
-        # посчитает набор пустым и уведёт ВЕСЬ трафик в fallbackTag (`direct`),
-        # а статус при этом показывал бы running=true — VPN «включён», трафик
-        # идёт напрямую. Падаем на первую ноду тем же путём.
+            not _balancer_refs_cover_nodes(cfg, balancer_rules, nd):
+        # «Авто», но селектор ССЫЛАЮЩЕЙСЯ группы балансировщика не совпал ни с
+        # одной нодой: xray посчитает набор пустым и уведёт ВЕСЬ трафик этой
+        # группы в fallbackTag (`direct`), а статус при этом показывал бы
+        # running=true — VPN «включён», трафик идёт напрямую. Падаем на первую
+        # ноду тем же путём. Чужие группы не учитываем (issue #3 ревью, R01).
         warnings.append("селектор балансировщика не совпал ни с одной нодой — "
                         "режим «Авто» переключаю на первую ноду")
         target = nd[0] if nd else ""
@@ -220,6 +272,27 @@ def transform_subscription_config(
             rule.pop("balancerTag", None)
             rule["outboundTag"] = target
         strip_balancers(cfg)
+        # issue #3 ревью, R03: явный выбор ноды обязан менять и ОБЫЧНЫЙ маршрут,
+        # а не только правила с balancerTag. Xray шлёт трафик без совпавшего
+        # правила в ПЕРВЫЙ outbound, а общие правила выбора узла (outboundTag =
+        # тег ноды без условий) жёстко привязаны к своей ноде — оба ведут бы на
+        # прежнюю ноду, и выбор B оставался бы фиктивным. Поэтому: выбранную ноду
+        # ставим стандартным выходом (в начало списка), а общие правила выбора
+        # узла переводим на неё. Специальные маршруты (с условиями domain/ip/
+        # port/inboundTag/...) и block не трогаем.
+        outbounds_list = cfg.get("outbounds")
+        if isinstance(outbounds_list, list):
+            for pos, ob in enumerate(outbounds_list):
+                if isinstance(ob, dict) and ob.get("tag") == target \
+                        and pos > 0:
+                    outbounds_list.insert(0, outbounds_list.pop(pos))
+                    break
+        for rule in routing.get("rules") or []:
+            if not isinstance(rule, dict):
+                continue
+            if set(rule.keys()) == {"outboundTag"} and \
+                    rule.get("outboundTag") in nd:
+                rule["outboundTag"] = target
     elif has_balancers and balancer_rules:
         # «Авто»: балансировщик остаётся (выбор по задержке через observatory),
         # но fallbackTag обязан указывать на ноду. В подписках там `direct`:
@@ -234,6 +307,26 @@ def transform_subscription_config(
     # `node_index == -1` — «Авто»: конфиг подписки остаётся как есть, с
     # `balancers` + `observatory` и выбором лучшей ноды по задержке.
 
+    # issue #3 ревью, R05: balancerTag, ссылающийся на необъявленную группу, —
+    # висячая ссылка. Пока есть чем заменить (target или первая нода), правило
+    # переписано выше; когда нод нет и группы не объявлена, xray отверг бы ВЕСЬ
+    # конфиг («balancer ghost not found») и туннель не поднялся бы вовсе. Гасим
+    # висячую ссылку в block-выход — закрытый маршрут лучше нерабочего туннеля.
+    if not target:
+        declared = {str(b.get("tag"))
+                    for b in (routing.get("balancers") or [])
+                    if isinstance(b, dict)}
+        for rule in balancer_rules:
+            if not isinstance(rule, dict):
+                continue
+            ref = rule.get("balancerTag")
+            if ref and str(ref) not in declared:
+                rule.pop("balancerTag", None)
+                rule["outboundTag"] = block_tag
+                warnings.append(
+                    f"правило ссылается на балансировщик «{ref}», которого нет "
+                    "в подписке — переключаю маршрут на block")
+
     # Bot API (api.telegram.org) — свой вход в этом же Xray. Куда его вести,
     # решает уже выбранный выход: явный тег ноды или балансировщик «Авто».
     # Хардкодить "proxy" нельзя — теги приходят из подписки. Нет ни ноды, ни
@@ -242,42 +335,38 @@ def transform_subscription_config(
     api_exit: dict = {}
     if target:
         api_exit = {"outboundTag": target}
-    else:
+    elif nd:
+        # Есть ноды: балансировщик, покрывающий ноды, либо первая нода.
         for rule in balancer_rules:
             if isinstance(rule, dict) and rule.get("balancerTag"):
                 api_exit = {"balancerTag": str(rule["balancerTag"])}
                 break
-        if not api_exit and nd:
+        if not api_exit:
             # «Авто», а балансировщика в подписке нет (или он не в правилах):
             # balancerTag взять неоткуда. Без выхода правило API не создаётся,
             # и вход закрыт в block — Bot API молча не работает на живом
             # туннеле. Ведём его на первую ноду; глобальные правила подписки
             # при этом не переписываются, это фолбэк только для API.
             api_exit = {"outboundTag": nd[0]}
-
-    outbounds = cfg.get("outbounds")
-    outbounds = outbounds if isinstance(outbounds, list) else []
-    block_tag = ""
-    for outbound in outbounds:
-        if (isinstance(outbound, dict) and outbound.get("protocol") == "blackhole"
-                and outbound.get("tag")):
-            block_tag = str(outbound["tag"])
-            break
-    if not block_tag:
-        block_tag = telegram_api_block_tag
-        outbounds.append({"tag": block_tag, "protocol": "blackhole"})
-    cfg["outbounds"] = outbounds
+    # issue #3 ревью, R02: нод нет вовсе — выхода нет, и вход Bot API остаётся
+    # только в block. Раньше здесь брался balancerTag правила, а его группа с
+    # пустым выбором и fallbackTag=direct пускала трафик напрямую мимо туннеля.
 
     # Порядок важен: сначала «этот вход + этот домен» → VPN, потом «всё
     # остальное из этого входа» → block (иначе через вход пойдёт любой сайт), и
     # только затем глобальное правило домена для остальных входов Xray.
+    # issue #3 ревью, R04: `api.telegram.org` без префикса Xray сопоставляет
+    # свободно — запросы вида `api.telegram.org.example.test` тоже попадали под
+    # правило и шли через прокси. Для точного имени используем `full:` — он
+    # совпадает только с самим доменом, а не с подстрокой/чужим доменом.
+    api_domain = "full:" + telegram_api_domain
     api_rules: list[dict] = []
     if api_exit:
         api_rules.append({"inboundTag": [telegram_api_tag],
-                          "domain": [telegram_api_domain], **api_exit})
+                          "domain": [api_domain], **api_exit})
     api_rules.append({"inboundTag": [telegram_api_tag], "outboundTag": block_tag})
     if api_exit:
-        api_rules.append({"domain": [telegram_api_domain], **api_exit})
+        api_rules.append({"domain": [api_domain], **api_exit})
     existing_rules = routing.get("rules")
     routing["rules"] = api_rules + (
         existing_rules if isinstance(existing_rules, list) else [])

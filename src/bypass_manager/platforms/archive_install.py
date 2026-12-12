@@ -76,9 +76,22 @@ def install_archive_set(
                 if path.stat().st_size <= min_file_bytes:
                     return False
         staged = {path.name: path for path in placed}
+        # issue #3 ревью, F09: сопоставление leaf → имя цели по единому
+        # нормализованному (нижний регистр) ключу. Выборка members в архивах
+        # нечувствительна к регистру, а прежний поиск `leaf in names` —
+        # чувствителен: файл sub/TOOL выбирался по members=["tool"], но своего
+        # имени в names не находил и ставился как TOOL вместо desired.
+        names_by_leaf: dict[str, str] = {}
+        for key, value in (names or {}).items():
+            low = str(key).lower()
+            if low in names_by_leaf and names_by_leaf[low] != str(value):
+                raise ValueError(
+                    f"archive_install: неоднозначное имя цели для «{key}» "
+                    "(конфликт регистра)")
+            names_by_leaf[low] = str(value)
         resolved = {
-            leaf: (names[leaf] if names is not None and leaf in names
-                   else leaf)
+            leaf: (names_by_leaf[leaf.lower()]
+                   if leaf.lower() in names_by_leaf else leaf)
             for leaf in staged
         }
         return setpublish.replace_set(staged, target_path, resolved)

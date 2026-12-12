@@ -150,10 +150,16 @@ class PanicRunner:
     # ------------------------------------------------------------ прогресс
 
     def _notify(self, done: int, total: int, item: dict) -> None:
-        """Прогресс без риска сорвать выключение (копия tray ``_notify``)."""
+        """Прогресс без риска сорвать выключение (копия tray ``_notify``).
+
+        issue #3 ревью, W06: колбэк получает КОПИЮ записи — мутация
+        переданного словаря (например, подмена ``result`` на ``ok``) не
+        должна менять итог (``ok``) отчёта; отчёт считается по своим
+        записям, а не по данным, которые увидел получатель прогресса.
+        """
         if self._on_progress is None:
             return
         try:
-            self._on_progress(done, total, item)
+            self._on_progress(done, total, dict(item))
         except Exception:  # noqa: BLE001
             pass

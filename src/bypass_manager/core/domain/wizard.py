@@ -178,16 +178,22 @@ def next(state: Any, step: str | None = None,
     устаревшего снапшота. На ``done`` повторный вызов ничего не меняет.
     """
     data = _wizard(state)
-    data["snooze_until"] = 0.0
     current = data["step"]
+    # issue #3 ревью, H09: сначала валидация перехода, затем изменение
+    # состояния — отказ (устаревший шаг) не должен сбрасывать отсрочку.
     if step is not None and str(step) != current:
         raise WizardError(f"сейчас шаг «{current}», а не «{step}»")
+    data["snooze_until"] = 0.0
     if current == _DONE:
         return report(data)
     if current not in STEPS:
         data["step"] = STEPS[0]
         return report(data)
     _advance(data, now)
+    # issue #3 ревью, H08: успешно завершённый шаг больше не «пропущен» —
+    # иначе шаг числится и в done, и в skipped одновременно.
+    if current in data["skipped"]:
+        data["skipped"].remove(current)
     return report(data)
 
 
@@ -198,8 +204,8 @@ def back(state: Any, step: str | None = None) -> dict[str, Any]:
     повторного прохождения есть :func:`reset`.
     """
     data = _wizard(state)
-    data["snooze_until"] = 0.0
     current = data["step"]
+    # issue #3 ревью, H09: валидация перехода до изменения состояния.
     if step is not None and str(step) != current:
         raise WizardError(f"сейчас шаг «{current}», а не «{step}»")
     if current == _DONE:
@@ -209,6 +215,7 @@ def back(state: Any, step: str | None = None) -> dict[str, Any]:
     index = STEPS.index(current)
     if index == 0:
         raise WizardError("это первый шаг мастера")
+    data["snooze_until"] = 0.0
     data["step"] = STEPS[index - 1]
     return report(data)
 
@@ -222,15 +229,16 @@ def skip(state: Any, step: str | None = None,
     не попадает.
     """
     data = _wizard(state)
-    data["snooze_until"] = 0.0
     current = data["step"]
     name = current if step is None else str(step)
+    # issue #3 ревью, H09: валидация перехода до изменения состояния.
     if name != current:
         raise WizardError(f"сейчас шаг «{current}», а не «{name}»")
     if name not in STEPS:
         raise WizardError(f"неизвестный шаг мастера: {name!r}")
     if name not in SKIPPABLE:
         raise WizardError(f"шаг «{name}» пропустить нельзя")
+    data["snooze_until"] = 0.0
     if name not in data["skipped"]:
         data["skipped"].append(name)
     _advance(data, now)

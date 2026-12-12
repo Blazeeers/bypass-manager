@@ -214,6 +214,55 @@ def _domain_rule(domain: str) -> str:
         return text
     return f"domain:{text}"
 
+
+#: Префиксы записей пользовательского маршрута (issue #3 ревью, R07).
+_IP_ROUTE_PREFIX = "geoip:"
+_DOMAIN_ROUTE_PREFIXES = ("domain:", "geosite:", "full:", "regexp:",
+                          "keyword:", "ext:")
+
+
+def _is_ip_route(text: str) -> bool:
+    """Запись пользовательского правила — IP-условие (поле ``ip``), не домен.
+
+    ``geoip:*`` — всегда IP-категория. Записи с доменными префиксами Xray —
+    всегда домен. Остальное (голые адреса/маски/CIDR из файла правил) решает
+    ``_is_ip_like``.
+    """
+    low = str(text or "").strip().lower()
+    if low.startswith(_IP_ROUTE_PREFIX):
+        return True
+    if low.startswith(_DOMAIN_ROUTE_PREFIXES):
+        return False
+    return _is_ip_like(low)
+
+
+def _append_route_rules(rules: list, entries: list[str],
+                        outbound_tag: str) -> None:
+    """Правило(а) пользовательского маршрута: домен и IP — РАЗНЫЕ правила.
+
+    issue #3 ревью, R07: Xray сопоставляет поле ``domain`` только с доменами —
+    ``geoip:private``, попавшее в ``domain``, не ловит IP-адреса и правило
+    молча не срабатывает (трафик уходил ниже, в встроенное direct-правило).
+    Доменные записи собираем в ``domain``, IP-записи — в ``ip``; два правила
+    ставим рядом, чтобы приоритет был общий.
+    """
+    domains: list[str] = []
+    ips: list[str] = []
+    for name in entries:
+        text = str(name or "").strip()
+        if not text:
+            continue
+        if _is_ip_route(text):
+            ips.append(text)
+        else:
+            domains.append(_domain_rule(text))
+    if domains:
+        rules.append({"type": "field", "outboundTag": outbound_tag,
+                      "domain": domains})
+    if ips:
+        rules.append({"type": "field", "outboundTag": outbound_tag,
+                      "ip": ips})
+
 def _proxy_targets(rules: dict[str, dict], current: dict,
                    servers: list[dict] | None
                    ) -> tuple[dict[str, str], dict[str, dict], list[str]]:
@@ -277,7 +326,9 @@ def _dns_section(server_host: str = "", hosts: dict | None = None,
     ru_domains = ["geosite:category-ru", "geosite:private"]
     for domain in _normalise_domains(direct_domains):
         # DNS-секция понимает domain/full/geosite; ext/regexp — нет.
-        if domain.startswith(("ext:", "regexp:", "keyword:")):
+        # issue #3 ревью, R07: geoip-категории — это IP-условия, в доменный
+        # список DNS их не несём.
+        if domain.startswith(("ext:", "regexp:", "keyword:", "geoip:")):
             continue
         rule = _domain_rule(domain)
         if rule and rule not in ru_domains:
@@ -489,20 +540,16 @@ def build_config(server: dict, port: int, extra_domains: list[str] | None = None
             "type": "field", "port": "53", "outboundTag": "dns",
         })
     if user_direct:
-        rules.append({
-            "type": "field", "outboundTag": "direct",
-            "domain": [_domain_rule(d) for d in user_direct],
-        })
+        # issue #3 ревью, R07: доменные и IP-условия — в разные правила.
+        _append_route_rules(rules, user_direct, "direct")
     if user_proxy:
         groups: dict[str, list[str]] = {}
         for name in user_proxy:
             groups.setdefault(proxy_tags.get(name, "proxy"), []).append(name)
         # "proxy" первым: он и стоял здесь до схемы v2, приоритет не меняется.
         for tag in sorted(groups, key=lambda item: (item != "proxy", item)):
-            rules.append({
-                "type": "field", "outboundTag": tag,
-                "domain": [_domain_rule(d) for d in groups[tag]],
-            })
+            # issue #3 ревью, R07: geoip-записи — в поле ``ip``, не ``domain``.
+            _append_route_rules(rules, groups[tag], tag)
     if audit_direct:
         rules.append({
             "type": "field", "outboundTag": "direct",
@@ -557,10 +604,15 @@ def build_config(server: dict, port: int, extra_domains: list[str] | None = None
         ]
     # Общий proxy-список: встроенные домены, доп. домены и аудит. Стоит после
     # РФ-правил (как и раньше), приоритетные оверрайды уже ушли выше.
-    rules.append({
-        "type": "field", "outboundTag": "proxy",
-        "domain": [_domain_rule(d) for d in proxy_keys],
-    })
+    # issue #3 ревью, R06: пустой список — не правило. Xray отвергает правило
+    # без действующих полей («this rule has no effective fields») и валил ВЕСЬ
+    # конфиг; если весь proxy-список вычтен пользовательскими правилами,
+    # правило просто не добавляем.
+    if proxy_keys:
+        rules.append({
+            "type": "field", "outboundTag": "proxy",
+            "domain": [_domain_rule(d) for d in proxy_keys],
+        })
     # DoH-серверы по IP — в туннель. Правило последнее: доменные правила выше
     # его не задевают, а bootstrap-IP сервера лежит в ``dns.hosts``.
     if DOH_IPS:

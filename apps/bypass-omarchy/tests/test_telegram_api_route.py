@@ -121,8 +121,9 @@ def test_explicit_node_routes_bot_api_through_selected_outbound(cli, monkeypatch
     assert api[0]["port"] == 10810 == cli.TELEGRAM_API_PORT
 
     rules = built["routing"]["rules"]
+    # issue #3 ревью, R04: точное имя Bot API — `full:<домен>`.
     assert rules[0] == {"inboundTag": [cli.TELEGRAM_API_TAG],
-                        "domain": [cli.TELEGRAM_API_DOMAIN],
+                        "domain": ["full:" + cli.TELEGRAM_API_DOMAIN],
                         "outboundTag": "node-b"}
     # второй — block; ссылается на реальный blackhole-выход
     blackholes = {o.get("tag") for o in built["outbounds"]
@@ -131,7 +132,8 @@ def test_explicit_node_routes_bot_api_through_selected_outbound(cli, monkeypatch
     assert "domain" not in rules[1] and "balancerTag" not in rules[1]
     assert rules[1]["outboundTag"] in blackholes
     # третий — глобальное правило домена для остальных входов Xray
-    assert rules[2] == {"domain": [cli.TELEGRAM_API_DOMAIN], "outboundTag": "node-b"}
+    assert rules[2] == {"domain": ["full:" + cli.TELEGRAM_API_DOMAIN],
+                        "outboundTag": "node-b"}
     # правила подписки стоят после вставленных и не потеряны
     assert rules[3]["domain"] == ["example.org"]
     _xray_ok(built, tmp_path)
@@ -196,12 +198,13 @@ def test_auto_without_balancer_routes_bot_api_to_first_node(cli, monkeypatch,
     built = cli.build_xray(0, -1)             # «Авто»
 
     rules = built["routing"]["rules"]
+    # issue #3 ревью, R04: точное имя Bot API — `full:<домен>`.
     assert rules[0] == {"inboundTag": [cli.TELEGRAM_API_TAG],
-                        "domain": [cli.TELEGRAM_API_DOMAIN],
+                        "domain": ["full:" + cli.TELEGRAM_API_DOMAIN],
                         "outboundTag": "node-a"}
     assert rules[1].get("inboundTag") == [cli.TELEGRAM_API_TAG]
     assert rules[1].get("outboundTag") == cli.TELEGRAM_API_BLOCK_TAG
-    assert rules[2] == {"domain": [cli.TELEGRAM_API_DOMAIN],
+    assert rules[2] == {"domain": ["full:" + cli.TELEGRAM_API_DOMAIN],
                         "outboundTag": "node-a"}
     # «Авто» не выдумывает балансировщик там, где его в подписке нет
     assert "balancers" not in built["routing"]
@@ -248,7 +251,10 @@ def test_probe_config_has_no_bot_api_port_or_rules(cli, monkeypatch, tmp_path):
     assert rules, "правила подписки должны остаться"
     assert all(cli.TELEGRAM_API_TAG not in (r.get("inboundTag") or [])
                for r in rules)
-    assert not any(r.get("domain") == [cli.TELEGRAM_API_DOMAIN] for r in rules)
+    # issue #3 ревью, R04: правило Bot API может быть в обоих форматах домена.
+    assert not any(r.get("domain") in ([cli.TELEGRAM_API_DOMAIN],
+                                       ["full:" + cli.TELEGRAM_API_DOMAIN])
+                   for r in rules)
     assert cli.TELEGRAM_API_BLOCK_TAG not in {o.get("tag")
                                               for o in built["outbounds"]}
     assert any(r.get("domain") == ["example.org"] for r in rules)

@@ -34,8 +34,13 @@ MASK = "…"
 #: Ссылки поддерживаемых протоколов целиком (тело — до пробела или кавычки).
 #: Запятая и точка с запятой не входят в тело: так имя сервера с запятой
 #: («#Сервер, Германия») остаётся вне маски и не искажается.
+#: Перечень схем — надмножество парсерского ``SUPPORTED_SCHEMES``
+#: (links/parsing: vless/vmess/trojan/ss/shadowsocks/socks/socks5) плюс схемы,
+#: которые ядро маскирует, но не разбирает (ssr/hysteria2/tuic): маскируем
+#: шире, чем парсим, — секрет не должен утечь в журнал (issue #3 ревью, S01).
 _LINK_RE = re.compile(
-    r"(?P<scheme>vless|vmess|trojan|ss|ssr|hysteria2|hy2|tuic)://"
+    r"(?P<scheme>vless|vmess|trojan|shadowsocks|socks5|socks|ss|ssr|"
+    r"hysteria2|hy2|tuic)://"
     r"(?P<body>[^\s\"'<>`,;]+)",
     re.IGNORECASE,
 )
@@ -100,10 +105,10 @@ _SECRET_QUERY = frozenset({
 #: ``api_key`` и ``apikey`` — один и тот же ключ. ``subscriptionurl`` —
 #: персональный адрес подписки (в нём токен), его маскируем целиком.
 _SECRET_KEYS = frozenset({
-    "uuid", "password", "passwd", "pswd", "psk", "publickey", "privatekey",
-    "shortid", "pbk", "sid", "spx", "obfspassword", "subscriptionurl",
-    "subscription", "apikey", "accesstoken", "refreshtoken", "bearer",
-    "session", "cookie",
+    "uuid", "password", "passwd", "pass", "pswd", "psk", "publickey",
+    "privatekey", "shortid", "pbk", "sid", "spx", "obfspassword",
+    "subscriptionurl", "subscription", "apikey", "accesstoken",
+    "refreshtoken", "bearer", "session", "cookie",
 })
 
 #: Неоднозначные ключи: в структуре ими зовут и секрет, и обычное имя или
@@ -363,9 +368,15 @@ def _redact(obj: Any, seen: dict[int, Any]) -> Any:
         return out_list
     if isinstance(obj, tuple):
         if id(obj) in seen:
-            return obj
+            return seen[id(obj)]
+        # Плейсхолдер на время обхода (кортеж входит в цикл лишь через
+        # список), затем заменяем очищенной копией: общий (не циклический)
+        # экземпляр при повторном обращении не должен возвращать оригинал
+        # с секретом (issue #3 ревью, S02).
         seen[id(obj)] = obj
-        return tuple(_redact(item, seen) for item in obj)
+        masked = tuple(_redact(item, seen) for item in obj)
+        seen[id(obj)] = masked
+        return masked
     if isinstance(obj, str):
         return redact_text(obj)
     return obj

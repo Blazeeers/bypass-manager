@@ -22,6 +22,12 @@ def load_manifest(fs: Fs, path: Path) -> dict:
     except OSError as exc:
         raise ManifestError(
             f"не удалось прочитать манифест {path}: {exc}") from exc
+    except UnicodeDecodeError as exc:
+        # issue #3 ревью, M03: не-UTF-8 байты (напр. 0xFF) — это ошибка
+        # декодирования в фазе чтения, а не битый JSON; вызывающий обещан
+        # ManifestError, а не UnicodeDecodeError. Причину сохраняем.
+        raise ManifestError(
+            f"манифест {path} — не UTF-8: {exc}") from exc
     try:
         data = json.loads(text)
     except ValueError as exc:

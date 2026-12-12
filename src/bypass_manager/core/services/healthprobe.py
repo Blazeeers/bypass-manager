@@ -69,7 +69,19 @@ class HealthProbeRunner:
         for record in records:
             if not record.get("check", True):
                 continue
-            report.append(self._run_item(record))
+            try:
+                report.append(self._run_item(record))
+            except Exception as exc:  # noqa: BLE001 — изоляция проверки
+                # issue #3 ревью, H03: отказ ОДНОЙ проверки (нестандартный
+                # порт Net/Http, поднявший исключение вместо результата,
+                # некорректный результат пробы) не должен обрывать весь
+                # отчёт — остальные проверки выполняются, а этой записи
+                # достаётся честное состояние отказа.
+                report.append(core_health.health_item(
+                    str(record.get("id") or ""),
+                    str(record.get("title") or ""),
+                    core_health.custom_item_state(record, False),
+                    f"{type(exc).__name__}: {exc}", 0))
         return {"items": report,
                 "verdict": core_health.verdict(report),
                 "checked": float(self._clock.now()),

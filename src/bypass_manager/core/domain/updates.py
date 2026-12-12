@@ -61,9 +61,17 @@ def version_tuple(text: str) -> tuple[int, ...] | None:
         if separator in raw:
             raw = raw.split(separator, 1)[0]
     parts = raw.split(".")
-    if not parts or any(not part.isdigit() for part in parts):
+    # issue #3 ревью, H07: ``str.isdigit`` принимает юникод-цифры (``²``,
+    # ``١``), которые ``int`` не берёт, и «2.²» давал ValueError вместо
+    # честного None/False. Ограничиваем формат ASCII-цифрами и страхуемся
+    # на исключении преобразования (чрезмерно длинные части).
+    if not parts or any(not part.isascii() or not part.isdigit()
+                        for part in parts):
         return None
-    return tuple(int(part) for part in parts)
+    try:
+        return tuple(int(part) for part in parts)
+    except ValueError:
+        return None
 
 
 def is_newer(installed: str, latest: str) -> bool:
@@ -95,13 +103,26 @@ def core_outdated(installed: Any, pinned: Any) -> bool:
     return is_newer(str(installed or ""), str(pinned or ""))
 
 
+def _asset_size(value) -> int:
+    """Числовое поле размера ассета: мусор (``"?"``) — 0, а не ValueError.
+
+    issue #3 ревью, H06: повреждённые метаданные одного релиза не должны
+    ронять проверку всего источника (и соседних) — на границе релиза
+    нормализуем поле в честное число.
+    """
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 0
+
+
 def release_from(data: dict) -> dict:
     """Нормализация записи релиза (копия tray ``_release_from``)."""
     return {
         "tag": str(data.get("tag") or ""),
         "version": str(data.get("version") or ""),
         "url": str(data.get("url") or ""),
-        "size": int(data.get("size") or 0),
+        "size": _asset_size(data.get("size")),
         "digest": str(data.get("digest") or ""),
         "published_at": str(data.get("published_at") or ""),
     }
@@ -159,7 +180,8 @@ def parse_release(data: dict) -> dict | None:
         "tag": tag,
         "version": version,
         "url": url,
-        "size": int(asset.get("size") or 0),
+        # issue #3 ревью, H06: размер — через безопасную нормализацию.
+        "size": _asset_size(asset.get("size")),
         "digest": str(asset.get("digest") or ""),
         "published_at": str(data.get("published_at") or ""),
     }

@@ -253,8 +253,9 @@ def test_locks_key_sanitized(tmp_path: Path) -> None:
 # ------------------------------------------------------------------- Http
 
 class _FakeResponse:
-    def __init__(self, data: bytes) -> None:
+    def __init__(self, data: bytes, status: int = 200) -> None:
         self._data = data
+        self.status = status
 
     def __enter__(self) -> _FakeResponse:
         return self
@@ -284,6 +285,32 @@ def test_http_error_code_empty_body() -> None:
     with mock.patch.object(common.urllib.request, "urlopen",
                            side_effect=error):
         assert http.get("https://x.invalid/a") == (404, b"")
+
+
+def test_http_status_not_replaced_with_200() -> None:
+    # issue #3 ревью, H02: 204/206 — фактический статус, не подмена на 200.
+    http = common.UrllibHttp()
+    with mock.patch.object(common.urllib.request, "urlopen",
+                           return_value=_FakeResponse(b"", status=204)):
+        assert http.get("https://example.invalid/204")[0] == 204
+    with mock.patch.object(common.urllib.request, "urlopen",
+                           return_value=_FakeResponse(b"partial", status=206)):
+        assert http.get("https://example.invalid/206") == (206, b"partial")
+
+
+def test_http_error_body_preserved() -> None:
+    # issue #3 ревью, H02: тело ошибки 404 сохраняется — проверка contains
+    # для ожидаемого кода ошибки становится возможной.
+    import io
+    http = common.UrllibHttp()
+    error = urllib.error.HTTPError(
+        "https://x.invalid/a", 404, "Not Found", None,
+        io.BytesIO(b"not found body"))
+    with mock.patch.object(common.urllib.request, "urlopen",
+                           side_effect=error):
+        code, body = http.get("https://x.invalid/a")
+    assert code == 404
+    assert b"not found" in body
 
 
 def test_http_oversize_raises() -> None:

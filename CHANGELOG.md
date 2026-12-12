@@ -6,6 +6,90 @@
 
 ## [Unreleased]
 
+### Исправлено
+
+#### Внешнее ревью 0.2.0 (2e50dfe, 13.12.2026) — issue #3: 33 замечания (P0×3, P1×15, P2×15)
+
+Ревью зафиксировало 54 замечания; исправлены и покрыты тестами. Счётчики:
+ядро 1401+86 subtests, tray 1751+1123, воспроизведения ревью 10/10
+(``test_review.py`` — Приложение Б ревью, добавлен в репозиторий).
+
+**Маршрутизация (R).**
+- R01/R02 (P0): ``balancerTag`` resolves per-group — unrelated balancer no
+  longer masks an empty node set (traffic went ``direct`` while status
+  showed «connected»); with zero nodes the Bot API entry is block-only.
+  Goldens ``xrayconfig_transform`` regenerated (monolith delegates to core).
+- R03: explicit node choice now moves the selected node to the default
+  outbound and rewrites common node-select rules; special routes/block kept.
+- R04: Bot API rule uses exact ``full:api.telegram.org`` (bare domain
+  substring-matched ``api.telegram.org.example.test``).
+- R05: dangling ``balancerTag`` (group not declared) is neutralised to the
+  block exit instead of invalidating the whole config; the service block
+  tag reserves a free name (no ``existing tag found`` collision).
+- R06: empty ``proxy_keys`` no longer emits a ``domain=[]`` rule (Xray
+  rejected the entire config with «no effective fields»).
+- R07: ``geoip:*`` route entries go to the ``ip`` field (not ``domain``);
+  IP categories excluded from DNS domain lists.
+
+**Ссылки/импорт (I).**
+- I01: empty ``vless://`` (no id/host) rejected before descriptor build —
+  a bad import can no longer wipe the working server list.
+- I03: xhttp/httpupgrade ``path``/``host``/``mode`` carried through
+  JSON→link→outbound (were dropped, defaults substituted).
+- I05: port parsing distinguishes missing from invalid; ``:0`` and
+  out-of-range (1–65535) are refusals; vmess ``"1e400"`` no longer breaks
+  mixed import with ``OverflowError``; subscription URL with a bad port is
+  not accepted.
+- I06: JSON arrays of server objects are parsed (were silently skipped).
+
+**Секреты/кэш подписки (S).**
+- S01/S02: redaction covers ``socks5`` links and ``pass`` fields; a reused
+  tuple no longer returns the original secret.
+- S05/S06: subscription cache strips URLs from node names and error text
+  (tokens never reach the file or panel snapshot); ``{"servers": 42}`` no
+  longer breaks ``load``/``summary``/``save_failed``.
+
+**Файлы/миграция/параллельность (F).**
+- F01 (P0): unreadable file aborts migration (no default overwrite);
+  corrupt file is replaced only after a confirmed backup.
+- F02/F03: ``replace_set`` writes an operation journal (exact backup paths
+  + phase); recovery restores only the journal's backups (foreign
+  ``.bak-*`` survive) and a ``placed`` phase only finishes cleanup.
+- F04: the names map is validated before the first move — a ``KeyError``
+  can no longer bypass the OSError rollback.
+- F08: comparison snapshot is taken before ``transform`` — in-place
+  mutations now reach disk.
+- F09: target-name matching uses a single normalised (lowercase) key
+  (``sub/TOOL`` + ``names={"tool": …}`` installs as ``desired``).
+
+**Манифест (M).**
+- M01: wintun ``sha256`` corrected to the downloaded-ZIP digest (matches
+  the developer-published sum per the review); network re-verification
+  pending (wintun.net unreachable from the build env).
+- M02: ``file`` form requires ``sha256`` (installer rejects otherwise);
+  ``pinned``/``release_tag`` normalised — whitespace around ``latest`` no
+  longer passes validation.
+- M03: non-UTF-8 manifest raises ``ManifestError`` (not
+  ``UnicodeDecodeError``) from the read phase.
+
+**Платформа/здоровье/мастер (W/H).**
+- W05: PAC ownership checks the exact local address first and the marker
+  in the path — a foreign ``corp.test/bypass-tray.pac`` is no longer
+  deleted from ``AutoConfigURL``.
+- W06: the progress callback receives a copy — it can no longer flip the
+  emergency-stop ``ok``.
+- H02: Http ports (core + tray) return the real status (204/206 not
+  replaced by 200) and preserve the error body.
+- H03: one failing probe no longer aborts the whole health report.
+- H05: update cache key includes ``installed`` and ``kind``.
+- H06/H07: corrupt release metadata no longer stops the aggregate;
+  Unicode digits (``²``) no longer raise in version comparison.
+- H08/H09: wizard — a completed step is removed from ``skipped``; a
+  rejected transition no longer cancels the snooze.
+
+Отложены (требуют реальной ОС/сети или межприложенческих решений): R08,
+I02, I04, I07, S03, S04, F05–F07, M04, M05, W01–W04, H01, H04, Q01–Q04.
+
 ### Добавлено
 
 #### Хвост D-014/§5.4: распаковка/комплект — примитивы и хелпер в ``platforms/``, делегирование tray и omavpn (D-060)
