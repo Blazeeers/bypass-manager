@@ -32,7 +32,6 @@ import re
 import shutil
 import subprocess
 import sys
-import tarfile
 import tempfile
 import time
 import urllib.request
@@ -1078,37 +1077,6 @@ def _default_download(url: str, dest: Path) -> Path:
     return dest
 
 
-def _safe_members_zip(archive: zipfile.ZipFile, dest: Path) -> None:
-    root = dest.resolve()
-    for member in archive.infolist():
-        target = (dest / member.filename).resolve()
-        if root not in target.parents and target != root:
-            raise UpdateError(f"небезопасный путь в архиве: {member.filename}")
-    archive.extractall(dest)
-
-
-def _safe_extract_tar(archive: tarfile.TarFile, dest: Path) -> None:
-    """Распаковать tar без выхода за каталог и без спецфайлов.
-
-    Проверки пути мало: симлинк/жёсткая ссылка внутри архива может указывать
-    наружу, а запись через неё проходит уже после проверки. Поэтому ссылки и
-    устройства отклоняем целиком, а распаковку отдаём ``filter="data"``
-    (Python 3.11.4+): он дополнительно чистит права и владельцев.
-    """
-    root = dest.resolve()
-    for member in archive.getmembers():
-        if member.issym() or member.islnk() or member.ischr() or member.isblk() \
-                or member.isfifo():
-            raise UpdateError(f"спецфайл в архиве: {member.name}")
-        target = (dest / member.name).resolve()
-        if root not in target.parents and target != root:
-            raise UpdateError(f"небезопасный путь в архиве: {member.name}")
-    if hasattr(tarfile, "data_filter"):
-        archive.extractall(dest, filter="data")
-    else:
-        archive.extractall(dest)
-
-
 def _update_lock_path(root: str | os.PathLike[str] | None) -> Path:
     """Единый замок API/CLI: ``<cache>/omavpn/update.lock``."""
     return paths.ensure_dir(paths.cache_dir(root)) / "update.lock"
@@ -1196,8 +1164,11 @@ def _default_installer(
         staging = Path(tempfile.mkdtemp(prefix="omavpn-xray-", dir=str(_work_dir(root))))
         wanted = ("xray", *_XRAY_ASSETS)
         try:
-            with zipfile.ZipFile(artifact) as archive:
-                _safe_members_zip(archive, staging)
+            # Распаковка делегирована ядру (platforms.archives, хвост
+            # D-014/§5.4, 6G.4): zip-slip-проверка путей — та же схема,
+            # что и у вендоренного _safe_members_zip.
+            from bypass_manager.platforms import archives
+            archives.extract(artifact, staging)
             found: dict[str, Path] = {}
             for path in sorted(staging.rglob("*")):
                 if path.is_file() and path.name in wanted and path.name not in found:
@@ -1226,12 +1197,13 @@ def _default_installer(
         staging = Path(tempfile.mkdtemp(prefix="omavpn-zapret-", dir=str(_work_dir(root))))
         final: Path | None = None
         try:
-            if zipfile.is_zipfile(artifact):
-                with zipfile.ZipFile(artifact) as archive:
-                    _safe_members_zip(archive, staging)
-            else:
-                with tarfile.open(artifact) as archive:
-                    _safe_extract_tar(archive, staging)
+            # Распаковка делегирована ядру (platforms.archives, 6G.4):
+            # формат — магическим сниффингом, имя артефакта ненадёжно
+            # (суффикс URL: «zapret2-v1.0.8.tar.gz» → «zapret.gz»).
+            from bypass_manager.platforms import archives
+            archives.extract(
+                artifact, staging,
+                format="zip" if zipfile.is_zipfile(artifact) else "tar")
             # Собираем готовый каталог на том же fs, что target, и только потом
             # подменяем: сбой копирования не оставляет полупустой zapret.
             final = Path(tempfile.mkdtemp(prefix=".omavpn-zapret-final-",
@@ -1630,26 +1602,15 @@ _ZAPRET_PROJECT_FILES = (
 
 
 def _swap_staged(staged: Path, target: Path) -> None:
-    """Атомарно поставить ``staged`` на место ``target``, сохранив старый до успеха."""
-    old: Path | None = None
-    if os.path.lexists(target):
-        old = _unique_sibling(target, ".omavpn-restore-old-")
-        os.replace(target, old)
-    try:
-        os.replace(staged, target)
-    except OSError:
-        if old is not None:
-            try:
-                os.replace(old, target)
-            except OSError:
-                pass
-        raise
-    if old is not None:
-        try:
-            _remove_path(old)
-        except OSError:
-            # Новая цель уже на месте; старую копию уберём best-effort.
-            pass
+    """Атомарно поставить ``staged`` на место ``target``, сохранив старый до успеха.
+
+    Реализация делегирована ядру (``platforms.setpublish.swap_staged``,
+    хвост D-014/§5.4, 6G.4): схема бэкапов (свободный сосед
+    ``.omavpn-restore-old-*``) и откат при сбое — байтово те же.
+    """
+    from bypass_manager.platforms import setpublish
+    setpublish.swap_staged(staged, target,
+                           backup_prefix=".omavpn-restore-old-")
 
 
 def _restore_file(source: Path, target: Path) -> None:
