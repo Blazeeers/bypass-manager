@@ -172,3 +172,34 @@ def test_dest_created_when_missing(tmp_path) -> None:
     archives.extract(archive, dest)
 
     assert (dest / "a.txt").read_bytes() == b"a"
+
+
+def test_extract_format_forces_zip_on_tar_name(tmp_path) -> None:
+    # Настоящий zip с именем «.tar.gz»: определение по расширению ушло бы
+    # в tar; format="zip" принудительно задаёт zip-ветку (ненадёжные имена
+    # артефактов — омальшн именует скачанное по suffix URL).
+    archive = tmp_path / "misnamed.tar.gz"
+    _make_zip(archive, {"a.txt": b"a"})
+
+    placed = archives.extract(archive, tmp_path / "out", format="zip")
+
+    assert (tmp_path / "out" / "a.txt").read_bytes() == b"a"
+    assert placed
+
+
+def test_extract_format_forces_tar_on_zip_name(tmp_path) -> None:
+    archive = tmp_path / "misnamed.zip"
+    _make_tar_gz(archive, {"a.txt": b"a"})
+
+    placed = archives.extract(archive, tmp_path / "out", format="tar")
+
+    assert (tmp_path / "out" / "a.txt").read_bytes() == b"a"
+    assert placed
+
+
+def test_extract_unknown_format_raises_value_error(tmp_path) -> None:
+    archive = tmp_path / "bundle.zip"
+    _make_zip(archive, {"a.txt": b"a"})
+
+    with pytest.raises(ValueError, match="неизвестный формат"):
+        archives.extract(archive, tmp_path / "out", format="rar")

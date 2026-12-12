@@ -20,11 +20,15 @@ tar.gz) и переключение комплекта — забота плат
   отсутствующий выбранный файл не оставляет полуправого файла (распаковка
   в staging-каталог, который вызывающий заменяет атомарно).
 
-Формат — по расширению (``.zip`` / ``.tar.gz`` / ``.tgz`` / ``.tar``); имена
-файлов манифестные (``Xray-windows-64.zip``, ``sing-box-…-linux-amd64.tar.gz``).
-Выборка ``members`` — по leaf-имени (путь в архиве может быть вложенным,
-``config/xray.exe``); распакованные файлы кладутся с сохранением относительного
-пути member'а, вызывающий раскладывает их в комплект сам.
+Формат — по расширению (``.zip`` / ``.tar.gz`` / ``.tgz`` / ``.tar``) либо
+явно через ``format`` (``"zip"``/``"tar"``) — для артефактов с ненадёжным
+именем (омальшн именует скачанное по suffix URL: «zapret2-v1.0.8.tar.gz»
+становится «zapret.gz»; вызывающий сниффит магическими байтами и передаёт
+формат явно). Имена файлов манифестные (``Xray-windows-64.zip``,
+``sing-box-…-linux-amd64.tar.gz``). Выборка ``members`` — по leaf-имени
+(путь в архиве может быть вложенным, ``config/xray.exe``); распакованные
+файлы кладутся с сохранением относительного пути member'а, вызывающий
+раскладывает их в комплект сам.
 """
 
 from __future__ import annotations
@@ -147,12 +151,15 @@ def _extract_tar(archive: Path, dest: Path,
 
 
 def extract(archive: str | Path, dest: str | Path, *,
-            members: Sequence[str] | None = None) -> list[Path]:
+            members: Sequence[str] | None = None,
+            format: str | None = None) -> list[Path]:
     """Безопасно распаковать zip/tar.gz в ``dest``.
 
     ``members`` — leaf-имена файлов для выборки (``None`` — весь архив);
     имена в архиве могут быть вложенными (сравнивается leaf). Формат — по
-    расширению архива. Возвращает список распакованных путей (в ``dest``, с
+    расширению архива; ``format`` (``"zip"``/``"tar"``) принудительно задаёт
+    ветку распаковки — для артефактов с ненадёжным именем (см. модульный
+    докстринг). Возвращает список распакованных путей (в ``dest``, с
     сохранением относительного пути member'а).
 
     Битый архив, небезопасный путь (zip-slip/traversal), спецфайл tar,
@@ -160,11 +167,14 @@ def extract(archive: str | Path, dest: str | Path, *,
     вести в staging-каталог: вызывающий заменяет комплект атомарно, и при
     сбоде рабочий каталог остаётся целым.
     """
+    if format is not None and format not in ("zip", "tar"):
+        raise ValueError(f"неизвестный формат архива: {format!r}")
     archive_path = Path(archive)
     dest_path = Path(dest)
     dest_path.mkdir(parents=True, exist_ok=True)
     try:
-        if _is_tar(archive_path.name):
+        if format == "tar" \
+                or (format is None and _is_tar(archive_path.name)):
             return _extract_tar(archive_path, dest_path, members)
         return _extract_zip(archive_path, dest_path, members)
     except ArchiveError:
