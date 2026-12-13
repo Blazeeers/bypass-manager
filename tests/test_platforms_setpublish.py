@@ -246,3 +246,97 @@ def test_replace_set_next_call_recovers_interrupted(
     assert (target / "a.exe").read_text() == "new-a"
     assert (target / "b.dat").read_text() == "new-b"
     assert not list(target.glob("*.bak-*"))
+
+
+# --- аудит c2dbaa8, F01: восстановление возвращает ИСХОДНОЕ МНОЖЕСТВО ------
+# Прерывание между установкой нового файла и заменой старого не должно
+# оставлять файл новой версии рядом со старой версией: новые файлы (без
+# бэкапа) удаляются, заменённые возвращаются из бэкапов.
+
+
+def test_f01_recover_deletes_new_file_left_by_interrupt(
+        tmp_path, monkeypatch) -> None:
+    # Комплект: a.exe (был) + c.dat (НОВОГО файла раньше не было). Прерывание
+    # после установки a.exe (c.dat ещё не поставлен). Восстановление: a.exe —
+    # старая версия из бэкапа, c.dat отсутствует (исходное множество).
+    target = tmp_path / "bin"
+    target.mkdir()
+    (target / "a.exe").write_text("old-a")
+    staged_a = tmp_path / "stage-a"
+    staged_a.write_text("new-a")
+    staged_c = tmp_path / "stage-c"
+    staged_c.write_text("new-c")
+
+    real_replace = _interrupt_after(monkeypatch, setpublish, 2)
+    with pytest.raises(KeyboardInterrupt):
+        setpublish.replace_set({"a": staged_a, "c": staged_c}, target,
+                               {"a": "a.exe", "c": "c.dat"})
+    monkeypatch.setattr(setpublish.os, "replace", real_replace)
+
+    # Прервано после установки a.exe: a.exe новый, c.dat не поставлен.
+    assert (target / "a.exe").read_text() == "new-a"
+    assert not (target / "c.dat").exists()
+
+    setpublish._recover_orphaned_backups(target)
+    # Исходное множество: a.exe — старая версия, c.dat отсутствует.
+    assert (target / "a.exe").read_text() == "old-a"
+    assert not (target / "c.dat").exists()
+    assert not list(target.glob("*.bak-*"))
+
+
+def test_f01_recover_removes_placed_new_file(tmp_path) -> None:
+    # Новый файл уже УСТАНОВЛЕН (c.dat новой версии на месте), а операция
+    # прервана до записи фазы placed. Восстановление по журналу удаляет
+    # новый файл (бэкапа у него не было) и возвращает заменённый.
+    import json
+
+    target = tmp_path / "bin"
+    target.mkdir()
+    # Сценарий прерывания: a.exe забэкаплен (old-a), на его место поставлен
+    # new-a; c.dat (нового файла) тоже поставлен. Операция прервана.
+    (target / "a.exe").write_text("new-a")
+    backup = target / "a.exe.bak-999"
+    backup.write_text("old-a")
+    (target / "c.dat").write_text("new-c")  # новый файл уже поставлен
+    journal = {
+        "phase": "backed_up",
+        "backups": [
+            {"target": str(target / "a.exe"), "original": str(target / "a.exe"),
+             "backup": str(backup)},
+            {"target": str(target / "c.dat")},  # новый файл — без бэкапа
+        ],
+    }
+    (target / setpublish._JOURNAL_NAME).write_text(
+        json.dumps(journal), encoding="utf-8")
+
+    setpublish._recover_journal(target)
+
+    # Исходное множество восстановлено: a.exe — старая версия, c.dat удалён.
+    assert (target / "a.exe").read_text() == "old-a"
+    assert not (target / "c.dat").exists()
+    assert not backup.exists()
+    assert not (target / setpublish._JOURNAL_NAME).exists()
+
+
+def test_f01_journal_kept_when_recovery_incomplete(tmp_path) -> None:
+    # Незавершённое восстановление (бэкап потерян, оригинала нет) — журнал
+    # сохраняется для повтора следующим вызовом.
+    import json
+
+    target = tmp_path / "bin"
+    target.mkdir()
+    missing_backup = target / "a.exe.bak-999"  # бэкап НЕ создан (потерян)
+    journal = {
+        "phase": "backed_up",
+        "backups": [
+            {"target": str(target / "a.exe"), "original": str(target / "a.exe"),
+             "backup": str(missing_backup)},
+        ],
+    }
+    (target / setpublish._JOURNAL_NAME).write_text(
+        json.dumps(journal), encoding="utf-8")
+
+    setpublish._recover_journal(target)
+
+    # Восстановление неполное → журнал сохранён.
+    assert (target / setpublish._JOURNAL_NAME).exists()

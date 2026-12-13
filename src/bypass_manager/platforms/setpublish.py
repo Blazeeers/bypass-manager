@@ -139,7 +139,8 @@ def _recover_journal(target_dir: Path) -> None:
       только завершаем очистку (удаляем бэкапы), успешную замену НЕ откатываем.
 
     Ошибки восстановления — best-effort: сбой одного бэкапа не роняет новую
-    операцию. Журнал удаляется в любом случае (операция обработана).
+    операцию. Журнал удаляется при полном восстановлении; при незавершённом
+    (аудит c2dbaa8, F01) — сохраняется для повтора следующим вызовом.
     """
     path = target_dir / _JOURNAL_NAME
     if not path.exists():
@@ -151,6 +152,7 @@ def _recover_journal(target_dir: Path) -> None:
     if isinstance(journal, dict):
         entries = journal.get("backups")
         if isinstance(entries, list):
+            incomplete = False
             if journal.get("phase") == "placed":
                 for entry in entries:
                     if not isinstance(entry, dict):
@@ -159,19 +161,43 @@ def _recover_journal(target_dir: Path) -> None:
                     if backup:
                         try:
                             os.unlink(backup)
-                        except OSError:
+                        except FileNotFoundError:
                             pass
+                        except OSError:
+                            incomplete = True
             else:
+                # Аудит c2dbaa8, F01: восстановь ИСХОДНОЕ МНОЖЕСТВО путей.
+                # Файлы с бэкапом возвращаются на место (перекрывая, если уже
+                # поставлены новые); НОВЫЕ файлы (бэкапа не было) удаляются —
+                # иначе рядом со старой версией остаётся файл новой версии.
                 for entry in entries:
                     if not isinstance(entry, dict):
                         continue
                     backup = entry.get("backup")
                     original = entry.get("original")
+                    target = entry.get("target")
                     if backup and original:
                         try:
                             os.replace(backup, original)
+                        except FileNotFoundError:
+                            # Бэкапа нет: если оригинал уже на месте — уже
+                            # восстановлено, иначе потеря — неполное восстановление.
+                            if not os.path.exists(original):
+                                incomplete = True
                         except OSError:
-                            pass
+                            incomplete = True
+                    elif target:
+                        try:
+                            os.unlink(target)
+                        except FileNotFoundError:
+                            pass  # не успел встать — удалять нечего
+                        except OSError:
+                            incomplete = True
+            # Аудит c2dbaa8, F01: журнал сохраняем при незавершённом
+            # восстановлении — следующий вызов повторит попытку.
+            if not incomplete:
+                _remove_journal(target_dir)
+            return
     _remove_journal(target_dir)
 
 
@@ -254,12 +280,18 @@ def replace_set(staged: Mapping[str, str | os.PathLike[str]],
     try:
         for leaf in staged:
             existing = target_path / names[leaf]
+            # Аудит c2dbaa8, F01: в журнал попадает КАЖДАЯ цель комплекта
+            # (путь + бэкап, если файл был), а не только заменённые. Тогда
+            # восстановление верняет ИСХОДНЫЙ МНОЖЕСТВУЮ путей: новые файлы
+            # (без бэкапа) удаляются, а не остаются рядом со старой версией.
+            entry: dict[str, str] = {"target": str(existing)}
             if existing.is_file():
                 bak = target_path / f"{existing.name}.bak-{os.getpid()}"
                 os.replace(existing, bak)
                 backed_up[leaf] = bak
-                entries.append({"original": str(existing),
-                                "backup": str(bak)})
+                entry["original"] = str(existing)
+                entry["backup"] = str(bak)
+            entries.append(entry)
         # Журнал: все старые версии в бэкапах, замена ещё не началась.
         _write_journal(target_path, "backed_up", entries)
         for leaf, part in staged.items():
