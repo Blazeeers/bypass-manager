@@ -346,6 +346,107 @@ class TestAuditC2dbaa8D05:
             core.close()
 
 
+class TestAuditC2dbaa8C09:
+    def test_c09_settings_get_masks_secret(self, tmp_path) -> None:
+        # Реестр объявляет masking=("secret",) для settings.get — фильтр
+        # применяется: секретное поле не уходит клиенту в исходном виде.
+        core = context.DaemonCore(data_dir=tmp_path,
+                                  instance_id="run-mask")
+        try:
+            core.state.patch_settings({"secret": "s3cret-value",
+                                       "theme": "dark"})
+            res = handlers.handle_settings_get(core, {})
+            settings = res["settings"]
+            assert settings["secret"] == "***"  # скрыто
+            assert settings["theme"] == "dark"  # не секрет — цел
+            assert "s3cret-value" not in json.dumps(res, ensure_ascii=False)
+        finally:
+            core.close()
+
+    def test_c09_masking_applies_to_requested_keys(self, tmp_path) -> None:
+        # Маскирование работает и при выборочном запросе ключей.
+        core = context.DaemonCore(data_dir=tmp_path,
+                                  instance_id="run-mask2")
+        try:
+            core.state.patch_settings({"secret": "tok", "mtu": 1400})
+            res = handlers.handle_settings_get(core, {"keys": ["secret",
+                                                               "mtu"]})
+            assert res["settings"]["secret"] == "***"
+            assert res["settings"]["mtu"] == 1400
+        finally:
+            core.close()
+
+
+class TestAuditC2dbaa8C07:
+    def test_c07_hello_without_token_rejected(self, tmp_path) -> None:
+        # Токен локального сеанса задан — hello без токена отклоняется.
+        core = context.DaemonCore(data_dir=tmp_path,
+                                  instance_id="run-token")
+        try:
+            disp = dispatcher.Dispatcher(core, auth_token="secret-token")
+            conn = FakeConn()
+            thread = threading.Thread(target=lambda: disp.serve(conn),
+                                      daemon=True)
+            thread.start()
+            conn.push({"jsonrpc": "2.0", "id": "h1", "method": "core.hello",
+                       "params": {"client": "t", "client_version": "1",
+                                  "api_versions": [1], "required": [],
+                                  "channel": "commands"}})
+            time.sleep(0.3)
+            resp = conn.responses()[0]
+            assert resp["error"]["data"]["kind"] == "PERMISSION_DENIED"
+            conn.close()
+            thread.join(timeout=2.0)
+        finally:
+            core.close()
+
+    def test_c07_hello_with_token_accepted(self, tmp_path) -> None:
+        # hello с верным токеном проходит согласование.
+        core = context.DaemonCore(data_dir=tmp_path,
+                                  instance_id="run-token2")
+        try:
+            disp = dispatcher.Dispatcher(core, auth_token="secret-token")
+            conn = FakeConn()
+            thread = threading.Thread(target=lambda: disp.serve(conn),
+                                      daemon=True)
+            thread.start()
+            conn.push({"jsonrpc": "2.0", "id": "h1", "method": "core.hello",
+                       "params": {"client": "t", "client_version": "1",
+                                  "api_versions": [1], "required": [],
+                                  "channel": "commands",
+                                  "token": "secret-token"}})
+            time.sleep(0.3)
+            resp = conn.responses()[0]
+            assert "result" in resp
+            assert resp["result"]["api_version"] == 1
+            conn.close()
+            thread.join(timeout=2.0)
+        finally:
+            core.close()
+
+    def test_c07_no_token_transport_allows_hello(self, tmp_path) -> None:
+        # Unix-транспорт (токена нет) — hello без токена проходит.
+        core = context.DaemonCore(data_dir=tmp_path,
+                                  instance_id="run-token3")
+        try:
+            disp = dispatcher.Dispatcher(core, auth_token=None)
+            conn = FakeConn()
+            thread = threading.Thread(target=lambda: disp.serve(conn),
+                                      daemon=True)
+            thread.start()
+            conn.push({"jsonrpc": "2.0", "id": "h1", "method": "core.hello",
+                       "params": {"client": "t", "client_version": "1",
+                                  "api_versions": [1], "required": [],
+                                  "channel": "commands"}})
+            time.sleep(0.3)
+            resp = conn.responses()[0]
+            assert "result" in resp
+            conn.close()
+            thread.join(timeout=2.0)
+        finally:
+            core.close()
+
+
 class TestAuditC2dbaa8D06:
     def test_d06_panic_priority_over_queued(self, tmp_path) -> None:
         # Аварийная остановка не ждёт в общей очереди: при равном моменте
@@ -506,6 +607,15 @@ class TestAuditC2dbaa8State:
         sub, missed = bus.subscribe("inst-big", 0)
         assert len(missed) == 257
         assert not sub.overflowed  # очередь пуста, переполнения нет
+
+    def test_c05_future_cursor_rejected(self) -> None:
+        # Курсор из будущего (after_seq больше выданного seq) — клиент из
+        # чужого пространства нумерации: RESYNC_REQUIRED, не тихое принятие.
+        bus = EventBus("inst-fut")
+        bus.publish("tick", n=1)  # выдан seq=1
+        with pytest.raises(IpcError) as exc_info:
+            bus.subscribe("inst-fut", 9)
+        assert exc_info.value.kind == "RESYNC_REQUIRED"
 
     def test_d12_restart_updates_intent(self, tmp_path: Path) -> None:
         # Restart выключенного соединения обновляет намерение и ревизию.

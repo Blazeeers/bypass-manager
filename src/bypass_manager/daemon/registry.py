@@ -129,6 +129,10 @@ _COMMON_HELLO_PARAMS = {
     "api_versions": _req("array"),
     "required": _req("array"),
     "channel": _req("string", enum=protocol.CHANNELS),
+    # Аудит c2dbaa8, C07: токен локального сеанса (TCP-loopback). Клиент
+    # читает его из endpoint.json и предъявляет в hello; демон сверяет.
+    # Необязательный в схеме — наличие и сверка зависят от транспорта.
+    "token": _opt("string"),
 }
 
 REGISTRY: dict[str, dict[str, Any]] = {

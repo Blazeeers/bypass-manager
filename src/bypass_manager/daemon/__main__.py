@@ -68,7 +68,10 @@ def main(argv: list[str] | None = None) -> int:
     # Эндпоинт занимаем до записи файла: TCP-порт известен лишь после bind.
     transport.start()
     write_endpoint_file(data_dir, transport)
-    dispatcher = Dispatcher(core)
+    # Аудит c2dbaa8, C07: токен локального сеанса (TCP-loopback) передаётся
+    # диспетчеру для сверки в hello; у Unix-сокета токена нет (права файла).
+    dispatcher = Dispatcher(core,
+                            auth_token=getattr(transport, "auth_token", None))
 
     stop_flag = serve_forever(dispatcher, transport)
 
@@ -81,8 +84,12 @@ def main(argv: list[str] | None = None) -> int:
     except (AttributeError, OSError):
         pass  # не все платформы дают SIGTERM
 
+    # Аудит c2dbaa8, C07: секреты (токен) не печатаются — в вывод уходит
+    # только тип транспорта и путь/порт без токена.
+    safe_info = {k: v for k, v in transport.endpoint_info.items()
+                 if k != "token"}
     print(f"bypass-managerd: профиль {args.profile_id}, запуск {instance_id}, "
-          f"эндпоинт {transport.endpoint_info}", flush=True)
+          f"эндпоинт {safe_info}", flush=True)
 
     # Ожидаем сигнала остановки.
     try:

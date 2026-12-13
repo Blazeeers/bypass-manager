@@ -21,6 +21,7 @@ import os
 import secrets
 import socket
 import sys
+import tempfile
 import threading
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
@@ -192,11 +193,34 @@ def create_transport(data_dir: Path | str) -> Transport:
 
 
 def write_endpoint_file(data_dir: Path | str, transport: Transport) -> Path:
-    """Записать ``endpoint.json`` (точка входа клиента)."""
+    """Записать ``endpoint.json`` (точка входа клиента).
+
+    Аудит c2dbaa8, C07: файл публикуется атомарно (временный файл + замена)
+    и с правами владельца (0600) — в файле есть токен TCP-loopback, и
+    подключение ограничивается владельцем каталога профиля.
+    """
     path = Path(data_dir) / ENDPOINT_FILENAME
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(transport.endpoint_info, ensure_ascii=False,
-                               indent=2), encoding="utf-8")
+    # Уникальное временное имя (mkstemp) + атомарная замена; mkstemp создаёт
+    # файл закрытым (0600 на POSIX).
+    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent),
+                                    prefix=path.name + ".tmp-",
+                                    suffix=".part")
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(transport.endpoint_info,
+                                    ensure_ascii=False, indent=2))
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass  # Windows: права наследует каталог профиля
+        os.replace(tmp, path)
+    finally:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
     return path
 
 

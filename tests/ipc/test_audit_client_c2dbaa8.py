@@ -69,3 +69,92 @@ class TestAuditC2dbaa8Client:
         client = IpcClient("~/.local/share/bypass-manager/default")
         assert "~" not in str(client._data_dir)
         assert client._data_dir.is_absolute()
+
+
+class TestAuditC2dbaa8ClientRecovery:
+    def test_c05_resync_snapshot_updates_cursor_and_notifies(
+            self, monkeypatch) -> None:
+        # Разрыв последовательности: клиент берёт новый согласованный
+        # снимок (state.get), обновляет курсор и передаёт его приложению.
+        from bypass_manager_ipc.client import _EventStream
+        client = IpcClient("/nonexistent-test-dir")
+        received: list[dict] = []
+        stream = _EventStream(client, lambda params: None, 0,
+                              on_resync=received.append)
+        monkeypatch.setattr(client, "call",
+                            lambda method: {"seq": 42, "level": "off"})
+        stream._resync_snapshot()
+        assert stream._after_seq == 42
+        assert received == [{"seq": 42, "level": "off"}]
+
+    def test_c05_resync_snapshot_survives_offline_core(
+            self, monkeypatch) -> None:
+        # Ядро недоступно при синхронизации — поток не рвётся, курсор не
+        # портится (повтор на следующем переподключении).
+        from bypass_manager_ipc.client import _EventStream
+        from bypass_manager_ipc.errors import CoreOfflineError
+        client = IpcClient("/nonexistent-test-dir")
+        received: list[dict] = []
+        stream = _EventStream(client, lambda params: None, 7,
+                              on_resync=received.append)
+
+        def offline(method):
+            raise CoreOfflineError("ядро недоступно")
+
+        monkeypatch.setattr(client, "call", offline)
+        stream._resync_snapshot()
+        assert stream._after_seq == 7  # курсор не изменён
+        assert received == []
+
+    def test_c06_concurrent_calls_get_own_responses(self, monkeypatch) -> None:
+        # Параллельные вызовы сериализуются: каждый получает свой ответ,
+        # без смешения запросов/ответов одного соединения.
+        import threading
+        import time
+        client = IpcClient("/nonexistent-test-dir")
+
+        class SlowFakeConn:
+            """Задержка между отправкой и чтением — без сериализации
+            второй вызов вмешался бы в обмен первого."""
+
+            def __init__(self) -> None:
+                self._last: dict | None = None
+                self._guard = threading.Lock()
+
+            def send(self, obj: dict) -> None:
+                with self._guard:
+                    self._last = obj
+                time.sleep(0.01)
+
+            def recv_message(self, timeout=None):
+                time.sleep(0.01)
+                with self._guard:
+                    req = self._last
+                return {"jsonrpc": "2.0", "id": req["id"],
+                        "result": {"echo": req["method"]}}
+
+            def close(self) -> None:
+                pass
+
+        client._conn = SlowFakeConn()
+        client.negotiated = {"instance_id": "run-test"}
+        results: list = []
+        errors: list = []
+
+        def worker(method: str) -> None:
+            try:
+                results.append((method, client.call(method)))
+            except BaseException as exc:  # noqa: BLE001
+                errors.append(exc)
+
+        threads = [threading.Thread(target=worker, args=(f"m{i}",))
+                   for i in range(6)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=10)
+        assert not errors, errors
+        assert len(results) == 6
+        # Каждый вызов получил ответ со СВОИМ методом (без подмены).
+        for method, result in results:
+            assert result == {"echo": method}

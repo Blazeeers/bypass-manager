@@ -58,10 +58,15 @@ class Connection(Protocol):
 class Dispatcher:
     """Разбор соединений профиля и маршрутизация методов реестра."""
 
-    def __init__(self, core: Any) -> None:
+    def __init__(self, core: Any, auth_token: str | None = None) -> None:
         self._core = core
         self._conn_lock = threading.Lock()
         self._conn_count = 0
+        # Аудит c2dbaa8, C07: токен локального сеанса (TCP-loopback). Если
+        # задан, каждый hello обязан предъявить тот же токен — иначе
+        # подключение отклоняется (эндпоинт доступен только владельцу
+        # каталога профиля, знающему токен).
+        self._auth_token = auth_token
 
     # -- входная точка -------------------------------------------------------
 
@@ -116,6 +121,16 @@ class Dispatcher:
             raise method_not_found(msg["method"])
         params = msg.get("params", {})
         registry.validate_params("core.hello", params)
+        # Аудит c2dbaa8, C07: сверка токена локального сеанса до любых
+        # изменений. Без токена (или с чужим) подключение отклоняется.
+        if self._auth_token is not None:
+            if params.get("token") != self._auth_token:
+                _send(conn, IpcError(
+                    "PERMISSION_DENIED",
+                    "Неверный токен локального сеанса.",
+                    retryable=False).to_response(msg.get("id")))
+                raise IpcError("PERMISSION_DENIED",
+                               "Неверный токен локального сеанса.")
         try:
             result = self._core.negotiate(params, "core")
         except IpcError as exc:

@@ -17,9 +17,30 @@ from typing import Any
 
 from bypass_manager import __version__ as CORE_VERSION
 
-from . import protocol
+from . import protocol, registry
 from .context import DaemonCore
 from .errors import IpcError
+
+#: Безопасное представление скрытого значения (аудит c2dbaa8, C09).
+_MASK_PLACEHOLDER = "***"
+
+
+def _mask_fields(value: Any, mask_fields: tuple[str, ...]) -> Any:
+    """Рекурсивно скрыть поля из списка маскирования (аудит c2dbaa8, C09).
+
+    Реестр объявляет ``masking`` для метода, но раньше фильтрация не
+    применялась — выход возвращал исходные секретные поля. Скрытые поля
+    заменяются безопасным представлением; вложенные словари обходятся.
+    """
+    if not mask_fields:
+        return value
+    if isinstance(value, dict):
+        return {key: (_MASK_PLACEHOLDER if key in mask_fields
+                      else _mask_fields(val, mask_fields))
+                for key, val in value.items()}
+    if isinstance(value, list):
+        return [_mask_fields(item, mask_fields) for item in value]
+    return value
 
 Handler = Callable[[DaemonCore, dict[str, Any]], dict[str, Any]]
 
@@ -100,6 +121,11 @@ def handle_settings_get(core: DaemonCore, params: dict[str, Any]) -> dict[str, A
     keys = params.get("keys")
     if keys is not None:
         settings = {k: settings[k] for k in keys if k in settings}
+    # Аудит c2dbaa8, C09: применяем маскирование реестра к выходу —
+    # секретные поля (``secret``) не уходят клиенту в исходном виде.
+    spec = registry.get_method("settings.get")
+    mask_fields = tuple(spec["masking"]) if spec else ()
+    settings = _mask_fields(settings, mask_fields)
     return {"settings": settings, "config_rev": config_rev}
 
 

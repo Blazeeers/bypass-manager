@@ -124,6 +124,14 @@ class EventBus:
             after_seq = int(after_seq)
             if after_seq < 0:
                 after_seq = 0
+            # Аудит c2dbaa8, C05: курсор из будущего (after_seq больше
+            # выданного seq) — клиент из чужого пространства нумерации;
+            # согласованного «продолжения» нет, требуется снимок.
+            if after_seq > self._seq:
+                raise IpcError(
+                    "RESYNC_REQUIRED",
+                    "Курсор из будущего — перечитайте состояние.",
+                    data={"current_seq": self._seq}, retryable=True)
             # Пропуск: самое старое событие в буфере новее after_seq+1 —
             # что-то между уже потеряно, согласованного «продолжения» нет.
             if self._buffer and after_seq < self._buffer[0]["seq"] - 1:
