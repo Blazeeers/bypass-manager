@@ -346,6 +346,73 @@ class TestAuditC2dbaa8D05:
             core.close()
 
 
+class TestAuditC2dbaa8C11C12:
+    def test_c11_array_element_type_validated(self) -> None:
+        # required=[{}] — массив dict'ов; элемент обязан быть строкой.
+        # Раньше массив проходил валидацию, а согласование падало с
+        # TypeError (нехэшируемый dict в ``cap not in available``).
+        from bypass_manager.daemon import registry
+        with pytest.raises(IpcError) as exc_info:
+            registry.validate_params("core.hello", {
+                "client": "t", "client_version": "1",
+                "api_versions": [1], "required": [{}],
+                "channel": "commands"})
+        assert exc_info.value.kind == "INVALID_PARAMS"
+
+    def test_c11_api_versions_element_type(self) -> None:
+        from bypass_manager.daemon import registry
+        with pytest.raises(IpcError) as exc_info:
+            registry.validate_params("core.hello", {
+                "client": "t", "client_version": "1",
+                "api_versions": ["one"], "required": [],
+                "channel": "commands"})
+        assert exc_info.value.kind == "INVALID_PARAMS"
+
+    def test_c11_connection_select_lists_invalid_request(self) -> None:
+        # Обработчик connection.select отвергает несуществующий узел через
+        # INVALID_REQUEST — код обязан быть в списке ошибок метода.
+        from bypass_manager.daemon import registry
+        spec = registry.get_method("connection.select")
+        assert "INVALID_REQUEST" in spec["errors"]
+
+    def test_c12_jobs_list_limit_clamped(self, tmp_path) -> None:
+        # Неконтролируемый лимит не принимается: диапазон 1..500.
+        core = context.DaemonCore(data_dir=tmp_path,
+                                  instance_id="run-lim")
+        try:
+            res = handlers.handle_jobs_list(core, {"limit": 1000000})
+            assert isinstance(res["jobs"], list)
+            res0 = handlers.handle_jobs_list(core, {"limit": 0})
+            assert isinstance(res0["jobs"], list)
+        finally:
+            core.close()
+
+    def test_c12_jobs_list_limit_type(self, tmp_path) -> None:
+        core = context.DaemonCore(data_dir=tmp_path,
+                                  instance_id="lim-type")
+        try:
+            with pytest.raises(IpcError) as exc_info:
+                handlers.handle_jobs_list(core, {"limit": "много"})
+            assert exc_info.value.kind == "INVALID_PARAMS"
+        finally:
+            core.close()
+
+    def test_c12_active_jobs_filtered_before_limit(self, tmp_path) -> None:
+        # Активные задания фильтруются в базе до ограничения количества.
+        from bypass_manager.daemon.journal import JournalStore
+        journal = JournalStore(tmp_path / "ops.db")
+        try:
+            # 5 терминальных + 1 активное задание.
+            for n in range(5):
+                journal.create_job(f"j{n}", None, "k", "succeeded")
+            journal.create_job("jactive", None, "k", "running")
+            active = journal.list_jobs_not_in(
+                ("succeeded", "failed", "cancelled"), limit=100)
+            assert [job["job_id"] for job in active] == ["jactive"]
+        finally:
+            journal.close()
+
+
 class TestAuditC2dbaa8C08:
     def test_c08_second_instance_rejected(self, tmp_path) -> None:
         # Межпроцессная блокировка: второй экземпляр на тот же профиль

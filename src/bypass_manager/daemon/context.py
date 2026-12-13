@@ -163,9 +163,10 @@ class DaemonCore:
             }
 
     def _active_jobs(self) -> list[dict[str, Any]]:
-        active = [job for job in self.jobs.list(limit=100)
-                  if job["state"] not in protocol.JOB_TERMINAL]
-        return active
+        # Аудит c2dbaa8, C12: активные задания фильтруются в базе до
+        # ограничения количества — снимок не теряет активные задания за
+        # пределами последних ста записей.
+        return self.jobs.list_active(limit=100)
 
     # -- согласование (hello) ------------------------------------------------
 

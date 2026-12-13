@@ -55,6 +55,18 @@ def _check_value(value: Any, spec: dict[str, Any]) -> bool:
     enum = spec.get("enum")
     if enum is not None and value not in enum:
         return False
+    # Аудит c2dbaa8, C11: тип элементов массива. ``required=[{}]`` раньше
+    # проходил валидацию массива (список — список), а затем согласование
+    # падало с TypeError (несортируемый/нехэшируемый dict в ``cap not in
+    # available``). Элементы проверяются по ``items``.
+    items = spec.get("items")
+    if items is not None and isinstance(value, list):
+        item_check = _TYPE_CHECKS.get(items)
+        if item_check is None:
+            return False
+        for item in value:
+            if not item_check(item):
+                return False
     return True
 
 
@@ -126,8 +138,8 @@ def check_handlers(handler_names: set[str],
 _COMMON_HELLO_PARAMS = {
     "client": _req("string"),
     "client_version": _req("string"),
-    "api_versions": _req("array"),
-    "required": _req("array"),
+    "api_versions": _req("array", items="integer"),
+    "required": _req("array", items="string"),
     "channel": _req("string", enum=protocol.CHANNELS),
     # Аудит c2dbaa8, C07: токен локального сеанса (TCP-loopback). Клиент
     # читает его из endpoint.json и предъявляет в hello; демон сверяет.
@@ -210,7 +222,8 @@ REGISTRY: dict[str, dict[str, Any]] = {
         "service": "core", "family": "data", "min_api": 1,
         "capability": "settings", "op_type": protocol.OP_READ,
         "channels": (protocol.CHANNEL_COMMANDS,),
-        "resources": ("config",), "params": {"keys": _opt("array")},
+        "resources": ("config",),
+        "params": {"keys": _opt("array", items="string")},
         "errors": (), "masking": ("secret",),
     },
     "settings.patch": {
@@ -263,8 +276,10 @@ REGISTRY: dict[str, dict[str, Any]] = {
             "node_id": _req("string"),
             "mode": _opt("string", enum=("manual", "auto")),
         },
+        # Аудит c2dbaa8, C11: INVALID_REQUEST в списке — обработчик
+        # отвергает несуществующий узел этим кодом (тест его требует).
         "errors": ("STALE_REVISION", "OPERATION_CONFLICT", "BUSY",
-                   "PERMISSION_DENIED"), "masking": (),
+                   "PERMISSION_DENIED", "INVALID_REQUEST"), "masking": (),
     },
     "connection.start": {
         "service": "core", "family": "connection", "min_api": 1,
@@ -308,7 +323,7 @@ REGISTRY: dict[str, dict[str, Any]] = {
         "channels": (protocol.CHANNEL_COMMANDS,),
         "resources": ("checks",), "params": {
             "operation_id": _req("string"),
-            "targets": _opt("array"),
+            "targets": _opt("array", items="string"),
         },
         # Аудит c2dbaa8, D05: без исполнителя проверок — явный отказ.
         "errors": ("BUSY", "OPERATION_CONFLICT", "FEATURE_UNAVAILABLE"),

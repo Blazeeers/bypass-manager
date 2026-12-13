@@ -92,8 +92,13 @@ def handle_state_get(core: DaemonCore, params: dict[str, Any]) -> dict[str, Any]
 
 
 def handle_jobs_list(core: DaemonCore, params: dict[str, Any]) -> dict[str, Any]:
-    jobs = core.jobs.list(state=params.get("state"),
-                          limit=params.get("limit", 50))
+    # Аудит c2dbaa8, C12: диапазон размера страницы — неконтролируемый
+    # лимит не принимается (иначе ответ больше клиентского лимита).
+    limit = params.get("limit", 50)
+    if isinstance(limit, bool) or not isinstance(limit, int):
+        raise IpcError("INVALID_PARAMS", "limit — целое число")
+    limit = max(1, min(limit, 500))
+    jobs = core.jobs.list(state=params.get("state"), limit=limit)
     return {"jobs": jobs}
 
 

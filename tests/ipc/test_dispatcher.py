@@ -128,8 +128,11 @@ class TestHandshake:
         conn.push({"jsonrpc": "2.0", "id": "1", "method": "state.get",
                    "params": {}})
         time.sleep(0.3)
-        # Соединение разорвано без ответа (не hello первым сообщением).
-        assert conn.responses() == []
+        # Аудит c2dbaa8, C11: сбой рукопожатия получает структурированную
+        # ошибку (раньше соединение разрывалось молча).
+        responses = conn.responses()
+        assert len(responses) == 1
+        assert responses[0]["error"]["data"]["kind"] == "METHOD_NOT_FOUND"
         conn.close()
         t.join(timeout=2.0)
 

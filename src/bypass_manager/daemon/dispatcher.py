@@ -115,12 +115,24 @@ class Dispatcher:
         raw = self._next_message(conn, reader, pending)
         if raw is None:
             raise invalid_request("соединение закрыто до рукопожатия")
-        msg = parse_message(raw)
-        validate_request_envelope(msg)
-        if msg["method"] != "core.hello":
-            raise method_not_found(msg["method"])
-        params = msg.get("params", {})
-        registry.validate_params("core.hello", params)
+        # Аудит c2dbaa8, C11: проверки формы hello выполняются внутри блока,
+        # который отправляет структурированную ошибку (когда сообщение
+        # разобрано и имеет id), а не рвут соединение молча.
+        msg: Any = None
+        try:
+            msg = parse_message(raw)
+            validate_request_envelope(msg)
+            if msg["method"] != "core.hello":
+                raise method_not_found(msg["method"])
+            params = msg.get("params", {})
+            registry.validate_params("core.hello", params)
+        except IpcError as exc:
+            request_id = msg.get("id") if isinstance(msg, dict) else None
+            try:
+                _send(conn, exc.to_response(request_id))
+            except OSError:
+                pass
+            raise
         # Аудит c2dbaa8, C07: сверка токена локального сеанса до любых
         # изменений. Без токена (или с чужим) подключение отклоняется.
         if self._auth_token is not None:
@@ -251,4 +263,11 @@ class Dispatcher:
             if reader.overflowed:
                 raise invalid_request("сообщение превышает лимит протокола")
             pending.extend(messages)
+            # Аудит c2dbaa8, C12: явная граница ожидающих команд — одно
+            # чтение не ставит в очередь больше MAX_PENDING_REQUESTS
+            # незавершённых запросов (раньше список заполнялся целиком).
+            if len(pending) > protocol.MAX_PENDING_REQUESTS:
+                raise invalid_request(
+                    f"слишком много ожидающих запросов (лимит "
+                    f"{protocol.MAX_PENDING_REQUESTS})")
         return pending.pop(0)

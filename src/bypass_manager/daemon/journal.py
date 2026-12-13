@@ -286,6 +286,23 @@ class JournalStore:
                 (kind, "queued")).fetchall()
         return [dict(row) for row in rows]
 
+    def list_jobs_not_in(self, states: tuple[str, ...],
+                         limit: int = 100) -> list[dict[str, Any]]:
+        """Задания вне перечисленных состояний (аудит c2dbaa8, C12).
+
+        Фильтрация выполняется в базе ДО ограничения количества — снимок
+        не теряет активные задания за пределами последних ``limit`` записей.
+        """
+        if not states:
+            return []
+        placeholders = ", ".join("?" * len(states))
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT * FROM jobs WHERE state NOT IN ({placeholders}) "
+                f"ORDER BY created_at DESC LIMIT ?",
+                (*states, limit)).fetchall()
+        return [dict(row) for row in rows]
+
     def update_job(self, job_id: str, *, state: str | None = None,
                    progress: dict[str, Any] | None = None,
                    result: dict[str, Any] | None = None,

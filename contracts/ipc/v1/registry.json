@@ -80,7 +80,8 @@
         },
         "targets": {
           "type": "array",
-          "required": false
+          "required": false,
+          "items": "string"
         }
       },
       "errors": [
@@ -186,7 +187,8 @@
         "STALE_REVISION",
         "OPERATION_CONFLICT",
         "BUSY",
-        "PERMISSION_DENIED"
+        "PERMISSION_DENIED",
+        "INVALID_REQUEST"
       ],
       "masking": []
     },
@@ -336,11 +338,13 @@
         },
         "api_versions": {
           "type": "array",
-          "required": true
+          "required": true,
+          "items": "integer"
         },
         "required": {
           "type": "array",
-          "required": true
+          "required": true,
+          "items": "string"
         },
         "channel": {
           "type": "string",
@@ -609,7 +613,8 @@
       "params": {
         "keys": {
           "type": "array",
-          "required": false
+          "required": false,
+          "items": "string"
         }
       },
       "errors": [],
@@ -710,11 +715,13 @@
         },
         "api_versions": {
           "type": "array",
-          "required": true
+          "required": true,
+          "items": "integer"
         },
         "required": {
           "type": "array",
-          "required": true
+          "required": true,
+          "items": "string"
         },
         "channel": {
           "type": "string",

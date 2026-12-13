@@ -219,6 +219,16 @@ class JobManager:
         return [self._present(job)
                 for job in self._journal.list_jobs(state=state, limit=limit)]
 
+    def list_active(self, limit: int = 100) -> list[dict[str, Any]]:
+        """Задания в нетерминальных состояниях (аудит c2dbaa8, C12).
+
+        Фильтрация — в базе до ограничения количества: снимок не теряет
+        активные задания за пределами последних ``limit`` записей.
+        """
+        return [self._present(job)
+                for job in self._journal.list_jobs_not_in(
+                    protocol.JOB_TERMINAL, limit=limit)]
+
     @staticmethod
     def _present(job: dict[str, Any]) -> dict[str, Any]:
         out = {
