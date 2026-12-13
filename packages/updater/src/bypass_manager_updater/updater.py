@@ -219,6 +219,16 @@ class Updater:
     def _install_locked(self, operation_id: str, release_id: str,
                         expected_active_version: str,
                         allow_interrupt: bool) -> dict[str, Any]:
+        # Аудит c2dbaa8, U09: повтор по operation_id — повторная установка
+        # с тем же operation_id возвращает прежний результат и НЕ исполняет
+        # транзакцию заново (иначе координатор получал второй prepare/abort,
+        # а итог противоречил действующей версии и маркеру на диске).
+        if self._transaction is not None and \
+                self._transaction.operation_id == operation_id and \
+                self._transaction.phase in (PHASE_COMMITTED,
+                                            PHASE_ROLLED_BACK,
+                                            PHASE_FAILED):
+            return self._transaction.to_dict()
         if self._transaction is not None and \
                 self._transaction.phase not in (PHASE_COMMITTED,
                                                 PHASE_ROLLED_BACK,

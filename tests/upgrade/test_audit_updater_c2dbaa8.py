@@ -242,6 +242,43 @@ class TestAuditC2dbaa8Updater:
         assert updater2.status()["active_version"] == "0.1.0"
         assert (install_dir / "app.txt").read_text(encoding="utf-8") == "v1"
 
+    def test_u09_install_retry_idempotent(self, env) -> None:
+        # Повторная установка с тем же operation_id возвращает прежний
+        # результат и не исполняет транзакцию заново (координатор не дёргается
+        # второй раз, итог согласован с версией и маркером на диске).
+        updater, coord, _, updater_dir = env
+        install_dir = updater_dir / "install"
+        install_dir.mkdir(parents=True)
+        (install_dir / "app.txt").write_text("v1", encoding="utf-8")
+        first = updater.install("op-same", "rel-2", "0.1.0")
+        assert first["phase"] == PHASE_COMMITTED
+        prepare_before = sum(1 for c in coord.calls if c[0] == "prepare")
+        commit_before = sum(1 for c in coord.calls if c[0] == "commit")
+        # Повтор с тем же operation_id и прежней ожидаемой версией.
+        second = updater.install("op-same", "rel-2", "0.1.0")
+        assert second["phase"] == PHASE_COMMITTED
+        assert second["transaction_id"] == first["transaction_id"]
+        assert updater.status()["active_version"] == "0.2.0"
+        assert (install_dir / "app.txt").read_text(encoding="utf-8") == "v2"
+        # Координатор не вызывался повторно.
+        assert sum(1 for c in coord.calls if c[0] == "prepare") \
+            == prepare_before
+        assert sum(1 for c in coord.calls if c[0] == "commit") \
+            == commit_before
+
+    def test_u09_different_operation_installs_again(self, env) -> None:
+        # Другой operation_id — новая установка (не replay).
+        updater, coord, _, updater_dir = env
+        install_dir = updater_dir / "install"
+        install_dir.mkdir(parents=True)
+        (install_dir / "app.txt").write_text("v1", encoding="utf-8")
+        first = updater.install("op-1", "rel-2", "0.1.0")
+        # Возврат к A, затем новая установка другим operation_id.
+        updater.rollback("op-rb")
+        second = updater.install("op-2", "rel-2", "0.1.0")
+        assert second["phase"] == PHASE_COMMITTED
+        assert second["transaction_id"] != first["transaction_id"]
+
     def test_u13_release_id_traversal_rejected(self, tmp_path) -> None:
         # ID выпуска с path traversal отклоняется — путь не выходит за корень.
         source = SimulatedReleaseSource(tmp_path / "releases")
