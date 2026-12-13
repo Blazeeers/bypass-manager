@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -233,6 +234,30 @@ def _fetch_verified(component: str, dest: Path) -> Path:
     return manager.fetch_verified_asset(component, dest)
 
 
+def _source_tag() -> str:
+    """Исходный тег списка — версия, закреплённая в манифесте (Q05).
+
+    Аудит c2dbaa8, Q05: раньше в ``version`` попадала дата установки, и
+    одна и та же сборка получала разные версии в разные дни. Теперь
+    версия — тег источника; при недоступности манифеста — встроенный тег.
+    """
+    try:
+        from . import manager
+        tag = str(manager.pinned_version("refilter") or "").strip()
+        return tag or SOURCE_TAG
+    except Exception:  # noqa: BLE001 — нет манифеста: встроенный тег
+        return SOURCE_TAG
+
+
+def _sha256(path: Path) -> str:
+    """sha256 файла — хеш хранится отдельно от тега и времени (Q05)."""
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def update(progress=None) -> dict:
     """Скачивает свежий список, проверяет и атомарно заменяет файл.
 
@@ -265,14 +290,20 @@ def update(progress=None) -> dict:
         os.replace(part, target)
         at = time.time()
         size = target.stat().st_size
+        # Аудит c2dbaa8, Q05: версия — исходный тег (закреплён в манифесте),
+        # а не дата установки; source_tag, хеш и время установки разделены.
+        source_tag = _source_tag()
         state = _write_state({
             "at": at,
             "size": size,
             "count": int(parsed.get("count") or 0),
             "source": SOURCE_REPO,
             "category": CATEGORY,
-            "version": time.strftime("%d%m%Y", time.localtime(at)),
+            "version": source_tag,
+            "source_tag": source_tag,
+            "hash": _sha256(target),
             "date": time.strftime("%Y-%m-%d", time.localtime(at)),
+            "installed_at": at,
             "last_attempt": at,
         })
         result = {"ok": True, "size": size, "updated": state["at"],
