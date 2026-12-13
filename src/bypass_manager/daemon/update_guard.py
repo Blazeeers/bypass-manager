@@ -46,7 +46,8 @@ class UpdateGuard:
 
     # -- фазы транзакции -----------------------------------------------------
 
-    def prepare(self, transaction_id: str) -> dict[str, Any]:
+    def prepare(self, transaction_id: str,
+                allow_interrupt: bool = True) -> dict[str, Any]:
         """Начать транзакцию: пауза соединения + снимок для отката."""
         # Аудит d5d0ed4, U08: пауза согласуется с уже принятыми мутациями под
         # mutation_lock — запущенный start не оставит соединение работающим
@@ -70,6 +71,18 @@ class UpdateGuard:
                         "FEATURE_UNAVAILABLE",
                         "Обновление недоступно: нет исполнителя соединения.",
                         retryable=False)
+                # Аудит d5d0ed4, U07: согласие на прерывание. Если
+                # allow_interrupt=false и соединение активно, пауза была бы
+                # прерыванием — отказываем ДО изменения намерения.
+                if not allow_interrupt:
+                    intent_now = self._core.state.connection_intent()
+                    if intent_now.get("desired") == "on" or \
+                            self._core.backend.actual() == "running":
+                        raise IpcError(
+                            "FEATURE_UNAVAILABLE",
+                            "Обновление без прерывания соединения невозможно: "
+                            "соединение работает.",
+                            retryable=False)
                 # Аудит d5d0ed4, U07: результат каждого действия проверяется.
                 # Отказ исполнителя остановить соединение — пауза не выполнена,
                 # транзакция не создаётся, намерение не меняется.

@@ -134,7 +134,10 @@ class TestAuditC2dbaa8Updater:
         calls: list[tuple[str, str]] = []
 
         class BlockingCoordinator:
-            def prepare_update(self, tx: str) -> dict:
+            # Сигнатура следует за протоколом DaemonCoordinator (аудит
+            # d5d0ed4, U07: prepare_update принимает allow_interrupt).
+            def prepare_update(self, tx: str,
+                               allow_interrupt: bool = True) -> dict:
                 calls.append(("prepare", tx))
                 return {}
 

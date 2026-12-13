@@ -19,7 +19,8 @@ from typing import Any, Protocol, runtime_checkable
 class DaemonCoordinator(Protocol):
     """Управление транзакцией обновления на стороне демона."""
 
-    def prepare_update(self, transaction_id: str) -> dict[str, Any]:
+    def prepare_update(self, transaction_id: str,
+                       allow_interrupt: bool = True) -> dict[str, Any]:
         ...
 
     def commit_update(self, transaction_id: str) -> dict[str, Any]:
@@ -35,7 +36,8 @@ class NullCoordinator:
     def __init__(self) -> None:
         self.calls: list[tuple[str, str]] = []
 
-    def prepare_update(self, transaction_id: str) -> dict[str, Any]:
+    def prepare_update(self, transaction_id: str,
+                       allow_interrupt: bool = True) -> dict[str, Any]:
         self.calls.append(("prepare", transaction_id))
         return {"transaction_id": transaction_id, "state": "prepared",
                 "paused": True}
@@ -88,9 +90,14 @@ class IpcDaemonCoordinator:
             self._client.connect()
         return self._client
 
-    def prepare_update(self, transaction_id: str) -> dict[str, Any]:
+    def prepare_update(self, transaction_id: str,
+                       allow_interrupt: bool = True) -> dict[str, Any]:
+        # Аудит d5d0ed4, U07: согласие на прерывание соединения передаётся
+        # демону — prepare уважает allow_interrupt.
         return self._ensure_client().call(
-            "core.prepare_update", {"transaction_id": transaction_id})
+            "core.prepare_update",
+            {"transaction_id": transaction_id,
+             "allow_interrupt": allow_interrupt})
 
     def commit_update(self, transaction_id: str) -> dict[str, Any]:
         return self._ensure_client().call(

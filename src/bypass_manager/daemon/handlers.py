@@ -345,7 +345,11 @@ def handle_panic_disable_all(core: DaemonCore,
 # -- Обслуживание (транзакция обновлятора) ----------------------------------
 
 def handle_prepare_update(core: DaemonCore, params: dict[str, Any]) -> dict[str, Any]:
-    return core.update_guard.prepare(params["transaction_id"])
+    # Аудит d5d0ed4, U07: согласие на прерывание соединения (по умолчанию
+    # разрешено) передаётся в prepare.
+    return core.update_guard.prepare(
+        params["transaction_id"],
+        allow_interrupt=bool(params.get("allow_interrupt", True)))
 
 
 def handle_abort_update(core: DaemonCore, params: dict[str, Any]) -> dict[str, Any]:

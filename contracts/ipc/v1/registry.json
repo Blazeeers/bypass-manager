@@ -380,6 +380,10 @@
         "transaction_id": {
           "type": "string",
           "required": true
+        },
+        "allow_interrupt": {
+          "type": "boolean",
+          "required": false
         }
       },
       "errors": [

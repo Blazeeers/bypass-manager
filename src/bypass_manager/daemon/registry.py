@@ -349,6 +349,8 @@ REGISTRY: dict[str, dict[str, Any]] = {
         "channels": (protocol.CHANNEL_COMMANDS,),
         "resources": ("update",), "params": {
             "transaction_id": _req("string"),
+            # Аудит d5d0ed4, U07: согласие на прерывание соединения.
+            "allow_interrupt": _opt("boolean"),
         },
         "errors": ("UPDATE_IN_PROGRESS", "BUSY", "PERMISSION_DENIED"),
         "masking": (),

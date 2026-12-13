@@ -319,7 +319,12 @@ class Updater:
         запущенное ядро переключилось — демон мог лишь перечитать JSON.
         """
         running = self._running_core_version()
-        confirmed = bool(running) and running == self._active_version
+        # Аудит d5d0ed4, U04: подтверждение смены требует ЗАКОММИЧЕННОЙ
+        # транзакции. После неудачной установки (без смены) совпадение версий
+        # работающего ядра и диска не означает, что ядро переключилось.
+        committed = (self._transaction is not None
+                     and self._transaction.phase == PHASE_COMMITTED)
+        confirmed = bool(running) and committed and running == self._active_version
         return {"active_version": self._active_version,
                 "running_version": running,
                 "switch_confirmed": confirmed,
@@ -417,7 +422,7 @@ class Updater:
         try:
             release = self._checking(transaction)
             self._staging(transaction, release)
-            self._draining(transaction)
+            self._draining(transaction, allow_interrupt)
             backup_path = self._backup_current()
             self._set_phase(transaction, PHASE_BACKED_UP)
             self._switching(transaction, release)
@@ -458,9 +463,13 @@ class Updater:
                 f"выпуск {release.release_id} пуст — установка отклонена",
                 kind="DATA_INCOMPATIBLE")
 
-    def _draining(self, transaction: Transaction) -> None:
+    def _draining(self, transaction: Transaction,
+                  allow_interrupt: bool) -> None:
         self._set_phase(transaction, PHASE_DRAINING)
-        self._coordinator.prepare_update(transaction.transaction_id)
+        # Аудит d5d0ed4, U07: согласие на прерывание соединения передаётся
+        # демону — prepare уважает allow_interrupt.
+        self._coordinator.prepare_update(transaction.transaction_id,
+                                         allow_interrupt)
 
     def _backup_current(self) -> Path:
         backup_path = self._backup_dir

@@ -152,6 +152,34 @@ class TestAuditD5d0ed4Daemon:
         finally:
             core.close()
 
+    def test_u07_allow_interrupt_false_refuses_running(
+            self, tmp_path: Path) -> None:
+        # Аудит d5d0ed4, U07: allow_interrupt=false — работающее соединение
+        # не прерывается: prepare отклоняется, транзакция не создаётся.
+        backend = context.SimulatedBackend()
+        backend.start()
+        core = context.DaemonCore(data_dir=tmp_path, instance_id="ai",
+                                  backend=backend)
+        try:
+            core.state.set_desired("on")
+            with pytest.raises(IpcError) as exc_info:
+                core.update_guard.prepare("tx", allow_interrupt=False)
+            assert exc_info.value.kind == "FEATURE_UNAVAILABLE"
+            assert not core.update_guard.has_active()
+        finally:
+            core.close()
+
+    def test_u07_allow_interrupt_false_ok_when_off(self, tmp_path: Path) -> None:
+        # Аудит d5d0ed4, U07: allow_interrupt=false и соединение выключено —
+        # prepare проходит (пауза — no-op).
+        core = context.DaemonCore(data_dir=tmp_path, instance_id="ai2",
+                                  backend=context.SimulatedBackend())
+        try:
+            res = core.update_guard.prepare("tx", allow_interrupt=False)
+            assert res["paused"] is True
+        finally:
+            core.close()
+
     def test_d05_update_capability_hidden_without_executor(
             self, tmp_path: Path) -> None:
         # Аудит d5d0ed4, D05: без исполнителя возможность update не

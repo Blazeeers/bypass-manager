@@ -134,6 +134,30 @@ class TestAuditD5d0ed4Updater:
         u.install("ab", "B", "1.0.0")
         assert (tmp_path / "install/marker").is_file()
 
+    def test_u04_failed_install_does_not_confirm_switch(self, tmp_path: Path) -> None:
+        # Аудит d5d0ed4, U04: после неудачной установки совпадение версий
+        # работающего ядра и диска не подтверждает смену (транзакция не
+        # закоммичена).
+        class RunningCoord(NullCoordinator):
+            def running_core_version(self) -> str | None:
+                return "1.0.0"
+
+        rel = tmp_path / "releases" / "B"
+        rel.mkdir(parents=True)
+        (rel / "meta.json").write_text(
+            json.dumps({"version": "2.0.0", "payload": {"marker": "B"}}),
+            encoding="utf-8")
+        (tmp_path / "install").mkdir()
+        (tmp_path / "install/marker").write_text("A", encoding="utf-8")
+        u = Updater(data_dir=tmp_path, active_version="1.0.0",
+                    coordinator=RunningCoord(),
+                    release_source=SimulatedReleaseSource(
+                        tmp_path / "releases"))
+        assert u.install("bad", "absent", "1.0.0")["phase"] == "failed"
+        status = u.status()
+        assert status["running_version"] == status["active_version"]
+        assert status["switch_confirmed"] is False
+
     def test_u11_status_rejects_extra_key(self, tmp_path: Path) -> None:
         # Аудит d5d0ed4, U11: status с лишним ключом отвергается — контракт
         # сервера и клиента совпадают.
