@@ -337,12 +337,18 @@ class SingBoxTun:
         return pid if pid > 0 else None
 
     def _running_pid(self) -> int | None:
-        """Pid живого процесса: сначала дескриптор, затем pid-файл."""
+        """Pid живого процесса: сначала дескриптор, затем pid-файл.
+
+        Аудит d5d0ed4, F07: pid-файловый pid сверяется с идентичностью —
+        устаревший pid (переустановлен чужим процессом) не считается
+        работающим ни в ``status``, ни в ``start``.
+        """
         mem = self._mem_pid()
         if mem is not None and self._is_alive(mem):
             return mem
         file_pid = self._read_pid()
-        if file_pid is not None and self._is_alive(file_pid):
+        if file_pid is not None and self._is_alive(file_pid) \
+                and not self._identity_mismatch(file_pid):
             return file_pid
         return None
 

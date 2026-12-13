@@ -104,12 +104,18 @@ class Tun2SocksTun:
         return pid if pid > 0 else None
 
     def _running_pid(self) -> int | None:
-        """Pid живого процесса: сначала дескриптор, затем state-файл."""
+        """Pid живого процесса: сначала дескриптор, затем state-файл.
+
+        Аудит d5d0ed4, F07: state-файловый pid сверяется с идентичностью —
+        устаревший pid (переустановлен чужим процессом) не считается
+        работающим ни в ``status``, ни в ``start``.
+        """
         mem = self._mem_pid()
         if mem is not None and self._alive(mem):
             return mem
         state_pid = self._pid()
-        if state_pid is not None and self._alive(state_pid):
+        if state_pid is not None and self._alive(state_pid) \
+                and not self._identity_mismatch(state_pid):
             return state_pid
         return None
 
