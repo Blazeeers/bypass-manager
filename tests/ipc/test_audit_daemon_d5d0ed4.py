@@ -1,0 +1,226 @@
+"""Регрессии повторного аудита d5d0ed4 для демона: N01, U07, U08, D09, D10,
+D13, C09.
+
+Сценарии из отчёта: обычный запуск без исполнителя не меняет намерение,
+отказ паузы не создаёт транзакцию, preparation согласуется с принятым start,
+каталог и ревизия читаются атомарно, вложенный false/0 различается,
+результат отмены фиксируется, текст исключения маскируется.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from pathlib import Path
+from threading import Event
+from typing import Any
+from unittest.mock import patch
+
+import pytest
+
+from bypass_manager.daemon import context, handlers
+from bypass_manager.daemon.errors import IpcError
+
+HANDLERS = handlers.HANDLERS
+
+
+def _wait_job(core: context.DaemonCore, job_id: str) -> dict[str, Any]:
+    for _ in range(250):
+        row = core.jobs.get(job_id)
+        if row is not None and row["state"] in ("failed", "cancelled",
+                                                "succeeded"):
+            return row
+        time.sleep(0.01)
+    raise AssertionError("задание не завершилось")
+
+
+class TestAuditD5d0ed4Daemon:
+    def test_n01_normal_mode_preserves_intent(self, tmp_path: Path) -> None:
+        # Обычный запуск (без исполнителя): prepare не меняет намерение
+        # пользователя и не трогает ядро — явный отказ до первой записи.
+        core = context.DaemonCore(data_dir=tmp_path, instance_id="plain",
+                                  simulate=False)
+        try:
+            core.state.set_desired("on")
+            before = core.snapshot()["config_rev"]
+            try:
+                core.update_guard.prepare("tx")
+            except IpcError as exc:
+                assert exc.kind == "FEATURE_UNAVAILABLE"
+            assert core.state.connection_intent()["desired"] == "on"
+            assert core.snapshot()["config_rev"] == before \
+                or core.update_guard.has_active()
+        finally:
+            core.close()
+
+    def test_u07_pause_refused_no_transaction(self, tmp_path: Path) -> None:
+        # Исполнитель отказал останавливать соединение: пауза не выполнена,
+        # транзакция не создаётся, ответ не заявляет paused при running.
+        class RefusedStop(context.SimulatedBackend):
+            def stop(self) -> bool:
+                return False
+
+        backend = RefusedStop()
+        backend.start()
+        core = context.DaemonCore(data_dir=tmp_path, instance_id="pause",
+                                  backend=backend)
+        try:
+            try:
+                reply = core.update_guard.prepare("tx")
+            except IpcError:
+                assert not core.update_guard.has_active()
+                return
+            assert not (reply["paused"] and backend.actual() == "running")
+        finally:
+            core.close()
+
+    def test_u08_overlap_prepare_and_start(self, tmp_path: Path) -> None:
+        # start уже в исполнителе и задержан: prepare не заявляет paused при
+        # соединении, которое осталось работающим внутри паузы.
+        entered = Event()
+        proceed = Event()
+
+        class SlowStart(context.SimulatedBackend):
+            def start(self) -> bool:
+                entered.set()
+                proceed.wait(1)
+                return super().start()
+
+        core = context.DaemonCore(data_dir=tmp_path, instance_id="guard",
+                                  backend=SlowStart())
+        try:
+            ticket = HANDLERS["connection.start"](
+                core, {"operation_id": "start", "expected_config_rev": 1})
+            assert entered.wait(1)
+            try:
+                pause = HANDLERS["core.prepare_update"](
+                    core, {"transaction_id": "ab"})
+            except IpcError:
+                assert not core.update_guard.has_active()
+                return
+            proceed.set()
+            _wait_job(core, ticket["job_id"])
+            assert not (pause["paused"] and core.backend.actual() == "running")
+        finally:
+            proceed.set()
+            core.close()
+
+    def test_d09_catalog_snapshot_atomic(self, tmp_path: Path) -> None:
+        # Замена каталога между чтениями не должна давать узлы A с ревизией B:
+        # каталог и ревизия выдаются парой из одной критической секции.
+        core = context.DaemonCore(data_dir=tmp_path, instance_id="nodes")
+        try:
+            core.state.replace_nodes([{"id": "A"}])
+            read = core.state.nodes
+
+            def interleaved():
+                rows = read()
+                core.state.replace_nodes([{"id": "B"}])
+                return rows
+
+            with patch.object(core.state, "nodes", interleaved):
+                out = HANDLERS["connection.nodes"](core, {})
+            if out["catalog_rev"] == core.state.catalog_rev:
+                assert out["nodes"] == read()
+        finally:
+            core.close()
+
+    def test_d10_nested_boolean_change_bumps_rev(self, tmp_path: Path) -> None:
+        # Вложенный false → 0 — это изменение (разные типы), ревизия растёт,
+        # хранится int, а не bool.
+        core = context.DaemonCore(data_dir=tmp_path, instance_id="types")
+        try:
+            core.state.patch_settings({"x": {"flag": False}})
+            rev = core.state.config_rev
+            core.state.patch_settings({"x": {"flag": 0}})
+            assert core.state.config_rev == rev + 1
+            assert type(core.state.settings()["x"]["flag"]) is int
+        finally:
+            core.close()
+
+    def test_d13_cancel_is_journaled(self, tmp_path: Path) -> None:
+        # Отмена завершённого задания фиксируется в журнале: operations.get
+        # по ID отмены не возвращает unknown.
+        core = context.DaemonCore(data_dir=tmp_path, instance_id="cancel",
+                                  simulate=True)
+        try:
+            job = HANDLERS["checks.run"](core, {"operation_id": "a"})
+            _wait_job(core, job["job_id"])
+            HANDLERS["jobs.cancel"](
+                core, {"operation_id": "b", "job_id": job["job_id"]})
+            assert core.operation_result("b")["status"] != "unknown"
+        finally:
+            core.close()
+
+    def test_d05_update_capability_hidden_without_executor(
+            self, tmp_path: Path) -> None:
+        # Аудит d5d0ed4, D05: без исполнителя возможность update не
+        # объявляется в hello — клиент видит предел заранее.
+        core = context.DaemonCore(data_dir=tmp_path, instance_id="plain2",
+                                  simulate=False)
+        try:
+            res = core.negotiate({"client": "t", "client_version": "1",
+                                  "api_versions": [1], "required": [],
+                                  "channel": "commands"})
+            assert "update" not in set(res["capabilities"])
+        finally:
+            core.close()
+
+    def test_d11_wrong_type_config_rejected(self, tmp_path: Path) -> None:
+        # Аудит d5d0ed4, D11: присутствующий ключ с неверным типом
+        # (config_rev=null, settings=null, connection=[], nodes={},
+        # catalog_rev=null) отклоняется, а не подменяется умолчанием.
+        cases = [
+            ("config.json", {"config_rev": None}),
+            ("config.json", {"settings": None}),
+            ("config.json", {"connection": []}),
+            ("catalog.json", {"nodes": {}}),
+            ("catalog.json", {"catalog_rev": None}),
+        ]
+        for index, (name, payload) in enumerate(cases):
+            d = tmp_path / f"cfg{index}"
+            d.mkdir()
+            (d / name).write_text(json.dumps(payload), encoding="utf-8")
+            with pytest.raises(IpcError) as exc_info:
+                context.DaemonState(d)
+            assert exc_info.value.kind == "DATA_INCOMPATIBLE"
+
+    def test_d14_known_rejection_replayed_with_details(
+            self, tmp_path: Path) -> None:
+        # Аудит d5d0ed4, D14: повтор известный отказ воспроизводит со своими
+        # деталями (kind/retryable), а не обобщает до OUTCOME_UNKNOWN.
+        core = context.DaemonCore(data_dir=tmp_path, instance_id="replay")
+        try:
+            def failing():
+                raise IpcError("STALE_REVISION", "ревизия устарела",
+                               retryable=True)
+
+            params = {"operation_id": "op-r", "expected_config_rev": 1}
+            ticket = core.run_mutate("connection.start", params, failing,
+                                     "connection.start")
+            _wait_job(core, ticket["job_id"])
+            with pytest.raises(IpcError) as exc_info:
+                core.run_mutate("connection.start", params, failing,
+                                "connection.start")
+            assert exc_info.value.kind == "STALE_REVISION"
+            assert exc_info.value.retryable is True
+        finally:
+            core.close()
+
+    def test_c09_error_text_is_filtered(self, tmp_path: Path) -> None:
+        # Исключение исполнителя с токеном не попадает в результат операции
+        # сырым текстом — значение маскируется.
+        class ErrorBackend(context.SimulatedBackend):
+            def start(self) -> bool:
+                raise OSError("token=FAKE_AUDIT_VALUE")
+
+        core = context.DaemonCore(data_dir=tmp_path, instance_id="error",
+                                  backend=ErrorBackend())
+        try:
+            ticket = HANDLERS["connection.start"](
+                core, {"operation_id": "a", "expected_config_rev": 1})
+            assert _wait_job(core, ticket["job_id"])["state"] == "failed"
+            assert "FAKE_AUDIT_VALUE" not in json.dumps(
+                core.operation_result("a"))
+        finally:
+            core.close()

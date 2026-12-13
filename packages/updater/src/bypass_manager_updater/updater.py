@@ -15,7 +15,9 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
+import sys
 import threading
 import time
 import uuid
@@ -35,6 +37,7 @@ from .phases import (
     PHASE_STAGING,
     PHASE_SWITCHING,
     PHASE_VERIFYING,
+    TERMINAL_PHASES,
     UNINTERRUPTIBLE,
     assert_transition,
     needs_rollback,
@@ -47,10 +50,66 @@ INSTALL_DIRNAME = "install"
 STAGING_DIRNAME = "staging"
 BACKUP_DIRNAME = "backup"
 
+#: Фазы публикации, прерванные аварией: установка может быть пуста.
+_INTERRUPTIBLE_PUBLISH = (PHASE_BACKED_UP, PHASE_SWITCHING, PHASE_VERIFYING)
+
 
 def _dir_has_files(path: Path) -> bool:
     """Есть ли в каталоге (рекурсивно) хотя бы один файл (аудит c2dbaa8, U02)."""
     return any(child.is_file() for child in path.rglob("*"))
+
+
+def _dir_has_data(path: Path) -> bool:
+    """Есть ли хотя бы один файл ненулевой длины (аудит d5d0ed4, U02).
+
+    Выпуск из файлов нулевой длины не содержит ядра — равенство двух пустых
+    наборов контрольных сумм ничего не доказывает, а прежний маркер теряется.
+    """
+    return any(child.is_file() and child.stat().st_size > 0
+               for child in path.rglob("*"))
+
+
+class _CatalogLock:
+    """Владелец каталога обновлятора на уровне ОС (аудит d5d0ed4, U03).
+
+    ``threading.Lock`` сериализует потоки одного процесса, но два процесса
+    обновлятора на одном каталоге пишут несовместимые результаты. Блокировка
+    файла захватывается ДО чтения журнала и на всё время изменения файлов;
+    ОС снимает её при выходе процесса, поэтому «осиротевшая» блокировка не
+    зависает.
+    """
+
+    def __init__(self, path: Path) -> None:
+        self._path = path
+        self._fh: Any = None
+
+    def acquire(self) -> None:
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        self._fh = self._path.open("a+")
+        if sys.platform == "win32":
+            import msvcrt
+            msvcrt.locking(self._fh.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(self._fh.fileno(), fcntl.LOCK_EX)
+        self._fh.seek(0)
+        self._fh.truncate()
+        self._fh.write(f"{os.getpid()}\n")
+        self._fh.flush()
+
+    def release(self) -> None:
+        if self._fh is None:
+            return
+        try:
+            if sys.platform == "win32":
+                import msvcrt
+                self._fh.seek(0)
+                msvcrt.locking(self._fh.fileno(), msvcrt.LK_UNLCK, 1)
+        except OSError:
+            pass
+        finally:
+            self._fh.close()
+            self._fh = None
 
 
 class UpdateError(Exception):
@@ -132,9 +191,70 @@ class Updater:
         # Аудит c2dbaa8, U03: единый владелец операций установки и отката на
         # каталог — install и rollback не могут исполняться одновременно.
         self._op_lock = threading.Lock()
+        # Аудит d5d0ed4, U03: владелец каталога на уровне ОС — до чтения
+        # журнала и на всё время изменения файлов (два процесса).
+        self._catalog_lock = _CatalogLock(self._data_dir / "updater.lock")
         # Аудит c2dbaa8, U05: история установки и возможность отката
         # переживают перезапуск — транзакция восстанавливается с диска.
         self._transaction: Transaction | None = self._load_transaction()
+        # Аудит d5d0ed4, U05: последняя ПОДТВЕРЖДЁННАЯ установка отдельно от
+        # последней попытки — провал новой попытки (кандидат не найден) не
+        # лишает команду отката доступа к предыдущей рабочей версии.
+        self._last_committed: Transaction | None = None
+        self._reconcile_on_start()
+
+    def _reconcile_on_start(self) -> None:
+        """Сверить журнал, установку и копию до приёма команд (U05).
+
+        Аргумент ``--active-version`` может противоречить журналу: версия на
+        диске — зафиксированная транзакция, она и важнее. Прерванную публикацию
+        (авария между удалением и копированием) восстанавливаем из копии.
+        """
+        if self._transaction is None:
+            return
+        if self._transaction.phase == PHASE_COMMITTED:
+            if self._transaction.version:
+                self._active_version = self._transaction.version
+            self._last_committed = self._transaction
+        elif self._transaction.phase in _INTERRUPTIBLE_PUBLISH:
+            self._recover_incomplete_switch()
+
+    def _recover_incomplete_switch(self) -> None:
+        """Восстановить install из копии, если публикация прервалась (U05)."""
+        if self._install_dir.exists() and _dir_has_files(self._install_dir):
+            return  # установка на месте — публикация успела завершиться
+        if not self._backup_dir.exists() or not self._backup_checksum_path.exists():
+            return  # нечего восстанавливать — install не трогаем
+        try:
+            expected = self._backup_checksum_path.read_text(
+                encoding="utf-8").strip()
+            if not expected or compute_checksum(self._backup_dir) != expected:
+                return  # копия нецела — не восстанавливаем вслепую
+        except OSError:
+            return
+        try:
+            self._restore_backup(self._backup_dir)
+            if self._transaction is not None and self._transaction.previous_version:
+                self._active_version = self._transaction.previous_version
+        except (UpdateError, OSError):
+            pass
+
+    def _reload_state(self) -> None:
+        """Перечитать журнал и подтверждённую установку с диска (U03).
+
+        Вызывается под блокировкой каталога перед изменением. Подтверждённая
+        транзакция с диска становится целью отката — иначе два объекта на
+        одном каталоге используют устаревшую транзакцию и пишут несовместимый
+        итог. Незавершённую транзакцию в памяти НЕ затираем: она относится к
+        текущей операции этого объекта (например, застывшая публикация).
+        """
+        disk = self._load_transaction()
+        if disk is not None and disk.phase == PHASE_COMMITTED:
+            self._last_committed = disk
+        in_progress = self._transaction is not None and \
+            self._transaction.phase not in TERMINAL_PHASES
+        if not in_progress:
+            self._transaction = disk
 
     def _load_transaction(self) -> Transaction | None:
         """Восстановить транзакцию с диска; битый журнал — как отсутствующий."""
@@ -243,10 +363,17 @@ class Updater:
                 allow_interrupt: bool = False) -> dict[str, Any]:
         """Установить выпуск транзакцией с откатом при сбое."""
         # Аудит c2dbaa8, U03: установка и откат — один владелец на каталог.
+        # Аудит d5d0ed4, U03: плюс владелец на уровне ОС и перечитывание
+        # журнала с диска после захвата — состояние берётся актуальное.
         with self._op_lock:
-            return self._install_locked(operation_id, release_id,
-                                        expected_active_version,
-                                        allow_interrupt)
+            self._catalog_lock.acquire()
+            try:
+                self._reload_state()
+                return self._install_locked(operation_id, release_id,
+                                            expected_active_version,
+                                            allow_interrupt)
+            finally:
+                self._catalog_lock.release()
 
     def _install_locked(self, operation_id: str, release_id: str,
                         expected_active_version: str,
@@ -255,11 +382,20 @@ class Updater:
         # с тем же operation_id возвращает прежний результат и НЕ исполняет
         # транзакцию заново (иначе координатор получал второй prepare/abort,
         # а итог противоречил действующей версии и маркеру на диске).
+        # Аудит d5d0ed4, U09: сверяется отпечаток команды — тот же
+        # operation_id с ДРУГИМ выпуском/версией это конфликт, а не повтор.
         if self._transaction is not None and \
                 self._transaction.operation_id == operation_id and \
                 self._transaction.phase in (PHASE_COMMITTED,
                                             PHASE_ROLLED_BACK,
                                             PHASE_FAILED):
+            if self._transaction.release_id != release_id or \
+                    self._transaction.previous_version != expected_active_version:
+                raise UpdateError(
+                    "operation_id уже использован для другого запроса "
+                    f"({self._transaction.release_id} @ "
+                    f"{self._transaction.previous_version})",
+                    kind="OPERATION_CONFLICT")
             return self._transaction.to_dict()
         if self._transaction is not None and \
                 self._transaction.phase not in (PHASE_COMMITTED,
@@ -315,7 +451,9 @@ class Updater:
         # двух пустых наборов контрольных сумм не доказывает наличие ядра.
         # Минимальный состав проверяется ДО паузы демона: отказ сохраняет
         # действующую версию и последнюю пригодную копию нетронутыми.
-        if not _dir_has_files(release.staged_path):
+        # Аудит d5d0ed4, U02: выпуск из файлов нулевой длины тоже не ядро.
+        if not _dir_has_files(release.staged_path) \
+                or not _dir_has_data(release.staged_path):
             raise UpdateError(
                 f"выпуск {release.release_id} пуст — установка отклонена",
                 kind="DATA_INCOMPATIBLE")
@@ -342,6 +480,10 @@ class Updater:
 
     def _switching(self, transaction: Transaction, release: Release) -> None:
         self._set_phase(transaction, PHASE_SWITCHING)
+        # Аудит d5d0ed4, U05: намерение публикации — на диск ДО необратимого
+        # удаления install. Авария между удалением и копированием должен
+        # распознавать следующий запуск (_reconcile_on_start).
+        self._save_transaction(transaction)
         assert release.staged_path is not None
         if self._install_dir.exists():
             shutil.rmtree(self._install_dir)
@@ -372,6 +514,8 @@ class Updater:
         # Аудит c2dbaa8, U05: зафиксированная транзакция сохраняется —
         # откат к предыдущей версии возможен и после перезапуска.
         self._save_transaction(transaction)
+        # Аудит d5d0ed4, U05: подтверждённая установка — цель отката.
+        self._last_committed = transaction
 
     # -- откат ---------------------------------------------------------------
 
@@ -386,13 +530,32 @@ class Updater:
         """
         # Аудит c2dbaa8, U03: откат — тот же владелец операций, что и
         # установка; одновременные откат и установка дают противоречивый
-        # итог только при раздельных владельцах.
+        # итог только при раздельных владельцах. Аудит d5d0ed4, U03: плюс
+        # владелец на уровне ОС и перечитывание журнала — устаревший запрос
+        # отвергается без изменения чужого результата.
         with self._op_lock:
-            return self._rollback_locked(operation_id, transaction_id)
+            self._catalog_lock.acquire()
+            try:
+                self._reload_state()
+                return self._rollback_locked(operation_id, transaction_id)
+            finally:
+                self._catalog_lock.release()
+
+    def _rollback_target(self) -> Transaction | None:
+        """Транзакция, на которую нацелен откат (аудит d5d0ed4, U05).
+
+        Незавершённая транзакция — она (снятие паузы + восстановление). Иначе
+        — последняя ПОДТВЕРЖДЁННАЯ установка: провал новой попытки не должен
+        лишать отката доступа к предыдущей рабочей версии.
+        """
+        if self._transaction is not None and \
+                self._transaction.phase not in TERMINAL_PHASES:
+            return self._transaction
+        return self._last_committed
 
     def _rollback_locked(self, operation_id: str,
                          transaction_id: str | None) -> dict[str, Any]:
-        transaction = self._transaction
+        transaction = self._rollback_target()
         if transaction is None:
             raise UpdateError("нет транзакции для отката")
         if transaction_id is not None and \
@@ -425,6 +588,10 @@ class Updater:
         transaction.finished_at = time.time()
         # Аудит c2dbaa8, U05: итог отката сохраняется на диск.
         self._save_transaction(transaction)
+        # Аудит d5d0ed4, U05: после отката подтверждённая установка больше не
+        # цель отката; текущей становится откатанная транзакция.
+        self._last_committed = None
+        self._transaction = transaction
         return transaction.to_dict()
 
     def _restore_backup(self, backup_path: Path) -> None:
@@ -437,15 +604,27 @@ class Updater:
                 "резервная копия отсутствует — откат невозможен, "
                 "действующая установка сохранена",
                 kind="DATA_INCOMPATIBLE")
-        if self._backup_checksum_path.exists():
-            expected = self._backup_checksum_path.read_text(
-                encoding="utf-8").strip()
-            actual = compute_checksum(backup_path)
-            if expected and actual != expected:
-                raise UpdateError(
-                    "резервная копия повреждена — откат невозможен, "
-                    "действующая установка сохранена",
-                    kind="VERIFY_FAILED")
+        # Аудит d5d0ed4, U01: контрольная сумма ОБЯЗАТЕЛЬНА. Неполная копия
+        # без суммы (или с пустой) не восстанавливается — иначе в install
+        # попал бы обрезанный набор файлов.
+        if not self._backup_checksum_path.exists():
+            raise UpdateError(
+                "нет контрольной суммы резервной копии — откат невозможен, "
+                "действующая установка сохранена",
+                kind="DATA_INCOMPATIBLE")
+        expected = self._backup_checksum_path.read_text(
+            encoding="utf-8").strip()
+        if not expected:
+            raise UpdateError(
+                "контрольная сумма резервной копии пуста — откат невозможен, "
+                "действующая установка сохранена",
+                kind="DATA_INCOMPATIBLE")
+        actual = compute_checksum(backup_path)
+        if actual != expected:
+            raise UpdateError(
+                "резервная копия повреждена — откат невозможен, "
+                "действующая установка сохранена",
+                kind="VERIFY_FAILED")
         # Восстановление в отдельный каталог и атомарная замена: при сбое
         # копия не трогает активную установку.
         restore_dir = self._data_dir / "restore"
@@ -455,9 +634,18 @@ class Updater:
         old_dir = self._data_dir / "install.old"
         if old_dir.exists():
             shutil.rmtree(old_dir)
-        if self._install_dir.exists():
+        had_install = self._install_dir.exists()
+        if had_install:
             self._install_dir.rename(old_dir)
-        restore_dir.rename(self._install_dir)
+        # Аудит d5d0ed4, U01: публикация восстановленной копии — вторая
+        # операция. При её сбое рабочий каталог немедленно возвращается,
+        # путь запуска не остаётся без файлов.
+        try:
+            restore_dir.rename(self._install_dir)
+        except OSError:
+            if had_install and old_dir.exists():
+                old_dir.rename(self._install_dir)
+            raise
         if old_dir.exists():
             shutil.rmtree(old_dir)
 

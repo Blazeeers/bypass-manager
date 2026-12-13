@@ -211,3 +211,48 @@ class TestAuditC2dbaa8:
         assert len(ports) == len(set(ports)), ports
         assert xrayconfig.safe_int(cfg["inbounds"][0]["port"]) \
             == xrayconfig.SOCKS_PORT
+
+
+class TestAuditD5d0ed4:
+    """Регрессии повторного аудита d5d0ed4 (R01 — префикс-коллизия)."""
+
+    def test_r01_prefix_collision_does_not_pull_direct_outbound(self) -> None:
+        # Шаблон «b?» раскрывается в тег ноды «b1», но Xray сопоставляет
+        # селектор по префиксу среди ВСЕХ выходов: freedom «b1-direct» тоже
+        # подошёл бы под «b1» и тянул бы трафик напрямую. Ни один селектор
+        # группы не должен быть префиксом служебного выхода.
+        source = {
+            "outbounds": [{"tag": "b1-direct", "protocol": "freedom"},
+                          {"tag": "b1", "protocol": "vless"}],
+            "routing": {"rules": [{"balancerTag": "pool", "network": "tcp,udp"}],
+                        "balancers": [{"tag": "pool", "selector": ["b?"]}]},
+        }
+        out, warnings = xrayconfig.transform_subscription_config(
+            source, ["b1"], node_index=-1)
+        for group in out["routing"].get("balancers", []):
+            assert not any("b1-direct".startswith(s) for s in group["selector"])
+        # Прямой выход не тронут, нода осталась в группе под внутренним тегом.
+        tags = {o["tag"] for o in out["outbounds"]}
+        assert "b1-direct" in tags
+        node_tag = next(o["tag"] for o in out["outbounds"]
+                        if o.get("protocol") == "vless")
+        assert node_tag != "b1"
+        assert out["routing"]["balancers"][0]["selector"] == [node_tag]
+        assert any("внутренний тег" in w for w in warnings), warnings
+
+    def test_r01_no_collision_leaves_tags_untouched(self) -> None:
+        # Контроль: тег ноды НЕ является префиксом служебного выхода —
+        # переименования нет, состав группы прежний.
+        cfg, warnings = xrayconfig.transform_subscription_config(
+            _glob_cfg(), ["a", "b"], node_index=-1)
+        assert cfg["routing"]["balancers"][0]["selector"] == ["b"]
+        assert not any("внутренний тег" in w for w in warnings), warnings
+
+    def test_r06_port_ceiling_unique(self) -> None:
+        # Аудит d5d0ed4, R06: два SOCKS при socks_port=65535 не должны
+        # получить один порт — поиск свободного во всём диапазоне.
+        data = {"inbounds": [{"protocol": "socks"}, {"protocol": "socks"}]}
+        out, _ = xrayconfig.transform_subscription_config(
+            data, [], socks_port=65535)
+        ports = [row["port"] for row in out["inbounds"]]
+        assert len(ports) == len(set(ports)), ports

@@ -153,6 +153,91 @@ def resolve_glob_selectors(cfg: dict, node_tags: list[str]) -> list[str]:
     return warnings
 
 
+def resolve_prefix_collisions(cfg: dict,
+                              node_tags: list[str]) -> tuple[list[str], list[str]]:
+    """Убрать прямое соединение через ноду-префикс служебного выхода (R01).
+
+    Xray сопоставляет ``selector`` балансировщика/наблюдателя по ПРЕФИКСУ
+    среди ВСЕХ выходов. После раскрытия шаблонов селектор равен тегу ноды, и
+    если у подписки есть служебный выход (freedom/direct/block), чей тег
+    начинается с тега ноды (``b1`` и ``b1-direct``), Xray затягивает прямой
+    выход в группу — часть трафика уходит мимо туннеля, хотя ``xray -test``
+    конфиг принимает. Для каждой такой ноды назначаем внутренний тег, который
+    не является префиксом ни одного служебного выхода, и обновляем все ссылки
+    (outboundTag правил, selector/fallbackTag балансировщиков, subjectSelector
+    наблюдателей). Возвращает ``(node_tags, warnings)``.
+    """
+    warnings: list[str] = []
+    outbounds = cfg.get("outbounds")
+    outbounds = outbounds if isinstance(outbounds, list) else []
+    all_tags = [str(o["tag"]) for o in outbounds
+                if isinstance(o, dict) and o.get("tag")]
+    node_set = set(node_tags)
+    service_tags = [t for t in all_tags if t not in node_set]
+
+    routing = cfg.get("routing")
+    routing = routing if isinstance(routing, dict) else {}
+    selector_entries: set[str] = set()
+    for bal in routing.get("balancers") or []:
+        if isinstance(bal, dict):
+            selector_entries.update(as_selectors(bal.get("selector")))
+    for key in ("observatory", "burstObservatory"):
+        obs = cfg.get(key)
+        if isinstance(obs, dict):
+            selector_entries.update(as_selectors(obs.get("subjectSelector")))
+
+    # Переименовываем только ноды, которые реально стоят в селекторе И чей
+    # тег — префикс служебного выхода. Нода без селектора префиксного
+    # соединения не даёт, служебный выход переименовывать нельзя на него
+    # ссылаются явные правила.
+    colliding = [t for t in node_tags
+                 if t in selector_entries
+                 and any(s.startswith(t) for s in service_tags)]
+    if not colliding:
+        return list(node_tags), warnings
+
+    used = set(all_tags)
+    renames: dict[str, str] = {}
+    for t in colliding:
+        base = f"{t}-internal"
+        candidate = base
+        suffix = 2
+        while (candidate in used
+               or any(s.startswith(candidate) for s in service_tags)):
+            candidate = f"{base}-{suffix}"
+            suffix += 1
+        used.add(candidate)
+        renames[t] = candidate
+        warnings.append(
+            f"нода «{t}» — префикс служебного выхода: Xray затянул бы его в "
+            f"группу и пустил бы трафик напрямую. Присвоен внутренний тег "
+            f"«{candidate}»")
+
+    def _rename(value):
+        return renames.get(value, value)
+
+    for o in outbounds:
+        if isinstance(o, dict) and o.get("tag") in renames:
+            o["tag"] = renames[o["tag"]]
+    for rule in routing.get("rules") or []:
+        if isinstance(rule, dict) and rule.get("outboundTag") in renames:
+            rule["outboundTag"] = renames[rule["outboundTag"]]
+    for bal in routing.get("balancers") or []:
+        if not isinstance(bal, dict):
+            continue
+        if isinstance(bal.get("selector"), list):
+            bal["selector"] = [_rename(s) for s in bal["selector"]]
+        if bal.get("fallbackTag") in renames:
+            bal["fallbackTag"] = renames[bal["fallbackTag"]]
+    for key in ("observatory", "burstObservatory"):
+        obs = cfg.get(key)
+        if isinstance(obs, dict) and isinstance(obs.get("subjectSelector"), list):
+            obs["subjectSelector"] = [_rename(s)
+                                      for s in obs["subjectSelector"]]
+
+    return [renames.get(t, t) for t in node_tags], warnings
+
+
 def balancer_selects_nodes(bal: dict, node_tags: list[str]) -> bool:
     """Покрывает ли selector ЭТОГО балансировщика хотя бы одну реальную ноду."""
     if not node_tags or not isinstance(bal, dict):
@@ -320,8 +405,16 @@ def transform_subscription_config(
             port = safe_int(inb.get("port"), 0)
         if port <= 0:
             return  # порт не задан и не выводится из базы — не трогаем
-        while port in used_ports and port < 65535:
-            port += 1
+        if port in used_ports:
+            # Аудит d5d0ed4, R06: поиск свободного порта во всём разрешённом
+            # диапазоне. Инкремент до потолка оставлял дубликат (два SOCKS при
+            # 65535 получали один и тот же порт).
+            while port in used_ports and port < 65535:
+                port += 1
+            if port in used_ports:
+                port = 1
+                while port in used_ports and port <= 65535:
+                    port += 1
         used_ports.add(port)
         inb["port"] = port
 
@@ -376,6 +469,14 @@ def transform_subscription_config(
             suffix += 1
         outbounds.append({"tag": block_tag, "protocol": "blackhole"})
     cfg["outbounds"] = outbounds
+
+    # R01 (аудит d5d0ed4): до публикации конфигурации снимаем коллизию
+    # префиксов — нода, чей тег совпадает с началом служебного выхода,
+    # получает внутренний тег. Делается после добавления block-выхода: он
+    # тоже служебный и должен участвовать в проверке. nd перепривязывается —
+    # вся логика выбора ниже работает уже с новыми тегами.
+    nd, collision_warnings = resolve_prefix_collisions(cfg, nd)
+    warnings += collision_warnings
 
     target = nd[node_index] if node_index >= 0 else ""
     if not target and balancer_rules and not has_balancers:

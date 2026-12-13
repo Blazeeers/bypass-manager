@@ -35,13 +35,25 @@ _MISSING = object()
 
 
 def _values_equal(a: Any, b: Any) -> bool:
-    """Равенство с учётом типа (аудит c2dbaa8, D10).
+    """Равенство с учётом типа, рекурсивно (аудит c2dbaa8, D10; d5d0ed4, D10).
 
     Проверка типа отделяет ``false`` от ``0`` (bool против int) и ``null``
     от ``0``; сравнение ``==`` — сами значения. Иначе замена ``false`` на
     ``0`` прошла бы как «без изменений» и ревизия не выросла бы.
+    Аудит d5d0ed4, D10: сравнение рекурсивно для вложенных объектов и
+    списков — ``{"flag": false}`` против ``{"flag": 0}`` раньше считалось
+    равенством (``False == 0``), и правка терялась без роста ревизии.
     """
-    return type(a) is type(b) and a == b
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, dict):
+        return (a.keys() == b.keys()
+                and all(_values_equal(a[k], b[k]) for k in a))
+    if isinstance(a, list):
+        return (len(a) == len(b)
+                and all(_values_equal(x, y)
+                        for x, y in zip(a, b, strict=False)))
+    return a == b
 
 
 def _migrate_nested_settings(settings: dict[str, Any]) -> dict[str, Any]:
@@ -136,25 +148,33 @@ class DaemonState:
 
     @staticmethod
     def _validate_config(data: dict[str, Any]) -> None:
-        """Проверить структуру конфига (аудит c2dbaa8, D11).
+        """Проверить структуру конфига (аудит c2dbaa8, D11; d5d0ed4, D11).
 
         Неверная ревизия, настройки или режим — ``DATA_INCOMPATIBLE``:
         исходные байты сохраняются, молчаливый сброс запрещён (иначе
         последующая запись закрепила бы сброс).
+        Аудит d5d0ed4, D11: отсутствие ключа и неверный тип различаются —
+        присутствующий ключ с неверным значением (``config_rev=null``,
+        ``settings=null``, ``connection=[]``) отклоняется, а не подменяется
+        умолчанием.
         """
-        rev = data.get("config_rev")
-        if rev is not None:
+        if "config_rev" in data:
+            rev = data["config_rev"]
             if isinstance(rev, bool) or not isinstance(rev, int) or rev < 1:
                 raise IpcError(
                     "DATA_INCOMPATIBLE",
                     f"config.json: config_rev — положительное целое, "
                     f"получено {rev!r}")
-        settings = data.get("settings")
-        if settings is not None and not isinstance(settings, dict):
+        if "settings" in data and not isinstance(data["settings"], dict):
             raise IpcError(
                 "DATA_INCOMPATIBLE",
                 f"config.json: settings — объект, получено "
-                f"{type(settings).__name__}")
+                f"{type(data['settings']).__name__}")
+        if "connection" in data and not isinstance(data["connection"], dict):
+            raise IpcError(
+                "DATA_INCOMPATIBLE",
+                f"config.json: connection — объект, получено "
+                f"{type(data['connection']).__name__}")
         conn = data.get("connection")
         if isinstance(conn, dict):
             desired = conn.get("desired")
@@ -172,8 +192,22 @@ class DaemonState:
 
     def _load_catalog(self) -> dict[str, Any]:
         data = self._read_json(self._catalog_path, _default_catalog())
-        if not isinstance(data.get("nodes"), list):
-            data["nodes"] = []
+        # Аудит d5d0ed4, D11: каталог и версия формата — отсутствие ключа и
+        # неверный тип различаются; присутствующий ключ с неверным значением
+        # отклоняется, а не подменяется умолчанием.
+        if "nodes" in data and not isinstance(data["nodes"], list):
+            raise IpcError(
+                "DATA_INCOMPATIBLE",
+                f"catalog.json: nodes — список, получено "
+                f"{type(data['nodes']).__name__}")
+        if "catalog_rev" in data:
+            rev = data["catalog_rev"]
+            if isinstance(rev, bool) or not isinstance(rev, int) or rev < 1:
+                raise IpcError(
+                    "DATA_INCOMPATIBLE",
+                    f"catalog.json: catalog_rev — положительное целое, "
+                    f"получено {rev!r}")
+        data.setdefault("nodes", [])
         data["catalog_rev"] = int(data.get("catalog_rev") or 1)
         return data
 
@@ -277,6 +311,17 @@ class DaemonState:
     def nodes(self) -> list[dict[str, Any]]:
         with self._lock:
             return copy.deepcopy(self._catalog["nodes"])
+
+    def nodes_with_rev(self) -> tuple[list[dict[str, Any]], int]:
+        """Каталог узлов И их ревизия в одной операции (аудит d5d0ed4, D09).
+
+        Раньше ``connection.nodes`` брал список узлов и ``catalog_rev``
+        отдельными захватами блокировки: между ними входило изменение
+        каталога, и ответ содержал старые узлы вместе с новой ревизией.
+        """
+        with self._lock:
+            return (copy.deepcopy(self._catalog["nodes"]),
+                    int(self._catalog["catalog_rev"]))
 
     def find_node(self, node_id: str) -> dict[str, Any] | None:
         with self._lock:

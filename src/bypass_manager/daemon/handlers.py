@@ -20,6 +20,7 @@ from bypass_manager import __version__ as CORE_VERSION
 from . import protocol, registry
 from .context import DaemonCore
 from .errors import IpcError
+from .journal import OP_COMPLETED, fingerprint
 
 #: Безопасное представление скрытого значения (аудит c2dbaa8, C09).
 _MASK_PLACEHOLDER = "***"
@@ -110,7 +111,16 @@ def handle_jobs_get(core: DaemonCore, params: dict[str, Any]) -> dict[str, Any]:
 
 
 def handle_jobs_cancel(core: DaemonCore, params: dict[str, Any]) -> dict[str, Any]:
-    return core.jobs.cancel(params["job_id"])
+    result = core.jobs.cancel(params["job_id"])
+    # Аудит d5d0ed4, D13: результат отмены фиксируется в журнале, в том
+    # числе когда отменять уже нечего (задание терминально) — иначе
+    # operations.get по ID отмены возвращает unknown.
+    operation_id = params.get("operation_id")
+    if operation_id:
+        core.journal.record_operation(
+            str(operation_id), "jobs.cancel",
+            fingerprint("jobs.cancel", params), OP_COMPLETED, result)
+    return result
 
 
 def handle_operations_get(core: DaemonCore, params: dict[str, Any]) -> dict[str, Any]:
@@ -179,8 +189,10 @@ def handle_profiles_apply(core: DaemonCore, params: dict[str, Any]) -> dict[str,
 
 
 def handle_connection_nodes(core: DaemonCore, params: dict[str, Any]) -> dict[str, Any]:
-    return {"nodes": core.state.nodes(),
-            "catalog_rev": core.state.catalog_rev}
+    # Аудит d5d0ed4, D09: каталог и ревизия — одна критическая секция, иначе
+    # замена каталога между чтениями дала бы узлы A с ревизией B.
+    nodes, catalog_rev = core.state.nodes_with_rev()
+    return {"nodes": nodes, "catalog_rev": catalog_rev}
 
 
 # -- Соединение -------------------------------------------------------------

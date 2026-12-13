@@ -866,8 +866,12 @@ def _strategy_install_world(tmp_path: Path, with_home: bool = True) -> dict:
         text = text.replace(old, new)
     script.write_text(text, encoding="utf-8")
     # Аудит c2dbaa8, Q06: id/getent изолированы — домашний каталог из tmp,
-    # системный home не читается.
-    _stub(bindir, "id", "echo testuser")
+    # системный home не читается. Аудит d5d0ed4, Q06: подмена id обязана
+    # различать вызовы — сценарий зовёт `id -u` (числовое сравнение) и
+    # `id -nu 1000` (имя пользователя); прежняя подмена печатала testuser на
+    # оба вызова и ломала сравнение `integer expression expected`.
+    _stub(bindir, "id",
+          'case "$1" in -u) echo 0 ;; -nu) echo testuser ;; *) exit 1 ;; esac')
     if with_home:
         _stub(bindir, "getent",
               f'echo "testuser:x:1000:1000::{home}:/bin/sh"')

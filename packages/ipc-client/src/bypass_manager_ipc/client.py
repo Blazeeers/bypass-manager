@@ -140,6 +140,13 @@ class IpcClient:
                              "method": method, "params": params})
             while True:
                 msg = self._conn.recv_message(timeout)
+                # Аудит d5d0ed4, N02: тайм-аут ожидания — это None, а не
+                # сообщение. Дедлайн команды истёк — документированная ошибка
+                # клиента, а не AttributeError на None. Мутация с неизвестным
+                # результатом не повторяется вслепую: сверяйте operation_id.
+                if msg is None:
+                    raise TimeoutError(
+                        f"тайм-аут команды {method}: ответ не получен")
                 if msg.get("id") != request_id:
                     continue  # чужих ответов на командном канале не бывает
                 if "error" in msg:
@@ -327,6 +334,15 @@ class _EventStream:
             if event_msg.get("method") == "event":
                 params = event_msg.get("params", {})
                 seq = params.get("seq")
+                # Аудит d5d0ed4, C05: непрерывность каждого события
+                # проверяется ДО вызова обработчика — разрыв (seq=4 после
+                # seq=1) требует пересинхронизации, а не принятия как нового
+                # курсора (иначе приложение пропускает события молча).
                 if isinstance(seq, int):
+                    if seq != self._after_seq + 1:
+                        raise IpcClientError(
+                            "RESYNC_REQUIRED",
+                            f"разрыв последовательности событий: ожидалось "
+                            f"{self._after_seq + 1}, получено {seq}")
                     self._after_seq = seq
                 self._callback(params)

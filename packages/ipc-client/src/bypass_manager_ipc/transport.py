@@ -69,7 +69,7 @@ class ClientConnection:
             raise CoreOfflineError(f"соединение разорвано при отправке: {exc}"
                                    ) from exc
 
-    def recv_message(self, timeout: float | None = None) -> dict[str, Any]:
+    def recv_message(self, timeout: float | None = None) -> dict[str, Any] | None:
         """Прочитать одно сообщение; ``None`` при тайм-ауте, сбой — offline.
 
         Аудит c2dbaa8:

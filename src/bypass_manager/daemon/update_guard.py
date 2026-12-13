@@ -48,17 +48,38 @@ class UpdateGuard:
 
     def prepare(self, transaction_id: str) -> dict[str, Any]:
         """Начать транзакцию: пауза соединения + снимок для отката."""
-        with self._lock:
-            active = [t for t in self._tx.values() if t["state"] in TX_ACTIVE]
-            if active:
-                raise IpcError(
-                    "UPDATE_IN_PROGRESS",
-                    "Обновление уже идёт — дождитесь завершения.",
-                    data={"transaction_id": active[0]["transaction_id"]},
-                    retryable=True)
-            intent = self._core.state.connection_intent()
-            self._core.state.set_desired("off")
-            self._core.backend.stop()
+        # Аудит d5d0ed4, U08: пауза согласуется с уже принятыми мутациями под
+        # mutation_lock — запущенный start не оставит соединение работающим
+        # внутри паузы. Порядок блокировок mutation_lock → self._lock
+        # совпадает с run_mutate (барьер has_active), взаимной блокировки нет.
+        with self._core.mutation_lock:
+            with self._lock:
+                active = [t for t in self._tx.values()
+                          if t["state"] in TX_ACTIVE]
+                if active:
+                    raise IpcError(
+                        "UPDATE_IN_PROGRESS",
+                        "Обновление уже идёт — дождитесь завершения.",
+                        data={"transaction_id": active[0]["transaction_id"]},
+                        retryable=True)
+                # Аудит d5d0ed4, N01: предусловия ДО первой записи. Без
+                # исполнителя подготовка невозможна — намерение пользователя
+                # не меняется, ядро не трогается, явный отказ.
+                if self._core.backend is None:
+                    raise IpcError(
+                        "FEATURE_UNAVAILABLE",
+                        "Обновление недоступно: нет исполнителя соединения.",
+                        retryable=False)
+                # Аудит d5d0ed4, U07: результат каждого действия проверяется.
+                # Отказ исполнителя остановить соединение — пауза не выполнена,
+                # транзакция не создаётся, намерение не меняется.
+                if not self._core.backend.stop():
+                    raise IpcError(
+                        "FEATURE_UNAVAILABLE",
+                        "Не удалось поставить соединение на паузу.",
+                        retryable=True)
+                intent = self._core.state.connection_intent()
+                self._core.state.set_desired("off")
             self._tx[transaction_id] = {
                 "transaction_id": transaction_id,
                 "state": TX_PREPARED,

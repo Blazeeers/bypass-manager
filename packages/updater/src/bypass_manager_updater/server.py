@@ -24,6 +24,18 @@ from .updater import UpdateError, Updater
 _RECV_CHUNK = 65536
 ENDPOINT_FILENAME = "endpoint.json"
 
+#: Разрешённые поля параметров ``updater.*`` (аудит d5d0ed4, U11): лишние
+#: ключи отвергаются, контракт сервера и клиента совпадают.
+_UPDATER_PARAM_FIELDS: dict[str, set[str]] = {
+    "updater.status": set(),
+    "updater.check": {"operation_id"},
+    "updater.install": {"operation_id", "release_id",
+                        "expected_active_version", "allow_interrupt"},
+    "updater.rollback": {"operation_id", "transaction_id"},
+    "updater.policy.get": set(),
+    "updater.policy.set": {"policy"},
+}
+
 
 def _encode(obj: Any) -> bytes:
     return (json.dumps(obj, ensure_ascii=False, separators=(",", ":"),
@@ -228,6 +240,15 @@ class UpdaterServer:
     def _call(self, method: str, params: dict[str, Any]) -> Any:
         if not isinstance(params, dict):
             raise UpdateError("params — объект", kind="INVALID_PARAMS")
+        # Аудит d5d0ed4, U11: запросы сверяются со схемой контракта —
+        # лишние поля отвергаются (status раньше принимал лишний ключ).
+        allowed = _UPDATER_PARAM_FIELDS.get(method)
+        if allowed is not None:
+            extra = sorted(str(k) for k in params if k not in allowed)
+            if extra:
+                raise UpdateError(
+                    f"неизвестное поле параметра: {', '.join(extra)}",
+                    kind="INVALID_PARAMS")
         if method == "updater.status":
             return self._updater.status()
         if method == "updater.check":

@@ -661,7 +661,15 @@ def build_config(server: dict, port: int, extra_domains: list[str] | None = None
         while port in ports_used and port <= 65535:
             port += 1
         if port > 65535:
-            port = value  # за границей — оставляем как есть, конфиг отвергнет xray
+            if 1 <= value <= 65535:
+                # Аудит d5d0ed4, R06: потолок достигнут и занят — поиск
+                # свободного порта по всему диапазону (port=droute_port=65535
+                # давал два входа с одним адресом).
+                port = 1
+                while port in ports_used and port <= 65535:
+                    port += 1
+            else:
+                port = value  # за границей — оставляем как есть, конфиг отвергнет xray
         ports_used.add(port)
         return port
 

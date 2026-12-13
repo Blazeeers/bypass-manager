@@ -191,8 +191,10 @@ class DaemonCore:
         # исполнителям. Без системного адаптера connection.control/checks/
         # panic не объявляются — клиент видит предел уже в hello и получает
         # API_INCOMPATIBLE на запросе недостающей возможности.
+        # Аудит d5d0ed4, D05: update тоже не работает без исполнителя
+        # (prepare/commit требуют паузы соединения) — не объявляем.
         if self.backend is None:
-            available -= {"connection.control", "checks", "panic"}
+            available -= {"connection.control", "checks", "panic", "update"}
         missing = [str(cap) for cap in required if cap not in available]
         if missing:
             raise IpcError(
@@ -289,7 +291,20 @@ class DaemonCore:
                 "job_id": job["job_id"] if job else None,
                 "status": job["state"] if job else protocol.JOB_QUEUED,
             }
-        # Операция ранее завершилась ошибкой: повтор без сверки запрещён.
+        # Аудит d5d0ed4, D14: известный отказ воспроизводится со своими
+        # деталями (kind/message/data/retryable), а не обобщается до
+        # OUTCOME_UNKNOWN; OUTCOME_UNKNOWN — только для незавершённой
+        # операции без явной причины.
+        result = json.loads(existing["result_json"]) \
+            if existing["result_json"] else None
+        if isinstance(result, dict) and result.get("error"):
+            data = result.get("data")
+            raise IpcError(
+                str(result["error"]),
+                str(result.get("message")
+                    or "Операция ранее завершилась ошибкой."),
+                data=data if isinstance(data, dict) else None,
+                retryable=bool(result.get("retryable", False)))
         raise IpcError(
             "OUTCOME_UNKNOWN",
             "Операция ранее завершилась ошибкой — сверьте состояние.",

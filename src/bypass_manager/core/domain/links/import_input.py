@@ -76,7 +76,11 @@ def _subscription_url(text: str) -> str:
         # issue #3 ревью, I05: `.hostname` не трогает порт, и URL вида
         # https://node.test:bad/a принимался подпиской. `.port` бросает
         # ValueError на невалидном — так порт тоже проверяется.
-        _ = parts.port
+        # Аудит d5d0ed4, I05: порт 0 синтаксически валиден, но не рабочий —
+        # диапазон 1–65535 проверяется до преобразований.
+        port = parts.port
+        if port is not None and not 1 <= port <= 65535:
+            return ""
     except ValueError:
         return ""
     return line if host else ""

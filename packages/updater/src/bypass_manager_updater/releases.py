@@ -40,6 +40,26 @@ def _safe_child(root: Path, name: str) -> Path:
     return candidate
 
 
+def _copy_tree_validated(src: Path, dest: Path) -> None:
+    """Копировать дерево с проверкой каждого элемента (аудит d5d0ed4, U13).
+
+    Внутренние каталоги выпуска раньше копировались обычным ``copytree`` —
+    ссылки и небезопасные пути внутри дерева не проверялись. Те же требования
+    (без ссылок, путь в пределах корня) применяются ко всему дереву до
+    изменения установки.
+    """
+    dest.mkdir(parents=True, exist_ok=True)
+    for entry in src.iterdir():
+        if entry.is_symlink():
+            raise ValueError(
+                f"символическая ссылка в выпуске: {entry.name}")
+        target = _safe_child(dest, entry.name)
+        if entry.is_dir():
+            _copy_tree_validated(entry, target)
+        else:
+            shutil.copy2(entry, target)
+
+
 @dataclass
 class Release:
     """Кандидат обновления."""
@@ -116,13 +136,22 @@ class SimulatedReleaseSource:
                 meta = json.loads(meta_path.read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 continue
+            # Аудит d5d0ed4, N03: битый выпуск изолируется — один повреждённый
+            # meta.json не должен ронять список остальных. Корень — объект,
+            # payload — объект; иначе кандидат пропускается.
+            if not isinstance(meta, dict):
+                continue
+            payload = meta.get("payload")
+            if payload is None:
+                payload = {}
+            if not isinstance(payload, dict):
+                continue
             releases.append(Release(
                 release_id=str(meta.get("release_id", child.name)),
                 version=str(meta.get("version", "0.0.0")),
                 channel=str(meta.get("channel", "stable")),
                 notes=str(meta.get("notes", "")),
-                payload={str(k): str(v) for k, v in
-                         meta.get("payload", {}).items()}))
+                payload={str(k): str(v) for k, v in payload.items()}))
         # Аудит c2dbaa8, U12: сортировка ЧИСЛОВАЯ по кортежу версий, а не
         # лексико-графическая по строке — иначе «2.0.0» стояла перед «10.0.0».
         releases.sort(key=lambda r: parse_version(r.version), reverse=True)
@@ -154,7 +183,7 @@ class SimulatedReleaseSource:
                         f"символическая ссылка в выпуске: {child.name}")
                 dest = _safe_child(target, child.name)
                 if child.is_dir():
-                    shutil.copytree(child, dest)
+                    _copy_tree_validated(child, dest)
                 else:
                     shutil.copy2(child, dest)
         # Полезная нагрузка из meta.json (имя → содержимое) — для тестов.

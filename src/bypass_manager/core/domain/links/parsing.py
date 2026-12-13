@@ -532,6 +532,25 @@ def parse_vless(link: str) -> dict:
     }
 
 
+def _vmess_port(raw) -> int:
+    """Целый десятичный порт 1..65535, иначе 0 (аудит d5d0ed4, I05).
+
+    ``"1.5"`` и ``"2.1e3"`` не целые порты — раньше ``int(float(...))``
+    превращал их в 1 и 2100. Число 443.0 из чужого JSON принимается (целое
+    значение), строка ``"1e400"``/inf — отклоняются.
+    """
+    if isinstance(raw, bool):
+        return 0
+    if isinstance(raw, int):
+        return raw
+    if isinstance(raw, float):
+        return int(raw) if raw.is_integer() else 0
+    if isinstance(raw, str):
+        text = raw.strip()
+        return int(text) if text.isdigit() else 0
+    return 0
+
+
 def parse_vmess(link: str) -> dict:
     """Разбирает ``vmess://`` (base64 JSON) в описание сервера и outbound."""
     body = link.strip()
@@ -546,13 +565,10 @@ def parse_vmess(link: str) -> dict:
         raise ValueError("vmess: ссылка не декодируется")
 
     host = str(data.get("add") or "").strip()
-    try:
-        # Порт встречается и числом, и строкой, и как 443.0 из чужого JSON.
-        # issue #3 ревью, I05: «1e400» → float=inf → int(inf) бросает
-        # OverflowError, который не ловился и рвал смешанный импорт.
-        port = int(float(str(data.get("port") or 0)))
-    except (TypeError, ValueError, OverflowError):
-        port = 0
+    # Аудит d5d0ed4, I05: порт — целый десятичный в диапазоне 1..65535,
+    # проверяется ДО преобразований. issue #3 ревью, I05: «1e400» → inf
+    # больше не рвёт импорт (нецелое значение отклоняется).
+    port = _vmess_port(data.get("port"))
     user_id = str(data.get("id") or "").strip()
     if not host:
         raise ValueError("vmess: в ссылке нет адреса сервера")

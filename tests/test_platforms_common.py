@@ -709,6 +709,30 @@ def test_secrets_roundtrip_and_missing(tmp_path: Path) -> None:
     assert not store.get("absent")
 
 
+def test_f03_two_store_writers_both_keys(tmp_path: Path) -> None:
+    # Аудит d5d0ed4, F03: два потока с разными ключами — оба ключа сохраняются
+    # (цикл чтения-записи под блокировкой, а не гонка с затиранием).
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier, BrokenBarrierError
+
+    store = common.FileSecretsStore(common.LocalFs(), tmp_path / "values")
+    read = store._load
+    barrier = Barrier(2, timeout=1)
+
+    def synchronized():
+        data = read()
+        try:
+            barrier.wait()
+        except BrokenBarrierError:
+            pass
+        return data
+
+    with mock.patch.object(store, "_load", synchronized), \
+            ThreadPoolExecutor(2) as pool:
+        list(pool.map(lambda k: store.put(k, "DEMO"), ("one", "two")))
+    assert set(read()) == {"one", "two"}
+
+
 def test_secrets_broken_file_raises(tmp_path: Path) -> None:
     fs = common.LocalFs()
     path = tmp_path / "secrets.json"

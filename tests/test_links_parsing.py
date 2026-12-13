@@ -47,6 +47,15 @@ def vmess_ws() -> str:
     return "vmess://" + b64(json.dumps(payload, ensure_ascii=False))
 
 
+def vmess_with_port(port) -> str:
+    payload = {
+        "v": "2", "ps": "VM", "add": "vm.example.com", "port": port,
+        "id": UUID, "aid": "0", "scy": "auto", "net": "tcp",
+        "type": "none", "tls": "",
+    }
+    return "vmess://" + b64(json.dumps(payload, ensure_ascii=False))
+
+
 def trojan_grpc() -> str:
     return ("trojan://secret@tj.example.com:443?security=tls"
             "&sni=tj.example.com&type=grpc&serviceName=grpcsvc"
@@ -107,6 +116,21 @@ class TestVless:
         with pytest.raises(ValueError) as caught:
             parse_link(f"vless://{UUID}@h.example.com:abc?type=tcp#x")
         assert "неверный порт в ссылке vless" in str(caught.value)
+
+    def test_i05_vmess_non_integer_port_rejected(self) -> None:
+        # Аудит d5d0ed4, I05: «1.5» и «2.1e3» не целые порты — отклоняются
+        # до преобразований (раньше int(float(...)) давал 1 и 2100).
+        for bad in ("1.5", "2.1e3"):
+            with pytest.raises(ValueError) as caught:
+                parse_link(vmess_with_port(bad))
+            assert "неверный порт" in str(caught.value)
+
+    def test_i05_vmess_integer_port_accepted(self) -> None:
+        # Целый порт (строкой и числом) принимается; 443.0 из чужого JSON —
+        # целое значение, тоже принимается.
+        for good in ("2053", 2053, 443.0):
+            server = parse_link(vmess_with_port(good))
+            assert proxy_node(server)["users"], server
 
 
 class TestAlpn:

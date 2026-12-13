@@ -80,6 +80,11 @@ class TestParseInput:
         assert result["links"] == []
         assert result["error"] == ""
 
+    def test_i05_subscription_zero_port_rejected(self) -> None:
+        # Аудит d5d0ed4, I05: порт 0 синтаксически валиден, но не рабочий —
+        # подписка с таким портом не принимается.
+        assert not parse_input("https://example.test:0/path")["ok"]
+
     def test_five_links_and_junk_line(self) -> None:
         links = [vless(), trojan(), ss(), vmess(),
                  vless("nl.example.com", "NL")]

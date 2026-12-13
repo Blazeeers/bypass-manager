@@ -526,6 +526,10 @@ class FileSecretsStore:
     def __init__(self, fs: Any, path: Path) -> None:
         self._fs = fs
         self._path = Path(path)
+        # Аудит d5d0ed4, F03: весь цикл чтения-записи под одной блокировкой —
+        # иначе два потока с разными ключами читают одно состояние и затирают
+        # запись друг друга (оставался один ключ при двух успешных put).
+        self._lock = threading.Lock()
 
     def _load(self) -> dict[str, str]:
         if not self._fs.exists(self._path):
@@ -540,19 +544,21 @@ class FileSecretsStore:
         return {str(key): str(value) for key, value in data.items()}
 
     def put(self, key: str, value: str) -> None:
-        data = self._load()
-        data[str(key)] = str(value)
-        self._fs.write_text(self._path,
-                            json.dumps(data, ensure_ascii=False,
-                                       sort_keys=True) + "\n")
-        if os.name != "nt":
-            try:
-                os.chmod(self._path, 0o600)
-            except OSError:
-                pass
+        with self._lock:
+            data = self._load()
+            data[str(key)] = str(value)
+            self._fs.write_text(self._path,
+                                json.dumps(data, ensure_ascii=False,
+                                           sort_keys=True) + "\n")
+            if os.name != "nt":
+                try:
+                    os.chmod(self._path, 0o600)
+                except OSError:
+                    pass
 
     def get(self, key: str) -> str | None:
-        return self._load().get(str(key))
+        with self._lock:
+            return self._load().get(str(key))
 
 
 # ---- ОС-независимые адаптеры протоколов (перенесены из platforms/linux, 5C) -

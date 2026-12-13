@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import queue
+import re
 import threading
 from collections.abc import Callable
 from typing import Any
@@ -29,6 +30,42 @@ from .journal import OP_COMPLETED, OP_FAILED, JournalStore
 
 #: Результат задания-функции: итоговое состояние + что изменилось.
 JobFn = Callable[[], dict[str, Any]]
+
+#: Безопасное представление скрытого значения (согласовано с handlers, C09).
+_MASK = "***"
+
+#: Значения секретных ключей в тексте исключений маскируются (аудит
+#: d5d0ed4, C09): исключение исполнителя с токеном не должно попадать в
+#: результат операции и событие сырым текстом.
+_SECRET_TEXT = re.compile(
+    r"(?i)\b(token|api[_-]?key|secret|password|passwd|credential|auth|key)"
+    r"(\s*[=:]\s*)(\S+)")
+
+
+def _redact_text(text: str) -> str:
+    """Заменить значения секретных ключей безопасным представлением (C09)."""
+    return _SECRET_TEXT.sub(
+        lambda m: f"{m.group(1)}{m.group(2)}{_MASK}", text)
+
+
+#: Ключи, значения которых скрываются в структурированных деталях отказа.
+_SENSITIVE_KEYS = frozenset({
+    "token", "key", "secret", "password", "passwd", "api_key", "apikey",
+    "credential", "credentials", "auth", "authorization"})
+
+
+def _mask_data(value: Any) -> Any:
+    """Рекурсивно скрыть значения секретных ключей (аудит d5d0ed4, C09/D14).
+
+    Безопасные детали отказа хранятся в результате операции, но значения
+    секретных ключей не уходят клиенту в исходном виде.
+    """
+    if isinstance(value, dict):
+        return {k: (_MASK if str(k).lower() in _SENSITIVE_KEYS
+                    else _mask_data(v)) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_mask_data(item) for item in value]
+    return value
 
 
 class JobManager:
@@ -155,13 +192,22 @@ class JobManager:
         except IpcError as exc:
             # D14: обезличенный kind и сообщение хранятся в результате
             # задания и операции — jobs.get/operations.get видят причину.
+            # Аудит d5d0ed4, C09: текст очищается от секретов до сохранения.
+            # Аудит d5d0ed4, D14: сохраняются безопасные детали отказа
+            # (данные с замаскированными секретами) и признак повторяемости.
             self._finish(job_id, operation_id, protocol.JOB_FAILED,
-                         {"error": exc.kind, "message": exc.message})
+                         {"error": exc.kind,
+                          "message": _redact_text(exc.message),
+                          "retryable": bool(exc.retryable),
+                          "data": _mask_data(exc.data)})
             return
         except Exception as exc:  # noqa: BLE001 — шаг изолирован
+            # Аудит d5d0ed4, C09: сырой текст исключения (может содержать
+            # токен) маскируется до сохранения в результат и события.
             self._finish(job_id, operation_id, protocol.JOB_FAILED,
                          {"error": "INTERNAL_ERROR",
-                          "message": f"{type(exc).__name__}: {exc}"})
+                          "message": _redact_text(
+                              f"{type(exc).__name__}: {exc}")})
             return
         self._finish(job_id, operation_id, protocol.JOB_SUCCEEDED, result)
 
