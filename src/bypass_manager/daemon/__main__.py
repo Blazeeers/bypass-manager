@@ -19,7 +19,7 @@ from pathlib import Path
 
 from .context import DaemonCore
 from .dispatcher import Dispatcher
-from .transport import create_transport, serve_forever, write_endpoint_file
+from .transport import ProfileLock, create_transport, serve_forever, write_endpoint_file
 
 
 def default_data_dir(profile_id: str) -> Path:
@@ -61,46 +61,61 @@ def main(argv: list[str] | None = None) -> int:
                 else default_data_dir(args.profile_id))
     instance_id = args.instance_id or f"run-{secrets.token_hex(4)}"
 
-    core = DaemonCore(data_dir=data_dir, instance_id=instance_id,
-                      profile_id=args.profile_id,
-                      simulate=bool(args.simulate))
-    transport = create_transport(data_dir)
-    # Эндпоинт занимаем до записи файла: TCP-порт известен лишь после bind.
-    transport.start()
-    write_endpoint_file(data_dir, transport)
-    # Аудит c2dbaa8, C07: токен локального сеанса (TCP-loopback) передаётся
-    # диспетчеру для сверки в hello; у Unix-сокета токена нет (права файла).
-    dispatcher = Dispatcher(core,
-                            auth_token=getattr(transport, "auth_token", None))
-
-    stop_flag = serve_forever(dispatcher, transport)
-
-    def request_stop(*_: object) -> None:
-        stop_flag.set()
-
-    signal.signal(signal.SIGINT, request_stop)
+    # Аудит c2dbaa8, C08: межпроцессная блокировка профиля захватывается
+    # ДО чтения состояния — второй экземпляр отклоняется, не трогая
+    # состояние первого. Освобождение — только своего экземпляра (finally).
+    lock = ProfileLock(data_dir)
     try:
-        signal.signal(signal.SIGTERM, request_stop)
-    except (AttributeError, OSError):
-        pass  # не все платформы дают SIGTERM
+        lock.acquire()
+    except RuntimeError as exc:
+        print(f"bypass-managerd: {exc}", file=sys.stderr, flush=True)
+        return 1
 
-    # Аудит c2dbaa8, C07: секреты (токен) не печатаются — в вывод уходит
-    # только тип транспорта и путь/порт без токена.
-    safe_info = {k: v for k, v in transport.endpoint_info.items()
-                 if k != "token"}
-    print(f"bypass-managerd: профиль {args.profile_id}, запуск {instance_id}, "
-          f"эндпоинт {safe_info}", flush=True)
-
-    # Ожидаем сигнала остановки.
     try:
-        stop_flag.wait()
-    except KeyboardInterrupt:
-        stop_flag.set()
+        core = DaemonCore(data_dir=data_dir, instance_id=instance_id,
+                          profile_id=args.profile_id,
+                          simulate=bool(args.simulate))
+        transport = create_transport(data_dir)
+        # Эндпоинт занимаем до записи файла: TCP-порт известен лишь после bind.
+        transport.start()
+        write_endpoint_file(data_dir, transport)
+        # Аудит c2dbaa8, C07: токен локального сеанса (TCP-loopback)
+        # передаётся диспетчеру для сверки в hello; у Unix-сокета токена
+        # нет (права файла).
+        dispatcher = Dispatcher(core,
+                                auth_token=getattr(transport, "auth_token",
+                                                   None))
 
-    transport.stop()
-    core.close()
-    print("bypass-managerd: остановлен", flush=True)
-    return 0
+        stop_flag = serve_forever(dispatcher, transport)
+
+        def request_stop(*_: object) -> None:
+            stop_flag.set()
+
+        signal.signal(signal.SIGINT, request_stop)
+        try:
+            signal.signal(signal.SIGTERM, request_stop)
+        except (AttributeError, OSError):
+            pass  # не все платформы дают SIGTERM
+
+        # Аудит c2dbaa8, C07: секреты (токен) не печатаются — в вывод уходит
+        # только тип транспорта и путь/порт без токена.
+        safe_info = {k: v for k, v in transport.endpoint_info.items()
+                     if k != "token"}
+        print(f"bypass-managerd: профиль {args.profile_id}, "
+              f"запуск {instance_id}, эндпоинт {safe_info}", flush=True)
+
+        # Ожидаем сигнала остановки.
+        try:
+            stop_flag.wait()
+        except KeyboardInterrupt:
+            stop_flag.set()
+
+        transport.stop()
+        core.close()
+        print("bypass-managerd: остановлен", flush=True)
+        return 0
+    finally:
+        lock.release()
 
 
 if __name__ == "__main__":

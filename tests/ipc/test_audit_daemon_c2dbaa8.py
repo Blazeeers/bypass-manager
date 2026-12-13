@@ -346,6 +346,38 @@ class TestAuditC2dbaa8D05:
             core.close()
 
 
+class TestAuditC2dbaa8C08:
+    def test_c08_second_instance_rejected(self, tmp_path) -> None:
+        # Межпроцессная блокировка: второй экземпляр на тот же профиль
+        # отклоняется, не трогая состояние первого.
+        from bypass_manager.daemon.transport import ProfileLock
+        lock1 = ProfileLock(tmp_path)
+        lock2 = ProfileLock(tmp_path)
+        lock1.acquire()
+        try:
+            assert lock1.acquired
+            with pytest.raises(RuntimeError):
+                lock2.acquire()
+            assert not lock2.acquired
+        finally:
+            lock1.release()
+        # После освобождения новый экземпляр захватывает блокировку.
+        lock3 = ProfileLock(tmp_path)
+        lock3.acquire()
+        assert lock3.acquired
+        lock3.release()
+        assert not lock3.acquired
+
+    def test_c08_release_is_idempotent(self, tmp_path) -> None:
+        # Освобождение только своего экземпляра и повторное — без ошибок.
+        from bypass_manager.daemon.transport import ProfileLock
+        lock = ProfileLock(tmp_path)
+        lock.acquire()
+        lock.release()
+        lock.release()  # повтор — no-op
+        assert not lock.acquired
+
+
 class TestAuditC2dbaa8C09:
     def test_c09_settings_get_masks_secret(self, tmp_path) -> None:
         # Реестр объявляет masking=("secret",) для settings.get — фильтр

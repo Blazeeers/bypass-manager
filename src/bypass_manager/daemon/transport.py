@@ -192,6 +192,77 @@ def create_transport(data_dir: Path | str) -> Transport:
     return UnixSocketTransport(data_dir)
 
 
+class ProfileLock:
+    """Межпроцессная блокировка каталога профиля (аудит c2dbaa8, C08).
+
+    Демон захватывает блокировку ДО чтения состояния и освобождает только
+    свой экземпляр. Используется советская блокировка открытого файла
+    (``fcntl.flock`` на POSIX, ``msvcrt.locking`` на Windows): она
+    освобождается ядром при смерти процесса, поэтому «вечных» блокировок
+    после аварии не остаётся, а второй экземпляр на тот же профиль
+    отклоняется, не трогая состояние первого.
+    """
+
+    #: Имя файла блокировки в каталоге данных профиля.
+    LOCK_FILENAME = "daemon.lock"
+
+    def __init__(self, data_dir: Path | str) -> None:
+        self._path = Path(data_dir) / self.LOCK_FILENAME
+        self._fd: int | None = None
+
+    @property
+    def acquired(self) -> bool:
+        return self._fd is not None
+
+    def acquire(self) -> None:
+        """Захватить блокировку; чужой экземпляр — ``RuntimeError``."""
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(str(self._path), os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            self._lock_exclusive(fd)
+        except OSError:
+            os.close(fd)
+            raise RuntimeError(
+                "другой экземпляр демона уже работает с этим профилем"
+            ) from None
+        self._fd = fd
+        try:
+            os.ftruncate(fd, 0)
+            os.write(fd, str(os.getpid()).encode("ascii"))
+        except OSError:
+            pass  # содержимое PID — для диагностики, блокировка уже есть
+
+    def _lock_exclusive(self, fd: int) -> None:
+        if os.name == "nt":
+            import msvcrt
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def release(self) -> None:
+        """Освободить блокировку (только свой экземпляр)."""
+        if self._fd is None:
+            return
+        fd = self._fd
+        self._fd = None
+        try:
+            if os.name == "nt":
+                import msvcrt
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(fd, fcntl.LOCK_UN)
+        except OSError:
+            pass
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
 def write_endpoint_file(data_dir: Path | str, transport: Transport) -> Path:
     """Записать ``endpoint.json`` (точка входа клиента).
 
