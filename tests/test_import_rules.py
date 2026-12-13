@@ -130,3 +130,70 @@ class TestBaseProtocolsOnly:
                                  and isinstance(stmt.value.value, str))]
                 assert body == [], \
                     f"{node.name}: в протоколе не должно быть кода"
+
+
+# ---------------------------------------------------------------------------
+# Границы самостоятельных слоёв: демон, клиент, обновлятор (PLAN standalone API).
+# ---------------------------------------------------------------------------
+
+DAEMON = SRC / "daemon"
+CLIENT_SRC = ROOT / "packages" / "ipc-client" / "src" / "bypass_manager_ipc"
+UPDATER_SRC = ROOT / "packages" / "updater" / "src" / \
+    "bypass_manager_updater"
+
+#: Импорт GUI-приложений демону запрещён (демон не зависит от интерфейса).
+DAEMON_FORBIDDEN_APPS = {"bypass_tray", "omavpn_core", "apps"}
+#: Самостоятельным пакетам запрещён импорт ядра и приложений.
+STANDALONE_FORBIDDEN = {"bypass_manager", "bypass_tray", "omavpn_core",
+                        "apps"}
+
+
+def _root_modules_of(directory: Path) -> list[tuple[Path, set[str]]]:
+    """(файл, корневые модули импортов) для всех .py в каталоге."""
+    result = []
+    for path in _python_files(directory):
+        result.append((path, _imported_roots(_parse(path))))
+    return result
+
+
+class TestDaemonBoundaries:
+    def test_daemon_does_not_import_apps(self) -> None:
+        problems = []
+        for path, roots in _root_modules_of(DAEMON):
+            for root in roots:
+                base = root.split(".")[0]
+                if base in DAEMON_FORBIDDEN_APPS or \
+                        root.startswith("bypass_manager.apps"):
+                    problems.append(f"{_rel(path)}: импорт {root}")
+        assert problems == [], "\n".join(problems)
+
+    def test_daemon_does_not_import_platforms(self) -> None:
+        """Демон тестируем без платформенного кода: platforms не импортирует."""
+        problems = []
+        for path, roots in _root_modules_of(DAEMON):
+            for root in roots:
+                if root.startswith("bypass_manager.platforms"):
+                    problems.append(f"{_rel(path)}: импорт {root}")
+        assert problems == [], "\n".join(problems)
+
+
+class TestStandalonePackagesIndependence:
+    def test_client_does_not_import_core_or_apps(self) -> None:
+        problems = []
+        for path, roots in _root_modules_of(CLIENT_SRC):
+            for root in roots:
+                if root.split(".")[0] in STANDALONE_FORBIDDEN:
+                    problems.append(f"{path.name}: импорт {root}")
+        assert problems == [], "\n".join(problems)
+
+    def test_updater_does_not_import_core_or_apps(self) -> None:
+        problems = []
+        for path, roots in _root_modules_of(UPDATER_SRC):
+            for root in roots:
+                if root.split(".")[0] in STANDALONE_FORBIDDEN:
+                    problems.append(f"{path.name}: импорт {root}")
+        assert problems == [], "\n".join(problems)
+
+    def test_standalone_packages_exist(self) -> None:
+        assert CLIENT_SRC.is_dir(), "пакет ipc-client не найден"
+        assert UPDATER_SRC.is_dir(), "пакет updater не найден"

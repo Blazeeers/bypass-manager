@@ -1,0 +1,86 @@
+"""Координация обновления с демоном: prepare/commit/abort (план §5).
+
+Порт ``DaemonCoordinator`` абстрагирует связи обновлятора с демоном. Обновлятор
+вызывает ``core.prepare_update`` (демон ставит соединение на паузу и снимает
+состояние), затем ``core.commit_update`` (фиксация) либо ``core.abort_update``
+(откат). Реализация ``IpcDaemonCoordinator`` ходит в демон через клиентский
+пакет; ``NullCoordinator`` — заглушка для тестов и симуляции без демона.
+
+Ошибки координатора не глотаются: сбой ``prepare``/``commit`` — основание для
+отката или явного итога ``failed`` (см. ``updater.Updater``).
+"""
+
+from __future__ import annotations
+
+from typing import Any, Protocol, runtime_checkable
+
+
+@runtime_checkable
+class DaemonCoordinator(Protocol):
+    """Управление транзакцией обновления на стороне демона."""
+
+    def prepare_update(self, transaction_id: str) -> dict[str, Any]:
+        ...
+
+    def commit_update(self, transaction_id: str) -> dict[str, Any]:
+        ...
+
+    def abort_update(self, transaction_id: str) -> dict[str, Any]:
+        ...
+
+
+class NullCoordinator:
+    """Заглушка координатора: успешные ответы без демона (тесты)."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str]] = []
+
+    def prepare_update(self, transaction_id: str) -> dict[str, Any]:
+        self.calls.append(("prepare", transaction_id))
+        return {"transaction_id": transaction_id, "state": "prepared",
+                "paused": True}
+
+    def commit_update(self, transaction_id: str) -> dict[str, Any]:
+        self.calls.append(("commit", transaction_id))
+        return {"transaction_id": transaction_id, "state": "committed"}
+
+    def abort_update(self, transaction_id: str) -> dict[str, Any]:
+        self.calls.append(("abort", transaction_id))
+        return {"transaction_id": transaction_id, "state": "aborted"}
+
+
+class IpcDaemonCoordinator:
+    """Координатор через IPC: подключается к демону клиентским пакетом.
+
+    Импорт ``bypass_manager_ipc`` ленивый: обновлятор остаётся импортируемым
+    без клиентского пакета (например, для тестов с ``NullCoordinator``).
+    """
+
+    def __init__(self, data_dir: Any) -> None:
+        self._data_dir = data_dir
+        self._client: Any = None
+
+    def _ensure_client(self) -> Any:
+        if self._client is None:
+            from bypass_manager_ipc import IpcClient
+            self._client = IpcClient(self._data_dir,
+                                     client_name="bypass-manager-updater")
+            self._client.connect()
+        return self._client
+
+    def prepare_update(self, transaction_id: str) -> dict[str, Any]:
+        return self._ensure_client().call(
+            "core.prepare_update", {"transaction_id": transaction_id})
+
+    def commit_update(self, transaction_id: str) -> dict[str, Any]:
+        return self._ensure_client().call(
+            "core.commit_update", {"transaction_id": transaction_id})
+
+    def abort_update(self, transaction_id: str) -> dict[str, Any]:
+        return self._ensure_client().call(
+            "core.abort_update", {"transaction_id": transaction_id})
+
+    def close(self) -> None:
+        if self._client is not None:
+            self._client.close()
+            self._client = None

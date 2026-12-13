@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://bypass-manager/contracts/ipc/v1/response.schema.json",
+  "title": "IPC v1 успешный ответ",
+  "description": "Ответ JSON-RPC 2.0 на запрос. Поле result отсутствует у ответа с ошибкой (см. error.schema.json).",
+  "type": "object",
+  "required": ["jsonrpc", "id"],
+  "additionalProperties": false,
+  "properties": {
+    "jsonrpc": {"const": "2.0"},
+    "id": {
+      "description": "Тот же id, что у запроса.",
+      "oneOf": [
+        {"type": "string"},
+        {"type": "integer"},
+        {"type": "null"}
+      ]
+    },
+    "result": {
+      "description": "Результат метода; форма зависит от метода (registry.json).",
+      "additionalProperties": true
+    }
+  },
+  "oneOf": [
+    {"required": ["result"]},
+    {"required": ["error"]}
+  ]
+}

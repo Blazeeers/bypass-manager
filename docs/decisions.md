@@ -2405,3 +2405,68 @@ xray −1 pre-existing B007). CJK-скан чист. Коммиты: ``16b1ff4``
 - Следующее: установка обновлений (self_update/UAC — скоуп), Shell-шина
   (интеграция), C2-бутстрап (решение об упаковке) — по приоритету
   владельца.
+
+## D-061. Демон — самостоятельный оркестрационный слой (standalone API, P1–P5)
+
+Самостоятельный сервис `bypass-managerd` не смешивается с `core`: ядро остаётся
+чистым доменом/сервисами, а диспетчер, снимки, журнал операций, подписки и
+жизненный цикл собраны в `src/bypass_manager/daemon/`. Обоснование: ядро не
+должно зависеть от транспорта и заданий (правило импортов), а демон
+переиспользует `core/domain` и `core/services` через явные порты.
+Решение: пакет `daemon` (protocol, jsonrpc, registry, state, events, journal,
+jobs, context, update_guard, handlers, dispatcher, transport, `__main__`).
+Applied: src/bypass_manager/daemon/, tests/ipc/.
+
+## D-062. JSON-RPC 2.0 + стабильные kind ошибок (план §3, §4.4)
+
+Для локального IPC взят JSON-RPC 2.0 с ужесточением: одно сообщение — один
+UTF-8 объект с LF, строгий разбор (без дублей ключей, NaN/Infinity, вложенность
+≤32), лимит 1 МиБ. Обоснование: клиент принимает решение о повторе по
+стабильному `kind` (в `error.data`), а не по локализуемому тексту. Решение:
+`ERROR_CODES` (стандартные + `-320xx`), `IpcError.to_response` кладёт `kind`
+и `retryable` в `data`. Applied: daemon/protocol.py, daemon/errors.py,
+daemon/jsonrpc.py, contracts/ipc/v1/error.schema.json.
+
+## D-063. Идемпотентность по operation_id + отпечаток без секретов (план §4.2)
+
+Мутация идемпотентна по `operation_id` клиента: повтор с тем же методом и
+параметрами возвращает прежний результат/задачу ДО проверки ревизии; иные
+параметры — `OPERATION_CONFLICT`. Обоснование: потерянный ответ не должен
+создавать второй эффект. Чувствительные параметры в SQLite-журнал не пишутся —
+хранится sha256-отпечаток канонического JSON. Решение: `journal.fingerprint`,
+`DaemonCore.run_mutate` (повтор → до проверки ревизии). Applied:
+daemon/journal.py, daemon/context.py, tests/ipc/test_dispatcher.py.
+
+## D-064. Самостоятельные пакеты клиента и обновлятора (план §2.3, P5)
+
+`packages/ipc-client/` (`bypass_manager_ipc`) и `packages/updater/`
+(`bypass_manager_updater`) — отдельные пакеты со своим src-layout; не импорти
+ядро `bypass_manager` и приложения. Обоснование: критерий независимости —
+клиент собирается и работает без пакета ядра в окружении; обновлятор
+запускается при повреждённом каталоге ядра. Клиент держит копию констант
+протокола (расхождение ловит `tests/compat/test_compat.py`). Решение:
+ленивый импорт клиента в обновляторе (координация через IPC), `NullCoordinator`
+для тестов. Applied: packages/ipc-client/, packages/updater/,
+tests/test_import_rules.py, tests/compat/.
+
+## D-065. Транспорт: Unix-сокет на Linux, TCP-loopback на Windows (план §2, §3)
+
+Эндпоинт публикуется в `endpoint.json` каталога профиля. Обоснование выбора
+Windows-транспорта: `socket.AF_UNIX` отсутствует в сборках Windows (проверено
+на Python 3.12/win32), а именованные каналы требуют приватного `_winapi`; для
+первого рабочего набора принят TCP-loopback `127.0.0.1` со случайным портом и
+токеном в файле эндпоинта (доступ к файлу в каталоге профиля ограничивает
+подключение владельцу). На Linux — Unix-сокет с правами `0600`. Решение:
+порт `Transport` + фабрика `create_transport` по платформе. Applied:
+daemon/transport.py, packages/updater/server.py. Смена на именованные каналы —
+уточнение после проверки на целевых ОС (P7).
+
+## D-066. Транзакция обновления: демон координирует, обновлятор меняет файлы (план §5)
+
+Демон НЕ подменяет свой исполняемый файл. Координация — через
+`core.prepare_update`/`commit_update`/`abort_update` (одна активная транзакция,
+иначе `UPDATE_IN_PROGRESS`); `prepare` ставит соединение на паузу и снимает
+намерение для отката. Фазы и откат — в обновляторе (`phases`, `Updater`):
+сбой после `draining` → `rolling_back → rolled_back`. Обоснование: неделимая
+публикация и откат не должны зависеть от живого демона. Applied:
+daemon/update_guard.py, packages/updater/, tests/upgrade/test_transaction.py.

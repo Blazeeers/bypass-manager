@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://bypass-manager/contracts/ipc/v1/event.schema.json",
+  "title": "IPC v1 событие",
+  "description": "Событие профиля, отправляемое на канале событий как уведомление JSON-RPC (method=event). instance_id и seq позволяют клиенту обнару пропуск и запросить новый снимок (RESYNC_REQUIRED).",
+  "type": "object",
+  "required": ["jsonrpc", "method", "params"],
+  "additionalProperties": false,
+  "properties": {
+    "jsonrpc": {"const": "2.0"},
+    "method": {"const": "event"},
+    "params": {
+      "type": "object",
+      "required": ["instance_id", "seq", "topic"],
+      "additionalProperties": true,
+      "properties": {
+        "instance_id": {
+          "type": "string",
+          "description": "Идентификатор запуска сервиса; несовпадение — RESYNC_REQUIRED."
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Монотонный номер события внутри запуска."
+        },
+        "topic": {
+          "type": "string",
+          "description": "Тема события (например, job.finished, state.changed).",
+          "examples": ["job.finished", "state.changed", "connection.changed"]
+        }
+      }
+    }
+  }
+}

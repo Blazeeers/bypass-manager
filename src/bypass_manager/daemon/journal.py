@@ -1,0 +1,218 @@
+"""Долговечный журнал операций и заданий профиля (SQLite, план §4.2).
+
+Отдельная локальная база на профиль: операции (идемпотентность по
+``operation_id``) и задания (фазы наблюдения). Существующие пользовательские
+JSON остаются на месте; транзакция SQLite НЕ охватывает подмену JSON и
+системные действия — намерение, контрольная сумма исходника и ожидаемого
+результата записываются до замены (см. ``update_guard``/обработчики).
+
+Чувствительные параметры в журнал не пишутся: хранится защищённый
+отпечаток (``fingerprint``) — sha256 канонического JSON. Повтор с тем же
+``operation_id`` и тем же отпечатком возвращает прежний результат; иной
+отпечаток — ``OPERATION_CONFLICT``.
+
+Потоки: соединение SQLite с ``check_same_thread=False`` и общий ``Lock`` —
+демон обслуживает соединения в потоках.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import sqlite3
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+#: Имя файла журнала в каталоге данных профиля.
+JOURNAL_FILENAME = "operations.db"
+
+#: Статусы операции в журнале.
+OP_ACCEPTED = "accepted"
+OP_COMPLETED = "completed"
+OP_FAILED = "failed"
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS operations (
+    operation_id TEXT PRIMARY KEY,
+    method       TEXT NOT NULL,
+    params_hash  TEXT NOT NULL,
+    status       TEXT NOT NULL,
+    result_json  TEXT,
+    created_at   REAL NOT NULL,
+    updated_at   REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS jobs (
+    job_id           TEXT PRIMARY KEY,
+    operation_id     TEXT,
+    kind             TEXT NOT NULL,
+    state            TEXT NOT NULL,
+    progress_json    TEXT,
+    result_json      TEXT,
+    cancel_requested INTEGER NOT NULL DEFAULT 0,
+    created_at       REAL NOT NULL,
+    updated_at       REAL NOT NULL,
+    finished_at      REAL
+);
+CREATE INDEX IF NOT EXISTS jobs_state_idx ON jobs (state);
+"""
+
+
+def fingerprint(method: str, params: dict[str, Any]) -> str:
+    """Защищённый отпечаток операции: sha256 канонического JSON параметров.
+
+    Каноника — сортировка ключей и компактный разделитель; исходные значения
+    в журнал не попадают (план §4.2).
+    """
+    canonical = json.dumps({"method": method, "params": params},
+                           ensure_ascii=False, sort_keys=True,
+                           separators=(",", ":"), default=str)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+class JournalStore:
+    """Операции и задания профиля в SQLite; потокобезопасно (Lock)."""
+
+    def __init__(self, path: Path) -> None:
+        self._path = Path(path)
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.Lock()
+        self._conn = sqlite3.connect(str(self._path), check_same_thread=False)
+        self._conn.row_factory = sqlite3.Row
+        with self._lock:
+            self._conn.execute("PRAGMA journal_mode=WAL")
+            self._conn.executescript(_SCHEMA)
+            self._conn.commit()
+
+    def close(self) -> None:
+        with self._lock:
+            self._conn.close()
+
+    # -- операции ------------------------------------------------------------
+
+    def find_operation(self, operation_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM operations WHERE operation_id = ?",
+                (operation_id,)).fetchone()
+        return dict(row) if row is not None else None
+
+    def record_operation(self, operation_id: str, method: str,
+                         params_hash: str, status: str,
+                         result: dict[str, Any] | None = None) -> None:
+        now = time.time()
+        result_json = json.dumps(result, ensure_ascii=False) \
+            if result is not None else None
+        with self._lock:
+            self._conn.execute(
+                """INSERT INTO operations
+                   (operation_id, method, params_hash, status, result_json,
+                    created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(operation_id) DO UPDATE SET
+                     status = excluded.status,
+                     result_json = excluded.result_json,
+                     updated_at = excluded.updated_at""",
+                (operation_id, method, params_hash, status, result_json,
+                 now, now))
+            self._conn.commit()
+
+    def list_operations(self, limit: int = 50) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM operations ORDER BY updated_at DESC LIMIT ?",
+                (limit,)).fetchall()
+        return [dict(row) for row in rows]
+
+    def complete_operation(self, operation_id: str, status: str,
+                           result: dict[str, Any] | None = None) -> None:
+        """Зафиксировать итог операции (метод/отпечаток уже записаны)."""
+        now = time.time()
+        result_json = json.dumps(result, ensure_ascii=False) \
+            if result is not None else None
+        with self._lock:
+            self._conn.execute(
+                "UPDATE operations SET status = ?, result_json = ?, "
+                "updated_at = ? WHERE operation_id = ?",
+                (status, result_json, now, operation_id))
+            self._conn.commit()
+
+    def find_job_by_operation(self, operation_id: str
+                              ) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM jobs WHERE operation_id = ? "
+                "ORDER BY created_at DESC LIMIT 1",
+                (operation_id,)).fetchone()
+        return dict(row) if row is not None else None
+
+    # -- задания -------------------------------------------------------------
+
+    def create_job(self, job_id: str, operation_id: str | None,
+                   kind: str, state: str) -> None:
+        now = time.time()
+        with self._lock:
+            self._conn.execute(
+                """INSERT INTO jobs
+                   (job_id, operation_id, kind, state, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                (job_id, operation_id, kind, state, now, now))
+            self._conn.commit()
+
+    def get_job(self, job_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM jobs WHERE job_id = ?", (job_id,)).fetchone()
+        return dict(row) if row is not None else None
+
+    def list_jobs(self, state: str | None = None,
+                  limit: int = 50) -> list[dict[str, Any]]:
+        with self._lock:
+            if state is None:
+                rows = self._conn.execute(
+                    "SELECT * FROM jobs ORDER BY created_at DESC LIMIT ?",
+                    (limit,)).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT * FROM jobs WHERE state = ? "
+                    "ORDER BY created_at DESC LIMIT ?",
+                    (state, limit)).fetchall()
+        return [dict(row) for row in rows]
+
+    def update_job(self, job_id: str, *, state: str | None = None,
+                   progress: dict[str, Any] | None = None,
+                   result: dict[str, Any] | None = None,
+                   cancel_requested: bool | None = None,
+                   finished: bool = False) -> None:
+        now = time.time()
+        sets = ["updated_at = ?"]
+        args: list[Any] = [now]
+        if state is not None:
+            sets.append("state = ?")
+            args.append(state)
+        if progress is not None:
+            sets.append("progress_json = ?")
+            args.append(json.dumps(progress, ensure_ascii=False))
+        if result is not None:
+            sets.append("result_json = ?")
+            args.append(json.dumps(result, ensure_ascii=False))
+        if cancel_requested is not None:
+            sets.append("cancel_requested = ?")
+            args.append(1 if cancel_requested else 0)
+        if finished:
+            sets.append("finished_at = ?")
+            args.append(now)
+        args.append(job_id)
+        with self._lock:
+            self._conn.execute(
+                f"UPDATE jobs SET {', '.join(sets)} WHERE job_id = ?",
+                args)
+            self._conn.commit()
+
+    def is_cancel_requested(self, job_id: str) -> bool:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT cancel_requested FROM jobs WHERE job_id = ?",
+                (job_id,)).fetchone()
+        return bool(row and row["cancel_requested"])

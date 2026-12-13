@@ -1,0 +1,232 @@
+"""Диспетчер соединений: рукопожатие ``hello`` и цикл запросов (план §3).
+
+Одно соединение — один канал (``commands`` или ``events``), объявленный в
+``core.hello``. Командный канал — запрос/ответ по методам реестра; канал
+событий — ``events.subscribe`` и потоковая передача событий профиля.
+
+Жизненный цикл соединения:
+ 1. первое сообщение — ``core.hello`` (согласование версии/возможностей);
+ 2. далее — запросы канала до закрытия соединения или превышения лимита;
+ 3. переполнение буфера разбора рвёт ТОЛЬКО проблемное соединение.
+
+Число соединений на профиль ограничено ``protocol.MAX_CONNECTIONS``; лишние
+отклоняются ошибкой, не трогая существующие соединения.
+"""
+
+from __future__ import annotations
+
+import threading
+from typing import Any, Protocol, runtime_checkable
+
+from . import protocol, registry
+from .errors import IpcError, internal_error, invalid_request, method_not_found
+from .events import Subscriber
+from .handlers import HANDLERS
+from .jsonrpc import (
+    MessageReader,
+    encode_message,
+    parse_message,
+    validate_request_envelope,
+)
+
+#: Размер одного чтения из соединения.
+_RECV_CHUNK = 65536
+
+
+def _send(conn: Connection, obj: dict[str, Any]) -> None:
+    """Закодировать сообщение и отправить в соединение."""
+    conn.send(encode_message(obj))
+
+
+@runtime_checkable
+class Connection(Protocol):
+    """Минимальный двусторонний канал, который ожидает диспетчер."""
+
+    def recv(self, n: int) -> bytes:
+        """Прочитать до ``n`` байт; ``b""`` — соединение закрыто."""
+        ...
+
+    def send(self, data: bytes) -> None:
+        """Отправить байты (одно сообщение с завершающим LF)."""
+        ...
+
+    def close(self) -> None:
+        ...
+
+
+class Dispatcher:
+    """Разбор соединений профиля и маршрутизация методов реестра."""
+
+    def __init__(self, core: Any) -> None:
+        self._core = core
+        self._conn_lock = threading.Lock()
+        self._conn_count = 0
+
+    # -- входная точка -------------------------------------------------------
+
+    def serve(self, conn: Connection) -> None:
+        """Обслужить одно соединение от ``hello`` до закрытия."""
+        with self._conn_lock:
+            self._conn_count += 1
+            over = self._conn_count > protocol.MAX_CONNECTIONS
+        if over:
+            with self._conn_lock:
+                self._conn_count -= 1
+            self._reject_too_many(conn)
+            return
+        reader = MessageReader()
+        pending: list[bytes] = []
+        try:
+            channel = self._handshake(conn, reader, pending)
+            if channel == protocol.CHANNEL_EVENTS:
+                self._serve_events(conn, reader, pending)
+            else:
+                self._serve_commands(conn, reader, pending)
+        except (IpcError, OSError):
+            pass  # соединение уже ответило ошибкой или разорвано
+        finally:
+            with self._conn_lock:
+                self._conn_count -= 1
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+    def _reject_too_many(self, conn: Connection) -> None:
+        err = IpcError("BUSY",
+                       f"Слишком много соединений (лимит "
+                       f"{protocol.MAX_CONNECTIONS}).",
+                       retryable=True)
+        try:
+            _send(conn, err.to_response(None))
+        except OSError:
+            pass
+
+    # -- рукопожатие ---------------------------------------------------------
+
+    def _handshake(self, conn: Connection, reader: MessageReader,
+                   pending: list[bytes]) -> str:
+        raw = self._next_message(conn, reader, pending)
+        if raw is None:
+            raise invalid_request("соединение закрыто до рукопожатия")
+        msg = parse_message(raw)
+        validate_request_envelope(msg)
+        if msg["method"] != "core.hello":
+            raise method_not_found(msg["method"])
+        params = msg.get("params", {})
+        registry.validate_params("core.hello", params)
+        try:
+            result = self._core.negotiate(params, "core")
+        except IpcError as exc:
+            _send(conn, exc.to_response(msg.get("id")))
+            raise
+        _send(conn, {"jsonrpc": "2.0", "id": msg.get("id"), "result": result})
+        return str(params["channel"])
+
+    # -- канал команд ---------------------------------------------------------
+
+    def _serve_commands(self, conn: Connection, reader: MessageReader,
+                        pending: list[bytes]) -> None:
+        while True:
+            raw = self._next_message(conn, reader, pending)
+            if raw is None:
+                return
+            self._handle_request(conn, raw)
+
+    def _handle_request(self, conn: Connection, raw: bytes) -> None:
+        request_id: Any = None
+        try:
+            msg = parse_message(raw)
+            validate_request_envelope(msg)
+            request_id = msg.get("id")
+            method = msg["method"]
+            spec = registry.get_method(method)
+            if spec is None or spec["service"] != "core":
+                raise method_not_found(method)
+            if protocol.CHANNEL_COMMANDS not in spec["channels"]:
+                raise invalid_request(
+                    f"метод {method} не принимается на канале команд")
+            params = msg.get("params", {})
+            registry.validate_params(method, params)
+            if method == "events.subscribe":
+                result = self._events_catchup(params)
+            else:
+                handler = HANDLERS.get(method)
+                if handler is None:
+                    raise internal_error(f"нет обработчика: {method}")
+                result = handler(self._core, params)
+            _send(conn, {"jsonrpc": "2.0", "id": request_id, "result": result})
+        except IpcError as exc:
+            _send(conn, exc.to_response(request_id))
+        except Exception as exc:  # noqa: BLE001 — изоляция запроса
+            _send(conn, internal_error(f"{type(exc).__name__}: {exc}")
+                  .to_response(request_id))
+
+    def _events_catchup(self, params: dict[str, Any]) -> dict[str, Any]:
+        """Одноразовая догонка пропущенных событий на канале команд."""
+        sub, missed = self._core.bus.subscribe(params["instance_id"],
+                                               params["after_seq"])
+        self._core.bus.unsubscribe(sub)
+        return {"instance_id": self._core.bus.instance_id,
+                "after_seq": params["after_seq"], "events": missed}
+
+    # -- канал событий -------------------------------------------------------
+
+    def _serve_events(self, conn: Connection, reader: MessageReader,
+                      pending: list[bytes]) -> None:
+        raw = self._next_message(conn, reader, pending)
+        if raw is None:
+            return
+        msg = parse_message(raw)
+        validate_request_envelope(msg)
+        if msg["method"] != "events.subscribe":
+            _send(conn, method_not_found(msg["method"]).to_response(
+                msg.get("id")))
+            return
+        params = msg.get("params", {})
+        try:
+            registry.validate_params("events.subscribe", params)
+            sub, missed = self._core.bus.subscribe(params["instance_id"],
+                                                   params["after_seq"])
+        except IpcError as exc:
+            _send(conn, exc.to_response(msg.get("id")))
+            return
+        _send(conn, {"jsonrpc": "2.0", "id": msg.get("id"), "result": {
+            "instance_id": self._core.bus.instance_id,
+            "after_seq": params["after_seq"], "accepted": True}})
+        try:
+            for event in missed:
+                conn.send(self._event_message(event))
+            self._stream(conn, sub)
+        except (OSError, IpcError):
+            pass
+        finally:
+            self._core.bus.unsubscribe(sub)
+
+    def _stream(self, conn: Connection, sub: Subscriber) -> None:
+        while True:
+            event = sub.get(timeout=0.5)
+            if event is None:
+                if sub.overflowed or sub.closed:
+                    return
+                continue
+            conn.send(self._event_message(event))
+
+    @staticmethod
+    def _event_message(event: dict[str, Any]) -> bytes:
+        return encode_message({"jsonrpc": "2.0", "method": "event",
+                               "params": event})
+
+    # -- чтение сообщений ----------------------------------------------------
+
+    def _next_message(self, conn: Connection, reader: MessageReader,
+                      pending: list[bytes]) -> bytes | None:
+        while not pending:
+            data = conn.recv(_RECV_CHUNK)
+            if not data:
+                return None
+            messages = reader.feed(data)
+            if reader.overflowed:
+                raise invalid_request("сообщение превышает лимит протокола")
+            pending.extend(messages)
+        return pending.pop(0)

@@ -6,6 +6,47 @@
 
 ## [Unreleased]
 
+### Добавлено
+
+#### Самостоятельный API bypass-manager (план standalone-api, P1–P5)
+
+Локальный процесс `bypass-managerd` с JSON-RPC 2.0 IPC v1 и отдельный
+обновлятор; ядро остаётся чистым доменом/сервисами.
+
+**Демон (`src/bypass_manager/daemon/`).**
+- Протокол v1: кадры (UTF-8 JSON + LF, лимит 1 МиБ, вложенность ≤32), строгий
+  разбор (без дублей ключей/NaN), стабильные `kind` ошибок в `error.data`.
+- Реестр из 29 методов (`registry.py`) + зеркало `contracts/ipc/v1/registry.json`
+  (`tools/gen_ipc_registry.py`, `--check` для CI).
+- Состояние с ревизиями `config_rev`/`catalog_rev` (`state.py`), шина событий
+  с `seq`, буфером и ограниченными очередями подписчиков (`events.py`),
+  SQLite-журнал операций/заданий с отпечатком без секретов (`journal.py`),
+  менеджер заданий с одним исполнителем (`jobs.py`).
+- Идемпотентный приём мутаций по `operation_id` (повтор — до проверки ревизии,
+  конфликт — `OPERATION_CONFLICT`) (`context.py`).
+- Диспетчер: рукопожатие `core.hello`, каналы команд/событий, лимит соединений
+  (`dispatcher.py`); транспорт Unix-сокет/TCP-loopback с `endpoint.json`
+  (`transport.py`); точка входа `python -m bypass_manager.daemon` (`__main__.py`).
+- Координация транзакции обновления `prepare/commit/abort` (`update_guard.py`).
+
+**Контракты (`contracts/ipc/v1/`).** `registry.json` и JSON-схемы запроса,
+ответа, ошибки, события и снимка состояния.
+
+**Клиентский пакет (`packages/ipc-client/`, `bypass_manager_ipc`).**
+Самостоятельный клиент (не импортирует ядро): подключение по эндпоинту,
+`core.hello`, запросы, подписка на события, переподключение с backoff до 30 с.
+
+**Пакет обновлятора (`packages/updater/`, `bypass_manager_updater`).**
+Транзакционная установка по фазам `checking→staging→draining→backed_up→
+switching→verifying→committed` с откатом `rolling_back→rolled_back`; политика
+каналов/версий; симулированный источник выпусков; свой IPC-эндпоинт `updater.*`.
+
+**Тесты и правила.** `tests/ipc/` (кадры, реестр, диспетчер), `tests/upgrade/`
+(транзакция), `tests/compat/` (совпадение констант демона и клиента,
+независимость клиента); расширен `tests/test_import_rules.py` (границы демона,
+независимость клиент/обновлятор). Документация: `docs/IPC.md`, решения
+D-061…D-066 в `docs/decisions.md`.
+
 ### Исправлено
 
 #### Внешнее ревью 0.2.0 (2e50dfe, 13.12.2026) — issue #3: 33 замечания (P0×3, P1×15, P2×15)

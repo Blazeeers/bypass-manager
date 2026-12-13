@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://bypass-manager/contracts/ipc/v1/snapshot.schema.json",
+  "title": "IPC v1 снимок состояния (state.get)",
+  "description": "Согласованный снимок профиля. seq — номер последнего учтённого события; config_rev/catalog_rev — ревизии для защиты от перезаписи чужой правки. Снимок и его seq формируются в одной критической секции.",
+  "type": "object",
+  "required": ["instance_id", "seq", "config_rev", "catalog_rev", "level",
+               "connection"],
+  "additionalProperties": true,
+  "properties": {
+    "instance_id": {"type": "string"},
+    "seq": {"type": "integer", "minimum": 0},
+    "config_rev": {"type": "integer", "minimum": 1},
+    "catalog_rev": {"type": "integer", "minimum": 1},
+    "level": {
+      "type": "string",
+      "enum": ["on", "off"],
+      "description": "Уровень обхода: on, если соединение фактически запущено."
+    },
+    "connection": {
+      "type": "object",
+      "required": ["desired", "actual", "selected"],
+      "additionalProperties": false,
+      "properties": {
+        "desired": {
+          "type": "string",
+          "enum": ["on", "off"],
+          "description": "Намерение пользователя."
+        },
+        "actual": {
+          "type": "string",
+          "description": "Фактическое состояние соединения (stopped/running/...)."
+        },
+        "selected": {
+          "type": ["string", "null"],
+          "description": "Выбранный узел (id) или null."
+        }
+      }
+    },
+    "jobs": {
+      "type": "array",
+      "description": "Активные (не терминальные) задания профиля.",
+      "items": {"type": "object"}
+    }
+  }
+}

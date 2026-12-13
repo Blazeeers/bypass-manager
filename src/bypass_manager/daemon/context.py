@@ -1,0 +1,238 @@
+"""Ядро демона: сборка зависимостей и исполнение операций (план §4).
+
+``DaemonCore`` связывает состояние, шину событий, журнал и менеджер заданий
+и реализует сквозной поток мутации (план §4.2):
+ идемпотентность по ``operation_id`` (повтор — ДО проверки ревизии) →
+под блокировкой сверка состояния/ревизии и фиксация принятой операции →
+внешнее действие (задание) → публикация события после фиксации эффекта.
+
+Бэкенд соединения — порт: первая реализация ``SimulatedBackend`` (тестовый
+профиль с вымышленными узлами, без системных привилегий), реальные
+платформенные бэкенды подключаются на этапе системных операций (P7).
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any, Protocol, runtime_checkable
+
+from bypass_manager import __version__ as CORE_VERSION
+
+from . import protocol, registry
+from .errors import IpcError
+from .events import EventBus
+from .jobs import JobManager
+from .journal import (
+    JOURNAL_FILENAME,
+    OP_ACCEPTED,
+    OP_COMPLETED,
+    JournalStore,
+    fingerprint,
+)
+from .state import DaemonState
+from .update_guard import UpdateGuard
+
+
+@runtime_checkable
+class ConnectionBackend(Protocol):
+    """Порт фактического состояния соединения (системные эффекты — снаружи)."""
+
+    def actual(self) -> str:
+        """Фактическое состояние: ``stopped``/``running``/..."""
+        ...
+
+    def start(self) -> bool:
+        ...
+
+    def stop(self) -> bool:
+        ...
+
+    def restart(self) -> bool:
+        ...
+
+
+class SimulatedBackend:
+    """Бэкенд без системных эффектов: состояние в памяти (тесты/разработка).
+
+    Не трогает службы, TUN и прокси — только запись намерения для снимка.
+    """
+
+    def __init__(self) -> None:
+        self._actual = "stopped"
+        self._lock = threading.Lock()
+
+    def actual(self) -> str:
+        with self._lock:
+            return self._actual
+
+    def start(self) -> bool:
+        with self._lock:
+            self._actual = "running"
+        return True
+
+    def stop(self) -> bool:
+        with self._lock:
+            self._actual = "stopped"
+        return True
+
+    def restart(self) -> bool:
+        with self._lock:
+            self._actual = "running"
+        return True
+
+
+class DaemonCore:
+    """Состояние + события + журнал + задания одного профиля демона."""
+
+    def __init__(self, *, data_dir: Path | str, instance_id: str,
+                 profile_id: str = "default",
+                 backend: ConnectionBackend | None = None) -> None:
+        self.data_dir = Path(data_dir)
+        self.instance_id = instance_id
+        self.profile_id = profile_id
+        self.state = DaemonState(self.data_dir)
+        self.bus = EventBus(instance_id)
+        self.journal = JournalStore(self.data_dir / JOURNAL_FILENAME)
+        self.jobs = JobManager(self.journal, self.bus)
+        self.backend: ConnectionBackend = backend or SimulatedBackend()
+        #: Один исполнитель записей на профиль (план §4.2).
+        self.mutation_lock = threading.Lock()
+        self._snapshot_lock = threading.RLock()
+        #: Координация транзакции обновления (план §5).
+        self.update_guard = UpdateGuard(self)
+
+    def close(self) -> None:
+        self.jobs.stop()
+        self.journal.close()
+
+    # -- снимок --------------------------------------------------------------
+
+    def snapshot(self) -> dict[str, Any]:
+        """Снимок профиля; ``seq`` и состояние — под одной критической секцией."""
+        with self._snapshot_lock:
+            seq = self.bus.current_seq()
+            intent = self.state.connection_intent()
+            actual = self.backend.actual()
+            level = "on" if actual == "running" else "off"
+            return {
+                "instance_id": self.instance_id,
+                "seq": seq,
+                "config_rev": self.state.config_rev,
+                "catalog_rev": self.state.catalog_rev,
+                "level": level,
+                "connection": {
+                    "desired": intent["desired"],
+                    "actual": actual,
+                    "selected": intent["selected"],
+                },
+                "jobs": self._active_jobs(),
+            }
+
+    def _active_jobs(self) -> list[dict[str, Any]]:
+        active = [job for job in self.jobs.list(limit=100)
+                  if job["state"] not in protocol.JOB_TERMINAL]
+        return active
+
+    # -- согласование (hello) ------------------------------------------------
+
+    def negotiate(self, params: dict[str, Any],
+                  service: str = "core") -> dict[str, Any]:
+        """Выбрать общую версию API с обязательными возможностями (§3.2)."""
+        api_versions = params.get("api_versions") or []
+        supported = protocol.API_VERSION
+        common = [v for v in api_versions
+                  if isinstance(v, int) and not isinstance(v, bool)
+                  and 1 <= v <= supported]
+        if not common:
+            raise IpcError(
+                "API_INCOMPATIBLE",
+                "Нет общей версии протокола API.",
+                data={"supported_versions": [supported]},
+                retryable=False)
+        api_version = max(common)
+        required = params.get("required") or []
+        available = set(registry.capabilities_for(service))
+        missing = [str(cap) for cap in required if cap not in available]
+        if missing:
+            raise IpcError(
+                "API_INCOMPATIBLE",
+                "Недостающие возможности: " + ", ".join(missing),
+                data={"missing": missing}, retryable=False)
+        return {
+            "api_version": api_version,
+            "core_version": CORE_VERSION,
+            "profile_id": self.profile_id,
+            "instance_id": self.instance_id,
+            "data_schema": protocol.DATA_SCHEMA,
+            "snapshot_schema": protocol.SNAPSHOT_SCHEMA,
+            "capabilities": sorted(available),
+            "mode": "ready",
+        }
+
+    # -- мутации с идемпотентностью -----------------------------------------
+
+    def run_mutate(self, method: str, params: dict[str, Any],
+                   mutate_fn: Callable[[], dict[str, Any]],
+                   job_kind: str,
+                   pre_check: Callable[[], None] | None = None) -> \
+            dict[str, Any]:
+        """Принять мутацию: повтор → до проверки ревизии; иначе под блокировкой."""
+        operation_id = str(params["operation_id"])
+        params_hash = fingerprint(method, params)
+        existing = self.journal.find_operation(operation_id)
+        if existing is not None:
+            if (existing["method"] == method
+                    and existing["params_hash"] == params_hash):
+                return self._replay(existing)
+            raise IpcError(
+                "OPERATION_CONFLICT",
+                "Тот же operation_id использован с другими параметрами.",
+                retryable=False)
+        with self.mutation_lock:
+            # Под блокировкой: сверка состояния/ревизии и фиксация принятой
+            # операции — до внешнего действия (план §4.2, шаг 3).
+            if pre_check is not None:
+                pre_check()
+            self.journal.record_operation(operation_id, method, params_hash,
+                                          OP_ACCEPTED)
+        job_id = self.jobs.submit(operation_id, job_kind, mutate_fn)
+        return {"operation_id": operation_id, "job_id": job_id,
+                "status": protocol.JOB_QUEUED}
+
+    def _replay(self, existing: dict[str, Any]) -> dict[str, Any]:
+        """Повтор принятой операции: прежний результат или та же задача."""
+        operation_id = existing["operation_id"]
+        status = existing["status"]
+        if status == OP_COMPLETED:
+            job = self.journal.find_job_by_operation(operation_id)
+            return {
+                "operation_id": operation_id,
+                "job_id": job["job_id"] if job else None,
+                "status": job["state"] if job else OP_COMPLETED,
+            }
+        if status == OP_ACCEPTED:
+            job = self.journal.find_job_by_operation(operation_id)
+            return {
+                "operation_id": operation_id,
+                "job_id": job["job_id"] if job else None,
+                "status": job["state"] if job else protocol.JOB_QUEUED,
+            }
+        # Операция ранее завершилась ошибкой: повтор без сверки запрещён.
+        raise IpcError(
+            "OUTCOME_UNKNOWN",
+            "Операция ранее завершилась ошибкой — сверьте состояние.",
+            retryable=False)
+
+    # -- журнал операций -----------------------------------------------------
+
+    def operation_result(self, operation_id: str) -> dict[str, Any]:
+        op = self.journal.find_operation(operation_id)
+        if op is None:
+            return {"operation_id": operation_id, "status": "unknown",
+                    "result": None}
+        result = json.loads(op["result_json"]) if op["result_json"] else None
+        return {"operation_id": operation_id, "method": op["method"],
+                "status": op["status"], "result": result}

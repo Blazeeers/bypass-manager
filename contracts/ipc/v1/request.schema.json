@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://bypass-manager/contracts/ipc/v1/request.schema.json",
+  "title": "IPC v1 запрос",
+  "description": "Запрос JSON-RPC 2.0 от клиента к демону или обновлятору. Одно сообщение — один JSON-объект UTF-8 с завершающим LF; лимит 1 МиБ с разделителем, вложенность до 32 уровней.",
+  "type": "object",
+  "required": ["jsonrpc", "method"],
+  "additionalProperties": false,
+  "properties": {
+    "jsonrpc": {
+      "const": "2.0",
+      "description": "Версия протокола JSON-RPC."
+    },
+    "method": {
+      "type": "string",
+      "description": "Имя метода из registry.json (например, connection.select)."
+    },
+    "params": {
+      "type": "object",
+      "description": "Параметры метода; схема — в registry.json (methods.<name>.params). Неизвестные поля отклоняются.",
+      "additionalProperties": true
+    },
+    "id": {
+      "description": "Идентификатор запроса (строка или число); связывает запрос с ответом на соединении. Уведомления без id демон не выполняет.",
+      "oneOf": [
+        {"type": "string"},
+        {"type": "integer"}
+      ]
+    }
+  }
+}

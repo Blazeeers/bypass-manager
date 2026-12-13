@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://bypass-manager/contracts/ipc/v1/error.schema.json",
+  "title": "IPC v1 ошибка",
+  "description": "Ответ JSON-RPC 2.0 с ошибкой. Стабильная причина — в error.data.kind (клиент решает о повторе по kind, а не по тексту message). Секреты в data не попадают (правила маскирования — registry.json).",
+  "type": "object",
+  "required": ["jsonrpc", "id", "error"],
+  "additionalProperties": false,
+  "properties": {
+    "jsonrpc": {"const": "2.0"},
+    "id": {
+      "oneOf": [
+        {"type": "string"},
+        {"type": "integer"},
+        {"type": "null"}
+      ]
+    },
+    "error": {
+      "type": "object",
+      "required": ["code", "message"],
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "type": "integer",
+          "description": "Код JSON-RPC: стандартные (-32700..-32603) или стабильные причины (-32001..-32010).",
+          "enum": [-32700, -32600, -32601, -32602, -32603,
+                   -32001, -32002, -32003, -32004, -32005, -32006,
+                   -32007, -32008, -32009, -32010]
+        },
+        "message": {
+          "type": "string",
+          "description": "Локализуемый текст; клиент его не анализирует."
+        },
+        "data": {
+          "type": "object",
+          "additionalProperties": true,
+          "properties": {
+            "kind": {
+              "type": "string",
+              "description": "Стабильная причина ошибки.",
+              "enum": ["PARSE_ERROR", "INVALID_REQUEST", "METHOD_NOT_FOUND",
+                       "INVALID_PARAMS", "INTERNAL_ERROR", "API_INCOMPATIBLE",
+                       "BUSY", "STALE_REVISION", "PERMISSION_DENIED",
+                       "RESYNC_REQUIRED", "OPERATION_CONFLICT",
+                       "OUTCOME_UNKNOWN", "UPDATE_IN_PROGRESS",
+                       "DATA_INCOMPATIBLE", "VERIFY_FAILED"]
+            },
+            "retryable": {
+              "type": "boolean",
+              "description": "Подсказка: повтор осмыслен или нет."
+            }
+          }
+        }
+      }
+    }
+  }
+}
