@@ -89,7 +89,8 @@ class DaemonCore:
 
     def __init__(self, *, data_dir: Path | str, instance_id: str,
                  profile_id: str = "default",
-                 backend: ConnectionBackend | None = None) -> None:
+                 backend: ConnectionBackend | None = None,
+                 simulate: bool | None = None) -> None:
         self.data_dir = Path(data_dir)
         self.instance_id = instance_id
         self.profile_id = profile_id
@@ -101,12 +102,34 @@ class DaemonCore:
         # клиент не видит «вечных» заданий, история сохраняется.
         self.journal.recover_incomplete()
         self.jobs = JobManager(self.journal, self.bus)
-        self.backend: ConnectionBackend = backend or SimulatedBackend()
+        # Аудит c2dbaa8, D05: симуляция — ЯВНЫЙ тестовый режим. backend задан
+        # — используем его; simulate=True — SimulatedBackend; simulate=False —
+        # исполнителя нет (рабочий запуск до системных адаптеров P7: функции
+        # соединения/проверок/аварийной остановки отвечают явным отказом);
+        # ничего не задано — SimulatedBackend (дефолт библиотеки и тестов).
+        if backend is not None:
+            self.backend: ConnectionBackend | None = backend
+        elif simulate is True:
+            self.backend = SimulatedBackend()
+        elif simulate is False:
+            self.backend = None
+        else:
+            self.backend = SimulatedBackend()
         #: Один исполнитель записей на профиль (план §4.2).
         self.mutation_lock = threading.Lock()
         self._snapshot_lock = threading.RLock()
         #: Координация транзакции обновления (план §5).
         self.update_guard = UpdateGuard(self)
+
+    def readiness(self) -> dict[str, Any]:
+        """Готовность хранилища и рабочего потока (аудит c2dbaa8, D05).
+
+        ``core.health`` раньше отвечал ``ok`` всегда; теперь проверяются
+        открытое хранилище и живой поток исполнителя заданий.
+        """
+        return {"storage": self.journal.is_open(),
+                "worker": self.jobs.worker_alive(),
+                "executor": self.backend is not None}
 
     def close(self) -> None:
         self.jobs.stop()
@@ -120,7 +143,10 @@ class DaemonCore:
             seq = self.bus.current_seq()
             # Аудит c2dbaa8, D09: намерение и ревизия — в одной операции.
             intent, config_rev = self.state.connection_with_rev()
-            actual = self.backend.actual()
+            # Аудит c2dbaa8, D05: без исполнителя туннель не поднимается —
+            # честный «stopped», а не правдоподобный «running» симулятора.
+            actual = (self.backend.actual() if self.backend is not None
+                      else "stopped")
             level = "on" if actual == "running" else "off"
             return {
                 "instance_id": self.instance_id,
@@ -160,6 +186,12 @@ class DaemonCore:
         api_version = max(common)
         required = params.get("required") or []
         available = set(registry.capabilities_for(service))
+        # Аудит c2dbaa8, D05: возможности формируются по подключённым
+        # исполнителям. Без системного адаптера connection.control/checks/
+        # panic не объявляются — клиент видит предел уже в hello и получает
+        # API_INCOMPATIBLE на запросе недостающей возможности.
+        if self.backend is None:
+            available -= {"connection.control", "checks", "panic"}
         missing = [str(cap) for cap in required if cap not in available]
         if missing:
             raise IpcError(
@@ -210,7 +242,9 @@ class DaemonCore:
                 pre_check()
             job_id = self.jobs.reserve(operation_id, method, params_hash,
                                        job_kind)
-        self.jobs.enqueue(job_id, mutate_fn)
+        # Аудит c2dbaa8, D06: kind передаётся в очередь — аварийная
+        # остановка получает повышенный приоритет.
+        self.jobs.enqueue(job_id, mutate_fn, job_kind)
         return {"operation_id": operation_id, "job_id": job_id,
                 "status": protocol.JOB_QUEUED}
 

@@ -46,6 +46,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                         help="идентификатор профиля")
     parser.add_argument("--instance-id", default=None,
                         help="идентификатор запуска (по умолчанию случайный)")
+    # Аудит c2dbaa8, D05: симуляция — явный тестовый режим. Рабочий запуск
+    # (дефолт) не симулирует: до системных адаптеров (P7) функции соединения/
+    # проверок/аварийной остановок отвечают явным отказом FEATURE_UNAVAILABLE.
+    parser.add_argument("--simulate", action="store_true",
+                        help="тестовый режим: бэкенд без системных эффектов "
+                             "(не использовать для рабочего запуска)")
     return parser.parse_args(argv)
 
 
@@ -56,7 +62,8 @@ def main(argv: list[str] | None = None) -> int:
     instance_id = args.instance_id or f"run-{secrets.token_hex(4)}"
 
     core = DaemonCore(data_dir=data_dir, instance_id=instance_id,
-                      profile_id=args.profile_id)
+                      profile_id=args.profile_id,
+                      simulate=bool(args.simulate))
     transport = create_transport(data_dir)
     # Эндпоинт занимаем до записи файла: TCP-порт известен лишь после bind.
     transport.start()

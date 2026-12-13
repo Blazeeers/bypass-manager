@@ -261,6 +261,157 @@ class TestAuditC2dbaa8Daemon:
             core.close()
 
 
+class TestAuditC2dbaa8D05:
+    def test_d05_production_rejects_connection_control(self, tmp_path) -> None:
+        # Рабочий режим (без симуляции): управление соединением не
+        # подключено — явный отказ, а не правдоподобный «успех».
+        core = context.DaemonCore(data_dir=tmp_path, instance_id="run-prod",
+                                  simulate=False)
+        try:
+            assert core.backend is None
+            with pytest.raises(IpcError) as exc_info:
+                handlers.handle_connection_start(
+                    core, {"operation_id": "op-1",
+                           "expected_config_rev": 1})
+            assert exc_info.value.kind == "FEATURE_UNAVAILABLE"
+        finally:
+            core.close()
+
+    def test_d05_production_rejects_checks_and_panic(self, tmp_path) -> None:
+        core = context.DaemonCore(data_dir=tmp_path, instance_id="run-prod2",
+                                  simulate=False)
+        try:
+            with pytest.raises(IpcError) as exc_info:
+                handlers.handle_checks_run(core, {"operation_id": "op-c"})
+            assert exc_info.value.kind == "FEATURE_UNAVAILABLE"
+            with pytest.raises(IpcError) as exc_info:
+                handlers.handle_panic_disable_all(
+                    core, {"operation_id": "op-p"})
+            assert exc_info.value.kind == "FEATURE_UNAVAILABLE"
+        finally:
+            core.close()
+
+    def test_d05_capabilities_reflect_executor(self, tmp_path) -> None:
+        # Возможности формируются по подключённым исполнителям.
+        core = context.DaemonCore(data_dir=tmp_path, instance_id="run-cap",
+                                  simulate=False)
+        try:
+            res = core.negotiate({"client": "t", "client_version": "1",
+                                  "api_versions": [1], "required": [],
+                                  "channel": "commands"})
+            caps = set(res["capabilities"])
+            assert "connection.control" not in caps
+            assert "checks" not in caps
+            assert "panic" not in caps
+            assert "state.read" in caps
+            assert "settings" in caps
+        finally:
+            core.close()
+
+    def test_d05_hello_requires_missing_capability(self, tmp_path) -> None:
+        # Запрос недостающей возможности в рабочем режиме — API_INCOMPATIBLE.
+        core = context.DaemonCore(data_dir=tmp_path, instance_id="run-req",
+                                  simulate=False)
+        try:
+            with pytest.raises(IpcError) as exc_info:
+                core.negotiate({"client": "t", "client_version": "1",
+                                "api_versions": [1],
+                                "required": ["connection.control"],
+                                "channel": "commands"})
+            assert exc_info.value.kind == "API_INCOMPATIBLE"
+        finally:
+            core.close()
+
+    def test_d05_simulate_mode_keeps_connection(self, tmp_path) -> None:
+        # Тестовый режим (дефолт библиотеки): управление работает.
+        core = context.DaemonCore(data_dir=tmp_path, instance_id="run-sim")
+        try:
+            assert core.backend is not None
+            res = handlers.handle_connection_start(
+                core, {"operation_id": "op-s", "expected_config_rev": 1})
+            job = wait_job(core, res["job_id"])
+            assert job["state"] == "succeeded"
+        finally:
+            core.close()
+
+    def test_d05_health_reports_readiness(self, tmp_path) -> None:
+        core = context.DaemonCore(data_dir=tmp_path, instance_id="run-h")
+        try:
+            res = handlers.handle_health(core, {})
+            assert res["status"] == "ok"
+            assert res["readiness"]["storage"] is True
+            assert res["readiness"]["worker"] is True
+            assert res["readiness"]["executor"] is True
+        finally:
+            core.close()
+
+
+class TestAuditC2dbaa8D06:
+    def test_d06_panic_priority_over_queued(self, tmp_path) -> None:
+        # Аварийная остановка не ждёт в общей очереди: при равном моменте
+        # она исполняется раньше обычного задания.
+        core = context.DaemonCore(data_dir=tmp_path, instance_id="run-prio")
+        try:
+            order: list[str] = []
+            gate = threading.Event()
+
+            def blocker() -> dict[str, Any]:
+                order.append("blocker")
+                gate.wait(timeout=5)
+                order.append("blocker-done")
+                return {}
+
+            core.jobs.submit(None, "blocker", blocker)
+            time.sleep(0.15)  # поток занят блокирующим заданием
+            # Обычное задание и panic — в очереди; блокировка снята.
+            core.jobs.submit(None, "normal-a",
+                             lambda: order.append("a") or {})
+            core.jobs.submit(None, "panic.disable_all",
+                             lambda: order.append("panic") or {})
+            gate.set()
+            deadline = time.time() + 3
+            while time.time() < deadline and "a" not in order:
+                time.sleep(0.02)
+            assert "panic" in order and "a" in order, order
+            assert order.index("panic") < order.index("a"), order
+        finally:
+            core.close()
+
+    def test_d06_panic_cancels_queued_start(self, tmp_path) -> None:
+        # После аварийной остановки отложенный старт недопустим: start-
+        # задание, поставленное до panic, отменяется, соединение выключено.
+        core = context.DaemonCore(data_dir=tmp_path, instance_id="run-cancel")
+        try:
+            gate = threading.Event()
+
+            def blocker() -> dict[str, Any]:
+                gate.wait(timeout=5)
+                return {}
+
+            core.jobs.submit(None, "blocker", blocker)
+            time.sleep(0.15)
+            start_res = handlers.handle_connection_start(
+                core, {"operation_id": "op-start",
+                       "expected_config_rev": 1})
+            panic_res = handlers.handle_panic_disable_all(
+                core, {"operation_id": "op-panic"})
+            gate.set()
+            wait_job(core, panic_res["job_id"])
+            # Даём потоку обработать отменённое start-задание.
+            deadline = time.time() + 3
+            while time.time() < deadline:
+                job = core.jobs.get(start_res["job_id"])
+                if job and job["state"] in ("cancelled", "succeeded",
+                                            "failed"):
+                    break
+                time.sleep(0.02)
+            start_job = core.jobs.get(start_res["job_id"])
+            assert start_job["state"] == "cancelled"
+            assert core.backend.actual() == "stopped"
+        finally:
+            core.close()
+
+
 class TestAuditC2dbaa8State:
     def test_d07_profile_settings_not_nested(self, tmp_path: Path) -> None:
         # Профиль «gaming» пишет settings.mtu, а не settings.settings.mtu.

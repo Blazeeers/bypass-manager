@@ -42,7 +42,8 @@
     "OUTCOME_UNKNOWN": -32007,
     "UPDATE_IN_PROGRESS": -32008,
     "DATA_INCOMPATIBLE": -32009,
-    "VERIFY_FAILED": -32010
+    "VERIFY_FAILED": -32010,
+    "FEATURE_UNAVAILABLE": -32011
   },
   "job_states": [
     "queued",
@@ -84,7 +85,8 @@
       },
       "errors": [
         "BUSY",
-        "OPERATION_CONFLICT"
+        "OPERATION_CONFLICT",
+        "FEATURE_UNAVAILABLE"
       ],
       "masking": []
     },
@@ -135,7 +137,8 @@
         "STALE_REVISION",
         "OPERATION_CONFLICT",
         "BUSY",
-        "PERMISSION_DENIED"
+        "PERMISSION_DENIED",
+        "FEATURE_UNAVAILABLE"
       ],
       "masking": []
     },
@@ -213,7 +216,8 @@
         "STALE_REVISION",
         "OPERATION_CONFLICT",
         "BUSY",
-        "PERMISSION_DENIED"
+        "PERMISSION_DENIED",
+        "FEATURE_UNAVAILABLE"
       ],
       "masking": []
     },
@@ -243,7 +247,8 @@
         "STALE_REVISION",
         "OPERATION_CONFLICT",
         "BUSY",
-        "PERMISSION_DENIED"
+        "PERMISSION_DENIED",
+        "FEATURE_UNAVAILABLE"
       ],
       "masking": []
     },
@@ -531,7 +536,8 @@
       "errors": [
         "BUSY",
         "OPERATION_CONFLICT",
-        "PERMISSION_DENIED"
+        "PERMISSION_DENIED",
+        "FEATURE_UNAVAILABLE"
       ],
       "masking": []
     },

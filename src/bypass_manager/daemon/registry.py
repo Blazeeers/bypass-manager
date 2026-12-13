@@ -270,8 +270,10 @@ REGISTRY: dict[str, dict[str, Any]] = {
             "operation_id": _req("string"),
             "expected_config_rev": _req("integer"),
         },
+        # Аудит c2dbaa8, D05: без подключённого системного адаптера метод
+        # отвечает FEATURE_UNAVAILABLE (возможность не объявляется в hello).
         "errors": ("STALE_REVISION", "OPERATION_CONFLICT", "BUSY",
-                   "PERMISSION_DENIED"), "masking": (),
+                   "PERMISSION_DENIED", "FEATURE_UNAVAILABLE"), "masking": (),
     },
     "connection.stop": {
         "service": "core", "family": "connection", "min_api": 1,
@@ -282,7 +284,7 @@ REGISTRY: dict[str, dict[str, Any]] = {
             "expected_config_rev": _req("integer"),
         },
         "errors": ("STALE_REVISION", "OPERATION_CONFLICT", "BUSY",
-                   "PERMISSION_DENIED"), "masking": (),
+                   "PERMISSION_DENIED", "FEATURE_UNAVAILABLE"), "masking": (),
     },
     "connection.restart": {
         "service": "core", "family": "connection", "min_api": 1,
@@ -293,7 +295,7 @@ REGISTRY: dict[str, dict[str, Any]] = {
             "expected_config_rev": _req("integer"),
         },
         "errors": ("STALE_REVISION", "OPERATION_CONFLICT", "BUSY",
-                   "PERMISSION_DENIED"), "masking": (),
+                   "PERMISSION_DENIED", "FEATURE_UNAVAILABLE"), "masking": (),
     },
     # -- Проверки и аварийная остановка -------------------------------------
     "checks.run": {
@@ -304,7 +306,9 @@ REGISTRY: dict[str, dict[str, Any]] = {
             "operation_id": _req("string"),
             "targets": _opt("array"),
         },
-        "errors": ("BUSY", "OPERATION_CONFLICT"), "masking": (),
+        # Аудит c2dbaa8, D05: без исполнителя проверок — явный отказ.
+        "errors": ("BUSY", "OPERATION_CONFLICT", "FEATURE_UNAVAILABLE"),
+        "masking": (),
     },
     "panic.disable_all": {
         "service": "core", "family": "panic", "min_api": 1,
@@ -313,7 +317,10 @@ REGISTRY: dict[str, dict[str, Any]] = {
         "resources": ("system", "connection"), "params": {
             "operation_id": _req("string"),
         },
-        "errors": ("BUSY", "OPERATION_CONFLICT", "PERMISSION_DENIED"),
+        # Аудит c2dbaa8, D05: аварийная остановка без системного адаптера
+        # отвечает явным отказом, а не «успехом» симулятора.
+        "errors": ("BUSY", "OPERATION_CONFLICT", "PERMISSION_DENIED",
+                   "FEATURE_UNAVAILABLE"),
         "masking": (),
     },
     # -- Обслуживание (транзакция обновлятора) ------------------------------

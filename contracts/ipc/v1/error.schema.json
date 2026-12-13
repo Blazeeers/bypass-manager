@@ -22,10 +22,10 @@
       "properties": {
         "code": {
           "type": "integer",
-          "description": "Код JSON-RPC: стандартные (-32700..-32603) или стабильные причины (-32001..-32010).",
+          "description": "Код JSON-RPC: стандартные (-32700..-32603) или стабильные причины (-32001..-32011).",
           "enum": [-32700, -32600, -32601, -32602, -32603,
                    -32001, -32002, -32003, -32004, -32005, -32006,
-                   -32007, -32008, -32009, -32010]
+                   -32007, -32008, -32009, -32010, -32011]
         },
         "message": {
           "type": "string",
@@ -43,7 +43,8 @@
                        "BUSY", "STALE_REVISION", "PERMISSION_DENIED",
                        "RESYNC_REQUIRED", "OPERATION_CONFLICT",
                        "OUTCOME_UNKNOWN", "UPDATE_IN_PROGRESS",
-                       "DATA_INCOMPATIBLE", "VERIFY_FAILED"]
+                       "DATA_INCOMPATIBLE", "VERIFY_FAILED",
+                       "FEATURE_UNAVAILABLE"]
             },
             "retryable": {
               "type": "boolean",

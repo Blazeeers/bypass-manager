@@ -50,12 +50,17 @@ def handle_hello(core: DaemonCore, params: dict[str, Any]) -> dict[str, Any]:
 
 
 def handle_health(core: DaemonCore, params: dict[str, Any]) -> dict[str, Any]:
+    # Аудит c2dbaa8, D05: готовность хранилища и рабочего потока проверяется,
+    # а не предполагается; «ok» выдаётся только при полной готовности.
+    readiness = core.readiness()
+    ready = readiness["storage"] and readiness["worker"]
     return {
-        "status": "ok",
+        "status": "ok" if ready else "degraded",
         "version": CORE_VERSION,
         "api_version": protocol.API_VERSION,
         "instance_id": core.instance_id,
         "profile_id": core.profile_id,
+        "readiness": readiness,
     }
 
 
@@ -175,8 +180,23 @@ def handle_connection_select(core: DaemonCore,
                            "connection.select", pre_check)
 
 
+def _require_executor(core: DaemonCore, feature: str) -> None:
+    """Явный отказ, если системный адаптер не подключён (аудит c2dbaa8, D05).
+
+    Рабочий запуск до интеграции (P7) не симулирует управление соединением:
+    вместо правдоподобного «успеха» клиент получает ``FEATURE_UNAVAILABLE``.
+    Отказ происходит до создания задания (до ``run_mutate``).
+    """
+    if core.backend is None:
+        raise IpcError(
+            "FEATURE_UNAVAILABLE",
+            f"{feature}: системный адаптер не подключён (этап P7)",
+            retryable=False)
+
+
 def _connection_control(core: DaemonCore, params: dict[str, Any],
                         action: str, desired: str | None) -> dict[str, Any]:
+    _require_executor(core, f"connection.{action}")
     expected_config_rev = params["expected_config_rev"]
 
     def pre_check() -> None:
@@ -234,6 +254,9 @@ def handle_connection_restart(core: DaemonCore,
 # -- Проверки и аварийная остановка -----------------------------------------
 
 def handle_checks_run(core: DaemonCore, params: dict[str, Any]) -> dict[str, Any]:
+    # Аудит c2dbaa8, D05: без исполнителя проверок «ok для любой цели»
+    # неправдоподобно — явный отказ.
+    _require_executor(core, "checks.run")
     targets = params.get("targets") or ["dns", "route", "proxy"]
 
     def mutate() -> dict[str, Any]:
@@ -244,9 +267,16 @@ def handle_checks_run(core: DaemonCore, params: dict[str, Any]) -> dict[str, Any
 
 def handle_panic_disable_all(core: DaemonCore,
                              params: dict[str, Any]) -> dict[str, Any]:
+    # Аудит c2dbaa8, D05: аварийная остановка без системного адаптера
+    # нечего останавливать — явный отказ, а не «успех» симулятора.
+    _require_executor(core, "panic.disable_all")
+
     def mutate() -> dict[str, Any]:
         with core.mutation_lock:
             core.state.set_desired("off")
+            # Аудит c2dbaa8, D06: после аварийной остановки отложенный старт
+            # недопустим — start-задания, поставленные до panic, отменяются.
+            core.jobs.cancel_queued_kind("connection.start")
             # Аудит c2dbaa8, D04: аварийная остановка, которую исполнитель
             # отказался выполнить (или соединение продолжает работать), —
             # не успех; клиент видит явную ошибку с фактическим состоянием.

@@ -73,6 +73,9 @@ ERROR_CODES: dict[str, int] = {
     "UPDATE_IN_PROGRESS": -32008,
     "DATA_INCOMPATIBLE": -32009,
     "VERIFY_FAILED": -32010,
+    # Аудит c2dbaa8, D05: функция не подключена (системный адаптер — этап
+    # P7). Явный отказ вместо правдоподобного «успеха» симулятора.
+    "FEATURE_UNAVAILABLE": -32011,
 }
 CODE_TO_KIND: dict[int, str] = {code: kind
                                 for kind, code in ERROR_CODES.items()}

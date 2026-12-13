@@ -78,6 +78,7 @@ class JournalStore:
         self._path = Path(path)
         self._path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
+        self._closed = False
         self._conn = sqlite3.connect(str(self._path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         with self._lock:
@@ -87,7 +88,13 @@ class JournalStore:
 
     def close(self) -> None:
         with self._lock:
+            self._closed = True
             self._conn.close()
+
+    def is_open(self) -> bool:
+        """Открыто ли хранилище (готовность для ``core.health``, аудит D05)."""
+        with self._lock:
+            return not self._closed
 
     # -- восстановление после перезапуска (аудит c2dbaa8, D01/D03) ----------
 
@@ -269,6 +276,14 @@ class JournalStore:
                     "SELECT * FROM jobs WHERE state = ? "
                     "ORDER BY created_at DESC LIMIT ?",
                     (state, limit)).fetchall()
+        return [dict(row) for row in rows]
+
+    def find_queued_by_kind(self, kind: str) -> list[dict[str, Any]]:
+        """Задания данного типа в состоянии ``queued`` (аудит c2dbaa8, D06)."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM jobs WHERE kind = ? AND state = ?",
+                (kind, "queued")).fetchall()
         return [dict(row) for row in rows]
 
     def update_job(self, job_id: str, *, state: str | None = None,

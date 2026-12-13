@@ -41,11 +41,21 @@ class JobManager:
         # Аудит c2dbaa8, D01: счётчик продолжается от максимума в базе,
         # иначе после перезапуска выдавались бы уже занятые ID заданий.
         self._counter = journal.max_job_sequence()
-        self._queue: queue.Queue[tuple[str, JobFn] | None] = queue.Queue()
+        # Аудит c2dbaa8, D06: приоритетная очередь — аварийная остановка
+        # (panic.disable_all, приоритет 0) не ждёт в общей FIFO за обычными
+        # заданиями (приоритет 1). Элемент: (приоритет, seq, job_id, fn);
+        # seq — разрядкость внутри приоритета (FIFO).
+        self._queue: queue.PriorityQueue[
+            tuple[int, float, str, JobFn | None]] = queue.PriorityQueue()
+        self._enqueue_seq = 0
         self._worker = threading.Thread(target=self._run_loop,
                                         name="bypass-manager-jobs",
                                         daemon=True)
         self._worker.start()
+
+    def worker_alive(self) -> bool:
+        """Жив ли поток исполнителя (готовность для ``core.health``, D05)."""
+        return self._worker.is_alive()
 
     def stop(self, timeout: float = 10.0) -> None:
         """Прекратить приём и дождаться потока ПЕРЕД закрытием БД.
@@ -57,7 +67,8 @@ class JobManager:
         выйти; ``join`` ждёт этого. Незавершённые записи классифицируются
         при следующем старте (``journal.recover_incomplete``).
         """
-        self._queue.put(None)
+        # Сентинел сортируется перед любыми заданиями (приоритет 0, seq -inf).
+        self._queue.put((0, float("-inf"), "", None))
         self._worker.join(timeout=timeout)
 
     def _next_job_id(self) -> str:
@@ -78,9 +89,20 @@ class JobManager:
                                         job_id, kind, protocol.JOB_QUEUED)
         return job_id
 
-    def enqueue(self, job_id: str, fn: JobFn) -> None:
-        """Поставить уже зарезервированное задание в очередь исполнения."""
-        self._queue.put((job_id, fn))
+    #: Тип задания-аварийной остановки: повышенный приоритет очереди (D06).
+    _PANIC_KIND = "panic.disable_all"
+
+    def enqueue(self, job_id: str, fn: JobFn, kind: str = "") -> None:
+        """Поставить уже зарезервированное задание в очередь исполнения.
+
+        Аудит c2dbaa8, D06: аварийная остановка получает повышенный
+        приоритет и исполняется перед обычными заданиями в очереди.
+        """
+        priority = 0 if kind == self._PANIC_KIND else 1
+        with self._lock:
+            self._enqueue_seq += 1
+            seq = float(self._enqueue_seq)
+        self._queue.put((priority, seq, job_id, fn))
 
     def submit(self, operation_id: str | None, kind: str,
                fn: JobFn) -> str:
@@ -92,17 +114,30 @@ class JobManager:
         job_id = self._next_job_id()
         self._journal.create_job(job_id, operation_id, kind,
                                  protocol.JOB_QUEUED)
-        self._queue.put((job_id, fn))
+        self.enqueue(job_id, fn, kind)
         return job_id
+
+    def cancel_queued_kind(self, kind: str) -> int:
+        """Пометить отменой стоящие в очереди задания данного типа.
+
+        Аудит c2dbaa8, D06: после аварийной остановки отложенный старт
+        соединения недопустим — start-задания, поставленные до panic,
+        отменяются (исполнитель видит запрос отмены перед стартом).
+        """
+        cancelled = 0
+        for job in self._journal.find_queued_by_kind(kind):
+            self._journal.update_job(str(job["job_id"]), cancel_requested=True)
+            cancelled += 1
+        return cancelled
 
     # -- исполнение ----------------------------------------------------------
 
     def _run_loop(self) -> None:
         while True:
             item = self._queue.get()
-            if item is None:
+            _priority, _seq, job_id, fn = item
+            if fn is None:
                 return
-            job_id, fn = item
             self._execute(job_id, fn)
 
     def _execute(self, job_id: str, fn: JobFn) -> None:
