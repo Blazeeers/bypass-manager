@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 import threading
 import time
@@ -87,6 +88,19 @@ class Transaction:
                 "previous_version": self.previous_version,
                 "version": self.version}
 
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> Transaction:
+        """Восстановить транзакцию из сохранённого состояния (аудит U05)."""
+        return cls(transaction_id=str(data["transaction_id"]),
+                   operation_id=str(data["operation_id"]),
+                   release_id=str(data["release_id"]),
+                   phase=str(data.get("phase", PHASE_CHECKING)),
+                   error=data.get("error"),
+                   started_at=float(data.get("started_at", time.time())),
+                   finished_at=data.get("finished_at"),
+                   previous_version=str(data.get("previous_version", "")),
+                   version=str(data.get("version", "")))
+
 
 class Updater:
     """Транзакционное обновление профиля с откатом."""
@@ -107,10 +121,42 @@ class Updater:
         self._backup_dir = self._data_dir / BACKUP_DIRNAME
         #: Путь файла контрольной суммы резервной копии (аудит c2dbaa8, U01).
         self._backup_checksum_path = self._data_dir / "backup.sha256"
-        self._transaction: Transaction | None = None
+        #: Путь журнала транзакции (аудит c2dbaa8, U05).
+        self._transaction_path = self._data_dir / "transaction.json"
         # Аудит c2dbaa8, U03: единый владелец операций установки и отката на
         # каталог — install и rollback не могут исполняться одновременно.
         self._op_lock = threading.Lock()
+        # Аудит c2dbaa8, U05: история установки и возможность отката
+        # переживают перезапуск — транзакция восстанавливается с диска.
+        self._transaction: Transaction | None = self._load_transaction()
+
+    def _load_transaction(self) -> Transaction | None:
+        """Восстановить транзакцию с диска; битый журнал — как отсутствующий."""
+        if not self._transaction_path.exists():
+            return None
+        try:
+            data = json.loads(self._transaction_path.read_text(
+                encoding="utf-8"))
+            if not isinstance(data, dict):
+                return None
+            return Transaction.from_dict(data)
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+
+    def _save_transaction(self, transaction: Transaction | None) -> None:
+        """Сохранить состояние транзакции на диск (атомарно)."""
+        self._data_dir.mkdir(parents=True, exist_ok=True)
+        if transaction is None:
+            if self._transaction_path.exists():
+                try:
+                    self._transaction_path.unlink()
+                except OSError:
+                    pass
+            return
+        tmp = self._transaction_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(transaction.to_dict(), ensure_ascii=False,
+                                  indent=2), encoding="utf-8")
+        tmp.replace(self._transaction_path)
 
     def _set_phase(self, transaction: Transaction, new_phase: str) -> None:
         """Сменить фазу через проверку автомата переходов (аудит U03).
@@ -276,6 +322,9 @@ class Updater:
         # к другому содержимому).
         if transaction.version:
             self._active_version = transaction.version
+        # Аудит c2dbaa8, U05: зафиксированная транзакция сохраняется —
+        # откат к предыдущей версии возможен и после перезапуска.
+        self._save_transaction(transaction)
 
     # -- откат ---------------------------------------------------------------
 
@@ -327,6 +376,8 @@ class Updater:
             transaction.phase = PHASE_FAILED
             transaction.error = str(exc)
         transaction.finished_at = time.time()
+        # Аудит c2dbaa8, U05: итог отката сохраняется на диск.
+        self._save_transaction(transaction)
         return transaction.to_dict()
 
     def _restore_backup(self, backup_path: Path) -> None:
@@ -385,4 +436,6 @@ class Updater:
         else:
             transaction.phase = PHASE_FAILED
         transaction.finished_at = time.time()
+        # Аудит c2dbaa8, U05: итог сбоя/отката сохраняется на диск.
+        self._save_transaction(transaction)
         return transaction.to_dict()

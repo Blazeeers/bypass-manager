@@ -89,9 +89,24 @@ class LocalFs:
         if not atomic:
             path.write_bytes(data)
             return
-        temp = path.with_name(path.name + f".tmp-{os.getpid()}")
+        # Аудит c2dbaa8, F03: уникальное временное имя (mkstemp) — суффикс
+        # с одним PID не спасал два потока, пишущих одну цель, и один
+        # вызов падал с FileNotFoundError. Аудит c2dbaa8, F02: mkstemp
+        # создаёт файл закрытым с режимом 0600 до первой записи; исходные
+        # (более строгие) права существующего файла сохраняются.
+        fd, temp_name = tempfile.mkstemp(dir=str(path.parent),
+                                         prefix=path.name + ".tmp-",
+                                         suffix=".part")
+        temp = Path(temp_name)
         try:
-            temp.write_bytes(data)
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(data)
+            if os.name == "posix":
+                try:
+                    mode = os.stat(path).st_mode & 0o777
+                except OSError:
+                    mode = 0o600
+                os.chmod(temp, mode)
             os.replace(temp, path)
         finally:
             try:

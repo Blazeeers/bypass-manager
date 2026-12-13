@@ -134,8 +134,7 @@ class TestAuditC2dbaa8Daemon:
         core.close()  # не должно бросить исключение
         assert not core.jobs._worker.is_alive()
         # Задание зафиксировано как успешное: запись успела до закрытия БД.
-        from bypass_manager.daemon.journal import (
-            JOURNAL_FILENAME, JournalStore)
+        from bypass_manager.daemon.journal import JOURNAL_FILENAME, JournalStore
         journal = JournalStore(tmp_path / JOURNAL_FILENAME)
         try:
             job = journal.get_job(res["job_id"])

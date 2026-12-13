@@ -25,6 +25,7 @@ from bypass_manager_updater.phases import (
     PHASE_ROLLED_BACK,
     PHASE_SWITCHING,
 )
+from bypass_manager_updater.releases import Release
 
 
 def make_release(releases_dir: Path, release_id: str, version: str,
@@ -214,6 +215,50 @@ class TestAuditC2dbaa8Updater:
         updater, _, _, _ = env
         with pytest.raises(ValueError):
             updater.policy_set({"min_version": "2.0.0", "max_version": "1.0.0"})
+
+    def test_u05_rollback_survives_restart(self, tmp_path) -> None:
+        # История установки и возможность отката переживают перезапуск:
+        # новый Updater с тем же каталогом восстанавливает транзакцию.
+        releases_dir = tmp_path / "releases"
+        releases_dir.mkdir()
+        make_release(releases_dir, "rel-2", "0.2.0", {"app.txt": "v2"})
+        updater_dir = tmp_path / "updater"
+        install_dir = updater_dir / "install"
+        install_dir.mkdir(parents=True)
+        (install_dir / "app.txt").write_text("v1", encoding="utf-8")
+        source = SimulatedReleaseSource(releases_dir)
+        coord = NullCoordinator()
+        updater = Updater(data_dir=updater_dir, release_source=source,
+                          coordinator=coord, active_version="0.1.0")
+        updater.install("op-ab", "rel-2", "0.1.0")
+        assert updater.status()["active_version"] == "0.2.0"
+        # «Перезапуск»: новый экземпляр с тем же каталогом.
+        updater2 = Updater(data_dir=updater_dir, release_source=source,
+                           coordinator=NullCoordinator(),
+                           active_version="0.2.0")
+        assert updater2.status()["transaction"] is not None
+        rb = updater2.rollback("op-rb")
+        assert rb["phase"] == PHASE_ROLLED_BACK
+        assert updater2.status()["active_version"] == "0.1.0"
+        assert (install_dir / "app.txt").read_text(encoding="utf-8") == "v1"
+
+    def test_u13_release_id_traversal_rejected(self, tmp_path) -> None:
+        # ID выпуска с path traversal отклоняется — путь не выходит за корень.
+        source = SimulatedReleaseSource(tmp_path / "releases")
+        release = Release(release_id="../evil", version="1.0.0")
+        with pytest.raises(ValueError):
+            source.stage(release, tmp_path / "staging")
+
+    def test_u13_payload_traversal_rejected(self, tmp_path) -> None:
+        # Имя файла полезной нагрузки с traversal отклоняется.
+        releases_dir = tmp_path / "releases"
+        releases_dir.mkdir()
+        make_release(releases_dir, "rel-bad", "1.0.0", {"../evil.txt": "x"})
+        source = SimulatedReleaseSource(releases_dir)
+        release = source.find("rel-bad")
+        assert release is not None
+        with pytest.raises(ValueError):
+            source.stage(release, tmp_path / "staging")
 
     def test_u14_checksum_distinguishes_file_sets(self, tmp_path) -> None:
         # Разные наборы файлов — разные суммы: файл «a»/«bc» и «ab»/«c»

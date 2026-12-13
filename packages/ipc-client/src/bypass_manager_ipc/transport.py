@@ -99,7 +99,7 @@ class ClientConnection:
                     return decoded[0]
                 if self._reader.overflowed:
                     raise CoreOfflineError("превышен лимит размера сообщения")
-        except (TimeoutError, socket.timeout):
+        except TimeoutError:
             # C01: тайм-аут — штатная пауза чтения, не обрыв связи.
             return None
         except OSError as exc:

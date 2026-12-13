@@ -13,12 +13,31 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
 from .policy import parse_version
+
+#: Допустимый идентификатор выпуска (аудит c2dbaa8, U13): без «..» и
+#: разделителей — ID не должен выводить путь за пределы разрешённого корня.
+_RELEASE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+
+def _safe_child(root: Path, name: str) -> Path:
+    """Путь внутри ``root``, не выходящий через ``..``/абсолютный путь (U13).
+
+    Имена файлов полезной нагрузки и каталоги выпусков строятся из
+    метаданных; без проверки конечный путь мог бы указать вне стенджида
+    (или в каталог, подлежащий очистке). Ссылки отвергаются вызывающим.
+    """
+    candidate = (root / name).resolve()
+    root_resolved = root.resolve()
+    if candidate != root_resolved and root_resolved not in candidate.parents:
+        raise ValueError(f"небезопасный путь: {name}")
+    return candidate
 
 
 @dataclass
@@ -116,22 +135,33 @@ class SimulatedReleaseSource:
         return None
 
     def stage(self, release: Release, staging_dir: Path) -> Release:
-        target = staging_dir / release.release_id
+        # Аудит c2dbaa8, U13: ID выпуска и имена файлов полезной нагрузки
+        # проверяются — они не должны выводить путь за пределы разрешённых
+        # корней (стендидж, каталог выпусков, очищаемый каталог).
+        if not _RELEASE_ID_RE.match(release.release_id):
+            raise ValueError(f"недопустимый ID выпуска: {release.release_id}")
+        target = _safe_child(staging_dir, release.release_id)
         if target.exists():
             shutil.rmtree(target)
         target.mkdir(parents=True, exist_ok=True)
-        source_dir = self._dir / release.release_id
+        source_dir = _safe_child(self._dir, release.release_id)
         if source_dir.exists():
             for child in source_dir.iterdir():
                 if child.name == "meta.json":
                     continue
+                if child.is_symlink():
+                    raise ValueError(
+                        f"символическая ссылка в выпуске: {child.name}")
+                dest = _safe_child(target, child.name)
                 if child.is_dir():
-                    shutil.copytree(child, target / child.name)
+                    shutil.copytree(child, dest)
                 else:
-                    shutil.copy2(child, target / child.name)
+                    shutil.copy2(child, dest)
         # Полезная нагрузка из meta.json (имя → содержимое) — для тестов.
         for name, content in release.payload.items():
-            (target / name).write_text(content, encoding="utf-8")
+            dest = _safe_child(target, name)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text(content, encoding="utf-8")
         release.staged_path = target
         release.checksum = compute_checksum(target)
         return release

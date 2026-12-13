@@ -101,6 +101,51 @@ def test_fs_non_atomic_write(tmp_path: Path) -> None:
     assert fs.read_bytes(path) == b"123"
 
 
+@pytest.mark.skipif(os.name != "posix",
+                    reason="конкурентная замена одного файла ограничена Windows")
+def test_f03_concurrent_writes_unique_temp_names(tmp_path: Path) -> None:
+    # Аудит c2dbaa8, F03: два потока пишут одну цель — уникальные временные
+    # имена (mkstemp) исключают FileNotFoundError от общего суффикса с PID.
+    # В Windows одновременная замена одного файла ограничена платформой,
+    # поэтому проверка на POSIX (CI linux).
+    import threading
+    fs = common.LocalFs()
+    path = tmp_path / "shared.bin"
+    errors: list[BaseException] = []
+
+    def writer(tag: bytes) -> None:
+        try:
+            for _ in range(20):
+                fs.write_bytes(path, tag * 10)
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    threads = [threading.Thread(target=writer, args=(bytes([i]),))
+               for i in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=10)
+    assert not errors, errors
+    # Итог — валидное содержимое одного из писателей, без мусора.
+    assert len(fs.read_bytes(path)) == 10
+    leftovers = [p for p in tmp_path.iterdir() if ".tmp-" in p.name]
+    assert leftovers == []
+
+
+@pytest.mark.skipif(os.name != "posix", reason="права POSIX")
+def test_f02_atomic_write_keeps_strict_mode(tmp_path: Path) -> None:
+    # Аудит c2dbaa8, F02: атомарная запись не расширяет права файла —
+    # исходные 0600 сохраняются (раньше temp получал 0644 при umask 022).
+    fs = common.LocalFs()
+    path = tmp_path / "secret.bin"
+    path.write_bytes(b"old")
+    os.chmod(path, 0o600)
+    fs.write_bytes(path, b"new")
+    mode = stat.S_IMODE(os.stat(path).st_mode)
+    assert mode == 0o600
+
+
 def test_fs_remove_missing_ok(tmp_path: Path) -> None:
     fs = common.LocalFs()
     path = tmp_path / "gone.bin"
