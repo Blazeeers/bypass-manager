@@ -32,7 +32,8 @@ jobs:
       - name: pytest (офлайн)
         run: python -m pytest
       - name: ruff
-        run: ruff check src tests tools
+        # Аудит c2dbaa8, Q07: packages (ipc-client, updater) входят в линт.
+        run: ruff check src tests tools packages
       - name: Валидатор манифеста
         run: python tools/validate_manifest.py manifest/components.json
 

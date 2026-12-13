@@ -34,7 +34,9 @@ where = ["src"]
 version = { attr = "bypass_manager.__version__" }
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
+# Аудит c2dbaa8, Q07: корневые регрессии прежнего ревью (test_review.py)
+# входят в штатный прогон, а не живут вне testpaths.
+testpaths = ["tests", "test_review.py"]
 pythonpath = ["src"]
 
 [tool.ruff]
