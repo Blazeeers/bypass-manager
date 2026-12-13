@@ -339,3 +339,19 @@ class TestAuditC2dbaa8R05:
         ip_rules = [rule for rule in built["routing"]["rules"]
                     if "ip" in rule and "192.0.2.0/24" in rule["ip"]]
         assert ip_rules, "CIDR обязан дойти до поля ip без искажения"
+
+    def test_i05_build_config_rejects_zero_port(self) -> None:
+        # Аудит c2dbaa8, I05: единый контракт портов — build_config отвергает
+        # port=0 и значения вне 1..65535 (раньше принимал молча).
+        server = {"host": "de.example.com", "name": "DE", "port": 443,
+                  "outbound": {"protocol": "vless", "tag": "proxy",
+                               "settings": {"vnext": [
+                                   {"address": "de.example.com", "port": 443,
+                                    "users": [{"encryption": "none",
+                                               "id": "u-DE"}]}]}}}
+        with pytest.raises(ValueError):
+            xraygeneration.build_config(server, port=0)
+        with pytest.raises(ValueError):
+            xraygeneration.build_config(server, port=10808, droute_port=0)
+        with pytest.raises(ValueError):
+            xraygeneration.build_config(server, port=70000)

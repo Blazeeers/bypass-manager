@@ -180,6 +180,29 @@ class TestJsonConfig:
         hosts = [parse_link(link)["host"] for link in found]
         assert hosts == ["jsonss.example.com", "jsonss2.example.com"]
 
+    def test_i03_vmess_grpc_service_name_in_link(self) -> None:
+        # Аудит c2dbaa8, I03: VMess c grpc-транспортом через JSON — ссылка
+        # обязана нести grpcSettings.serviceName в пути, а не пустое значение
+        # (раньше путь читался из wsSettings независимо от транспорта).
+        body = json.dumps({"outbounds": [{
+            "tag": "proxy", "protocol": "vmess",
+            "settings": {"vnext": [{
+                "address": "vm.example.com", "port": 443,
+                "users": [{"id": UUID, "alterId": 0}]}]},
+            "streamSettings": {"network": "grpc",
+                               "grpcSettings": {"serviceName": "gtest"},
+                               "security": "none"},
+        }]})
+        found = links_from_text(body)
+        assert len(found) == 1
+        link = found[0]
+        assert link.startswith("vmess://")
+        encoded = link[len("vmess://"):].split("#", 1)[0]
+        encoded += "=" * (-len(encoded) % 4)
+        payload = json.loads(base64.b64decode(encoded))
+        assert payload["net"] == "grpc"
+        assert payload["path"] == "gtest"
+
 
 class TestHealthyExamples:
     def test_all_protocols(self) -> None:

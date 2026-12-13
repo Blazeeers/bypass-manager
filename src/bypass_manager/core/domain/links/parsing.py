@@ -177,18 +177,29 @@ def _json_server_link(item: dict) -> str | None:
         tls = tls if isinstance(tls, dict) else {}
         ws = stream.get("wsSettings")
         ws = ws if isinstance(ws, dict) else {}
+        grpc = stream.get("grpcSettings")
+        grpc = grpc if isinstance(grpc, dict) else {}
         headers = ws.get("headers")
         header_host = (headers or {}).get("Host") if isinstance(headers, dict) else ""
         security = str(stream.get("security") or "none")
+        net = str(stream.get("network") or "tcp")
+        # Аудит c2dbaa8, I03: поле пути берётся ПО ВИДУ ТРАНСПОРТА — для ws
+        # это wsSettings.path, для grpc — grpcSettings.serviceName. Раньше
+        # путь читался из настроек WebSocket независимо от транспорта, и
+        # VMess c grpc терял имя сервиса gRPC.
+        if net == "grpc":
+            path_value = str(grpc.get("serviceName") or "")
+        else:
+            path_value = str(ws.get("path") or "")
         payload = {
             "v": "2", "ps": name, "add": str(host), "port": str(port),
             "id": str(uid),
             "aid": str(user.get("alterId") or 0),
             "scy": str(user.get("security") or "auto"),
-            "net": str(stream.get("network") or "tcp"),
+            "net": net,
             "type": "none",
             "host": str(header_host or ""),
-            "path": str(ws.get("path") or ""),
+            "path": path_value,
             "tls": "" if security == "none" else security,
             "sni": str(tls.get("serverName") or ""),
             "fp": str(tls.get("fp") or "chrome"),

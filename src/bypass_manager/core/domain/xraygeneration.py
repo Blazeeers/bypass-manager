@@ -632,6 +632,17 @@ def build_config(server: dict, port: int, extra_domains: list[str] | None = None
         d for d in (user_direct + audit_direct + stream_direct)
         if d not in dns_excluded
     ]
+    # Аудит c2dbaa8, I05: единый контракт портов — локальные порты инбаундов
+    # обязаны быть конечными целыми 1..65535 (тот же контракт, что у разбора
+    # ссылок и ``servers``). port=0 и значения вне диапазона отвергаются, а
+    # не принимаются молча в конфиг.
+    for _name, _value in (("port", port), ("droute_port", droute_port)):
+        try:
+            _num = int(_value)
+        except (TypeError, ValueError):
+            raise ValueError(f"{_name}: порт {_value!r} — не целое") from None
+        if not 1 <= _num <= 65535:
+            raise ValueError(f"{_name}: порт {_num} вне диапазона 1..65535")
     # API-инбаунд (StatsService) обязан уходить в собственный outbound ``api``:
     # это служебный обработчик Xray, а не прокси-маршрут. Правило ставим первым
     # — оно ловит только inboundTag "api" и остальные правила не задевает.
