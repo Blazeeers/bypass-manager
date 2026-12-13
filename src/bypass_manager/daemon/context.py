@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
@@ -133,6 +134,14 @@ class DaemonCore:
 
     def close(self) -> None:
         self.jobs.stop()
+        # Аудит d5d0ed4, D03: журнал закрываем только после выхода потока
+        # исполнителя. Раньше ``close()`` закрывал SQLite сразу по join с
+        # таймаутом, и задание, доделывавшее длинную операцию, получало
+        # ``ProgrammingError`` на закрытой базе. Сентинел очереди гарантирует
+        # выход после текущего задания; ждём его с запасом.
+        deadline = time.monotonic() + 30
+        while self.jobs.worker_alive() and time.monotonic() < deadline:
+            time.sleep(0.05)
         self.journal.close()
 
     # -- снимок --------------------------------------------------------------

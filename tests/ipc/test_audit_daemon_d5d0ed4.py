@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 import time
 from pathlib import Path
-from threading import Event
+from threading import Event, Thread
 from typing import Any
 from unittest.mock import patch
 
@@ -252,3 +252,46 @@ class TestAuditD5d0ed4Daemon:
                 core.operation_result("a"))
         finally:
             core.close()
+
+    def test_d03_close_keeps_journal_until_worker_exits(
+            self, tmp_path: Path, monkeypatch) -> None:
+        # Аудит d5d0ed4, D03: длинное задание не должно получить
+        # ProgrammingError на закрытой SQLite. join с коротким таймаутом
+        # возвращает управление, поток ещё работает — close() держит журнал
+        # открытым до выхода потока.
+        core = context.DaemonCore(data_dir=tmp_path, instance_id="d03",
+                                  simulate=True)
+        release = Event()
+        started = Event()
+
+        def fake_stop(timeout: float = 10.0) -> None:
+            # Сентинел в очередь, но join короткий: поток ещё занят.
+            core.jobs._queue.put((0, float("-inf"), "", None))
+            core.jobs._worker.join(timeout=0.05)
+
+        monkeypatch.setattr(core.jobs, "stop", fake_stop)
+        try:
+            def slow_job() -> dict[str, Any]:
+                started.set()
+                release.wait(5)
+                return {}
+
+            core.jobs.submit("op-d03", "test", slow_job)
+            assert started.wait(2)
+            closed = Event()
+
+            def do_close() -> None:
+                core.close()
+                closed.set()
+
+            thread = Thread(target=do_close)
+            thread.start()
+            time.sleep(0.2)
+            # close() ждёт поток: журнал ещё открыт.
+            assert core.journal.is_open()
+            release.set()
+            thread.join(timeout=10)
+            assert closed.is_set()
+            assert not core.jobs.worker_alive()
+        finally:
+            release.set()
