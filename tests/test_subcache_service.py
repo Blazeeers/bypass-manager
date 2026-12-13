@@ -190,6 +190,24 @@ def test_load_bad_port_is_none() -> None:
     assert cache.load()["servers"][0]["port"] is None
 
 
+def test_i06_infinite_port_does_not_break_load() -> None:
+    # Аудит c2dbaa8, I06: 1e400 декодируется в бесконечность; int(inf)
+    # бросал OverflowError и ломал load/summary/save_failed. Битый порт —
+    # None, остальные узлы сохраняются.
+    fs = RecordingFs()
+    cache = _cache(fs)
+    fs.files[cache.path()] = json.dumps({
+        "state": "saved",
+        "servers": [{"name": "bad", "protocol": "vless", "host": "h",
+                     "port": 1e400},
+                    {"name": "good", "protocol": "vless", "host": "h2",
+                     "port": 443}],
+    })
+    data = cache.load()
+    assert data["servers"][0]["port"] is None
+    assert data["servers"][1]["port"] == 443
+
+
 # ----------------------------------------------------------------- summary
 
 def test_summary_loading_flag() -> None:

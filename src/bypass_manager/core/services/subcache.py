@@ -62,10 +62,18 @@ class SubscriptionCache:
 
     @staticmethod
     def _entry(name: str, protocol: str, host: str, port: Any) -> dict:
-        try:
-            number = int(port) if port is not None else None
-        except (TypeError, ValueError):
-            number = None
+        number = None
+        if port is not None:
+            try:
+                num = int(port)
+            except (TypeError, ValueError, OverflowError):
+                num = None
+            # Аудит c2dbaa8, I06: ``1e400`` декодируется в бесконечность,
+            # ``int(inf)`` бросал OverflowError (старый обработчик ловил
+            # только TypeError/ValueError) и ронял load/summary/save_failed.
+            # Проверяем конечность и диапазон: порт вне 1..65535 — не порт.
+            if num is not None and 1 <= num <= 65535:
+                number = num
         # issue #3 ревью, S05: имя узла приходит из fragment ссылки и может
         # оказаться целым URL с токеном — вырезаем URL-подстроки.
         return {"name": _redact_urls(name), "protocol": protocol,
