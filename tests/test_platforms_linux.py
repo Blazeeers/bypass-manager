@@ -420,6 +420,53 @@ def test_tun_start_without_recorded_pid(tmp_path: Path) -> None:
     assert not (tmp_path / "singbox.pid").exists()
 
 
+@_LIVENESS_SKIP
+def test_tun_no_pid_path_keeps_controllability(tmp_path: Path) -> None:
+    # Аудит c2dbaa8, F06: SingBoxTun без pid_path — in-memory дескриптор не
+    # даёт потерять процесс: статус точный, повторный старт не дублирует
+    # запуск, остановка наблюдаема.
+    config = tmp_path / "singbox.json"
+    config.write_text("{}")
+    launched: list[list] = []
+
+    class FakeProcess:
+        pid = os.getpid()  # свой же процесс — точно жив (/proc)
+
+    def fake_popen(argv):
+        launched.append(list(argv))
+        return FakeProcess()
+
+    terminated: list[int] = []
+    tun = SingBoxTun(config_path=config, popen=fake_popen,
+                     terminate=terminated.append)
+    assert tun.start() is True
+    status = tun.status()
+    assert status["running"] is True and status["pid"] == os.getpid()
+    # Повторный старт — без второго запуска (один процесс).
+    assert tun.start() is True
+    assert len(launched) == 1
+    # Остановка наблюдаема: terminate вызван (шов — не сигналим сами себе).
+    assert tun.stop() is True
+    assert terminated == [os.getpid()]
+
+
+@_LIVENESS_SKIP
+def test_tun_stop_reused_pid_not_terminated(tmp_path: Path) -> None:
+    # Аудит c2dbaa8, F07: pid-файловый PID переустановлен — время создания
+    # расходится с моментом записи файла — чужой процесс не сигналим.
+    pid_path = tmp_path / "singbox.pid"
+    pid_path.write_text(f"{os.getpid()}\n")
+    old = time.time() - 100
+    os.utime(pid_path, (old, old))  # файл записан «давным-давно»
+    terminated: list[int] = []
+    # Процесс (свой же) «создан» только что — расхождение больше допуска.
+    tun = SingBoxTun(config_path=tmp_path / "c.json", pid_path=pid_path,
+                     terminate=terminated.append,
+                     started_fn=lambda pid: time.time())
+    assert tun.stop() is True
+    assert terminated == []  # чужой процесс не тронут
+
+
 def test_elevation_empty_command_is_false() -> None:
     runner = RecordingRunner()
     elevation = PkexecElevation({"act": []}, runner=runner)

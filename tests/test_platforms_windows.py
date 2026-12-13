@@ -467,6 +467,66 @@ def test_tun_refresh_anti_loop() -> None:
     Tun2SocksTun(state_path=Path("/tmp/x.json")).refresh_anti_loop()  # no-op
 
 
+def test_tun_state_unavailable_keeps_controllability(tmp_path: Path) -> None:
+    # Аудит c2dbaa8, F06: state-файл недоступен (путь указывает в каталог —
+    # чтение/запись падают). In-memory дескриптор не даёт потерять процесс:
+    # статус точный, повторный старт не дублирует запуск, остановка
+    # наблюдаема. Раньше: start=True, running=False, второй старт поднимал
+    # второй процесс, stop возвращал успех при нуле вызовов terminate.
+    state = tmp_path / "tun-state.json"
+    state.mkdir()  # каталог вместо файла — state не читается и не пишется
+    launched: list[list] = []
+
+    class FakeProcess:
+        pid = 4321
+
+    terminated: list[int] = []
+    tun = _tun(tmp_path, state_path=state,
+               popen=lambda argv: launched.append(list(argv)) or FakeProcess(),
+               terminate=terminated.append,
+               alive_fn=lambda pid: pid == 4321)
+    assert tun.start() is True
+    # Точный статус: процесс жив (по дескриптору, не по state-файлу).
+    status = tun.status()
+    assert status["running"] is True and status["pid"] == 4321
+    # Повторный старт — без второго запуска (один процесс).
+    assert tun.start() is True
+    assert len(launched) == 1
+    # Остановка наблюдаема: terminate вызван.
+    assert tun.stop() is True
+    assert terminated == [4321]
+
+
+def test_tun_stop_reused_pid_not_terminated(tmp_path: Path) -> None:
+    # Аудит c2dbaa8, F07: state-файловый PID переустановлен чужим процессом
+    # (время создания расходится с сохранённым стартом) — чужой процесс не
+    # сигналим, остановка безопасна.
+    state = tmp_path / "tun-state.json"
+    started = time.time() - 100  # старт был 100 секунд назад
+    state.write_text(json.dumps({"pid": 4321, "started": started}))
+    terminated: list[int] = []
+    # Процесс с pid 4321 «создан» только что — это чужой процесс.
+    tun = _tun(tmp_path, state_path=state, terminate=terminated.append,
+               alive_fn=lambda pid: pid == 4321,
+               started_fn=lambda pid: time.time())
+    assert tun.stop() is True  # не остановили чужой — цель достигнута
+    assert terminated == []    # чужой процесс не тронут
+
+
+def test_tun_stop_matching_start_terminates(tmp_path: Path) -> None:
+    # Время создания совпадает с сохранённым стартом — это наш процесс,
+    # сигнал отправляется (проверка не чрезмерна).
+    state = tmp_path / "tun-state.json"
+    started = time.time()
+    state.write_text(json.dumps({"pid": 4321, "started": started}))
+    terminated: list[int] = []
+    tun = _tun(tmp_path, state_path=state, terminate=terminated.append,
+               alive_fn=lambda pid: pid == 4321,
+               started_fn=lambda pid: started)
+    assert tun.stop() is True
+    assert terminated == [4321]
+
+
 # ---------------------------------------------------- RegistrySystemProxy
 
 class FakeKey(dict):

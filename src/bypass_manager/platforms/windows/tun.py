@@ -29,6 +29,10 @@ from bypass_manager.platforms.windows.services import (
 
 #: Таймаут служебных команд (tasklist/taskkill) в секундах.
 PROCESS_TIMEOUT = 15.0
+#: Допуск сверки времени создания процесса с сохранённым стартом (секунды).
+#: Аудит c2dbaa8, F07: расхождение больше допуска — PID переустановлен
+#: другим процессом, чужой не останавливаем.
+PID_IDENTITY_TOLERANCE = 5.0
 
 
 def _default_alive(pid: int, runner: Callable[[list, float], Any]) -> bool:
@@ -63,7 +67,9 @@ class Tun2SocksTun:
                  terminate: Callable[[int], None] | None = None,
                  alive_fn: Callable[[int], bool] | None = None,
                  runner: Callable[[list, float], Any] | None = None,
-                 reload_fn: Callable[[], None] | None = None) -> None:
+                 reload_fn: Callable[[], None] | None = None,
+                 started_fn: Callable[[int], float | None] | None = None
+                 ) -> None:
         self._state_path = Path(state_path)
         self._run_argv = list(run_argv) if run_argv is not None else None
         self._popen = popen or subprocess.Popen
@@ -71,11 +77,62 @@ class Tun2SocksTun:
         self._terminate = terminate
         self._alive_fn = alive_fn
         self._reload = reload_fn
+        # Аудит c2dbaa8, F07: шов времени создания процесса (epoch-секунды или
+        # None). По нему state-файловый PID сверяется со сохранённым стартом:
+        # переустановленный PID (чужой процесс) не останавливается.
+        self._started_fn = started_fn
+        # Аудит c2dbaa8, F06: дескриптор процесса в памяти (текущая сессия).
+        # State-файл может быть недоступен (путь не записываем) — тогда
+        # единственный источник pid этот дескриптор, иначе контроллер теряет
+        # процесс: статус без pid, повторный старт дублирует запуск, остановка
+        # не вызывает terminate.
+        self._process: Any | None = None
 
     def _alive(self, pid: int) -> bool:
         if self._alive_fn is not None:
             return bool(self._alive_fn(pid))
         return _default_alive(pid, self._runner)
+
+    def _mem_pid(self) -> int | None:
+        """Pid из in-memory дескриптора (текущая сессия), иначе None."""
+        if self._process is None:
+            return None
+        try:
+            pid = int(getattr(self._process, "pid", 0) or 0)
+        except (TypeError, ValueError):
+            return None
+        return pid if pid > 0 else None
+
+    def _running_pid(self) -> int | None:
+        """Pid живого процесса: сначала дескриптор, затем state-файл."""
+        mem = self._mem_pid()
+        if mem is not None and self._alive(mem):
+            return mem
+        state_pid = self._pid()
+        if state_pid is not None and self._alive(state_pid):
+            return state_pid
+        return None
+
+    def _identity_mismatch(self, pid: int) -> bool:
+        """PID переустановлен чужим процессом? (аудит c2dbaa8, F07).
+
+        State-файловый pid может указывать на процесс, занявший место
+        прежнего. Сверяем время создания (шов ``started_fn``) с сохранённым
+        стартом: расхождение больше допуска — это чужой процесс. Нет шва или
+        времени — не блокируем (откат к проверке жизни), иначе остановка
+        легитимного процесса стала бы невозможной.
+        """
+        if self._started_fn is None:
+            return False
+        started = self._read_state().get("started")
+        try:
+            creation = self._started_fn(pid)
+        except (OSError, ValueError, TypeError):
+            return False
+        if creation is None or not isinstance(started, (int, float)) \
+                or isinstance(started, bool):
+            return False
+        return abs(float(creation) - float(started)) > PID_IDENTITY_TOLERANCE
 
     def _default_terminate(self, pid: int) -> None:
         if self._terminate is not None:
@@ -104,9 +161,13 @@ class Tun2SocksTun:
         return pid if pid > 0 else None
 
     def start(self) -> bool:
-        """Запустить tun2socks; живой pid из state — идемпотентный успех."""
-        pid = self._pid()
-        if pid is not None and self._alive(pid):
+        """Запустить tun2socks; живой процесс — идемпотентный успех.
+
+        Аудит c2dbaa8, F06: живой процесс ищется по in-memory дескриптору и
+        state-файлу; после запуска дескриптор сохраняется — управляемость не
+        теряется, даже если state-файл записать не удалось.
+        """
+        if self._running_pid() is not None:
             return True
         if self._run_argv is None:
             return False  # командная строка не задана: звать нечего
@@ -114,6 +175,7 @@ class Tun2SocksTun:
             process = self._popen(self._run_argv)
         except (OSError, ValueError):
             return False
+        self._process = process  # дескриптор — управляемость и без state
         new_pid = int(getattr(process, "pid", 0) or 0)
         if new_pid > 0:
             try:
@@ -122,19 +184,38 @@ class Tun2SocksTun:
                     json.dumps({"pid": new_pid, "started": time.time()}),
                     encoding="utf-8")
             except OSError:
-                pass  # процесс запущен; state не записан — статус без pid
+                pass  # state не записан; дескриптор сохраняет управляемость
         return True
 
     def stop(self) -> bool:
-        """Остановить tun2socks: сигнал живому pid; «уже не работает» — успех."""
-        pid = self._pid()
+        """Остановить tun2socks: сигнал живому процессу; «уже не работает» —
+        успех. Приоритет — in-memory дескриптор, затем state-файл (F06).
+
+        Аудит c2dbaa8, F07: state-файловый pid может быть переустановлен
+        чужим процессом — перед сигналом сверяем время создания; при
+        неопределённости чужой процесс не останавливаем.
+        """
+        pid = self._mem_pid()
+        from_descriptor = pid is not None
+        if pid is None:
+            pid = self._pid()
         if pid is None:
             return True
         if self._alive(pid):
+            if not from_descriptor and self._identity_mismatch(pid):
+                # Чужой процесс (PID переустановлен) — не сигналим; запись
+                # state устарела.
+                self._process = None
+                try:
+                    self._state_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                return True
             try:
                 self._default_terminate(pid)
             except (OSError, subprocess.SubprocessError):
                 return False
+        self._process = None
         try:
             self._state_path.unlink(missing_ok=True)
         except OSError:
@@ -142,11 +223,10 @@ class Tun2SocksTun:
         return True
 
     def status(self) -> dict:
-        """Состояние туннеля: жизнь процесса по state-файлу."""
-        pid = self._pid()
-        alive = pid is not None and self._alive(pid)
-        return {"running": bool(alive),
-                "pid": pid if alive else None,
+        """Состояние туннеля: жизнь процесса по дескриптору и state-файлу."""
+        pid = self._running_pid()
+        return {"running": pid is not None,
+                "pid": pid,
                 "state": str(self._state_path)}
 
     def refresh_anti_loop(self) -> None:

@@ -31,6 +31,10 @@ from typing import Any
 SYSTEMCTL_TIMEOUT = 30.0
 #: Таймаут установочной команды zapret2 (AUR-сборка может быть долгой).
 INSTALL_TIMEOUT = 900.0
+#: Допуск сверки времени создания процесса с моментом записи pid-файла
+#: (секунды). Аудит c2dbaa8, F07: расхождение больше допуска — PID
+#: переустановлен другим процессом, чужой не останавливаем.
+PID_IDENTITY_TOLERANCE = 5.0
 
 #: Юниты zapret: целевой — zapret2, откат — zapret1 (копия actions.py).
 ZAPRET_UNIT = "zapret.service"
@@ -283,7 +287,9 @@ class SingBoxTun:
                  run_argv: Sequence[str] | None = None,
                  popen: Callable[[list], Any] | None = None,
                  terminate: Callable[[int], None] | None = None,
-                 reload_fn: Callable[[], None] | None = None) -> None:
+                 reload_fn: Callable[[], None] | None = None,
+                 started_fn: Callable[[int], float | None] | None = None
+                 ) -> None:
         self._config = Path(config_path)
         self._pid_path = Path(pid_path) if pid_path is not None else None
         self._run_argv = list(run_argv) if run_argv is not None else None
@@ -291,6 +297,16 @@ class SingBoxTun:
         self._terminate = terminate or (
             lambda pid: os.kill(pid, signal.SIGTERM))
         self._reload = reload_fn
+        # Аудит c2dbaa8, F07: шов времени создания процесса (epoch-секунды или
+        # None). По нему pid-файловый PID сверяется с моментом записи файла:
+        # переустановленный PID (чужой процесс) не останавливается.
+        self._started_fn = started_fn
+        # Аудит c2dbaa8, F06: дескриптор процесса в памяти (текущая сессия).
+        # pid_path необязателен и может быть недоступен — тогда единственный
+        # источник pid этот дескриптор, иначе контроллер теряет процесс:
+        # статус без pid, повторный старт дублирует запуск, остановка не
+        # вызывает terminate.
+        self._process: Any | None = None
 
     def _argv(self) -> list[str]:
         if self._run_argv is not None:
@@ -310,38 +326,106 @@ class SingBoxTun:
             return None
         return pid if pid > 0 else None
 
+    def _mem_pid(self) -> int | None:
+        """Pid из in-memory дескриптора (текущая сессия), иначе None."""
+        if self._process is None:
+            return None
+        try:
+            pid = int(getattr(self._process, "pid", 0) or 0)
+        except (TypeError, ValueError):
+            return None
+        return pid if pid > 0 else None
+
+    def _running_pid(self) -> int | None:
+        """Pid живого процесса: сначала дескриптор, затем pid-файл."""
+        mem = self._mem_pid()
+        if mem is not None and self._is_alive(mem):
+            return mem
+        file_pid = self._read_pid()
+        if file_pid is not None and self._is_alive(file_pid):
+            return file_pid
+        return None
+
+    def _identity_mismatch(self, pid: int) -> bool:
+        """PID переустановлен чужим процессом? (аудит c2dbaa8, F07).
+
+        Pid-файловый pid может указывать на процесс, занявший место прежнего.
+        Сверяем время создания (шов ``started_fn``) с моментом записи
+        pid-файла (≈ время старта): расхождение больше допуска — это чужой
+        процесс. Нет шва или времени — не блокируем (откат к проверке
+        жизни), иначе остановка легитимного процесса стала бы невозможной.
+        """
+        if self._started_fn is None or self._pid_path is None:
+            return False
+        try:
+            creation = self._started_fn(pid)
+        except (OSError, ValueError, TypeError):
+            return False
+        if creation is None:
+            return False
+        try:
+            written = self._pid_path.stat().st_mtime
+        except OSError:
+            return False
+        return abs(float(creation) - written) > PID_IDENTITY_TOLERANCE
+
     @staticmethod
     def _is_alive(pid: int) -> bool:
         return Path(f"/proc/{pid}").exists()
 
     def start(self) -> bool:
-        """Запустить туннель; уже живой pid — идемпотентный успех."""
-        pid = self._read_pid()
-        if pid is not None and self._is_alive(pid):
+        """Запустить туннель; уже живой процесс — идемпотентный успех.
+
+        Аудит c2dbaa8, F06: живой процесс ищется по in-memory дескриптору и
+        pid-файлу; после запуска дескриптор сохраняется — управляемость не
+        теряется, даже если pid_path не задан или записать его не удалось.
+        """
+        if self._running_pid() is not None:
             return True
         try:
             process = self._popen(self._argv())
         except (OSError, ValueError):
             return False
+        self._process = process  # дескриптор — управляемость и без pid-файла
         new_pid = int(getattr(process, "pid", 0) or 0)
         if self._pid_path is not None and new_pid > 0:
             try:
                 self._pid_path.parent.mkdir(parents=True, exist_ok=True)
                 self._pid_path.write_text(f"{new_pid}\n", encoding="utf-8")
             except OSError:
-                pass  # процесс запущен; pid-файл не записан — статус без pid
+                pass  # pid-файл не записан; дескриптор сохраняет управляемость
         return True
 
     def stop(self) -> bool:
-        """Остановить туннель: сигнал живому pid; «уже не работает» — успех."""
-        pid = self._read_pid()
+        """Остановить туннель: сигнал живому процессу; «уже не работает» —
+        успех. Приоритет — in-memory дескриптор, затем pid-файл (F06).
+
+        Аудит c2dbaa8, F07: pid-файловый pid может быть переустановлен
+        чужим процессом — перед сигналом сверяем время создания; при
+        неопределённости чужой процесс не останавливаем.
+        """
+        pid = self._mem_pid()
+        from_descriptor = pid is not None
+        if pid is None:
+            pid = self._read_pid()
         if pid is None:
             return True
         if self._is_alive(pid):
+            if not from_descriptor and self._identity_mismatch(pid):
+                # Чужой процесс (PID переустановлен) — не сигналим; pid-файл
+                # устарел.
+                self._process = None
+                if self._pid_path is not None:
+                    try:
+                        self._pid_path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                return True
             try:
                 self._terminate(pid)
             except OSError:
                 return False
+        self._process = None
         if self._pid_path is not None:
             try:
                 self._pid_path.unlink(missing_ok=True)
@@ -350,11 +434,11 @@ class SingBoxTun:
         return True
 
     def status(self) -> dict:
-        """Состояние туннеля: жизнь процесса по pid-файлу (детали — CONTRACT)."""
-        pid = self._read_pid()
-        alive = pid is not None and self._is_alive(pid)
-        return {"running": bool(alive),
-                "pid": pid if alive else None,
+        """Состояние туннеля: жизнь процесса по дескриптору и pid-файлу
+        (детали — CONTRACT)."""
+        pid = self._running_pid()
+        return {"running": pid is not None,
+                "pid": pid,
                 "config": str(self._config)}
 
     def refresh_anti_loop(self) -> None:
