@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import time
 from collections.abc import Callable, Sequence
 from typing import Any
 
@@ -23,6 +24,11 @@ CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
 #: Таймаут sc.exe: это команда, а не служба (паттерн tray ``_run_capture``).
 SERVICE_TIMEOUT = 30.0
+#: Общий дедлайн перезапуска службы (аудит c2dbaa8, F05): остановка + ожидание
+#: состояния + запуск + ожидание состояния укладываются в один дедлайн.
+RESTART_TIMEOUT = 90.0
+#: Интервал опроса состояния службы при ожидании (F05).
+SERVICE_POLL_INTERVAL = 0.5
 #: Таймаут установочной команды (паттерн 5B: AUR-сборка может быть долгой).
 INSTALL_TIMEOUT = 900.0
 
@@ -87,11 +93,15 @@ class WindowsServices:
                  runner: Callable[[list, float], Any] | None = None,
                  elevate_fn: Callable[[list], bool] | None = None,
                  is_admin_fn: Callable[[], bool] | None = None,
-                 timeout: float = SERVICE_TIMEOUT) -> None:
+                 timeout: float = SERVICE_TIMEOUT,
+                 restart_timeout: float = RESTART_TIMEOUT,
+                 poll_interval: float = SERVICE_POLL_INTERVAL) -> None:
         self._runner = runner or _default_runner
         self._elevate_fn = elevate_fn
         self._is_admin_fn = is_admin_fn
         self._timeout = timeout
+        self._restart_timeout = restart_timeout
+        self._poll_interval = poll_interval
 
     def query(self, name: str) -> str:
         """Состояние службы: running/stopped/pending/absent (tray-паттерн)."""
@@ -128,7 +138,46 @@ class WindowsServices:
         return self._control("stop", name)
 
     def restart(self, name: str) -> bool:
-        return self._control("restart", name)
+        """Перезапуск: остановка + запуск с ожиданием состояний.
+
+        Аудит c2dbaa8, F05: ``sc.exe restart`` отсутствует в списке команд
+        управления службами Microsoft (есть только start/stop) — прежняя
+        команда всегда падала. Останавливаем службу и ждём состояния
+        ``stopped``, затем запускаем и ждём ``running`` — всё под общим
+        дедлайном ``_restart_timeout``. Уже остановленную службу не
+        останавливаем повторно (иначе stop вернул бы ошибку и перезапуск
+        не состоялся).
+        """
+        try:
+            unit = _service_arg(name)
+        except ValueError:
+            return False
+        deadline = time.monotonic() + self._restart_timeout
+        current = self.query(unit)
+        if current == "absent":
+            return False
+        if current != "stopped":
+            if not self._control("stop", name):
+                return False
+            if not self._wait_for(unit, "stopped", deadline):
+                return False
+        if not self._control("start", name):
+            return False
+        return self._wait_for(unit, "running", deadline)
+
+    def _wait_for(self, unit: str, want: str, deadline: float) -> bool:
+        """Ждать состояния службы опросом ``query`` до общего дедлайна.
+
+        Переходные состояния (PENDING) не считаются достигнутыми: ждём
+        именно ``want``. Дедлайн истёк — ``False`` (зависшее переходное
+        состояние не должно ждать вечно).
+        """
+        while True:
+            if self.query(unit) == want:
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(self._poll_interval)
 
     def _control(self, op: str, name: str) -> bool:
         try:

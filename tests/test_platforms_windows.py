@@ -155,12 +155,79 @@ def test_services_control_commands_and_admin_path() -> None:
     services = WindowsServices(runner=runner, is_admin_fn=lambda: True)
     assert services.start("zapret") is True
     assert services.stop("zapret") is True
-    assert services.restart("zapret") is True
     assert [call[0] for call in runner.calls] == [
         ["sc.exe", "start", "zapret"],
         ["sc.exe", "stop", "zapret"],
-        ["sc.exe", "restart", "zapret"],
     ]
+
+
+# --- аудит c2dbaa8, F05: перезапуск = stop + start (sc.exe restart нет) ----
+
+def test_services_restart_running_is_stop_plus_start() -> None:
+    # Рабочая служба: query(running) → stop → query(stopped) → start →
+    # query(running). Команды stop/start — через шов элевации (админ).
+    runner = RecordingRunner(results=[
+        FakeCompleted(stdout=b"STATE : 4 RUNNING"),   # query: running
+        FakeCompleted(returncode=0),                   # stop
+        FakeCompleted(stdout=b"STATE : 1 STOPPED"),   # query: stopped
+        FakeCompleted(returncode=0),                   # start
+        FakeCompleted(stdout=b"STATE : 4 RUNNING"),   # query: running
+    ])
+    services = WindowsServices(runner=runner, is_admin_fn=lambda: True,
+                               restart_timeout=5.0, poll_interval=0)
+    assert services.restart("zapret") is True
+    assert [call[0] for call in runner.calls] == [
+        ["sc.exe", "query", "zapret"],
+        ["sc.exe", "stop", "zapret"],
+        ["sc.exe", "query", "zapret"],
+        ["sc.exe", "start", "zapret"],
+        ["sc.exe", "query", "zapret"],
+    ]
+
+
+def test_services_restart_stopped_service_starts_only() -> None:
+    # Остановленная служба: stop не вызывается (иначе ошибка), только start.
+    runner = RecordingRunner(results=[
+        FakeCompleted(stdout=b"STATE : 1 STOPPED"),   # query: stopped
+        FakeCompleted(returncode=0),                   # start
+        FakeCompleted(stdout=b"STATE : 4 RUNNING"),   # query: running
+    ])
+    services = WindowsServices(runner=runner, is_admin_fn=lambda: True,
+                               restart_timeout=5.0, poll_interval=0)
+    assert services.restart("zapret") is True
+    assert [call[0] for call in runner.calls] == [
+        ["sc.exe", "query", "zapret"],
+        ["sc.exe", "start", "zapret"],
+        ["sc.exe", "query", "zapret"],
+    ]
+
+
+def test_services_restart_stop_denied() -> None:
+    # Отказ в доступе на остановке: перезапуск не состоялся.
+    runner = RecordingRunner(results=[
+        FakeCompleted(stdout=b"STATE : 4 RUNNING"),   # query: running
+        FakeCompleted(returncode=5),                   # stop: отказ
+    ])
+    services = WindowsServices(runner=runner, is_admin_fn=lambda: True,
+                               restart_timeout=5.0, poll_interval=0)
+    assert services.restart("zapret") is False
+
+
+def test_services_restart_stuck_pending_times_out() -> None:
+    # Зависшее переходное состояние: query всегда PENDING — состояние не
+    # достигнуто, общий дедлайн истёк (ожидание не вечное).
+    calls: list[list] = []
+
+    def runner(command, timeout):
+        calls.append([str(item) for item in command])
+        if command[1] == "query":
+            return FakeCompleted(stdout=b"STATE : 3 PAUSED\nSTOP_PENDING")
+        return FakeCompleted(returncode=0)
+
+    services = WindowsServices(runner=runner, is_admin_fn=lambda: True,
+                               restart_timeout=0.05, poll_interval=0.005)
+    assert services.restart("zapret") is False
+    assert ["sc.exe", "stop", "zapret"] in calls
 
 
 def test_services_elevation_seam_when_not_admin() -> None:
