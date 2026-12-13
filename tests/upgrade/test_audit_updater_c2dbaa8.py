@@ -297,6 +297,19 @@ class TestAuditC2dbaa8Updater:
         with pytest.raises(ValueError):
             source.stage(release, tmp_path / "staging")
 
+    def test_q01_coordinator_diagnoses_missing_client(self, monkeypatch) -> None:
+        # Аудит c2dbaa8, Q01: без IPC-клиента координатор диагностирует
+        # отсутствие командой установки, а не голым ModuleNotFoundError.
+        import sys
+
+        from bypass_manager_updater.coordinator import IpcDaemonCoordinator
+        monkeypatch.setitem(sys.modules, "bypass_manager_ipc", None)
+        coord = IpcDaemonCoordinator("/fake/data-dir")
+        with pytest.raises(UpdateError) as exc_info:
+            coord.prepare_update("tx-1")
+        assert exc_info.value.kind == "IPC_CLIENT_MISSING"
+        assert "bypass-manager-updater[ipc]" in str(exc_info.value)
+
     def test_u14_checksum_distinguishes_file_sets(self, tmp_path) -> None:
         # Разные наборы файлов — разные суммы: файл «a»/«bc» и «ab»/«c»
         # раньше давали одинаковые байты на вход хеширования.

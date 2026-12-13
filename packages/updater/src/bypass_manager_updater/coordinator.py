@@ -62,7 +62,19 @@ class IpcDaemonCoordinator:
 
     def _ensure_client(self) -> Any:
         if self._client is None:
-            from bypass_manager_ipc import IpcClient
+            # Аудит c2dbaa8, Q01: отдельно установленный обновлятор может
+            # не иметь IPC-клиента — диагностируем отсутствие командой
+            # установки ДО начала операции, а не голым ModuleNotFoundError.
+            try:
+                from bypass_manager_ipc import IpcClient
+            except ImportError as exc:
+                from .updater import UpdateError  # лениво — без цикла импортов
+                raise UpdateError(
+                    "IPC-клиент не установлен — координация с демоном "
+                    "недоступна. Установка: "
+                    "pip install \"bypass-manager-updater[ipc]\" "
+                    "(или из монорепозитория: pip install ./packages/ipc-client)",
+                    kind="IPC_CLIENT_MISSING") from exc
             self._client = IpcClient(self._data_dir,
                                      client_name="bypass-manager-updater")
             self._client.connect()
