@@ -230,6 +230,17 @@ class DaemonCore:
         if existing is not None:
             return self._replay_or_conflict(existing, method, params_hash)
         with self.mutation_lock:
+            # Аудит c2dbaa8, U08: барьер приёма во время подготовленного
+            # обновления — конфликтующие команды отклоняются (UPDATE_IN_PROGRESS).
+            # Исключения: чтения (не идут через run_mutate) и аварийная
+            # остановка. Блок под mutation_lock: уже запущенные конфликтные
+            # задачи завершаются, повторная проверка — перед эффектом.
+            if job_kind != "panic.disable_all" and \
+                    self.update_guard.has_active():
+                raise IpcError(
+                    "UPDATE_IN_PROGRESS",
+                    "Обновление уже идёт — команда отклонена.",
+                    retryable=True)
             # Под блокировкой: ПОВТОРНАЯ сверка операции (аудит c2dbaa8, D02)
             # — два одновременных повтора не должны создать две задачи;
             # затем сверка состояния/ревизии и фиксация принятой операции —

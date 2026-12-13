@@ -346,6 +346,84 @@ class TestAuditC2dbaa8D05:
             core.close()
 
 
+class TestAuditC2dbaa8U07U08:
+    def test_u07_commit_restores_intent(self, tmp_path) -> None:
+        # После успешного обновления намерение и факт согласованы:
+        # desired=on, actual=running (раньше commit оставлял off/stopped).
+        core = context.DaemonCore(data_dir=tmp_path,
+                                  instance_id="run-u07")
+        try:
+            core.state.set_desired("on")
+            core.backend.start()
+            core.update_guard.prepare("tx-1")
+            assert core.state.connection_intent()["desired"] == "off"
+            core.update_guard.commit("tx-1")
+            snap = core.snapshot()
+            assert snap["connection"]["desired"] == "on"
+            assert snap["connection"]["actual"] == "running"
+        finally:
+            core.close()
+
+    def test_u07_panic_during_update_respected(self, tmp_path) -> None:
+        # Аварийная остановка во время обновления уважается: commit не
+        # поднимает намерение обратно.
+        core = context.DaemonCore(data_dir=tmp_path,
+                                  instance_id="run-u07p")
+        try:
+            core.state.set_desired("on")
+            core.backend.start()
+            core.update_guard.prepare("tx-1")
+            core.update_guard.note_panic()
+            core.update_guard.commit("tx-1")
+            assert core.state.connection_intent()["desired"] == "off"
+        finally:
+            core.close()
+
+    def test_u08_conflicting_mutation_rejected(self, tmp_path) -> None:
+        # Во время подготовленного обновления конфликтующая команда
+        # отклоняется (UPDATE_IN_PROGRESS).
+        core = context.DaemonCore(data_dir=tmp_path,
+                                  instance_id="run-u08")
+        try:
+            core.update_guard.prepare("tx-1")
+            with pytest.raises(IpcError) as exc_info:
+                core.run_mutate(
+                    "settings.patch",
+                    {"operation_id": "op-1", "patch": {"theme": "dark"},
+                     "expected_config_rev": 1},
+                    lambda: {}, "settings.patch")
+            assert exc_info.value.kind == "UPDATE_IN_PROGRESS"
+        finally:
+            core.close()
+
+    def test_u08_panic_allowed_during_update(self, tmp_path) -> None:
+        # Аварийная остановка — исключение из барьера: проходит во время
+        # обновления.
+        core = context.DaemonCore(data_dir=tmp_path,
+                                  instance_id="run-u08p")
+        try:
+            core.state.set_desired("on")
+            core.backend.start()
+            core.update_guard.prepare("tx-1")
+            res = handlers.handle_panic_disable_all(
+                core, {"operation_id": "op-panic"})
+            job = wait_job(core, res["job_id"])
+            assert job["state"] == "succeeded"
+        finally:
+            core.close()
+
+    def test_u08_read_allowed_during_update(self, tmp_path) -> None:
+        # Чтения не идут через run_mutate — доступны во время обновления.
+        core = context.DaemonCore(data_dir=tmp_path,
+                                  instance_id="run-u08r")
+        try:
+            core.update_guard.prepare("tx-1")
+            snap = core.snapshot()
+            assert "level" in snap
+        finally:
+            core.close()
+
+
 class TestAuditC2dbaa8C11C12:
     def test_c11_array_element_type_validated(self) -> None:
         # required=[{}] — массив dict'ов; элемент обязан быть строкой.

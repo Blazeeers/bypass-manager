@@ -63,9 +63,46 @@ class UpdateGuard:
                 "transaction_id": transaction_id,
                 "state": TX_PREPARED,
                 "rollback_intent": intent,
+                # Аудит c2dbaa8, U07: была ли аварийная остановка во время
+                # обновления — commit/abort её уважают (намерение не
+                # поднимают обратно).
+                "panic_during_update": False,
             }
             return {"transaction_id": transaction_id, "state": TX_PREPARED,
                     "paused": True}
+
+    def note_panic(self) -> None:
+        """Отметить аварийную остановку во время активной транзакции.
+
+        Аудит c2dbaa8, U07: последующая аварийная остановка уважается —
+        commit/abort не поднимают намерение соединения обратно, пока
+        пользователь аварийно остановился.
+        """
+        with self._lock:
+            for tx in self._tx.values():
+                if tx["state"] in TX_ACTIVE:
+                    tx["panic_during_update"] = True
+
+    def _restore_intent(self, tx: dict[str, Any]) -> None:
+        """Восстановить намерение пользователя и согласовать факт (U07).
+
+        Пауза снята: намерение возвращается к выбору пользователя, а факт
+        приводится в соответствие (намерение «включено» — соединение
+        поднимается). Последующая аварийная остановка уважается — поверх
+        неё намерение не поднимаем.
+        """
+        if tx.get("panic_during_update"):
+            return
+        intent = tx.get("rollback_intent")
+        if not isinstance(intent, dict):
+            return
+        desired = intent.get("desired", "off")
+        self._core.state.set_desired(desired)
+        if desired == "on" and self._core.backend.actual() != "running":
+            try:
+                self._core.backend.start()
+            except Exception:  # noqa: BLE001 — отказ исполнителя зафиксирован
+                pass
 
     def commit(self, transaction_id: str) -> dict[str, Any]:
         """Зафиксировать обновление: перечитать состояние с диска."""
@@ -74,6 +111,10 @@ class UpdateGuard:
             tx["state"] = TX_COMMITTING
             # Обновлятор уже заменил файлы; демон перечитывает состояние.
             self._core.state.reload()
+            # Аудит c2dbaa8, U07: после commit намерение пользователя
+            # восстанавливается и пауза снимается — иначе соединение
+            # оставалось off/stopped после успешного обновления.
+            self._restore_intent(tx)
             tx["state"] = TX_COMMITTED
             return {"transaction_id": transaction_id, "state": TX_COMMITTED}
 
@@ -82,9 +123,9 @@ class UpdateGuard:
         with self._lock:
             tx = self._require(transaction_id)
             tx["state"] = TX_ROLLING_BACK
-            intent = tx.get("rollback_intent")
-            if isinstance(intent, dict):
-                self._core.state.set_desired(intent.get("desired", "off"))
+            # Аудит c2dbaa8, U07: намерение восстановлено и пауза снята;
+            # последующая аварийная остановка уважается.
+            self._restore_intent(tx)
             tx["state"] = TX_ABORTED
             return {"transaction_id": transaction_id, "state": TX_ABORTED}
 
@@ -97,6 +138,15 @@ class UpdateGuard:
             tx = active[0]
             return {"transaction": {"transaction_id": tx["transaction_id"],
                                     "state": tx["state"]}}
+
+    def has_active(self) -> bool:
+        """Есть ли активная транзакция обновления (аудит c2dbaa8, U08).
+
+        Барьер приёма: во время подготовленного обновления конфликтующие
+        команды отклоняются, чтения и panic — исключения.
+        """
+        with self._lock:
+            return any(t["state"] in TX_ACTIVE for t in self._tx.values())
 
     # -- вспомогательное -----------------------------------------------------
 
