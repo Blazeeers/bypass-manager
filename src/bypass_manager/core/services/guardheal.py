@@ -122,11 +122,24 @@ class GuardHealPolicy:
             return []
         if state != "bad":
             return []
+        tun_state_error = False
         try:
             tun_running = bool(self._tun_running_fn()) \
                 if self._tun_running_fn is not None else False
-        except Exception:  # noqa: BLE001 — статус TUN недоступен: продолжаем
+        except Exception:  # noqa: BLE001 — статус TUN недоступен
             tun_running = False
+            tun_state_error = True
+        # Аудит c2dbaa8, I10: различаем подтверждённое отключение TUN
+        # (fn → False), отсутствие адаптера (fn → None) и временную ошибку
+        # чтения (исключение). При ошибке состояние TUN НЕИЗВЕСТНО (мог
+        # быть запущен), а переключение под активным TUN запрещено
+        # (нужно пересчитать маршруты) — откладываем переключение с
+        # понятной причиной, не предполагая «TUN выключен». Счётчик
+        # попыток сохраняется.
+        if tun_state_error:
+            self._event("warn", "VPN: состояние TUN недоступно — "
+                                "переключение сервера отложено")
+            return []
         if tun_running or cfg.get("tun_enabled"):
             self._event("warn", "VPN: в режиме TUN сервер автоматически "
                                 "не меняю")

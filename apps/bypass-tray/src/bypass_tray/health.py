@@ -972,6 +972,13 @@ def _check_https(record: dict, proxy_port: int | None, timeout: float) -> dict:
 def _check_tcp(record: dict, timeout: float) -> dict:
     """Своя TCP-проверка: открылось ли соединение с ``host:port``."""
     target = str(record.get("target") or "")
+    # Аудит c2dbaa8, I09: TCP-проверка с via=proxy раньше открывала
+    # ПРЯМОЕ соединение (прокси-путь для TCP не реализован). Режим
+    # отклоняется без сетевого действия — ноль прямых вызовов.
+    via = str(record.get("via") or "auto")
+    if via == "proxy":
+        return _custom_item(record, _custom_state(record, False),
+                            f"{target}: TCP через прокси не поддерживается", 0)
     host, _separator, port_text = target.rpartition(":")
     try:
         port = int(port_text)

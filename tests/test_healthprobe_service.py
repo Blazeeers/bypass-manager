@@ -197,6 +197,42 @@ def test_via_proxy_without_seam_is_honest() -> None:
     assert item["state"] == "warn" and item["detail"] == PROXY_NOT_CONNECTED
 
 
+def test_i09_tcp_via_proxy_no_direct_call() -> None:
+    # Аудит c2dbaa8, I09: TCP-проверка с via=proxy без шва прокси —
+    # ноль прямых вызовов зонда, режим отклоняется.
+    net = FakeNet(responses={("foo.test", 1234): 5})
+    report = _runner(net=net).run(
+        items=[_tcp_item("foo.test:1234", via="proxy")])
+    item = report["items"][0]
+    assert item["state"] == "warn"
+    assert item["detail"] == PROXY_NOT_CONNECTED
+    assert net.calls == []  # ноль прямых вызовов
+
+
+def test_i09_tcp_via_proxy_with_seam_rejected() -> None:
+    # Даже с подключённым швом прокси TCP-через-прокси не реализован —
+    # отклонение без сетевого действия (ноль прямых вызовов).
+    net = FakeNet(responses={("foo.test", 1234): 5})
+
+    def via_proxy(url, timeout):
+        return {"status": 200, "body": b""}
+
+    report = _runner(net=net, via_proxy=via_proxy).run(
+        items=[_tcp_item("foo.test:1234", via="proxy")])
+    item = report["items"][0]
+    assert item["state"] == "warn"
+    assert net.calls == []  # ноль прямых вызовов
+
+
+def test_i09_tcp_via_auto_still_probes_direct() -> None:
+    # Контроль: via=auto/direct для TCP зондирует напрямую (как прежде).
+    net = FakeNet(responses={("foo.test", 1234): 7})
+    report = _runner(net=net).run(
+        items=[_tcp_item("foo.test:1234", via="auto")])
+    assert report["items"][0]["state"] == "ok"
+    assert net.calls == [("foo.test", 1234, 5)]
+
+
 def test_via_proxy_seam_success() -> None:
     def via_proxy(url, timeout):
         return {"status": 200, "body": b"through proxy"}

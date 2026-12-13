@@ -158,6 +158,16 @@ class HealthProbeRunner:
         target = str(record.get("target") or "")
         timeout = float(record.get("timeout")
                         or core_health.HEALTH_TIMEOUT_DEFAULT)
+        # Аудит c2dbaa8, I09: TCP-проверка с via=proxy раньше игнорировала
+        # выбор пути и зондировала НАПРЯМУЮ (даже без подключённого прокси).
+        # Прокси-путь для TCP не реализован (tcp_probe — прямой), поэтому
+        # режим отклоняется без сетевого действия — ноль прямых вызовов.
+        via = str(record.get("via") or "auto")
+        if via == "proxy":
+            if self._via_proxy is None:
+                return {"state": "warn", "detail": PROXY_NOT_CONNECTED}
+            return {"state": "warn",
+                    "detail": "TCP через прокси не поддерживается"}
         host, separator, port_text = target.rpartition(":")
         try:
             port = int(port_text) if separator else 0

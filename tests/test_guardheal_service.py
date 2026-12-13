@@ -141,17 +141,40 @@ def test_heal_vpn_tun_guard() -> None:
     assert len(events) == 1
 
 
-def test_heal_vpn_tun_status_error_continues() -> None:
+def test_heal_vpn_tun_status_error_defers() -> None:
+    # Аудит c2dbaa8, I10: ошибка чтения состояния TUN — состояние
+    # НЕИЗВЕСТНО (мог быть запущен), а переключение под активным TUN
+    # запрещено. Раньше исключение трактовалось как «TUN выключен» и
+    # переключение выполнялось; теперь — откладывается с понятной
+    # причиной, счётчик попыток сохраняется.
     clock = FakeClock()
+    events: list[tuple[str, str]] = []
 
     def broken_tun():
         raise OSError("tun.status упал")
 
     policy = _policy(clock, tun_running_fn=broken_tun,
                      switch_server_fn=_record_switch(
+                         {"ok": True, "server": {"name": "B"}}),
+                     on_event=lambda kind, text: events.append((kind, text)))
+    actions = policy.heal_vpn(PROXY, _health())
+    # Переключение НЕ вызвано — отложено.
+    assert actions == []
+    assert events == [("warn", "VPN: состояние TUN недоступно — "
+                               "переключение сервера отложено")]
+    # Счётчик попыток сохранён (отложенная попытка не считается).
+    assert policy.snapshot()["attempts"] == 0
+
+
+def test_heal_vpn_tun_adapter_absent_switches() -> None:
+    # Аудит c2dbaa8, I10: отсутствие адаптера TUN (шов не задан) — TUN
+    # заведомо не работает, переключение допустимо (в отличие от ошибки
+    # чтения состояния).
+    clock = FakeClock()
+    policy = _policy(clock, tun_running_fn=None,
+                     switch_server_fn=_record_switch(
                          {"ok": True, "server": {"name": "B"}}))
     actions = policy.heal_vpn(PROXY, _health())
-    # статус TUN недоступен — эскалация продолжается (семантика tray)
     assert len(actions) == 1 and actions[0]["kind"] == "ok"
 
 
