@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import shutil
+import threading
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -23,6 +24,7 @@ from typing import Any
 
 from .coordinator import DaemonCoordinator
 from .phases import (
+    PHASE_BACKED_UP,
     PHASE_CHECKING,
     PHASE_COMMITTED,
     PHASE_DRAINING,
@@ -32,6 +34,8 @@ from .phases import (
     PHASE_STAGING,
     PHASE_SWITCHING,
     PHASE_VERIFYING,
+    UNINTERRUPTIBLE,
+    assert_transition,
     needs_rollback,
 )
 from .policy import UpdatePolicy, load_policy, save_policy
@@ -41,6 +45,11 @@ from .releases import Release, ReleaseSource, compute_checksum
 INSTALL_DIRNAME = "install"
 STAGING_DIRNAME = "staging"
 BACKUP_DIRNAME = "backup"
+
+
+def _dir_has_files(path: Path) -> bool:
+    """Есть ли в каталоге (рекурсивно) хотя бы один файл (аудит c2dbaa8, U02)."""
+    return any(child.is_file() for child in path.rglob("*"))
 
 
 class UpdateError(Exception):
@@ -64,6 +73,10 @@ class Transaction:
     finished_at: float | None = None
     #: Версия ядра до начала установки (для отката к предыдущей).
     previous_version: str = ""
+    #: Версия кандидата, зафиксированная в фазе checking (аудит c2dbaa8,
+    #: U14): при коммите источник больше НЕ опрашивается повторно — версия
+    #: не может относиться к другому содержимому.
+    version: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {"transaction_id": self.transaction_id,
@@ -71,7 +84,8 @@ class Transaction:
                 "release_id": self.release_id, "phase": self.phase,
                 "error": self.error, "started_at": self.started_at,
                 "finished_at": self.finished_at,
-                "previous_version": self.previous_version}
+                "previous_version": self.previous_version,
+                "version": self.version}
 
 
 class Updater:
@@ -91,7 +105,20 @@ class Updater:
         self._install_dir = self._data_dir / INSTALL_DIRNAME
         self._staging_dir = self._data_dir / STAGING_DIRNAME
         self._backup_dir = self._data_dir / BACKUP_DIRNAME
+        #: Путь файла контрольной суммы резервной копии (аудит c2dbaa8, U01).
+        self._backup_checksum_path = self._data_dir / "backup.sha256"
         self._transaction: Transaction | None = None
+        # Аудит c2dbaa8, U03: единый владелец операций установки и отката на
+        # каталог — install и rollback не могут исполняться одновременно.
+        self._op_lock = threading.Lock()
+
+    def _set_phase(self, transaction: Transaction, new_phase: str) -> None:
+        """Сменить фазу через проверку автомата переходов (аудит U03).
+
+        Недопустимый переход — ошибка исполнителя, а не тихая смена фазы.
+        """
+        assert_transition(transaction.phase, new_phase)
+        transaction.phase = new_phase
 
     # -- чтение --------------------------------------------------------------
 
@@ -137,6 +164,15 @@ class Updater:
                 expected_active_version: str,
                 allow_interrupt: bool = False) -> dict[str, Any]:
         """Установить выпуск транзакцией с откатом при сбое."""
+        # Аудит c2dbaa8, U03: установка и откат — один владелец на каталог.
+        with self._op_lock:
+            return self._install_locked(operation_id, release_id,
+                                        expected_active_version,
+                                        allow_interrupt)
+
+    def _install_locked(self, operation_id: str, release_id: str,
+                        expected_active_version: str,
+                        allow_interrupt: bool) -> dict[str, Any]:
         if self._transaction is not None and \
                 self._transaction.phase not in (PHASE_COMMITTED,
                                                 PHASE_ROLLED_BACK,
@@ -159,6 +195,7 @@ class Updater:
             self._staging(transaction, release)
             self._draining(transaction)
             backup_path = self._backup_current()
+            self._set_phase(transaction, PHASE_BACKED_UP)
             self._switching(transaction, release)
             self._verifying(transaction, release)
             self._commit(transaction)
@@ -177,16 +214,26 @@ class Updater:
             raise UpdateError(
                 f"выпуск {release.version} несовместим с политикой",
                 kind="DATA_INCOMPATIBLE")
+        # Аудит c2dbaa8, U14: версия кандидата фиксируется ОДИН раз.
+        transaction.version = release.version
         return release
 
     def _staging(self, transaction: Transaction, release: Release) -> None:
-        transaction.phase = PHASE_STAGING
+        self._set_phase(transaction, PHASE_STAGING)
         self._source.stage(release, self._staging_dir)
         if release.staged_path is None or not release.staged_path.exists():
             raise UpdateError("стенджиция не дала файлов")
+        # Аудит c2dbaa8, U02: пустой выпуск подтверждать нельзя — равенство
+        # двух пустых наборов контрольных сумм не доказывает наличие ядра.
+        # Минимальный состав проверяется ДО паузы демона: отказ сохраняет
+        # действующую версию и последнюю пригодную копию нетронутыми.
+        if not _dir_has_files(release.staged_path):
+            raise UpdateError(
+                f"выпуск {release.release_id} пуст — установка отклонена",
+                kind="DATA_INCOMPATIBLE")
 
     def _draining(self, transaction: Transaction) -> None:
-        transaction.phase = PHASE_DRAINING
+        self._set_phase(transaction, PHASE_DRAINING)
         self._coordinator.prepare_update(transaction.transaction_id)
 
     def _backup_current(self) -> Path:
@@ -198,17 +245,22 @@ class Updater:
             shutil.copytree(self._install_dir, backup_path)
         else:
             backup_path.mkdir(parents=True)
+        # Аудит c2dbaa8, U01: контрольная сумма копии фиксируется при
+        # резервировании — откат сверяет целостность до изменения активного
+        # каталога.
+        self._backup_checksum_path.write_text(
+            compute_checksum(backup_path), encoding="utf-8")
         return backup_path
 
     def _switching(self, transaction: Transaction, release: Release) -> None:
-        transaction.phase = PHASE_SWITCHING
+        self._set_phase(transaction, PHASE_SWITCHING)
         assert release.staged_path is not None
         if self._install_dir.exists():
             shutil.rmtree(self._install_dir)
         shutil.copytree(release.staged_path, self._install_dir)
 
     def _verifying(self, transaction: Transaction, release: Release) -> None:
-        transaction.phase = PHASE_VERIFYING
+        self._set_phase(transaction, PHASE_VERIFYING)
         actual = compute_checksum(self._install_dir)
         if actual != release.checksum:
             raise UpdateError("контрольная сумма установки не совпала",
@@ -216,12 +268,14 @@ class Updater:
 
     def _commit(self, transaction: Transaction) -> None:
         self._coordinator.commit_update(transaction.transaction_id)
-        transaction.phase = PHASE_COMMITTED
+        self._set_phase(transaction, PHASE_COMMITTED)
         transaction.finished_at = time.time()
-        # Действующая версия меняется после успешной фиксации.
-        release = self._source.find(transaction.release_id)
-        if release is not None:
-            self._active_version = release.version
+        # Действующая версия меняется после успешной фиксации. Аудит
+        # c2dbaa8, U14: версия берётся из зафиксированной в checking,
+        # а не повторным запросом источника (иначе она могла относиться
+        # к другому содержимому).
+        if transaction.version:
+            self._active_version = transaction.version
 
     # -- откат ---------------------------------------------------------------
 
@@ -234,6 +288,14 @@ class Updater:
         версии из резервной копии — «новая версия не запускается»).
         Повторный откат уже откатанной/проваленной транзакции отклоняется.
         """
+        # Аудит c2dbaa8, U03: откат — тот же владелец операций, что и
+        # установка; одновременные откат и установка дают противоречивый
+        # итог только при раздельных владельцах.
+        with self._op_lock:
+            return self._rollback_locked(operation_id, transaction_id)
+
+    def _rollback_locked(self, operation_id: str,
+                         transaction_id: str | None) -> dict[str, Any]:
         transaction = self._transaction
         if transaction is None:
             raise UpdateError("нет транзакции для отката")
@@ -244,9 +306,14 @@ class Updater:
         if transaction.phase in (PHASE_ROLLED_BACK, PHASE_FAILED):
             raise UpdateError("транзакция уже завершена",
                               kind="UPDATE_IN_PROGRESS")
+        # Аудит c2dbaa8, U03: отмена на неделимой стадии публикации
+        # (switching/verifying) блокируется — файлы уже меняются.
+        if transaction.phase in UNINTERRUPTIBLE:
+            raise UpdateError(
+                "идёт публикация — откат недоступен", kind="BUSY")
         was_committed = transaction.phase == PHASE_COMMITTED
         backup_path = self._backup_dir
-        transaction.phase = PHASE_ROLLING_BACK
+        self._set_phase(transaction, PHASE_ROLLING_BACK)
         try:
             self._restore_backup(backup_path)
             if not was_committed:
@@ -255,7 +322,7 @@ class Updater:
             # Вернуть предыдущую версию ядра (файлы уже восстановлены).
             if transaction.previous_version:
                 self._active_version = transaction.previous_version
-            transaction.phase = PHASE_ROLLED_BACK
+            self._set_phase(transaction, PHASE_ROLLED_BACK)
         except Exception as exc:  # noqa: BLE001
             transaction.phase = PHASE_FAILED
             transaction.error = str(exc)
@@ -263,23 +330,55 @@ class Updater:
         return transaction.to_dict()
 
     def _restore_backup(self, backup_path: Path) -> None:
+        # Аудит c2dbaa8, U01: до изменения активного каталога проверяем
+        # существование и целостность копии. При отсутствии копии B
+        # остаётся на месте, откат объявляется невозможным — каталог
+        # установки не опустевает.
+        if not backup_path.exists():
+            raise UpdateError(
+                "резервная копия отсутствует — откат невозможен, "
+                "действующая установка сохранена",
+                kind="DATA_INCOMPATIBLE")
+        if self._backup_checksum_path.exists():
+            expected = self._backup_checksum_path.read_text(
+                encoding="utf-8").strip()
+            actual = compute_checksum(backup_path)
+            if expected and actual != expected:
+                raise UpdateError(
+                    "резервная копия повреждена — откат невозможен, "
+                    "действующая установка сохранена",
+                    kind="VERIFY_FAILED")
+        # Восстановление в отдельный каталог и атомарная замена: при сбое
+        # копия не трогает активную установку.
+        restore_dir = self._data_dir / "restore"
+        if restore_dir.exists():
+            shutil.rmtree(restore_dir)
+        shutil.copytree(backup_path, restore_dir)
+        old_dir = self._data_dir / "install.old"
+        if old_dir.exists():
+            shutil.rmtree(old_dir)
         if self._install_dir.exists():
-            shutil.rmtree(self._install_dir)
-        if backup_path.exists():
-            shutil.copytree(backup_path, self._install_dir)
-        else:
-            self._install_dir.mkdir(parents=True, exist_ok=True)
+            self._install_dir.rename(old_dir)
+        restore_dir.rename(self._install_dir)
+        if old_dir.exists():
+            shutil.rmtree(old_dir)
 
     def _fail(self, transaction: Transaction, error: UpdateError,
               backup_path: Path | None) -> dict[str, Any]:
         """Зафиксировать сбой; при затрагнутом ядре — откатить."""
         transaction.error = str(error)
-        if needs_rollback(transaction.phase) and backup_path is not None:
-            transaction.phase = PHASE_ROLLING_BACK
+        if needs_rollback(transaction.phase):
+            self._set_phase(transaction, PHASE_ROLLING_BACK)
             try:
-                self._restore_backup(backup_path)
+                if backup_path is not None:
+                    self._restore_backup(backup_path)
+                # Аудит c2dbaa8, U06: факт успешной паузы учитывается
+                # отдельно от копии. При отказе до переключения пауза
+                # снимается НЕЗАВИСИМО от наличия резервной копии — иначе
+                # демон остаётся на паузе, а следующая подготовка
+                # столкнётся с активной транзакцией.
                 self._coordinator.abort_update(transaction.transaction_id)
-                transaction.phase = PHASE_ROLLED_BACK
+                self._set_phase(transaction, PHASE_ROLLED_BACK)
             except Exception as exc:  # noqa: BLE001
                 transaction.phase = PHASE_FAILED
                 transaction.error = f"{error}; откат не удался: {exc}"

@@ -639,6 +639,26 @@ def build_config(server: dict, port: int, extra_domains: list[str] | None = None
         stats_port = int(xray_stats_port or 10085)
     except (TypeError, ValueError):
         stats_port = 10085
+    # issue #3 ревью, R06 (аудит c2dbaa8): три инбаунда обязаны иметь РАЗНЫЕ
+    # порты — xray не стартует на занятом порту (port=droute_port давал два
+    # входа с одним адресом). Конфликт снимается сдвигом на свободный порт
+    # с явным предупреждением; диапазон портов проверяется.
+    ports_used: set[int] = {stats_port}
+
+    def _unique_port(value: int) -> int:
+        port = value if 1 <= value <= 65535 else 0
+        while port in ports_used and port <= 65535:
+            port += 1
+        if port > 65535:
+            port = value  # за границей — оставляем как есть, конфиг отвергнет xray
+        ports_used.add(port)
+        return port
+
+    in_port = _unique_port(int(port))
+    droute_final = _unique_port(int(droute_port))
+    if (in_port, droute_final) != (int(port), int(droute_port)):
+        warnings.append(f"конфликт портов инбаундов — сдвинуты: "
+                        f"in={in_port}, droute={droute_final}")
     rules.insert(0, {
         "type": "field", "inboundTag": ["api"], "outboundTag": "api",
     })
@@ -668,7 +688,7 @@ def build_config(server: dict, port: int, extra_domains: list[str] | None = None
         }, {
             "tag": "in",
             "listen": "127.0.0.1",
-            "port": int(port),
+            "port": in_port,
             "protocol": "mixed",          # SOCKS и HTTP на одном порту
             "settings": {"udp": True, "auth": "noauth"},
             "sniffing": {"enabled": True, "destOverride": ["http", "tls"]},
@@ -676,7 +696,7 @@ def build_config(server: dict, port: int, extra_domains: list[str] | None = None
             # Отдельный SOCKS для Droute: только локально, TCP+UDP.
             "tag": "droute",
             "listen": "127.0.0.1",
-            "port": int(droute_port),
+            "port": droute_final,
             "protocol": "socks",
             "settings": {"auth": "noauth", "udp": True},
         }],

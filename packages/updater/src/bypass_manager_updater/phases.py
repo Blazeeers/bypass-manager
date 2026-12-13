@@ -54,7 +54,10 @@ TRANSITIONS: dict[str, tuple[str, ...]] = {
     PHASE_SWITCHING: (PHASE_VERIFYING, PHASE_ROLLING_BACK),
     PHASE_VERIFYING: (PHASE_COMMITTED, PHASE_ROLLING_BACK),
     PHASE_ROLLING_BACK: (PHASE_ROLLED_BACK,),
-    PHASE_COMMITTED: (),
+    # Закоммиченная транзакция дальше установки не развивается, но явный
+    # откат пользователя («новая версия не запускается») допустим
+    # (аудит c2dbaa8, U03): committed → rolling_back → rolled_back.
+    PHASE_COMMITTED: (PHASE_ROLLING_BACK,),
     PHASE_ROLLED_BACK: (),
     PHASE_FAILED: (),
 }

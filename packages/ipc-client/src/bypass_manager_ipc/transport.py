@@ -42,6 +42,11 @@ class ClientConnection:
     def __init__(self, sock: socket.socket) -> None:
         self._sock = sock
         self._reader = LineBuffer()
+        # Аудит c2dbaa8, C03: разобранные, но ещё не выданные сообщения.
+        # Одно чтение может нести несколько строк; раньше отдавалась только
+        # первая, остальные терялись до следующего чтения (и тайм-аут вместо
+        # готового ответа). Очередь расходуется до нового чтения.
+        self._pending: list[dict[str, Any]] = []
 
     @classmethod
     def connect(cls, info: dict[str, Any]) -> ClientConnection:
@@ -65,16 +70,38 @@ class ClientConnection:
                                    ) from exc
 
     def recv_message(self, timeout: float | None = None) -> dict[str, Any]:
-        """Прочитать одно сообщение; ``None`` при тайм-ауте, сбой — offline."""
+        """Прочитать одно сообщение; ``None`` при тайм-ауте, сбой — offline.
+
+        Аудит c2dbaa8:
+        - C01: обычный тайм-аут — это ``None``, а НЕ потеря канала
+          (иначе поток событий переподключался на каждом тайм-ауте и
+          плодил подписки);
+        - C02: пустое чтение (EOF) — соединение закрыто peers, типизированная
+          ошибка, а не бесконечный цикл поверх пустого буфера;
+        - C03: лишние строки одного чтения сохраняются в очередь.
+        """
+        if self._pending:
+            return self._pending.pop(0)
         if timeout is not None:
             self._sock.settimeout(timeout)
         try:
             while True:
-                messages = self._reader.feed(self._sock.recv(_RECV_CHUNK))
+                data = self._sock.recv(_RECV_CHUNK)
+                if not data:
+                    # C02: EOF — конец потока; повторное чтение тот же EOF
+                    # зацикливалось бы.
+                    raise CoreOfflineError("соединение закрыто peer")
+                messages = self._reader.feed(data)
                 if messages:
-                    return decode_message(messages[0])
+                    decoded = [decode_message(m) for m in messages]
+                    if len(decoded) > 1:
+                        self._pending.extend(decoded[1:])
+                    return decoded[0]
                 if self._reader.overflowed:
                     raise CoreOfflineError("превышен лимит размера сообщения")
+        except (TimeoutError, socket.timeout):
+            # C01: тайм-аут — штатная пауза чтения, не обрыв связи.
+            return None
         except OSError as exc:
             raise CoreOfflineError(f"соединение разорвано при чтении: {exc}"
                                    ) from exc

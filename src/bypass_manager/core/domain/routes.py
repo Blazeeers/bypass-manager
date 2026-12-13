@@ -30,6 +30,7 @@ I/O-часть tray routes (проб/TLS/аудит/файлы оверрайд�
 
 from __future__ import annotations
 
+import ipaddress
 import re
 import urllib.parse
 
@@ -60,17 +61,48 @@ SERVICE_DOMAINS: dict[str, tuple[str, ...]] = {
 _KEEP_PREFIXES = ("geosite:", "geoip:", "full:", "regexp:", "keyword:", "ext:")
 
 
+def _ip_form(text: str) -> str:
+    """IP-адрес или сеть (CIDR) в канонической форме; пусто, если не IP.
+
+    Аудит c2dbaa8, R05: путь нормализации раньше резал всё после слеша и
+    числовой суффикс после двоеточия — ``192.0.2.0/24`` терял маску и
+    становился одним адресом, ``2001:db8::1`` превращался в ``2001:db8:``
+    (Xray отвергал такой конфиг с кодом 23). Адрес и сеть распознаются
+    через ``ipaddress`` ДО разбора URL и возвращаются без изменений.
+    """
+    candidate = text
+    if "://" in candidate:
+        try:
+            candidate = urllib.parse.urlsplit(candidate).hostname or ""
+        except ValueError:
+            candidate = candidate.split("://", 1)[1]
+    if not candidate:
+        return ""
+    try:
+        return str(ipaddress.ip_address(candidate))
+    except ValueError:
+        pass
+    try:
+        return str(ipaddress.ip_network(candidate, strict=False))
+    except ValueError:
+        return ""
+
+
 def clean_domain(value: str) -> str:
     """Имя домена: без схемы, пути, порта, ведущего «*.» и пробелов.
 
     ``geosite:``/``full:``/``regexp:`` и подобные префиксы Xray отдаются как
-    есть — это не имена хостов.
+    есть — это не имена хостов. IP-адрес и сеть (CIDR) распознаются до
+    разбора URL и сохраняются целиком (аудит c2dbaa8, R05).
     """
     text = str(value or "").strip()
     if not text:
         return ""
     if text.lower().startswith(_KEEP_PREFIXES):
         return text
+    ip_form = _ip_form(text)
+    if ip_form:
+        return ip_form
     if text.lower().startswith("domain:"):
         text = text[len("domain:"):].strip()
     if "://" in text:
@@ -137,6 +169,11 @@ def is_valid_domain(value: str) -> tuple[bool, str]:
     if lowered.startswith(_KEEP_PREFIXES):
         _prefix, _, payload = lowered.partition(":")
         return (True, "") if payload.strip() else (False, "Похоже, это не домен")
+    # Аудит c2dbaa8, R05: IP-адрес и сеть (CIDR) — валидное правило Xray
+    # (поле ``ip``); валидатор и нормализатор должны согласованно их
+    # признавать, иначе импорт словаря правил расходился бы с окном настроек.
+    if _ip_form(text):
+        return True, ""
     host = normalize_user_domain(text)
     if not host or "://" in host:
         return False, "Похоже, это не домен"

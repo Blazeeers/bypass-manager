@@ -96,6 +96,10 @@ class DaemonCore:
         self.state = DaemonState(self.data_dir)
         self.bus = EventBus(instance_id)
         self.journal = JournalStore(self.data_dir / JOURNAL_FILENAME)
+        # Аудит c2dbaa8, D01/D03: незавершённые записи прежнего экземпляра
+        # (авария или закрытие во время работы) классифицируются при старте —
+        # клиент не видит «вечных» заданий, история сохраняется.
+        self.journal.recover_incomplete()
         self.jobs = JobManager(self.journal, self.bus)
         self.backend: ConnectionBackend = backend or SimulatedBackend()
         #: Один исполнитель записей на профиль (план §4.2).
@@ -114,13 +118,14 @@ class DaemonCore:
         """Снимок профиля; ``seq`` и состояние — под одной критической секцией."""
         with self._snapshot_lock:
             seq = self.bus.current_seq()
-            intent = self.state.connection_intent()
+            # Аудит c2dbaa8, D09: намерение и ревизия — в одной операции.
+            intent, config_rev = self.state.connection_with_rev()
             actual = self.backend.actual()
             level = "on" if actual == "running" else "off"
             return {
                 "instance_id": self.instance_id,
                 "seq": seq,
-                "config_rev": self.state.config_rev,
+                "config_rev": config_rev,
                 "catalog_rev": self.state.catalog_rev,
                 "level": level,
                 "connection": {
@@ -181,26 +186,44 @@ class DaemonCore:
             dict[str, Any]:
         """Принять мутацию: повтор → до проверки ревизии; иначе под блокировкой."""
         operation_id = str(params["operation_id"])
+        if not operation_id:
+            # Аудит c2dbaa8, D13: пустой ID не участвует в идемпотентности —
+            # отклоняем до записи в журнал, иначе операция терялась.
+            raise IpcError("INVALID_PARAMS",
+                           "operation_id — непустая строка",
+                           retryable=False)
         params_hash = fingerprint(method, params)
         existing = self.journal.find_operation(operation_id)
         if existing is not None:
-            if (existing["method"] == method
-                    and existing["params_hash"] == params_hash):
-                return self._replay(existing)
-            raise IpcError(
-                "OPERATION_CONFLICT",
-                "Тот же operation_id использован с другими параметрами.",
-                retryable=False)
+            return self._replay_or_conflict(existing, method, params_hash)
         with self.mutation_lock:
-            # Под блокировкой: сверка состояния/ревизии и фиксация принятой
-            # операции — до внешнего действия (план §4.2, шаг 3).
+            # Под блокировкой: ПОВТОРНАЯ сверка операции (аудит c2dbaa8, D02)
+            # — два одновременных повтора не должны создать две задачи;
+            # затем сверка состояния/ревизии и фиксация принятой операции —
+            # до внешнего действия (план §4.2, шаг 3). Операция и задание —
+            # одна транзакция (D01): сбой задания не оставляет операцию
+            # без задания.
+            existing = self.journal.find_operation(operation_id)
+            if existing is not None:
+                return self._replay_or_conflict(existing, method, params_hash)
             if pre_check is not None:
                 pre_check()
-            self.journal.record_operation(operation_id, method, params_hash,
-                                          OP_ACCEPTED)
-        job_id = self.jobs.submit(operation_id, job_kind, mutate_fn)
+            job_id = self.jobs.reserve(operation_id, method, params_hash,
+                                       job_kind)
+        self.jobs.enqueue(job_id, mutate_fn)
         return {"operation_id": operation_id, "job_id": job_id,
                 "status": protocol.JOB_QUEUED}
+
+    def _replay_or_conflict(self, existing: dict[str, Any], method: str,
+                            params_hash: str) -> dict[str, Any]:
+        """Повтор принятой операции: прежний результат или явный конфликт."""
+        if (existing["method"] == method
+                and existing["params_hash"] == params_hash):
+            return self._replay(existing)
+        raise IpcError(
+            "OPERATION_CONFLICT",
+            "Тот же operation_id использован с другими параметрами.",
+            retryable=False)
 
     def _replay(self, existing: dict[str, Any]) -> dict[str, Any]:
         """Повтор принятой операции: прежний результат или та же задача."""

@@ -18,6 +18,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
+from .policy import parse_version
+
 
 @dataclass
 class Release:
@@ -51,15 +53,25 @@ class ReleaseSource(Protocol):
 
 
 def compute_checksum(path: Path) -> str:
-    """Контрольная сумма содержимого каталога/файла (sha256)."""
+    """Контрольная сумма содержимого каталога/файла (sha256).
+
+    Аудит c2dbaa8, U14: имя и содержимое каждого файла кодируются ОДНОЗНАЧНО
+    (длина в байтах перед каждым полем). Раньше имя и содержимое шли слитно:
+    файл ``a`` с текстом ``bc`` и файл ``ab`` с текстом ``c`` давали одинаковые
+    байты на вход хеширования («abc») и совпадающие суммы при разных наборах.
+    """
     digest = hashlib.sha256()
     if path.is_file():
         digest.update(path.read_bytes())
         return digest.hexdigest()
     for child in sorted(path.rglob("*")):
         if child.is_file():
-            digest.update(str(child.relative_to(path)).encode("utf-8"))
-            digest.update(child.read_bytes())
+            rel = str(child.relative_to(path)).encode("utf-8")
+            data = child.read_bytes()
+            digest.update(len(rel).to_bytes(4, "big"))
+            digest.update(rel)
+            digest.update(len(data).to_bytes(8, "big"))
+            digest.update(data)
     return digest.hexdigest()
 
 
@@ -92,7 +104,9 @@ class SimulatedReleaseSource:
                 notes=str(meta.get("notes", "")),
                 payload={str(k): str(v) for k, v in
                          meta.get("payload", {}).items()}))
-        releases.sort(key=lambda r: r.version, reverse=True)
+        # Аудит c2dbaa8, U12: сортировка ЧИСЛОВАЯ по кортежу версий, а не
+        # лексико-графическая по строке — иначе «2.0.0» стояла перед «10.0.0».
+        releases.sort(key=lambda r: parse_version(r.version), reverse=True)
         return releases
 
     def find(self, release_id: str) -> Release | None:

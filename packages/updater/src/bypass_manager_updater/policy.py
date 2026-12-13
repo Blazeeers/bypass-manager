@@ -24,10 +24,19 @@ CHANNEL_BETA = "beta"
 CHANNELS = (CHANNEL_STABLE, CHANNEL_BETA)
 
 
-def _parse_version(version: str) -> tuple[int, ...]:
-    """Разобрать версию ``X.Y.Z`` в кортеж чисел (нечисловые части — 0)."""
+def parse_version(version: str) -> tuple[int, ...]:
+    """Разобрать версию ``X.Y.Z`` в кортеж чисел для числового порядка.
+
+    Аудит c2dbaa8, U12: префикс ``v`` снимается ЯВНО (``v9.0.0`` — это
+    ``9.0.0``, а не ``0.0.0``: раньше первый фрагмент становился нулём и
+    кандидат ``v9.0.0`` проходил верхнюю границу ``1.0.0``). Нечисловые
+    части — 0. Кортеж чисел даёт правильный порядок (``10.0.0`` > ``2.0.0``).
+    """
+    text = str(version).strip()
+    if text[:1].lower() == "v":
+        text = text[1:]
     parts: list[int] = []
-    for chunk in version.split("."):
+    for chunk in text.split("."):
         digits = ""
         for ch in chunk:
             if ch.isdigit():
@@ -36,6 +45,10 @@ def _parse_version(version: str) -> tuple[int, ...]:
                 break
         parts.append(int(digits) if digits else 0)
     return tuple(parts)
+
+
+# Обратная совместимость: прежнее приватное имя.
+_parse_version = parse_version
 
 
 class UpdatePolicy:
@@ -77,7 +90,12 @@ class UpdatePolicy:
         return True
 
     def validate_patch(self, patch: dict[str, Any]) -> None:
-        """Проверить поля точечного изменения политики (``policy.set``)."""
+        """Проверить поля точечного изменения политики (``policy.set``).
+
+        Аудит c2dbaa8, U12: границы версий проверяются на тип ДО записи
+        (``max_version=3`` раньше сохранялся как int, а последующий
+        ``check()`` падал с AttributeError) и на порядок (min <= max).
+        """
         allowed = {"channel", "auto_update", "min_version", "max_version"}
         for key in patch:
             if key not in allowed:
@@ -87,6 +105,13 @@ class UpdatePolicy:
         if "auto_update" in patch and not isinstance(patch["auto_update"],
                                                      bool):
             raise ValueError("auto_update — булево")
+        for key in ("min_version", "max_version"):
+            if key in patch and not isinstance(patch[key], str):
+                raise ValueError(f"{key} — строка версии")
+        min_v = patch.get("min_version", self.min_version)
+        max_v = patch.get("max_version", self.max_version)
+        if min_v and max_v and parse_version(min_v) > parse_version(max_v):
+            raise ValueError("min_version больше max_version")
 
 
 def load_policy(data_dir: Path | str) -> UpdatePolicy:

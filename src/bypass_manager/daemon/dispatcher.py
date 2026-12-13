@@ -25,6 +25,7 @@ from .handlers import HANDLERS
 from .jsonrpc import (
     MessageReader,
     encode_message,
+    has_id,
     parse_message,
     validate_request_envelope,
 )
@@ -137,6 +138,12 @@ class Dispatcher:
         request_id: Any = None
         try:
             msg = parse_message(raw)
+            # Аудит c2dbaa8, C10: сообщение без ``id`` — уведомление. Политика
+            # проекта запрещает выполнение клиентских уведомлений: ни записи,
+            # ни задания, ни ответа (JSON-RPC 2.0 §4.1). Раньше диспетчер
+            # выполнял мутацию и слал ответ с ``id=null``.
+            if not has_id(msg):
+                return
             validate_request_envelope(msg)
             request_id = msg.get("id")
             method = msg["method"]

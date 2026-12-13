@@ -35,7 +35,10 @@ class IpcClient:
                  client_name: str = "bypass-manager-client",
                  client_version: str = "1.0",
                  required: list[str] | None = None) -> None:
-        self._data_dir = Path(data_dir)
+        # Аудит c2dbaa8, C13: «~» раскрывается — оболочка Python не раскрывает
+        # его внутри строки, и пример ``IpcClient("~/.local/share/...")`` из
+        # документации не находил файл подключения.
+        self._data_dir = Path(data_dir).expanduser()
         self._client_name = client_name
         self._client_version = client_version
         self._required = list(required or [])

@@ -297,3 +297,45 @@ def test_service_domains_match_tray_vocabulary() -> None:
     assert set(core_routes.SERVICE_DOMAINS) == {"youtube", "discord",
                                                 "telegram"}
     assert "api.telegram.org" in core_routes.SERVICE_DOMAINS["telegram"]
+
+
+class TestAuditC2dbaa8R05:
+    """IP-адреса и сети не должны искажаться нормализацией (R05)."""
+
+    def test_cidr_keeps_prefix_length(self) -> None:
+        assert core_routes.clean_domain("192.0.2.0/24") == "192.0.2.0/24"
+        assert core_routes.normalize_user_domain("192.0.2.0/24") \
+            == "192.0.2.0/24"
+        rules = core_routes.normalise_routes({"192.0.2.0/24": "proxy"})
+        assert "192.0.2.0/24" in rules
+
+    def test_ipv6_survives_normalisation(self) -> None:
+        # Раньше «2001:db8::1» превращалось в «2001:db8:» — Xray отвергал
+        # такой конфиг с кодом 23.
+        assert core_routes.clean_domain("2001:db8::1") == "2001:db8::1"
+        assert core_routes.normalize_user_domain("2001:db8::1") \
+            == "2001:db8::1"
+
+    def test_plain_ip_and_validator_agree(self) -> None:
+        assert core_routes.clean_domain("192.0.2.1") == "192.0.2.1"
+        assert core_routes.is_valid_domain("192.0.2.0/24")[0] is True
+        assert core_routes.is_valid_domain("2001:db8::1")[0] is True
+        assert core_routes.is_valid_domain("192.0.2.1")[0] is True
+
+    def test_geoip_private_control(self) -> None:
+        # Служебный префикс Xray — контроль: проходит как есть.
+        assert core_routes.clean_domain("geoip:private") == "geoip:private"
+        assert core_routes.is_valid_domain("geoip:private")[0] is True
+
+    def test_build_config_keeps_cidr_in_ip_field(self) -> None:
+        server = {"host": "de.example.com", "name": "DE", "port": 443,
+                  "outbound": {"protocol": "vless", "tag": "proxy",
+                               "settings": {"vnext": [
+                                   {"address": "de.example.com", "port": 443,
+                                    "users": [{"encryption": "none",
+                                               "id": "u-DE"}]}]}}}
+        built = xraygeneration.build_config(
+            server, port=10808, user_routes={"192.0.2.0/24": "proxy"})
+        ip_rules = [rule for rule in built["routing"]["rules"]
+                    if "ip" in rule and "192.0.2.0/24" in rule["ip"]]
+        assert ip_rules, "CIDR обязан дойти до поля ip без искажения"

@@ -93,3 +93,121 @@ class TestHelpers:
         assert xrayconfig.selector_matches("proxy-de", "nl") is False
         assert xrayconfig.selector_matches("proxy-de", "prox*") is True
         assert xrayconfig.selector_matches("proxy-de", "") is False
+
+
+def _glob_cfg() -> dict:
+    """Подписка: freedom первым, узлы a/b, группа с селектором «b*»."""
+    return {
+        "inbounds": [{"tag": "in-socks", "port": 9901,
+                      "protocol": "socks"}],
+        "outbounds": [
+            {"tag": "direct", "protocol": "freedom"},
+            {"tag": "a", "protocol": "vless"},
+            {"tag": "b", "protocol": "vless"},
+        ],
+        "observatory": {"subjectSelector": ["b*"]},
+        "routing": {
+            "balancers": [{"tag": "auto", "selector": ["b*"],
+                           "strategy": {"type": "leastPing"}}],
+            "rules": [{"type": "field", "network": "tcp,udp",
+                       "balancerTag": "auto"}],
+        },
+    }
+
+
+class TestAuditC2dbaa8:
+    """Регрессии аудита c2dbaa8 (R01–R04, R06)."""
+
+    def test_r01_glob_selector_resolved_before_generation(self) -> None:
+        # Xray не понимает «b*»: селектор обязан быть раскрыт в явные теги,
+        # иначе группа даёт пустой набор и трафик уходит в прямой выход.
+        cfg, warnings = xrayconfig.transform_subscription_config(
+            _glob_cfg(), ["a", "b"], node_index=-1)
+        bal = cfg["routing"]["balancers"][0]
+        assert bal["selector"] == ["b"]
+        assert cfg["observatory"]["subjectSelector"] == ["b"]
+        assert any("раскрыт" in w for w in warnings), warnings
+
+    def test_r01_unmatched_glob_does_not_reach_engine(self) -> None:
+        # Шаблон без совпадений снимается: группа непокрыта, маршрут уходит
+        # на первую ноду, а не в прямой выход.
+        cfg = _glob_cfg()
+        cfg["routing"]["balancers"][0]["selector"] = ["z*"]
+        cfg, warnings = xrayconfig.transform_subscription_config(
+            cfg, ["a", "b"], node_index=-1)
+        rule = [r for r in cfg["routing"]["rules"]
+                if r.get("network") == "tcp,udp"][0]
+        assert "balancerTag" not in rule
+        assert rule["outboundTag"] == "a"
+        assert any("снят" in w for w in warnings), warnings
+
+    def test_r02_explicit_choice_moves_common_rule(self) -> None:
+        # Явный выбор B обязан менять и общее TCP/UDP-правило с узлом A.
+        cfg = _glob_cfg()
+        cfg["routing"]["balancers"] = []
+        cfg.pop("observatory")
+        cfg["routing"]["rules"] = [
+            {"type": "field", "network": "tcp,udp", "outboundTag": "a"},
+            {"domain": ["example.com"], "outboundTag": "a"},
+        ]
+        cfg, _ = xrayconfig.transform_subscription_config(
+            cfg, ["a", "b"], node_index=1)
+        rules = cfg["routing"]["rules"]
+        common = [r for r in rules
+                  if r.get("network") == "tcp,udp"]
+        assert common and common[0]["outboundTag"] == "b"
+        # Адресное исключение остаётся на своём выходе.
+        exception = [r for r in rules if r.get("domain") == ["example.com"]]
+        assert exception and exception[0]["outboundTag"] == "a"
+
+    def test_r03_broken_group_leaves_healthy_alone(self) -> None:
+        # Ошибка одной группы не меняет маршрут исправной.
+        cfg = _glob_cfg()
+        cfg["routing"]["balancers"] = [
+            {"tag": "broken", "selector": ["z*"],
+             "strategy": {"type": "leastPing"}},
+            {"tag": "healthy", "selector": ["b"],
+             "strategy": {"type": "leastPing"}},
+        ]
+        cfg.pop("observatory")
+        cfg["routing"]["rules"] = [
+            {"type": "field", "balancerTag": "broken"},
+            {"type": "field", "balancerTag": "healthy"},
+        ]
+        cfg, warnings = xrayconfig.transform_subscription_config(
+            cfg, ["a", "b"], node_index=-1)
+        broken_rule = [r for r in cfg["routing"]["rules"]
+                       if r.get("type") == "field"
+                       and "balancerTag" not in r
+                       and r.get("outboundTag")][0]
+        healthy_rule = [r for r in cfg["routing"]["rules"]
+                        if r.get("balancerTag") == "healthy"]
+        assert broken_rule["outboundTag"] == "a"      # сломанная → первая нода
+        assert healthy_rule, "исправная группа должна остаться маршрутом"
+        assert any("исправные не тронуты" in w for w in warnings), warnings
+
+    def test_r04_no_nodes_fails_closed(self) -> None:
+        # Нод нет вовсе: туннель не поднимается, зависящий маршрут — в block,
+        # с явным предупреждением (не «подключено» с прямым трафиком).
+        cfg, warnings = xrayconfig.transform_subscription_config(
+            _glob_cfg(), [], node_index=-1)
+        rule = [r for r in cfg["routing"]["rules"]
+                if r.get("network") == "tcp,udp"][0]
+        assert "balancerTag" not in rule
+        assert rule["outboundTag"] == "telegram-api-block"
+        assert any("туннель не поднимается" in w for w in warnings), warnings
+
+    def test_r06_two_socks_inbounds_get_unique_ports(self) -> None:
+        # Два SOCKS-входа подписки не могут получить один порт.
+        cfg = _glob_cfg()
+        cfg["inbounds"] = [
+            {"tag": "s1", "port": 9901, "protocol": "socks"},
+            {"tag": "s2", "port": 9902, "protocol": "socks"},
+            {"tag": "h1", "port": 9903, "protocol": "http"},
+        ]
+        cfg, _ = xrayconfig.transform_subscription_config(
+            cfg, ["a", "b"], node_index=0)
+        ports = [inb["port"] for inb in cfg["inbounds"]]
+        assert len(ports) == len(set(ports)), ports
+        assert xrayconfig.safe_int(cfg["inbounds"][0]["port"]) \
+            == xrayconfig.SOCKS_PORT

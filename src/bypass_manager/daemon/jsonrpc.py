@@ -139,11 +139,18 @@ def has_id(msg: dict[str, Any]) -> bool:
     return "id" in msg and msg["id"] is not None
 
 
+#: Допустимые поля оболочки запроса (схема request.schema.json).
+_ENVELOPE_FIELDS = frozenset({"jsonrpc", "method", "params", "id"})
+
+
 def validate_request_envelope(msg: dict[str, Any]) -> None:
     """Проверить форму запроса клиента: ``jsonrpc``, ``method``, ``id``.
 
     Клиентские уведомления без ``id`` диспетчер не выполняет (план §3.1);
     эта проверка вызывается только для сообщений, которые считаются запросом.
+
+    Аудит c2dbaa8, C10: лишние поля оболочки отклоняются — схема запроса их
+    запрещает, но раньше валидатор их не проверял.
     """
     if msg.get("jsonrpc") != "2.0":
         raise invalid_request("поле jsonrpc должно быть строкой «2.0»")
@@ -156,3 +163,7 @@ def validate_request_envelope(msg: dict[str, Any]) -> None:
     params = msg.get("params", {})
     if not isinstance(params, dict):
         raise invalid_request("params — объект")
+    extra = set(msg.keys()) - _ENVELOPE_FIELDS
+    if extra:
+        raise invalid_request(
+            "лишние поля оболочки: " + ", ".join(sorted(extra)))

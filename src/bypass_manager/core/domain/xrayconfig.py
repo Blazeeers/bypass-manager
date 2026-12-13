@@ -28,6 +28,12 @@ TELEGRAM_API_TAG = "telegram-api"
 TELEGRAM_API_DOMAIN = "api.telegram.org"
 TELEGRAM_API_BLOCK_TAG = "telegram-api-block"
 
+#: Ключи правила, которые НЕ являются адресным исключением: правило выбора
+#: узла с условиями только из этих полей следует выбору ноды (аудит c2dbaa8,
+#: R02). Адресные исключения — domain/ip/port и прочие неизвестные ключи.
+_SELECTION_RULE_KEYS = frozenset({"type", "network", "protocol",
+                                  "inboundTag", "outboundTag", "balancerTag"})
+
 
 def safe_int(value, default: int = 0,
              low: int | None = None, high: int | None = None) -> int:
@@ -63,12 +69,88 @@ def selector_matches(tag: str, selector: str) -> bool:
     Xray сопоставляет selector с тегами по префиксу; точное совпадение —
     частный случай префикса. `*` xray не понимает, но генераторы подписок
     иногда его пишут — на этот случай проверяем fnmatch.
+
+    ВНИМАНИЕ (аудит c2dbaa8, R01): fnmatch — только концептуальная оценка
+    «покрыл ли селектор ноду». Сам Xray шаблон не понимает и оставляет
+    исходную строку: группа с ``selector=["b*"]`` даёт ему пустой набор, и
+    трафик уходит в fallbackTag. Поэтому перед генерации шаблоны ОБЯЗАНЫ
+    быть раскрыты в явные теги — см. ``resolve_glob_selectors``.
     """
     if not selector:
         return False
     if tag.startswith(selector):
         return True
     return any(ch in selector for ch in "*?[") and fnmatch.fnmatchcase(tag, selector)
+
+
+#: Символы шаблона, которых Xray не понимает в selector.
+_GLOB_CHARS = "*?["
+
+
+def has_glob_pattern(selector: str) -> bool:
+    """Содержит ли selector символы шаблона (``*``/``?``/``[...]``)."""
+    return any(ch in selector for ch in _GLOB_CHARS)
+
+
+def resolve_glob_selectors(cfg: dict, node_tags: list[str]) -> list[str]:
+    """Раскрыть шаблоны селекторов в явные теги нод ДО генерации (R01).
+
+    Xray сопоставляет selector строго по префиксу и не понимает ``*``/``?``/
+    ``[...]``. Подписка может принести ``selector=["b*"]``: ядро раньше
+    принимало совпадение через fnmatch и оставляло строку движку — Xray видел
+    пустой набор и уводил ВЕСЬ трафик в fallbackTag (прямой выход), хотя
+    проверка конфигурации проходила без предупреждений.
+
+    Шаблон раскрывается по реальным нодам и заменяется списком совпавших
+    тегов. Шаблон без совпадений снимается — группа считается непокрытой, и
+    существующая логика переводит её маршрут на первую ноду или block.
+    Возвращает список предупреждений.
+    """
+    warnings: list[str] = []
+
+    def _resolve(selectors: list[str], where: str) -> list[str]:
+        resolved: list[str] = []
+        for sel in selectors:
+            if not has_glob_pattern(sel):
+                resolved.append(sel)
+                continue
+            matched = [tag for tag in node_tags
+                       if fnmatch.fnmatchcase(tag, sel)]
+            if matched:
+                warnings.append(
+                    f"{where}: шаблон «{sel}» Xray не понимает — раскрыт "
+                    "в теги нод: " + ", ".join(matched))
+                resolved.extend(matched)
+            else:
+                warnings.append(
+                    f"{where}: шаблон «{sel}» Xray не понимает и не совпал "
+                    "ни с одной нодой — снят, группа считается непокрытой")
+        seen: set[str] = set()
+        unique: list[str] = []
+        for sel in resolved:
+            if sel not in seen:
+                seen.add(sel)
+                unique.append(sel)
+        return unique
+
+    routing = cfg.get("routing")
+    if isinstance(routing, dict):
+        for bal in routing.get("balancers") or []:
+            if not isinstance(bal, dict):
+                continue
+            selectors = as_selectors(bal.get("selector"))
+            if any(has_glob_pattern(sel) for sel in selectors):
+                bal["selector"] = _resolve(
+                    selectors, f"балансировщик «{bal.get('tag', '?')}»")
+    for key in ("observatory", "burstObservatory"):
+        obs = cfg.get(key)
+        if not isinstance(obs, dict):
+            continue
+        selectors = as_selectors(obs.get("subjectSelector"))
+        if any(has_glob_pattern(sel) for sel in selectors):
+            obs["subjectSelector"] = _resolve(
+                selectors, f"наблюдатель «{key}»")
+    return warnings
 
 
 def balancer_selects_nodes(bal: dict, node_tags: list[str]) -> bool:
@@ -170,6 +252,23 @@ def _balancer_refs_cover_nodes(cfg: dict, balancer_rules: list,
     return True
 
 
+def _balancer_ref_broken(rule: dict, by_tag: dict,
+                         node_tags: list[str]) -> bool:
+    """Сломана ли ССЫЛКА ``balancerTag`` этого правила (аудит c2dbaa8, R03).
+
+    Ссылка проверяется в контексте ЕЁ группы: сломанная группа не должна
+    менять маршрут исправной. Сосланная на несуществующую группу ссылка сюда
+    не входит — её обрабатывает отдельный блок висячих ссылок.
+    """
+    ref = rule.get("balancerTag")
+    if not ref:
+        return False
+    bal = by_tag.get(str(ref))
+    if bal is None:
+        return False
+    return not balancer_selects_nodes(bal, node_tags)
+
+
 def transform_subscription_config(
         cfg: dict,
         node_tags: list[str],
@@ -193,22 +292,51 @@ def transform_subscription_config(
     warnings: list[str] = []
     cfg = copy.deepcopy(cfg)
 
-    for inb in cfg.get("inbounds") or []:
-        if not isinstance(inb, dict):
-            continue
-        inb["listen"] = "127.0.0.1"
-        if inb.get("protocol") == "socks":
-            inb["port"] = socks_port
-        elif inb.get("protocol") == "http":
-            inb["port"] = http_port
+    # issue #3 ревью, R01 (аудит c2dbaa8): шаблоны селекторов раскрываем в
+    # явные теги нод ДО всей логики выбора маршрута — Xray шаблон понимает
+    # только как префикс, и ``selector=["b*"]`` дал бы ему пустой набор.
+    warnings += resolve_glob_selectors(cfg, list(node_tags or []))
 
     # Отдельный вход Bot API. Подписка теоретически может принести свой inbound
     # с тем же тегом или занятым портом — такой убираем, иначе xray не поднимется
-    # на занятом 10810 или «склеит» два входа с одним тегом.
+    # на занятом 10810 или «склеит» два входа с одним тегом. Фильтр идёт ДО
+    # присвоения портов: иначе заведомо удаляемый вход занял бы порт другому.
     inbounds = [inb for inb in (cfg.get("inbounds") or [])
                 if not (isinstance(inb, dict)
                         and (inb.get("tag") == telegram_api_tag
                              or safe_int(inb.get("port"), 0) == telegram_api_port))]
+
+    # issue #3 ревью, R06 (аудит c2dbaa8): два SOCKS-входа подписки раньше
+    # получали ОДИН порт по умолчанию — xray не стартовал на занятом порту.
+    # Порты назначаются уникально: база socks/http, конфликт снимается
+    # инкрементом; служебный порт Bot API занят заранее.
+    api_port = safe_int(telegram_api_port, 0)
+    used_ports: set[int] = {api_port}
+
+    def _assign_port(inb: dict, base: int | None) -> None:
+        if base is not None:
+            port = safe_int(base, 1, low=1, high=65535)
+        else:
+            port = safe_int(inb.get("port"), 0)
+        if port <= 0:
+            return  # порт не задан и не выводится из базы — не трогаем
+        while port in used_ports and port < 65535:
+            port += 1
+        used_ports.add(port)
+        inb["port"] = port
+
+    for inb in inbounds:
+        if not isinstance(inb, dict):
+            continue
+        inb["listen"] = "127.0.0.1"
+        protocol_name = inb.get("protocol")
+        if protocol_name == "socks":
+            _assign_port(inb, socks_port)
+        elif protocol_name == "http":
+            _assign_port(inb, http_port)
+        else:
+            _assign_port(inb, None)
+
     inbounds.append({"tag": telegram_api_tag, "listen": "127.0.0.1",
                      "port": telegram_api_port, "protocol": "http"})
     cfg["inbounds"] = inbounds
@@ -254,16 +382,44 @@ def transform_subscription_config(
         # Правило ссылается на балансировщик, которого в подписке нет: xray такой
         # конфиг не примет, поэтому остаётся только первая нода.
         target = nd[0] if nd else ""
-    if not target and has_balancers and balancer_rules and \
-            not _balancer_refs_cover_nodes(cfg, balancer_rules, nd):
-        # «Авто», но селектор ССЫЛАЮЩЕЙСЯ группы балансировщика не совпал ни с
-        # одной нодой: xray посчитает набор пустым и уведёт ВЕСЬ трафик этой
-        # группы в fallbackTag (`direct`), а статус при этом показывал бы
-        # running=true — VPN «включён», трафик идёт напрямую. Падаем на первую
-        # ноду тем же путём. Чужие группы не учитываем (issue #3 ревью, R01).
-        warnings.append("селектор балансировщика не совпал ни с одной нодой — "
-                        "режим «Авто» переключаю на первую ноду")
-        target = nd[0] if nd else ""
+    if not target and has_balancers and balancer_rules:
+        by_tag = {str(b.get("tag")): b
+                  for b in (routing.get("balancers") or [])
+                  if isinstance(b, dict)}
+        if not nd:
+            # Аудит c2dbaa8, R04: нод нет вовсе — туннель не поднимается.
+            # Балансировщик с пустым набором уводит трафик в fallbackTag
+            # (в подписках `direct`), а статус показал бы «подключено».
+            # Fail-closed: маршруты, зависящие от группы, ведём в block.
+            # Явные прямые правила (outboundTag) не трогаем — это явные
+            # исключения профиля.
+            for rule in balancer_rules:
+                rule.pop("balancerTag", None)
+                rule["outboundTag"] = block_tag
+            warnings.append("нет ни одной ноды — туннель не поднимается, "
+                            "маршруты, зависящие от балансировщика, "
+                            "переключены на block")
+        else:
+            # Аудит c2dbaa8, R03: каждая ССЫЛКА balancerTag проверяется в
+            # контексте СВОЕЙ группы — сломанная группа не меняет маршрут
+            # исправной. Сломанные ссылки переписываются на первую ноду,
+            # живые остаются на своих балансировщиках.
+            broken = [rule for rule in balancer_rules
+                      if _balancer_ref_broken(rule, by_tag, nd)]
+            if broken and len(broken) == len(balancer_rules):
+                # Сломаны все группы: прежний путь — весь режим «Авто»
+                # переключается на первую ноду (issue #3 ревью, R01).
+                warnings.append("селектор балансировщика не совпал ни с одной "
+                                "нодой — режим «Авто» переключаю на первую "
+                                "ноду")
+                target = nd[0] if nd else ""
+            elif broken:
+                warnings.append("селектор балансировщика не совпал ни с одной "
+                                "нодой — маршруты сломанных групп переключены "
+                                "на первую ноду, исправные не тронуты")
+                for rule in broken:
+                    rule.pop("balancerTag", None)
+                    rule["outboundTag"] = nd[0]
     if target:
         # Явный выбор ноды (или сломанный балансировщик): правило с balancerTag
         # переписываем на outboundTag, а сам балансировщик с observatory убираем —
@@ -287,11 +443,16 @@ def transform_subscription_config(
                         and pos > 0:
                     outbounds_list.insert(0, outbounds_list.pop(pos))
                     break
+        # Аудит c2dbaa8, R02: «общее» правило выбора узла — не только словарь
+        # с единственным ключом outboundTag. Правило, условия которого состоят
+        # лишь из неадресных полей (type/network/protocol/inboundTag),
+        # следует выбору ноды; правила с адресными исключениями (domain/ip/
+        # port) остаются на своём выходе — маршрут зафиксирован профилем.
         for rule in routing.get("rules") or []:
             if not isinstance(rule, dict):
                 continue
-            if set(rule.keys()) == {"outboundTag"} and \
-                    rule.get("outboundTag") in nd:
+            if rule.get("outboundTag") in nd and \
+                    not (set(rule.keys()) - _SELECTION_RULE_KEYS):
                 rule["outboundTag"] = target
     elif has_balancers and balancer_rules:
         # «Авто»: балансировщик остаётся (выбор по задержке через observatory),
@@ -337,10 +498,19 @@ def transform_subscription_config(
         api_exit = {"outboundTag": target}
     elif nd:
         # Есть ноды: балансировщик, покрывающий ноды, либо первая нода.
+        # Аудит c2dbaa8, R01/R03: первый balancerTag в правилах не обязан
+        # быть живым — берём группу, селектор которой реально покрывает
+        # ноды, иначе API-вход ушёл бы в пустой набор (т.е. напрямую).
+        by_tag_api = {str(b.get("tag")): b
+                      for b in ((routing.get("balancers") or [])
+                                if isinstance(routing, dict) else [])
+                      if isinstance(b, dict)}
         for rule in balancer_rules:
             if isinstance(rule, dict) and rule.get("balancerTag"):
-                api_exit = {"balancerTag": str(rule["balancerTag"])}
-                break
+                bal = by_tag_api.get(str(rule["balancerTag"]))
+                if bal is not None and balancer_selects_nodes(bal, nd):
+                    api_exit = {"balancerTag": str(rule["balancerTag"])}
+                    break
         if not api_exit:
             # «Авто», а балансировщика в подписке нет (или он не в правилах):
             # balancerTag взять неоткуда. Без выхода правило API не создаётся,

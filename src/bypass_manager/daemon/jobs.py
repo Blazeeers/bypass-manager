@@ -38,24 +38,57 @@ class JobManager:
         self._journal = journal
         self._bus = bus
         self._lock = threading.Lock()
-        self._counter = 0
+        # Аудит c2dbaa8, D01: счётчик продолжается от максимума в базе,
+        # иначе после перезапуска выдавались бы уже занятые ID заданий.
+        self._counter = journal.max_job_sequence()
         self._queue: queue.Queue[tuple[str, JobFn] | None] = queue.Queue()
         self._worker = threading.Thread(target=self._run_loop,
                                         name="bypass-manager-jobs",
                                         daemon=True)
         self._worker.start()
 
-    def stop(self) -> None:
+    def stop(self, timeout: float = 10.0) -> None:
+        """Прекратить приём и дождаться потока ПЕРЕД закрытием БД.
+
+        Аудит c2dbaa8, D03: раньше ``close()`` закрывал SQLite сразу, и
+        поток, доделывавший задание, получал ``ProgrammingError: Cannot
+        operate on a closed database``, а незавершённые задания оставались
+        навсегда. Сентинел заставляет поток завершить текущее задание и
+        выйти; ``join`` ждёт этого. Незавершённые записи классифицируются
+        при следующем старте (``journal.recover_incomplete``).
+        """
         self._queue.put(None)
+        self._worker.join(timeout=timeout)
 
     def _next_job_id(self) -> str:
         with self._lock:
             self._counter += 1
             return f"j{self._counter}"
 
+    def reserve(self, operation_id: str | None, method: str,
+                params_hash: str, kind: str) -> str:
+        """Атомарно зарезервировать операцию и задание (вызов под блокировкой).
+
+        Аудит c2dbaa8, D01/D02: запись операции и задания — одна
+        транзакция; сбой создания задания не оставляет операцию без
+        задания. ID задания уникален между перезапусками.
+        """
+        job_id = self._next_job_id()
+        self._journal.reserve_operation(operation_id, method, params_hash,
+                                        job_id, kind, protocol.JOB_QUEUED)
+        return job_id
+
+    def enqueue(self, job_id: str, fn: JobFn) -> None:
+        """Поставить уже зарезервированное задание в очередь исполнения."""
+        self._queue.put((job_id, fn))
+
     def submit(self, operation_id: str | None, kind: str,
                fn: JobFn) -> str:
-        """Зарегистрировать задание (``queued``) и поставить в очередь."""
+        """Зарегистрировать задание (``queued``) и поставить в очередь.
+
+        Оставлен для вызовов вне ``run_mutate`` (без операции): резервация
+        задания — отдельная запись, идемпотентность операции не требуется.
+        """
         job_id = self._next_job_id()
         self._journal.create_job(job_id, operation_id, kind,
                                  protocol.JOB_QUEUED)
@@ -76,20 +109,24 @@ class JobManager:
         job = self._journal.get_job(job_id)
         operation_id = job["operation_id"] if job else None
         if self._journal.is_cancel_requested(job_id):
-            self._finish(job_id, operation_id, protocol.JOB_CANCELLED, None,
-                         reason="отменено до старта")
+            # Аудит c2dbaa8, D14: причина видна и в результате задания,
+            # а не только в событии — после потери события клиент узнаёт итог.
+            self._finish(job_id, operation_id, protocol.JOB_CANCELLED,
+                         {"cancelled": True, "reason": "отменено до старта"})
             return
         self._journal.update_job(job_id, state=protocol.JOB_RUNNING)
         try:
             result = fn()
         except IpcError as exc:
-            self._finish(job_id, operation_id, protocol.JOB_FAILED, None,
-                         error=exc.kind, message=exc.message)
+            # D14: обезличенный kind и сообщение хранятся в результате
+            # задания и операции — jobs.get/operations.get видят причину.
+            self._finish(job_id, operation_id, protocol.JOB_FAILED,
+                         {"error": exc.kind, "message": exc.message})
             return
         except Exception as exc:  # noqa: BLE001 — шаг изолирован
-            self._finish(job_id, operation_id, protocol.JOB_FAILED, None,
-                         error="INTERNAL_ERROR",
-                         message=f"{type(exc).__name__}: {exc}")
+            self._finish(job_id, operation_id, protocol.JOB_FAILED,
+                         {"error": "INTERNAL_ERROR",
+                          "message": f"{type(exc).__name__}: {exc}"})
             return
         self._finish(job_id, operation_id, protocol.JOB_SUCCEEDED, result)
 

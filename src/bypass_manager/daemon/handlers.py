@@ -89,11 +89,13 @@ def handle_operations_get(core: DaemonCore, params: dict[str, Any]) -> dict[str,
 # -- Данные -----------------------------------------------------------------
 
 def handle_settings_get(core: DaemonCore, params: dict[str, Any]) -> dict[str, Any]:
-    settings = core.state.settings()
+    # Аудит c2dbaa8, D09: настройки и ревизия читаются в одной операции —
+    # клиент не получает старые значения вместе с новой ревизией.
+    settings, config_rev = core.state.settings_with_rev()
     keys = params.get("keys")
     if keys is not None:
         settings = {k: settings[k] for k in keys if k in settings}
-    return {"settings": settings, "config_rev": core.state.config_rev}
+    return {"settings": settings, "config_rev": config_rev}
 
 
 def handle_settings_patch(core: DaemonCore, params: dict[str, Any]) -> dict[str, Any]:
@@ -185,10 +187,29 @@ def _connection_control(core: DaemonCore, params: dict[str, Any],
             core.state.check_config_rev(expected_config_rev)
             if desired is not None:
                 core.state.set_desired(desired)
-            getattr(core.backend, action)()
+            # Аудит c2dbaa8, D04: ответ исполнителя и конечное состояние
+            # обязательны к проверке — исполнитель, вернувший False и
+            # оставивший состояние прежним, не может считаться успехом.
+            ok = getattr(core.backend, action)()
+            actual = core.backend.actual()
             changed = ["connection.desired"] if desired is not None else []
+            if not ok:
+                raise IpcError(
+                    "INTERNAL_ERROR",
+                    f"connection.{action}: исполнитель отказал",
+                    data={"actual": actual}, retryable=True)
+            if desired == "on" and actual != "running":
+                raise IpcError(
+                    "INTERNAL_ERROR",
+                    "connection.start: соединение не поднялось",
+                    data={"actual": actual}, retryable=True)
+            if desired == "off" and actual == "running":
+                raise IpcError(
+                    "INTERNAL_ERROR",
+                    "connection.stop: соединение продолжает работать",
+                    data={"actual": actual}, retryable=True)
             return {"config_rev": core.state.config_rev, "changed": changed,
-                    "actual": core.backend.actual()}
+                    "actual": actual}
 
     method = f"connection.{action}"
     return core.run_mutate(method, params, mutate, method, pre_check)
@@ -204,7 +225,10 @@ def handle_connection_stop(core: DaemonCore, params: dict[str, Any]) -> dict[str
 
 def handle_connection_restart(core: DaemonCore,
                               params: dict[str, Any]) -> dict[str, Any]:
-    return _connection_control(core, params, "restart", None)
+    # Аудит c2dbaa8, D12: restart обновляет намерение так же, как start
+    # (desired=on, рост ревизии, событие) — иначе снимок показывал бы
+    # level=on при desired=off и пустом списке изменений.
+    return _connection_control(core, params, "restart", "on")
 
 
 # -- Проверки и аварийная остановка -----------------------------------------
@@ -223,10 +247,19 @@ def handle_panic_disable_all(core: DaemonCore,
     def mutate() -> dict[str, Any]:
         with core.mutation_lock:
             core.state.set_desired("off")
-            core.backend.stop()
+            # Аудит c2dbaa8, D04: аварийная остановка, которую исполнитель
+            # отказался выполнить (или соединение продолжает работать), —
+            # не успех; клиент видит явную ошибку с фактическим состоянием.
+            ok = core.backend.stop()
+            actual = core.backend.actual()
+            if not ok or actual == "running":
+                raise IpcError(
+                    "INTERNAL_ERROR",
+                    "panic.disable_all: остановить соединение не удалось",
+                    data={"actual": actual}, retryable=True)
             return {"config_rev": core.state.config_rev,
                     "changed": ["connection.desired"],
-                    "actual": core.backend.actual()}
+                    "actual": actual}
 
     return core.run_mutate("panic.disable_all", params, mutate,
                            "panic.disable_all")

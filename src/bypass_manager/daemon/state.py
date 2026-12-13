@@ -30,6 +30,36 @@ CATALOG_FILENAME = "catalog.json"
 DESIRED_OFF = "off"
 DESIRED_ON = "on"
 
+#: Sentinel отсутствующего ключа настроек (отличает «ключа нет» от null).
+_MISSING = object()
+
+
+def _values_equal(a: Any, b: Any) -> bool:
+    """Равенство с учётом типа (аудит c2dbaa8, D10).
+
+    Проверка типа отделяет ``false`` от ``0`` (bool против int) и ``null``
+    от ``0``; сравнение ``==`` — сами значения. Иначе замена ``false`` на
+    ``0`` прошла бы как «без изменений» и ревизия не выросла бы.
+    """
+    return type(a) is type(b) and a == b
+
+
+def _migrate_nested_settings(settings: dict[str, Any]) -> dict[str, Any]:
+    """Поднять лишний уровень ``settings.settings`` (аудит c2dbaa8, D07).
+
+    Прежний ``profiles.apply`` писал в ``settings`` оболочку профиля
+    целиком (``settings.settings.mtu``). Миграция поднимает вложенный
+    уровень наверх; явные верхнеуровневые значения имеют приоритет.
+    """
+    nested = settings.get("settings")
+    if not isinstance(nested, dict):
+        return settings
+    merged = dict(nested)
+    for key, value in settings.items():
+        if key != "settings":
+            merged[key] = value
+    return merged
+
 
 def _default_config() -> dict[str, Any]:
     return {
@@ -82,12 +112,19 @@ class DaemonState:
 
     def _load_config(self) -> dict[str, Any]:
         data = self._read_json(self._config_path, _default_config())
+        # Аудит c2dbaa8, D11: структура, версия и перечисления проверяются
+        # ДО открытия на запись — битый файл не сбрасывается молча.
+        self._validate_config(data)
         base = _default_config()
         # Слияние с умолчаниями: старые файлы без новых полей не ломаются.
         for key, value in base.items():
             data.setdefault(key, value)
         if not isinstance(data.get("settings"), dict):
             data["settings"] = {}
+        else:
+            # Аудит c2dbaa8, D07: лишний вложенный уровень ``settings.settings``
+            # (остаток прежнего ``profiles.apply``) поднимается наверх.
+            data["settings"] = _migrate_nested_settings(data["settings"])
         conn = data.get("connection")
         if not isinstance(conn, dict):
             data["connection"] = base["connection"]
@@ -96,6 +133,42 @@ class DaemonState:
                 conn.setdefault(key, value)
         data["config_rev"] = int(data.get("config_rev") or 1)
         return data
+
+    @staticmethod
+    def _validate_config(data: dict[str, Any]) -> None:
+        """Проверить структуру конфига (аудит c2dbaa8, D11).
+
+        Неверная ревизия, настройки или режим — ``DATA_INCOMPATIBLE``:
+        исходные байты сохраняются, молчаливый сброс запрещён (иначе
+        последующая запись закрепила бы сброс).
+        """
+        rev = data.get("config_rev")
+        if rev is not None:
+            if isinstance(rev, bool) or not isinstance(rev, int) or rev < 1:
+                raise IpcError(
+                    "DATA_INCOMPATIBLE",
+                    f"config.json: config_rev — положительное целое, "
+                    f"получено {rev!r}")
+        settings = data.get("settings")
+        if settings is not None and not isinstance(settings, dict):
+            raise IpcError(
+                "DATA_INCOMPATIBLE",
+                f"config.json: settings — объект, получено "
+                f"{type(settings).__name__}")
+        conn = data.get("connection")
+        if isinstance(conn, dict):
+            desired = conn.get("desired")
+            if desired is not None and desired not in (DESIRED_OFF,
+                                                       DESIRED_ON):
+                raise IpcError(
+                    "DATA_INCOMPATIBLE",
+                    f"config.json: неизвестный режим соединения "
+                    f"{desired!r}")
+            mode = conn.get("mode")
+            if mode is not None and not isinstance(mode, str):
+                raise IpcError(
+                    "DATA_INCOMPATIBLE",
+                    "config.json: connection.mode — строка")
 
     def _load_catalog(self) -> dict[str, Any]:
         data = self._read_json(self._catalog_path, _default_catalog())
@@ -111,16 +184,28 @@ class DaemonState:
             self._catalog = self._load_catalog()
 
     def _save_config(self) -> None:
+        self._write_config(self._config)
+
+    def _write_config(self, config: dict[str, Any]) -> None:
+        """Атомарно записать КОНКРЕТНЫЙ конфиг на диск.
+
+        Аудит c2dbaa8, D08: запись выполняется для независимой копии до
+        публикации её в памяти — сбой записи не меняет живое состояние.
+        """
         self._dir.mkdir(parents=True, exist_ok=True)
         tmp = self._config_path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self._config, ensure_ascii=False, indent=2),
+        tmp.write_text(json.dumps(config, ensure_ascii=False, indent=2),
                        encoding="utf-8")
         tmp.replace(self._config_path)
 
     def _save_catalog(self) -> None:
+        self._write_catalog(self._catalog)
+
+    def _write_catalog(self, catalog: dict[str, Any]) -> None:
+        """Атомарно записать КОНКРЕТНЫЙ каталог на диск (см. ``_write_config``)."""
         self._dir.mkdir(parents=True, exist_ok=True)
         tmp = self._catalog_path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self._catalog, ensure_ascii=False, indent=2),
+        tmp.write_text(json.dumps(catalog, ensure_ascii=False, indent=2),
                        encoding="utf-8")
         tmp.replace(self._catalog_path)
 
@@ -160,6 +245,18 @@ class DaemonState:
         with self._lock:
             return copy.deepcopy(self._config["settings"])
 
+    def settings_with_rev(self) -> tuple[dict[str, Any], int]:
+        """Настройки И их ревизия в одной операции (аудит c2dbaa8, D09).
+
+        Раньше читатель брал снимок настроек и номер ревизии отдельными
+        захватами блокировки: между ними входило изменение, и клиент
+        получал старые значения вместе с новой ревизией (и мог формально
+        верным номером перезаписать чужую правку).
+        """
+        with self._lock:
+            return (copy.deepcopy(self._config["settings"]),
+                    int(self._config["config_rev"]))
+
     def connection_intent(self) -> dict[str, Any]:
         """Намерение пользователя: desired/selected/mode (без actual)."""
         with self._lock:
@@ -167,6 +264,15 @@ class DaemonState:
             return {"desired": conn["desired"],
                     "selected": conn["selected"],
                     "mode": conn["mode"]}
+
+    def connection_with_rev(self) -> tuple[dict[str, Any], int]:
+        """Намерение соединения И ревизия в одной операции (D09)."""
+        with self._lock:
+            conn = self._config["connection"]
+            return ({"desired": conn["desired"],
+                    "selected": conn["selected"],
+                    "mode": conn["mode"]},
+                    int(self._config["config_rev"]))
 
     def nodes(self) -> list[dict[str, Any]]:
         with self._lock:
@@ -186,45 +292,68 @@ class DaemonState:
 
         Ревизия повышается один раз на правку (не на поле): клиент со
         старым снимком получит STALE_REVISION, а не тихо перезапишет чужое.
+
+        Аудит c2dbaa8, D08: изменения готовятся в НЕЗАВИСИМОЙ копии и
+        публикуются в памяти только после успешной записи на диск —
+        сбой записи (диск, замена файла) не оставляет в памяти изменений,
+        которые на диске нет. Аудит c2dbaa8, D10: сравнение учитывает тип
+        и наличие ключа (``false`` против ``0``, новый ключ против null).
         """
         with self._lock:
             settings = self._config["settings"]
             changed: list[str] = []
             for key, value in patch.items():
-                if settings.get(key) != value:
+                current = settings.get(key, _MISSING)
+                if current is _MISSING or not _values_equal(current, value):
                     changed.append(key)
-                settings[key] = value
-            if changed:
-                self._config["config_rev"] = int(self._config["config_rev"]) + 1
-                self._save_config()
+            if not changed:
+                return changed
+            new_config = copy.deepcopy(self._config)
+            for key, value in patch.items():
+                new_config["settings"][key] = value
+            new_config["config_rev"] = \
+                int(new_config["config_rev"]) + 1
+            self._write_config(new_config)  # сбой — память не трогаем
+            self._config = new_config
             return changed
 
     def select(self, node_id: str, mode: str) -> None:
         """Зафиксировать выбор узла и режим; повышает config_rev."""
         with self._lock:
-            conn = self._config["connection"]
-            conn["selected"] = node_id
-            conn["mode"] = mode
-            self._config["config_rev"] = int(self._config["config_rev"]) + 1
-            self._save_config()
+            new_config = copy.deepcopy(self._config)
+            new_config["connection"]["selected"] = node_id
+            new_config["connection"]["mode"] = mode
+            new_config["config_rev"] = int(new_config["config_rev"]) + 1
+            self._write_config(new_config)  # сбой — память не трогаем
+            self._config = new_config
 
     def set_desired(self, desired: str) -> None:
         with self._lock:
-            self._config["connection"]["desired"] = desired
-            self._config["config_rev"] = int(self._config["config_rev"]) + 1
-            self._save_config()
+            new_config = copy.deepcopy(self._config)
+            new_config["connection"]["desired"] = desired
+            new_config["config_rev"] = int(new_config["config_rev"]) + 1
+            self._write_config(new_config)  # сбой — память не трогаем
+            self._config = new_config
 
     def replace_nodes(self, nodes: list[dict[str, Any]]) -> int:
         """Заменить список узлов; возвращает новый catalog_rev."""
         with self._lock:
-            self._catalog["nodes"] = copy.deepcopy(nodes)
-            self._catalog["catalog_rev"] = \
-                int(self._catalog["catalog_rev"]) + 1
-            self._save_catalog()
+            new_catalog = copy.deepcopy(self._catalog)
+            new_catalog["nodes"] = copy.deepcopy(nodes)
+            new_catalog["catalog_rev"] = \
+                int(new_catalog["catalog_rev"]) + 1
+            self._write_catalog(new_catalog)  # сбой — память не трогаем
+            self._catalog = new_catalog
             return self._catalog["catalog_rev"]
 
     def apply_profile(self, profile: dict[str, Any]) -> list[str]:
-        """Применить профиль маршрутов/настроек; changed-ключи."""
-        patch = {k: v for k, v in profile.items()
-                 if k not in ("id", "name", "description")}
+        """Применить профиль маршрутов/настроек; changed-ключи.
+
+        Аудит c2dbaa8, D07: поле ``settings`` профиля РАСКРЫВАЕТСЯ в
+        отдельные ключи настроек, а не пишется вложенным объектом
+        ``settings.settings`` — раньше в ``settings`` попадала оболочка
+        профиля целиком.
+        """
+        settings = profile.get("settings")
+        patch = settings if isinstance(settings, dict) else {}
         return self.patch_settings(patch)

@@ -953,29 +953,24 @@
     "expected_cfg": {
       "inbounds": [
         {
-          "listen": "127.0.0.1",
           "port": 10808,
           "protocol": "socks",
-          "tag": "in-socks"
+          "tag": "in-socks",
+          "listen": "127.0.0.1"
         },
         {
-          "listen": "127.0.0.1",
           "port": 10809,
           "protocol": "http",
-          "tag": "in-http"
+          "tag": "in-http",
+          "listen": "127.0.0.1"
         },
         {
+          "tag": "telegram-api",
           "listen": "127.0.0.1",
           "port": 10810,
-          "protocol": "http",
-          "tag": "telegram-api"
+          "protocol": "http"
         }
       ],
-      "log": {
-        "access": "none",
-        "error": "/golden-home/.local/state/omavpn/xray.log",
-        "loglevel": "warning"
-      },
       "observatory": {
         "probeInterval": "30s",
         "subjectSelector": [
@@ -1045,10 +1040,10 @@
             "outboundTag": "block"
           },
           {
-            "balancerTag": "auto",
             "inboundTag": [
               "in-socks"
-            ]
+            ],
+            "outboundTag": "block"
           },
           {
             "domain": [
@@ -1060,9 +1055,16 @@
             "outboundTag": "block"
           }
         ]
+      },
+      "log": {
+        "loglevel": "warning",
+        "error": "/golden-home/.local/state/omavpn/xray.log",
+        "access": "none"
       }
     },
-    "expected_warnings": [],
+    "expected_warnings": [
+      "нет ни одной ноды — туннель не поднимается, маршруты, зависящие от балансировщика, переключены на block"
+    ],
     "name": "no_nodes_balancer_rule",
     "node_index": 0,
     "node_tags": [],

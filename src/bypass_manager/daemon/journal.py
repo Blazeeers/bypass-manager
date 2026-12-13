@@ -89,6 +89,63 @@ class JournalStore:
         with self._lock:
             self._conn.close()
 
+    # -- восстановление после перезапуска (аудит c2dbaa8, D01/D03) ----------
+
+    def max_job_sequence(self) -> int:
+        """Наибольший числовой суффикс существующего ID задания (``j<N>``).
+
+        Счётчик заданий в памяти начинается с нуля, а строки SQLite
+        остаются между запусками: после перезапуска демон выдавал уже
+        занятые идентификаторы (UNIQUE constraint failed). Новый экземпляр
+        продолжает нумерацию от максимума в базе.
+        """
+        with self._lock:
+            rows = self._conn.execute("SELECT job_id FROM jobs").fetchall()
+        max_n = 0
+        for row in rows:
+            job_id = str(row["job_id"])
+            if job_id.startswith("j") and job_id[1:].isdigit():
+                max_n = max(max_n, int(job_id[1:]))
+        return max_n
+
+    #: Состояния задания, которые прежний экземпляр не успел завершить.
+    _INCOMPLETE_STATES = ("queued", "running", "committing", "waiting_user")
+
+    def recover_incomplete(self) -> list[str]:
+        """Классифицировать незавершённые записи после перезапуска.
+
+        Очередь заданий — в памяти процесса; после штатного завершения или
+        аварии строки ``queued``/``running``/``committing`` остаются в базе
+        навсегда, а клиент видит «вечное задание». Каждая такая запись
+        помечается ``failed`` с явной причиной «прервано перезапуском»,
+        её операция — ``failed``. История сохраняется, база не удаляется;
+        слепой повтор системных действий не выполняется — итог честно
+        помечен как неопределённый.
+        """
+        now = time.time()
+        interrupted = json.dumps(
+            {"error": "INTERRUPTED",
+             "message": "задание прервано перезапуском демона — итог "
+                        "неопределён, сверьте состояние"},
+            ensure_ascii=False)
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT job_id, operation_id FROM jobs WHERE state IN "
+                f"({', '.join('?' * len(self._INCOMPLETE_STATES))})",
+                self._INCOMPLETE_STATES).fetchall()
+            for row in rows:
+                self._conn.execute(
+                    "UPDATE jobs SET state = ?, result_json = ?, "
+                    "updated_at = ?, finished_at = ? WHERE job_id = ?",
+                    ("failed", interrupted, now, now, row["job_id"]))
+                if row["operation_id"]:
+                    self._conn.execute(
+                        "UPDATE operations SET status = ?, updated_at = ? "
+                        "WHERE operation_id = ? AND status = ?",
+                        (OP_FAILED, now, row["operation_id"], OP_ACCEPTED))
+            self._conn.commit()
+        return [str(row["job_id"]) for row in rows]
+
     # -- операции ------------------------------------------------------------
 
     def find_operation(self, operation_id: str) -> dict[str, Any] | None:
@@ -124,6 +181,40 @@ class JournalStore:
                 "SELECT * FROM operations ORDER BY updated_at DESC LIMIT ?",
                 (limit,)).fetchall()
         return [dict(row) for row in rows]
+
+    def reserve_operation(self, operation_id: str, method: str,
+                          params_hash: str, job_id: str, kind: str,
+                          job_state: str) -> None:
+        """Атомарно записать операцию И задание в одной транзакции.
+
+        Аудит c2dbaa8, D01/D02: раньше операция фиксировалась отдельно от
+        задания — при сбое создания задачи (занятый ID, гонка повторов)
+        операция оставалась ``accepted`` без задания, а два одновременных
+        повтора создавали две задачи. Теперь: обе записи — одна транзакция
+        (сбой задания откатывает и операцию); ``INSERT`` без
+        ``ON CONFLICT`` — повторный ``operation_id`` падает с
+        IntegrityError, и вызывающий обязан был сверить операцию раньше.
+        """
+        now = time.time()
+        with self._lock:
+            try:
+                self._conn.execute(
+                    """INSERT INTO operations
+                       (operation_id, method, params_hash, status,
+                        result_json, created_at, updated_at)
+                       VALUES (?, ?, ?, ?, NULL, ?, ?)""",
+                    (operation_id, method, params_hash, OP_ACCEPTED,
+                     now, now))
+                self._conn.execute(
+                    """INSERT INTO jobs
+                       (job_id, operation_id, kind, state,
+                        created_at, updated_at)
+                       VALUES (?, ?, ?, ?, ?, ?)""",
+                    (job_id, operation_id, kind, job_state, now, now))
+                self._conn.commit()
+            except sqlite3.Error:
+                self._conn.rollback()
+                raise
 
     def complete_operation(self, operation_id: str, status: str,
                            result: dict[str, Any] | None = None) -> None:

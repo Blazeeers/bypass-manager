@@ -134,8 +134,11 @@ class EventBus:
             missed = [event for event in self._buffer
                       if event["seq"] > after_seq]
             sub = Subscriber(after_seq)
-            for event in missed:
-                sub.put(event)
+            # Аудит c2dbaa8, C04: история (missed) НЕ кладётся в очередь
+            # подписчика — она отправляется отдельно ровно один раз. Раньше
+            # пропущенные события попадали и в прямую отправку, и в очередь
+            # (двойная доставка), а при большой истории очередь переполнялась
+            # до начала передачи. Очередь — только для НОВЫХ событий.
             self._subscribers.append(sub)
             return sub, missed
 

@@ -58,13 +58,26 @@ class _Conn:
         self._sock = sock
         self._reader = _LineBuffer()
         self._lock = threading.Lock()
+        # Аудит c2dbaa8, U10: полные строки, ещё не выданные диспетчеру.
+        self._pending: list[bytes] = []
 
     def recv_line(self) -> bytes | None:
-        data = self._sock.recv(_RECV_CHUNK)
-        if not data:
-            return None
-        lines = self._reader.feed(data)
-        return lines[0] if lines else None
+        # Очередь расходуется до нового чтения (U10: соседние строки не
+        # теряются, когда одно чтение принесло несколько).
+        if self._pending:
+            return self._pending.pop(0)
+        # Ждём LF до настоящего конца потока: фрагмент JSON — это ещё не
+        # закрытие соединения (U10: раньше первая часть без LF давала None,
+        # и обработчик считал это закрытием).
+        while True:
+            data = self._sock.recv(_RECV_CHUNK)
+            if not data:
+                return None  # настоящий EOF
+            lines = self._reader.feed(data)
+            if lines:
+                if len(lines) > 1:
+                    self._pending.extend(lines[1:])
+                return lines[0]
 
     def send(self, obj: Any) -> None:
         with self._lock:
@@ -153,8 +166,24 @@ class UpdaterServer:
                                      "message": "первое сообщение — "
                                                 "updater.hello"}})
                 return
+            # Аудит c2dbaa8, U11: рукопожатие сверяет версии API — клиент без
+            # общей версии получает отказ ДО любых изменений, а не успех с
+            # заведомо чужой версией.
+            api_versions = (msg.get("params") or {}).get("api_versions") or []
+            common = [v for v in api_versions
+                      if isinstance(v, int) and not isinstance(v, bool)
+                      and 1 <= v <= UPDATER_API_VERSION]
+            if not common:
+                conn.send({"jsonrpc": "2.0", "id": msg.get("id"),
+                           "error": {"code": -32001,
+                                     "message": "Нет общей версии протокола "
+                                                "API обновлятора.",
+                                     "data": {"kind": "API_INCOMPATIBLE",
+                                              "supported_versions":
+                                                  [UPDATER_API_VERSION]}}})
+                return
             conn.send({"jsonrpc": "2.0", "id": msg.get("id"),
-                       "result": {"api_version": UPDATER_API_VERSION,
+                       "result": {"api_version": max(common),
                                   "service": "updater"}})
             while not self._stop.is_set():
                 line = conn.recv_line()
@@ -176,30 +205,54 @@ class UpdaterServer:
             result = self._call(method, params)
             conn.send({"jsonrpc": "2.0", "id": request_id, "result": result})
         except UpdateError as exc:
+            # Аудит c2dbaa8, U11: METHOD_NOT_FOUND — стандартный код
+            # -32601, а не -32602 (INVALID_PARAMS).
+            code = -32601 if exc.kind == "METHOD_NOT_FOUND" else -32602
             conn.send({"jsonrpc": "2.0", "id": request_id,
-                       "error": {"code": -32602, "message": str(exc),
+                       "error": {"code": code, "message": str(exc),
                                  "data": {"kind": exc.kind}}})
         except (OSError, ValueError) as exc:
             conn.send({"jsonrpc": "2.0", "id": request_id,
                        "error": {"code": -32603,
                                  "message": f"внутренняя ошибка: {exc}"}})
 
+    @staticmethod
+    def _require_str(params: dict[str, Any], field: str) -> str:
+        """Обязательное непустое строковое поле (U11: не KeyError)."""
+        value = params.get(field)
+        if not isinstance(value, str) or not value:
+            raise UpdateError(f"поле {field} — непустая строка",
+                              kind="INVALID_PARAMS")
+        return value
+
     def _call(self, method: str, params: dict[str, Any]) -> Any:
+        if not isinstance(params, dict):
+            raise UpdateError("params — объект", kind="INVALID_PARAMS")
         if method == "updater.status":
             return self._updater.status()
         if method == "updater.check":
             return self._updater.check()
         if method == "updater.install":
+            # U11: обязательные поля проверяются явно — отсутствие ключа
+            # не должно завершаться необработанным KeyError.
             return self._updater.install(
-                str(params["operation_id"]), str(params["release_id"]),
-                str(params["expected_active_version"]),
+                self._require_str(params, "operation_id"),
+                self._require_str(params, "release_id"),
+                self._require_str(params, "expected_active_version"),
                 bool(params.get("allow_interrupt", False)))
         if method == "updater.rollback":
-            return self._updater.rollback(str(params["operation_id"]),
-                                          params.get("transaction_id"))
+            return self._updater.rollback(
+                self._require_str(params, "operation_id"),
+                params.get("transaction_id"))
         if method == "updater.policy.get":
             return self._updater.policy_get()
         if method == "updater.policy.set":
-            return self._updater.policy_set(params.get("policy", {}))
+            # U11: обязательный объект политики — пустая правка без него
+            # не принимается.
+            policy = params.get("policy")
+            if not isinstance(policy, dict):
+                raise UpdateError("поле policy — объект",
+                                  kind="INVALID_PARAMS")
+            return self._updater.policy_set(policy)
         raise UpdateError(f"неизвестный метод: {method}",
                           kind="METHOD_NOT_FOUND")
