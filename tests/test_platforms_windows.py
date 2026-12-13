@@ -706,6 +706,43 @@ def test_proxy_memory_backup_without_path() -> None:
         ("corp:8080", 1)
 
 
+# --- аудит c2dbaa8, F08: ручная смена прокси завершает период владения -----
+
+def test_proxy_manual_change_preserves_latest_foreign(tmp_path: Path) -> None:
+    # Исходный сервер corpA. После включения пользователь сменил его на corpB.
+    # Ручная смена завершает период владения (устаревший бэкап corpA сброшен);
+    # следующий цикл включения/отключения возвращает АКТУАЛЬНЫЙ внешний
+    # прокси (corpB), а не устаревший corpA.
+    reg = FakeWinreg()
+    reg.keys[PROXY_KEY_PATH] = FakeKey({"ProxyServer": ("corpA:8080", 1)})
+    proxy = _proxy(tmp_path, reg)
+    # Цикл 1: включение (бэкап corpA), ручная смена на corpB, отключение.
+    assert proxy.enable("127.0.0.1", 10818) is True
+    reg.keys[PROXY_KEY_PATH]["ProxyServer"] = ("corpB:8080", 1)  # ручная смена
+    assert proxy.disable() is True
+    # corpB не наш — не тронут; устаревший бэкап (corpA) сброшен.
+    assert reg.keys[PROXY_KEY_PATH]["ProxyServer"] == ("corpB:8080", 1)
+    # Цикл 2: включение запомнило актуальный внешний (corpB), отключение
+    # вернуло его — последняя внешняя настройка не потеряна.
+    assert proxy.enable("127.0.0.1", 10818) is True
+    assert proxy.disable() is True
+    assert reg.keys[PROXY_KEY_PATH]["ProxyServer"] == ("corpB:8080", 1)
+
+
+def test_proxy_repeated_enable_without_change_keeps_backup(
+        tmp_path: Path) -> None:
+    # Повторное включение без внешней смены: бэкап не перезаписывается свой
+    # прокси (период владения не прерван — сервер по-прежнему наш).
+    reg = FakeWinreg()
+    reg.keys[PROXY_KEY_PATH] = FakeKey({"ProxyServer": ("corpA:8080", 1)})
+    proxy = _proxy(tmp_path, reg)
+    assert proxy.enable("127.0.0.1", 10818) is True
+    first = (tmp_path / "proxy_backup.json").read_text()
+    assert proxy.enable("127.0.0.1", 10818) is True
+    assert (tmp_path / "proxy_backup.json").read_text() == first
+    assert json.loads(first)["ProxyServer"] == "corpA:8080"  # внешний, не свой
+
+
 # -------------------------------------------------------- UacElevation
 
 def test_elevation_success_and_unknown_action() -> None:

@@ -149,6 +149,26 @@ class RegistrySystemProxy:
             return ""
         return str(current or "").strip()
 
+    def _check_manual_change(self, key: Any) -> None:
+        """Аудит c2dbaa8, F08: ручная смена завершает период владения.
+
+        Если текущий сервер не наш и не тот, что записан в бэкапе, —
+        пользователь вручную сменил прокси: прежний период владения закончен,
+        бэкап устарел (помнит сервер до смены). Сбрасываем его, чтобы
+        следующее включение запомнило актуальный внешний прокси, а не
+        устаревшую копию (иначе откат вернул бы прежний corpA и потерял
+        последнюю внешнюю настройку corpB).
+        """
+        backup = self._load_backup()
+        if backup is None:
+            return
+        own = self._last_own or self._own()
+        server = self._server(key)
+        saved_server = str(backup.get("ProxyServer") or "").strip()
+        if server and server != own and server != saved_server:
+            self._drop_backup()
+            self._last_own = None
+
     # ------------------------------------------------------------ протокол
 
     def enable(self, host: str, port: int, *,
@@ -160,6 +180,10 @@ class RegistrySystemProxy:
             with winreg.CreateKeyEx(
                     winreg.HKEY_CURRENT_USER, self._key_path, 0,
                     winreg.KEY_SET_VALUE | winreg.KEY_QUERY_VALUE) as key:
+                # Аудит c2dbaa8, F08: ручная смена прокси завершает прежний
+                # период владения — устаревший бэкап сбрасывается, и новое
+                # включение запоминает актуальный внешний прокси.
+                self._check_manual_change(key)
                 if self._server(key) != own and self._load_backup() is None:
                     self._store_backup(self._read_values(key))
                 winreg.SetValueEx(key, "ProxyEnable", 0, winreg.REG_DWORD, 1)
@@ -175,12 +199,15 @@ class RegistrySystemProxy:
 
     def disable(self) -> bool:
         """Выключить: чужой прокси не трогаем; свой — бэкап или выключение."""
-        own = self._last_own or self._own()
         try:
             winreg = self._winreg()
             with winreg.CreateKeyEx(
                     winreg.HKEY_CURRENT_USER, self._key_path, 0,
                     winreg.KEY_SET_VALUE | winreg.KEY_QUERY_VALUE) as key:
+                # Аудит c2dbaa8, F08: ручная смена завершает период владения —
+                # устаревший бэкап сбрасывается, чужой прокси не трогаем.
+                self._check_manual_change(key)
+                own = self._last_own or self._own()
                 if self._server(key) != own:
                     return True  # не наш прокси (или его нет) — не трогаем
                 backup = self._load_backup()
