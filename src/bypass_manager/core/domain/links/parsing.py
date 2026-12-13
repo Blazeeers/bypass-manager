@@ -225,6 +225,27 @@ def _json_server_link(item: dict) -> str | None:
         return _json_link("trojan", urllib.parse.quote(str(password), safe=""),
                           host, port, query, name)
 
+    # socks (аудит c2dbaa8, I02): SOCKS-outbound раньше падал в ветку
+    # shadowsocks, где требовались method/password — SOCKS их не имеет, и
+    # повторный импорт давал пустой список. Своя ветка: socks://[user:pass@]
+    # host:port#name — форма, которую разбирает parse_socks.
+    if protocol in ("socks", "socks5"):
+        node = _json_first(settings.get("servers"), item)
+        host = node.get("address") or item.get("address")
+        port = node.get("port") or item.get("port")
+        if not (host and port):
+            return None
+        userinfo = ""
+        users = node.get("users")
+        if isinstance(users, list) and users and isinstance(users[0], dict):
+            uname = str(users[0].get("user") or "")
+            if uname:
+                userinfo = (urllib.parse.quote(uname, safe="") + ":"
+                            + urllib.parse.quote(str(users[0].get("pass") or ""),
+                                                 safe="") + "@")
+        fragment = "#" + urllib.parse.quote(name) if name else ""
+        return f"socks://{userinfo}{_json_host(host)}:{port}{fragment}"
+
     # shadowsocks
     node = _json_first(settings.get("servers"), item)
     host = node.get("address") or item.get("address")

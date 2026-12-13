@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import base64
 import importlib.util
+import json
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
 
@@ -97,6 +98,46 @@ class TestSocksInPipeline:
         assert not result["ok"]
         assert any("не поддерживается" in warning
                    for warning in result["warnings"])
+
+
+class TestSocksJsonReimportChain:
+    """Аудит c2dbaa8, I02: цепочка «ссылка → JSON → импорт» для SOCKS.
+
+    SOCKS-outbound из JSON раньше падал в ветку shadowsocks (требовались
+    method/password) и повторный импорт давал пустой список. Теперь своя
+    ветка: socks-outbound → socks://-ссылка → parse_link.
+    """
+
+    def test_socks_outbound_with_auth_roundtrip(self) -> None:
+        server = parse_socks("socks5://user:pass@de.example.com:1080#DE")
+        links = links_from_text(json.dumps({"outbounds": [server["outbound"]]}))
+        assert len(links) == 1
+        assert links[0].startswith("socks://")
+        reparsed = parse_link(links[0])
+        assert reparsed["outbound"]["protocol"] == "socks"
+        assert reparsed["host"] == "de.example.com"
+        assert reparsed["port"] == 1080
+        users = reparsed["outbound"]["settings"]["servers"][0]["users"]
+        assert users == [{"user": "user", "pass": "pass"}]
+
+    def test_socks_outbound_without_auth_roundtrip(self) -> None:
+        server = parse_socks("socks://nl.example.com:1080#NL")
+        links = links_from_text(json.dumps({"outbounds": [server["outbound"]]}))
+        assert len(links) == 1
+        reparsed = parse_link(links[0])
+        assert reparsed["host"] == "nl.example.com"
+        assert reparsed["port"] == 1080
+
+    def test_socks_outbound_missing_host_dropped(self) -> None:
+        # Запись без адреса — не ссылка (молча отбрасывается, не падает).
+        item = {"protocol": "socks",
+                "settings": {"servers": [{"port": 1080}]}}
+        assert links_from_text(json.dumps({"outbounds": [item]})) == []
+
+    def test_freedom_outbound_not_a_link(self) -> None:
+        # Служебный outbound (freedom) ссылкой не считается.
+        item = {"protocol": "freedom", "tag": "direct"}
+        assert links_from_text(json.dumps({"outbounds": [item]})) == []
 
 
 class TestParseShareLinks:

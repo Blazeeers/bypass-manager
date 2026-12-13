@@ -186,6 +186,51 @@ class JsonConfigTests(unittest.TestCase):
         json.dumps(xray.build_config(xray.parse_link(links[0]), 10818))
 
 
+class SocksTests(unittest.TestCase):
+    """Аудит c2dbaa8, I02: диспетчер tray знает socks и shadowsocks.
+
+    Раньше tray ``parse_link`` возвращал ValueError на socks-ссылку (хотя
+    ядро её разбирает), а алиас ``shadowsocks`` отсутствовал. Цепочка
+    «ссылка → JSON → импорт → конфиг» для SOCKS должна доходить до конца.
+    """
+
+    def test_parse_link_socks_with_auth(self) -> None:
+        server = xray.parse_link("socks5://user:pass@de.example.com:1080#DE")
+        self.assertEqual(server["outbound"]["protocol"], "socks")
+        self.assertEqual(server["host"], "de.example.com")
+        self.assertEqual(server["port"], 1080)
+
+    def test_parse_link_socks_default_port(self) -> None:
+        server = xray.parse_link("socks://nl.example.com")
+        self.assertEqual(server["port"], 1080)
+
+    def test_parse_link_shadowsocks_alias(self) -> None:
+        link = ("shadowsocks://" + b64("aes-256-gcm:pass")
+                + "@ss.example.com:8388#SS")
+        server = xray.parse_link(link)
+        self.assertEqual(server["outbound"]["protocol"], "shadowsocks")
+
+    def test_socks_outbound_json_roundtrip(self) -> None:
+        # SOCKS-outbound → JSON → ссылка → parse_link → build_config.
+        body = json.dumps({"outbounds": [{
+            "tag": "proxy", "protocol": "socks",
+            "settings": {"servers": [{
+                "address": "jsonsocks.example.com", "port": 1080,
+                "users": [{"user": "u", "pass": "p"}]}]},
+        }]})
+        links = xray.links_from_text(body)
+        self.assertEqual(len(links), 1)
+        server = xray.parse_link(links[0])
+        self.assertEqual(server["outbound"]["protocol"], "socks")
+        self.assertEqual(server["host"], "jsonsocks.example.com")
+        json.dumps(xray.build_config(server, 10818))
+
+    def test_unsupported_scheme_message_lists_socks(self) -> None:
+        with self.assertRaises(ValueError) as ctx:
+            xray.parse_link("tuic://x")
+        self.assertIn("socks", str(ctx.exception))
+
+
 class HealthyExamplesTests(unittest.TestCase):
     def test_all_protocols(self) -> None:
         cases = [

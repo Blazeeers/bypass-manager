@@ -506,10 +506,24 @@ def parse_ss(link: str) -> dict:
     return parsing.parse_ss(link)
 
 
+def parse_socks(link: str) -> dict:
+    """Разбирает ``socks://``/``socks5://`` — парсер в ядре.
+
+    Аудит c2dbaa8, I02: диспетчер tray раньше не знал socks-схем и возвращал
+    ValueError, хотя ядро ссылку разбирает. Цепочка «ссылка → tray» должна
+    совпадать с ядром.
+    """
+    from bypass_manager.core.domain.links import parsing
+
+    return parsing.parse_socks(link)
+
+
 def parse_link(link: str) -> dict:
     """Разбирает ссылку любого поддерживаемого протокола.
 
     Схему называем в ошибке, но саму ссылку не печатаем: в ней пароль/id.
+    Набор схем совпадает с ядром (``parsing.SUPPORTED_SCHEMES``): vless,
+    vmess, trojan, ss/shadowsocks, socks/socks5 (аудит c2dbaa8, I02).
     """
     text = (link or "").strip()
     scheme = text.split("://", 1)[0].strip().lower() if "://" in text else ""
@@ -519,9 +533,12 @@ def parse_link(link: str) -> dict:
         return parse_vmess(text)
     if scheme == "trojan":
         return parse_trojan(text)
-    if scheme == "ss":
+    if scheme in ("ss", "shadowsocks"):
         return parse_ss(text)
-    raise ValueError("неподдерживаемая ссылка: нужен vless, vmess, trojan или ss")
+    if scheme in ("socks", "socks5"):
+        return parse_socks(text)
+    raise ValueError("неподдерживаемая ссылка: нужен vless, vmess, trojan, "
+                     "ss или socks")
 
 
 def probe_server(server: dict, timeout: float = 5.0) -> int:

@@ -206,7 +206,12 @@ REFILTER_URLS = {
 REFILTER_MIN_BYTES = {"domain": 10_000, "ip": 2_000}
 SUBSCRIPTION_FILE = CONF / "subscription"
 
-PROXY_PROTOCOLS = {"vless", "vmess", "trojan", "shadowsocks", "hysteria2", "wireguard"}
+# Аудит c2dbaa8, I02: socks добавлен — omarchy разбирает socks-ссылки
+# (_parse_socks) и ставит socks-outbound, но node_outbounds его не считал, и
+# SOCKS-ноды подписки выпали из каталога. SOCKS-inbound (локальный прокси) в
+# outbounds не попадает, так что счётчик нод он не затрагивает.
+PROXY_PROTOCOLS = {"vless", "vmess", "trojan", "shadowsocks", "socks",
+                   "hysteria2", "wireguard"}
 
 # Telegram Desktop и локальный MTProto/WS-прокси (tg-ws-proxy) не туннелируем —
 # идут напрямую. Bot API (api.telegram.org) при этом остаётся в VPN: прямой
