@@ -9,9 +9,13 @@ readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.10"
 dependencies = []
+dynamic = ["version"]
 
 [project.optional-dependencies]
 dev = ["pytest>=7.0"]
+
+[tool.setuptools.dynamic]
+version = { attr = "bypass_manager_updater.__version__" }
 
 [tool.setuptools.packages.find]
 where = ["src"]
