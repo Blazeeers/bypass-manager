@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import shutil
 import time
+import urllib.parse
 from pathlib import Path
 
 from . import config, networks, routes
@@ -29,9 +30,54 @@ SECRET_KEYS = ("xray_links", "xray_subscription")
 #: Секция настроек, которая живёт отдельно от ``settings`` в файле.
 ROUTES_KEY = "xray_routes"
 
+#: Ключи со списком ОБЪЕКТОВ, а не строк (аудит c2dbaa8, I08): общий
+#: преобразователь списков оставлял только строки, и ``health_items``
+#: (список проверок-словарей) терял все записи. Остальные списки
+#: (``xray_links``, ``xray_direct_domains``, …) — списки строк.
+OBJECT_LIST_KEYS = frozenset({"health_items", "profiles"})
+
+
+def _is_url_target(target) -> bool:
+    """Является ли цель проверки http(s)-URL (аудит c2dbaa8, I07).
+
+    В URL могут быть реквизиты и параметры (токены) — это доступ, а не
+    настройка. TCP-цель (``host:port``) URL не является.
+    """
+    if not isinstance(target, str) or not target.strip():
+        return False
+    try:
+        parts = urllib.parse.urlsplit(target)
+    except ValueError:
+        return False
+    return parts.scheme in ("http", "https")
+
+
+def _safe_projection(key: str, value):
+    """Безопасная проекция сложного поля для safe-экспорта.
+
+    Аудит c2dbaa8, I07: фильтрация двух верхнеуровневых ключей
+    (``SECRET_KEYS``) не охватывала содержимое вложенных объектов — в
+    ``health_items`` оставалась пользовательская проверка с токеном в URL.
+    Проверки с http(s)-целью (конфиденциальный URL) исключаются; снимок
+    сценария лишается ключей-секретов. Остальные сложные поля (домены,
+    id профилей) секретов не несут.
+    """
+    if key == "health_items" and isinstance(value, list):
+        return [item for item in value
+                if not (isinstance(item, dict)
+                        and _is_url_target(item.get("target")))]
+    if key == "scenario_snapshot" and isinstance(value, dict):
+        return {k: v for k, v in value.items() if k not in SECRET_KEYS}
+    return value
+
 
 def _settings_from(cfg: dict, include_secrets: bool) -> dict:
-    """Настройки для файла: только известные ключи, без секретов в safe-режиме."""
+    """Настройки для файла: только известные ключи, без секретов в safe-режиме.
+
+    Аудит c2dbaa8, I07: в safe-режиме сложные поля проходят через
+    ``_safe_projection`` — иначе вложенные объекты (проверки с токеном в URL)
+    обходили фильтрацию верхнеуровневых ``SECRET_KEYS``.
+    """
     settings: dict = {}
     for key in config.DEFAULTS:
         if key == ROUTES_KEY:
@@ -39,7 +85,10 @@ def _settings_from(cfg: dict, include_secrets: bool) -> dict:
         if not include_secrets and key in SECRET_KEYS:
             continue
         if key in cfg:
-            settings[key] = cfg[key]
+            value = cfg[key]
+            if not include_secrets:
+                value = _safe_projection(key, value)
+            settings[key] = value
     return settings
 
 
@@ -199,10 +248,29 @@ def _coerce_setting(key: str, value, default) -> tuple[bool, object, str, int]:
             return False, None, "ожидалось строковое значение", 0
         return True, value, "", 0
     if isinstance(default, list):
+        # Аудит c2dbaa8, I08: списки-объекты (health_items, profiles) — не
+        # списки строк. Общий преобразователь оставлял только строки, и
+        # health_items терял все записи (пустой список мог заменить текущие
+        # проверки). Пустой список — намеренная очистка; непустой без единого
+        # объекта — мусор из чужого файла, а не «очистить всё».
+        if key in OBJECT_LIST_KEYS:
+            if not isinstance(value, list):
+                return False, None, "ожидался список", 0
+            kept = [item for item in value if isinstance(item, dict)]
+            if value and not kept:
+                return False, None, "в списке нет ни одного объекта", 0
+            return True, kept, "", len(value) - len(kept)
         if not isinstance(value, list):
             return False, None, "ожидался список строк", 0
         kept = [item for item in value if isinstance(item, str)]
         return True, kept, "", len(value) - len(kept)
+    if isinstance(default, dict):
+        # Словарные настройки (scenario_snapshot, profile_routes) — аудит
+        # c2dbaa8, I08: раньше словарь не проходил ни одну ветку и попадал
+        # в skipped как «неизвестный тип значения».
+        if isinstance(value, dict):
+            return True, dict(value), "", 0
+        return False, None, "ожидался объект", 0
     return False, None, "неизвестный тип значения", 0
 
 
