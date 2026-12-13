@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import json
+import secrets
 import socket
 import sys
 import threading
@@ -111,11 +112,19 @@ class UpdaterServer:
         self._sock: socket.socket | None = None
         self._stop = threading.Event()
         self._info: dict[str, Any] = {}
+        # Аудит d5d0ed4, C07: токен локального сеанса для TCP-loopback.
+        # Unix-сокет токена не имеет (права файла ограничивают доступ).
+        self._token: str | None = None
 
     @property
     def endpoint_info(self) -> dict[str, Any]:
         """Описание занятого эндпоинта (для ``endpoint.json`` и лога)."""
         return dict(self._info)
+
+    @property
+    def token(self) -> str | None:
+        """Токен TCP-подключения (``None`` для Unix-сокета)."""
+        return self._token
 
     # -- транспорт -----------------------------------------------------------
 
@@ -123,8 +132,12 @@ class UpdaterServer:
         if sys.platform == "win32" or not hasattr(socket, "AF_UNIX"):
             sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             sock.bind(("127.0.0.1", 0))
+            # Аудит d5d0ed4, C07: TCP-loopback открыт всем локальным
+            # процессам — генерируем токен, который клиент передаёт в hello.
+            self._token = secrets.token_urlsafe(24)
             info: dict[str, Any] = {"transport": "tcp", "host": "127.0.0.1",
-                                    "port": sock.getsockname()[1]}
+                                    "port": sock.getsockname()[1],
+                                    "token": self._token}
         else:
             path = self._data_dir / "bypass-updater.sock"
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -178,6 +191,15 @@ class UpdaterServer:
                                      "message": "первое сообщение — "
                                                 "updater.hello"}})
                 return
+            # Аудит d5d0ed4, C07: TCP-loopback открыт всем локальным
+            # процессам — hello обязан нести токен из endpoint.json.
+            if not self._check_token(msg):
+                conn.send({"jsonrpc": "2.0", "id": msg.get("id"),
+                           "error": {"code": -32001,
+                                     "message": "Неверный токен локального "
+                                                "сеанса.",
+                                     "data": {"kind": "AUTH_FAILED"}}})
+                return
             # Аудит c2dbaa8, U11: рукопожатие сверяет версии API — клиент без
             # общей версии получает отказ ДО любых изменений, а не успех с
             # заведомо чужой версией.
@@ -206,6 +228,16 @@ class UpdaterServer:
             pass
         finally:
             conn.close()
+
+    def _check_token(self, msg: dict[str, Any]) -> bool:
+        # Аудит d5d0ed4, C07: Unix-сокет защищён правами файла — токен не
+        # требуется; TCP-loopback требует совпадения с токеном endpoint.json.
+        if self._token is None:
+            return True
+        params = msg.get("params") or {}
+        token = params.get("token")
+        return isinstance(token, str) and secrets.compare_digest(
+            token, self._token)
 
     def _dispatch(self, conn: _Conn, line: bytes) -> None:
         request_id: Any = None

@@ -8,6 +8,8 @@
 from __future__ import annotations
 
 import json
+import socket
+import threading
 from pathlib import Path
 from unittest.mock import patch
 
@@ -18,7 +20,7 @@ from bypass_manager_updater import (
     UpdateError,
     Updater,
 )
-from bypass_manager_updater.server import UpdaterServer
+from bypass_manager_updater.server import UpdaterServer, _encode
 
 
 def setup_a(root: Path, version: str = "1.0.0") -> Updater:
@@ -199,3 +201,55 @@ class TestAuditD5d0ed4Updater:
         src = SimulatedReleaseSource(tmp_path / "releases")
         with pytest.raises(ValueError):
             src.stage(src.find("S"), tmp_path / "staging")
+
+
+class TestAuditD5d0ed4UpdaterServerToken:
+    """Аудит d5d0ed4, C07: токен локального сеанса обновлятора (TCP)."""
+
+    @staticmethod
+    def _hello(server: UpdaterServer, params: dict) -> dict:
+        # Один вызов _handle на пару сокетов: ответ на hello читаем до EOF.
+        sock_a, sock_b = socket.socketpair()
+        try:
+            thread = threading.Thread(target=server._handle, args=(sock_a,),
+                                      daemon=True)
+            thread.start()
+            sock_b.sendall(_encode({"jsonrpc": "2.0", "id": 1,
+                                    "method": "updater.hello",
+                                    "params": params}))
+            sock_b.settimeout(2.0)
+            raw = b""
+            while b"\n" not in raw:
+                chunk = sock_b.recv(65536)
+                if not chunk:
+                    break
+                raw += chunk
+            return json.loads(raw.decode().split("\n")[0])
+        finally:
+            sock_b.close()
+            sock_a.close()
+
+    def test_c07_check_token_unit(self, tmp_path: Path) -> None:
+        # Токен не задан (Unix-сокет) — проверка пропускается; задан —
+        # сверяется точно, чужой/пустой токен отвергается.
+        server = UpdaterServer(setup_a(tmp_path), tmp_path)
+        assert server._check_token({}) is True
+        server._token = "secret"
+        assert server._check_token({"params": {"token": "secret"}}) is True
+        assert server._check_token({"params": {"token": "wrong"}}) is False
+        assert server._check_token({"params": {}}) is False
+        assert server._check_token({}) is False
+
+    def test_c07_hello_without_token_rejected(self, tmp_path: Path) -> None:
+        # TCP-loopback: hello без токена получает AUTH_FAILED до изменений.
+        server = UpdaterServer(setup_a(tmp_path), tmp_path)
+        server._token = "secret"
+        resp = self._hello(server, {"api_versions": [1]})
+        assert resp["error"]["data"]["kind"] == "AUTH_FAILED"
+
+    def test_c07_hello_with_token_accepted(self, tmp_path: Path) -> None:
+        # TCP-loopback: hello с верным токеном проходит рукопожатие.
+        server = UpdaterServer(setup_a(tmp_path), tmp_path)
+        server._token = "secret"
+        resp = self._hello(server, {"api_versions": [1], "token": "secret"})
+        assert resp["result"]["api_version"] == 1
