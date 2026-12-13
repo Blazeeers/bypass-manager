@@ -828,8 +828,15 @@ esac
 STRATEGY_INSTALL = ZDIR / "zapret2-strategy-install.sh"
 
 
-def _strategy_install_world(tmp_path: Path) -> dict:
-    """Копия установщика с путями в tmp: /usr/local/bin, /etc и NM не трогаем."""
+def _strategy_install_world(tmp_path: Path, with_home: bool = True) -> dict:
+    """Копия установщика с путями в tmp: /usr/local/bin, /etc и NM не трогаем.
+
+    Аудит c2dbaa8, Q06: ``id``/``getent``/домашний каталог изолированы —
+    установщик не читает системный home (заглушка ``id`` + настоящий
+    ``getent`` раньше давали каталог вне временной фикстуры). Каталог кэша
+    переподбора живёт в tmp. ``with_home=False`` — пользователь без
+    домашнего каталога (``getent`` пуст), path-юнит не включается.
+    """
     src = tmp_path / "src"
     src.mkdir()
     for name in ("zapret-env.sh", "zapret2-wan.sh", "zapret2-strategy.sh"):
@@ -841,6 +848,8 @@ def _strategy_install_world(tmp_path: Path) -> dict:
     nm = tmp_path / "nm"
     state = tmp_path / "state"
     z2 = tmp_path / "zapret2"
+    home = tmp_path / "home"
+    home.mkdir()
     for path in (usrbin, units, nm, state, z2):
         path.mkdir()
     # Конфиг уже наш: установщик стратегии требует управляемый zapret2.
@@ -856,7 +865,14 @@ def _strategy_install_world(tmp_path: Path) -> dict:
         assert old in text, f"в установщике нет строки {old!r}"
         text = text.replace(old, new)
     script.write_text(text, encoding="utf-8")
-    _stub(bindir, "id", "echo 0")
+    # Аудит c2dbaa8, Q06: id/getent изолированы — домашний каталог из tmp,
+    # системный home не читается.
+    _stub(bindir, "id", "echo testuser")
+    if with_home:
+        _stub(bindir, "getent",
+              f'echo "testuser:x:1000:1000::{home}:/bin/sh"')
+    else:
+        _stub(bindir, "getent", "exit 2")
     # is-enabled/is-active отвечают «нет» (иначе скрипт увидит legacy-автотюн),
     # daemon-reload и enable — «да».
     _stub(bindir, "systemctl", """
@@ -870,10 +886,13 @@ esac
         "ZAPRET_FORCE_VERSION": "2",
         "ZAPRET_DIR_OVERRIDE": str(z2),
         "ZAPRET2_STATE_DIR": str(state),
+        # Аудит c2dbaa8, Q06: SUDO_USER не наследуется с системы — иначе
+        # установщик взял бы домашний каталог реального пользователя.
+        "SUDO_USER": "",
     }
     return {"script": script, "bin": usrbin / "zapret2-strategy",
             "usrbin": usrbin, "units": units, "nm": nm, "env": env,
-            "src": src}
+            "src": src, "home": home}
 
 
 def _run_strategy_install(world: dict, *args: str) -> subprocess.CompletedProcess[str]:
@@ -986,8 +1005,11 @@ def test_strategy_install_update_refreshes_files_without_timer(tmp_path: Path):
     assert record.is_file(), "отпечаток установленного скрипта нужен для --update"
     calls = log.read_text(encoding="utf-8").splitlines()
     assert "daemon-reload" in calls
-    assert not any(call.startswith("enable") for call in calls), calls
-    assert not any("start" in call for call in calls), calls
+    # Аудит c2dbaa8, Q06: таймер подбора не включается; path-юнит
+    # переподбора разрешён сценарием и включается (каталог кэша есть).
+    assert not any("zapret2-strategy.timer" in call for call in calls), calls
+    assert any("zapret2-rescan.path" in call for call in calls), calls
+    assert not any(call.startswith("start") for call in calls), calls
 
 
 def _prepare_first_update(world: dict, installed: bytes) -> Path:
@@ -1022,8 +1044,11 @@ def test_strategy_install_first_update_accepts_known_release(tmp_path: Path):
     src = world["src"] / "zapret2-strategy.sh"
     assert world["bin"].read_bytes() == src.read_bytes()
     calls = log.read_text(encoding="utf-8").splitlines()
-    assert not any(call.startswith("enable") for call in calls), calls
-    assert not any("start" in call for call in calls), calls
+    # Аудит c2dbaa8, Q06: таймер не включается; path-юнит переподбора
+    # разрешён сценарием (каталог кэша есть).
+    assert not any("zapret2-strategy.timer" in call for call in calls), calls
+    assert any("zapret2-rescan.path" in call for call in calls), calls
+    assert not any(call.startswith("start") for call in calls), calls
 
 
 def test_strategy_install_first_update_keeps_manually_changed_release(tmp_path: Path):
@@ -1038,8 +1063,9 @@ def test_strategy_install_first_update_keeps_manually_changed_release(tmp_path: 
     assert "изменён вручную" in done.stderr
     assert world["bin"].read_bytes() == modified
     calls = log.read_text(encoding="utf-8").splitlines()
-    assert not any(call.startswith("enable") for call in calls), calls
-    assert not any("start" in call for call in calls), calls
+    # Аудит c2dbaa8, Q06: файл изменён вручную — установка отклонена, таймер
+    # не тронут.
+    assert not any("zapret2-strategy.timer" in call for call in calls), calls
 
 
 def test_strategy_install_update_keeps_manually_changed_bin(tmp_path: Path):
@@ -1053,3 +1079,22 @@ def test_strategy_install_update_keeps_manually_changed_bin(tmp_path: Path):
     assert done.returncode == 2, done.stdout + done.stderr
     assert "изменён вручную" in done.stderr
     assert world["bin"].read_text(encoding="utf-8") == modified
+
+
+def test_strategy_install_update_without_home_no_path_unit(tmp_path: Path):
+    # Аудит c2dbaa8, Q06: без домашнего каталога (getent пуст) path-юнит
+    # переподбора не включается; таймер в режиме обновления не тронут.
+    # Режим «с каталогом» проверяется выше (path-юнит включается).
+    world = _strategy_install_world(tmp_path, with_home=False)
+    first = _run_strategy_install(world)
+    assert first.returncode == 0, first.stdout + first.stderr
+    src = world["src"] / "zapret2-strategy.sh"
+    src.write_text(src.read_text(encoding="utf-8") + "\n# новая версия\n",
+                   encoding="utf-8")
+    log = _log_systemctl(world, tmp_path)
+
+    done = _run_strategy_install(world, "--update")
+    assert done.returncode == 0, done.stdout + done.stderr
+    calls = log.read_text(encoding="utf-8").splitlines()
+    assert not any("zapret2-strategy.timer" in call for call in calls), calls
+    assert not any("zapret2-rescan.path" in call for call in calls), calls
