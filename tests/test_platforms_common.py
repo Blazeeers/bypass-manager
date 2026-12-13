@@ -266,7 +266,13 @@ def test_locks_acquire_release(tmp_path: Path) -> None:
     assert locks.acquire("component:xray") is True
     assert (tmp_path / "component_xray.lock").exists()
     locks.release("component:xray")
-    assert not (tmp_path / "component_xray.lock").exists()
+    # Аудит c2dbaa8, F04: блокировка держится на файловом дескрипторе
+    # (системная), а не на самом файле — после release лок-файл остаётся
+    # маркером, но блокировка снята (повторный acquire проходит). Удаление
+    # файла нарушило бы взаимозахват (ожидущий и новый процесс захватили
+    # бы разные иноды).
+    assert locks.acquire("component:xray", timeout=0.0) is True
+    locks.release("component:xray")
 
 
 def test_locks_busy_and_timeout_zero(tmp_path: Path) -> None:
@@ -285,6 +291,37 @@ def test_locks_stale_reclaimed(tmp_path: Path) -> None:
     os.utime(stale, (old, old))
     assert locks.acquire("k", timeout=0.0) is True  # брошен мёртвым процессом
     locks.release("k")
+
+
+def test_f04_live_holder_not_aged_out(tmp_path: Path) -> None:
+    # Аудит c2dbaa8, F04: системная блокировка не зависит от mtime —
+    # долгий держатель не «стареет», второй владелец не отбирает лок,
+    # а release освобождает только свой.
+    locks = common.LockFileLocks(lock_dir=tmp_path)
+    assert locks.acquire("k") is True
+    lock_file = tmp_path / "k.lock"
+    old = time.time() - (common.LOCK_STALE_SECONDS + 60)
+    os.utime(lock_file, (old, old))  # сдвиг mtime в прошлое
+    other = common.LockFileLocks(lock_dir=tmp_path)
+    # Лок держит первый владелец — второй не захватит (независимо от
+    # «старого» mtime: раньше лок отбирался у живого владельца).
+    assert other.acquire("k", timeout=0.0) is False
+    # Первый владелец освобождает СВОЮ блокировку.
+    locks.release("k")
+    assert other.acquire("k", timeout=0.0) is True
+    other.release("k")
+
+
+def test_f04_release_only_own_lock(tmp_path: Path) -> None:
+    # Аудит c2dbaa8, F04: повторный release чужого/освобождённого лока —
+    # no-op, чужую блокировку освободить нельзя.
+    locks = common.LockFileLocks(lock_dir=tmp_path)
+    assert locks.acquire("k") is True
+    locks.release("k")
+    locks.release("k")  # повтор — no-op (дескриптор уже снят)
+    other = common.LockFileLocks(lock_dir=tmp_path)
+    assert other.acquire("k", timeout=0.0) is True
+    other.release("k")
 
 
 def test_locks_key_sanitized(tmp_path: Path) -> None:

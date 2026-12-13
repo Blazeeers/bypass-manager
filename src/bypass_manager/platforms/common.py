@@ -219,20 +219,47 @@ class AppPaths:
 
 
 class LockFileLocks:
-    """Порт Locks: лок-файл в стабильном каталоге, ожидание до timeout.
+    """Порт Locks: системная блокировка лок-файла (аудит c2dbaa8, F04).
 
-    Лок-файл старше ``LOCK_STALE_SECONDS`` считается брошенным мёртвым
-    процессом и отбирается. Механика portable (O_CREAT|O_EXCL) — работает
-    и на Windows, и на Linux без fcntl/msvcrt (копия tray manager.py).
+    Блокировка держится на ОТКРЫТОМ файловом дескрипторе системной
+    блокировкой (``fcntl.flock`` на POSIX, ``msvcrt.locking`` на Windows):
+    ядро снимает её при смерти процесса, поэтому нет «брошенных» лок-файлов
+    мёртвых процессов, а долгий держатель не «стареет» (раньше лок-файл
+    старше ``LOCK_STALE_SECONDS`` отбирался у живого владельца — долгая
+    установка теряла блокировку). ``release`` закрывает только свой
+    дескриптор — чужую блокировку освободить нельзя.
     """
 
     def __init__(self, lock_dir: Path | None = None) -> None:
         self._dir = lock_dir or (
             Path(tempfile.gettempdir()) / LOCK_DIR_NAME)
+        # key -> открытый дескриптор с системной блокировкой.
+        self._handles: dict[str, int] = {}
+        self._lock = threading.Lock()
 
     def _path(self, key: str) -> Path:
         safe = re.sub(r"[^A-Za-z0-9._-]+", "_", key)
         return self._dir / f"{safe}.lock"
+
+    @staticmethod
+    def _lock_exclusive(fd: int) -> None:
+        if os.name == "nt":
+            import msvcrt
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    @staticmethod
+    def _unlock(fd: int) -> None:
+        if os.name == "nt":
+            import msvcrt
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_UN)
 
     def acquire(self, key: str, timeout: float = 10.0) -> bool:
         path = self._path(key)
@@ -243,34 +270,39 @@ class LockFileLocks:
             return False
         while True:
             try:
-                descriptor = os.open(
-                    path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            except FileExistsError:
-                try:
-                    age = time.time() - path.stat().st_mtime
-                except OSError:
-                    age = 0.0
-                if age > LOCK_STALE_SECONDS:
-                    try:
-                        path.unlink()
-                        continue
-                    except OSError:
-                        pass
+                fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+            except OSError:
+                return False
+            try:
+                self._lock_exclusive(fd)
+            except OSError:
+                # Лок занят другим владельцем (в т.ч. этим экземпляром) —
+                # ждём до дедлайна.
+                os.close(fd)
                 if time.monotonic() >= deadline:
                     return False
                 time.sleep(0.05)
                 continue
-            except OSError:
-                return False
             try:
-                os.write(descriptor, f"{os.getpid()}\n".encode("utf-8"))
-            finally:
-                os.close(descriptor)
+                os.ftruncate(fd, 0)
+                os.write(fd, f"{os.getpid()}\n".encode("utf-8"))
+            except OSError:
+                pass  # PID — для диагностики; блокировка уже есть
+            with self._lock:
+                self._handles[key] = fd
             return True
 
     def release(self, key: str) -> None:
+        with self._lock:
+            fd = self._handles.pop(key, None)
+        if fd is None:
+            return  # не наш лок — чужой не трогаем
         try:
-            self._path(key).unlink(missing_ok=True)
+            self._unlock(fd)
+        except OSError:
+            pass
+        try:
+            os.close(fd)
         except OSError:
             pass
 
