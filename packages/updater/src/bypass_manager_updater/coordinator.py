@@ -48,6 +48,14 @@ class NullCoordinator:
         self.calls.append(("abort", transaction_id))
         return {"transaction_id": transaction_id, "state": "aborted"}
 
+    def running_core_version(self) -> str | None:
+        """Версия РАБОТАЮЩЕГО ядра (аудит c2dbaa8, U04).
+
+        У заглушки нет демона — версия неизвестна (None): смену версии по
+        работающему экземпляру обновлятор честно не подтверждает.
+        """
+        return None
+
 
 class IpcDaemonCoordinator:
     """Координатор через IPC: подключается к демону клиентским пакетом.
@@ -91,6 +99,20 @@ class IpcDaemonCoordinator:
     def abort_update(self, transaction_id: str) -> dict[str, Any]:
         return self._ensure_client().call(
             "core.abort_update", {"transaction_id": transaction_id})
+
+    def running_core_version(self) -> str | None:
+        """Версия РАБОТАЮЩЕГО ядра через демон (аудит c2dbaa8, U04).
+
+        Смену версии доказывает не файл на диске, а ответ запущного
+        экземпляра (``core.health``: version/instance_id). Ошибки связи не
+        глотаются — обновлятор сам решает, как их показывать (status:
+        версия неизвестна → смена не подтверждена).
+        """
+        info = self._ensure_client().call("core.health", {})
+        if isinstance(info, dict):
+            version = info.get("version")
+            return str(version) if version else None
+        return None
 
     def close(self) -> None:
         if self._client is not None:

@@ -164,3 +164,89 @@ class TestRollbackScenario:
         # Повторный откат той же транзакции отклоняется.
         with pytest.raises(UpdateError):
             updater.rollback("op-rb2")
+
+
+class _VersionCoordinator(NullCoordinator):
+    """Координатор с версией РАБОТАЮЩЕГО ядра (аудит c2dbaa8, U04)."""
+
+    def __init__(self, running: str | None) -> None:
+        super().__init__()
+        self.running = running
+
+    def running_core_version(self) -> str | None:
+        return self.running
+
+
+def _mk_updater(tmp_path: Path, coord, version: str = "0.1.0") -> Updater:
+    releases_dir = tmp_path / "releases"
+    releases_dir.mkdir(exist_ok=True)
+    make_release(releases_dir, "rel-2", "0.2.0", {"app.txt": "v2"})
+    source = SimulatedReleaseSource(releases_dir)
+    return Updater(data_dir=tmp_path / "updater", release_source=source,
+                   coordinator=coord, active_version=version)
+
+
+class TestRunningCoreVerification:
+    """Аудит c2dbaa8, U04: смену версии доказывает РАБОТАЮЩИЙ экземпляр.
+
+    Статус обновлятора не должен считать маркер/файл на диске доказательством
+    смены работающего ядра: версию берут у запущенного экземпляра (через
+    координатор), и расхождение означает, что смена не подтверждена.
+    """
+
+    def test_disk_switch_does_not_confirm_running(self, tmp_path: Path) -> None:
+        coord = _VersionCoordinator("0.1.0")  # демон не перезапущен
+        updater = _mk_updater(tmp_path, coord)
+        updater.install("op-1", "rel-2", "0.1.0")
+        status = updater.status()
+        # Файл на диске уже новый, работающее ядро — ещё старое.
+        assert status["active_version"] == "0.2.0"
+        assert status["running_version"] == "0.1.0"
+        assert status["switch_confirmed"] is False
+
+    def test_confirmed_after_running_instance_matches(self, tmp_path: Path) -> None:
+        coord = _VersionCoordinator("0.1.0")
+        updater = _mk_updater(tmp_path, coord)
+        updater.install("op-1", "rel-2", "0.1.0")
+        assert updater.status()["switch_confirmed"] is False
+        # Демон перезапущен новым ядром: версия работающего экземпляра
+        # догнала установку.
+        coord.running = "0.2.0"
+        assert updater.status()["switch_confirmed"] is True
+
+    def test_commit_records_running_version_snapshot(self, tmp_path: Path) -> None:
+        coord = _VersionCoordinator("0.1.0")  # на коммите работающее — старое
+        updater = _mk_updater(tmp_path, coord)
+        res = updater.install("op-1", "rel-2", "0.1.0")
+        # Транзакция фиксирует версию РАБОТАЮЩЕГО экземпляра на момент коммита.
+        assert res["running_version"] == "0.1.0"
+        assert res["version"] == "0.2.0"
+        assert updater.status()["transaction"]["running_version"] == "0.1.0"
+
+    def test_null_coordinator_does_not_confirm(self, env) -> None:
+        # NullCoordinator (демона нет): версия работающего ядра неизвестна —
+        # смена не подтверждается.
+        updater, _, _, _ = env
+        status = updater.status()
+        assert status["running_version"] is None
+        assert status["switch_confirmed"] is False
+
+    def test_ipc_coordinator_takes_version_from_running_instance(
+            self) -> None:
+        # Аудит c2dbaa8, U04: IPC-координатор берёт версию у запущного
+        # экземпляра (core.health), а не с маркера на диске.
+        from bypass_manager_updater.coordinator import IpcDaemonCoordinator
+
+        class FakeClient:
+            def __init__(self) -> None:
+                self.calls: list[tuple[str, dict]] = []
+
+            def call(self, method: str, params: dict) -> dict:
+                self.calls.append((method, params))
+                return {"version": "0.3.0", "instance_id": "inst-new"}
+
+        coord = IpcDaemonCoordinator("/fake/data-dir")
+        # Клиент подставлен в обход connect: проверяем сам запрос версии.
+        coord._client = FakeClient()  # type: ignore[assignment]
+        assert coord.running_core_version() == "0.3.0"
+        assert coord._client.calls == [("core.health", {})]  # type: ignore

@@ -78,6 +78,10 @@ class Transaction:
     #: U14): при коммите источник больше НЕ опрашивается повторно — версия
     #: не может относиться к другому содержимому.
     version: str = ""
+    #: Версия РАБОТАЮЩЕГО ядра на момент коммита (аудит c2dbaa8, U04):
+    #: файлы уже переключены, но запущенный демон может исполнять старое
+    #: ядро — смену подтверждает только его ответ, а не маркер на диске.
+    running_version: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {"transaction_id": self.transaction_id,
@@ -86,7 +90,8 @@ class Transaction:
                 "error": self.error, "started_at": self.started_at,
                 "finished_at": self.finished_at,
                 "previous_version": self.previous_version,
-                "version": self.version}
+                "version": self.version,
+                "running_version": self.running_version}
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Transaction:
@@ -99,7 +104,8 @@ class Transaction:
                    started_at=float(data.get("started_at", time.time())),
                    finished_at=data.get("finished_at"),
                    previous_version=str(data.get("previous_version", "")),
-                   version=str(data.get("version", "")))
+                   version=str(data.get("version", "")),
+                   running_version=str(data.get("running_version", "")))
 
 
 class Updater:
@@ -168,9 +174,35 @@ class Updater:
 
     # -- чтение --------------------------------------------------------------
 
+    def _running_core_version(self) -> str | None:
+        """Версия РАБОТАЮЩЕГО ядра у координатора (аудит c2dbaa8, U04).
+
+        Координатор может не поддерживать запрос версии (тестовые заглушки)
+        — тогда None. Демон недоступен/ошибается — тоже None: смена версии
+        по работающему экземпляру в этом случае не подтверждена.
+        """
+        getter = getattr(self._coordinator, "running_core_version", None)
+        if getter is None:
+            return None
+        try:
+            return getter()
+        except Exception:  # noqa: BLE001 — демон недоступен: версия неизвестна
+            return None
+
     def status(self) -> dict[str, Any]:
-        """Текущий статус обновлятора и транзакции."""
+        """Текущий статус обновлятора и транзакции.
+
+        Аудит c2dbaa8, U04: смена версии считается подтверждённой
+        (``switch_confirmed``) только когда РАБОТАЮЩИЙ экземпляр через
+        координатор сообщает ту же версию, что и установка на диске. Версия
+        на диске (``active_version``) сама по себе не доказывает, что
+        запущенное ядро переключилось — демон мог лишь перечитать JSON.
+        """
+        running = self._running_core_version()
+        confirmed = bool(running) and running == self._active_version
         return {"active_version": self._active_version,
+                "running_version": running,
+                "switch_confirmed": confirmed,
                 "policy": self._policy.to_dict(),
                 "transaction": self._transaction.to_dict()
                 if self._transaction else None}
@@ -332,6 +364,11 @@ class Updater:
         # к другому содержимому).
         if transaction.version:
             self._active_version = transaction.version
+        # Аудит c2dbaa8, U04: фиксируем версию РАБОТАЮЩЕГО ядра на момент
+        # коммита. Файлы уже переключены, но запущенный демон может ещё
+        # исполнять старое ядро — поэтому версия на диске и версия
+        # работающего экземпляра фиксируются раздельно (status сверяет их).
+        transaction.running_version = self._running_core_version() or ""
         # Аудит c2dbaa8, U05: зафиксированная транзакция сохраняется —
         # откат к предыдущей версии возможен и после перезапуска.
         self._save_transaction(transaction)
