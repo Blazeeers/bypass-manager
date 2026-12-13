@@ -465,9 +465,12 @@ def parse_vless(link: str) -> dict:
             tls_settings["alpn"] = alpn
         stream["tlsSettings"] = tls_settings
     if transport == "grpc":
+        # Аудит c2dbaa8, I04: единое соответствие режимов — ``multi`` даёт
+        # multiMode=True (раньше ядро ставило флаг для ``gun``, а Omarchy —
+        # для ``multi``: одна ссылка давала разные режимы).
         stream["grpcSettings"] = {
             "serviceName": query.get("serviceName", ""),
-            "multiMode": query.get("mode", "") == "gun",
+            "multiMode": query.get("mode", "") == "multi",
         }
     elif transport == "ws":
         ws: dict = {"path": query.get("path", "/")}
@@ -634,8 +637,12 @@ def parse_trojan(link: str) -> dict:
             ws["headers"] = {"Host": query["host"]}
         stream["wsSettings"] = ws
     elif net == "grpc":
+        # Аудит c2dbaa8, I04: Trojan-ветка раньше не переносила режим —
+        # единое соответствие (``multi`` → multiMode=True).
         stream["grpcSettings"] = {
-            "serviceName": query.get("serviceName") or query.get("path", "")}
+            "serviceName": query.get("serviceName") or query.get("path", ""),
+            "multiMode": query.get("mode", "") == "multi",
+        }
     # 4I (D-025): аддитивные транспорты омальшн (существующие не тронуты)
     _add_monolith_transport(stream, net, query, host)
 

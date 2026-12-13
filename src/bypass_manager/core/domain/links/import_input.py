@@ -23,6 +23,25 @@ MAX_LINKS = 500
 
 _BASE64_RE = re.compile(r"[A-Za-z0-9+/=_-]+")
 
+#: Транспорты, которые принимает закреплённый движок (Xray 26.3.27)
+#: (аудит c2dbaa8, I01). ``h2``/``http``/``quic`` движок отвергает кодом 23
+#: («удалённый транспорт»), поэтому импорт не принимает их в профиль.
+#: Алиас h2→http ядро выполняет само — он тоже вне списка.
+_SUPPORTED_TRANSPORTS = frozenset({
+    "tcp", "grpc", "ws", "kcp", "httpupgrade", "xhttp", "raw",
+})
+
+
+def _transport_of(parsed: dict) -> str:
+    """Транспорт (network) разобранного outbound; по умолчанию ``tcp``."""
+    outbound = parsed.get("outbound")
+    if not isinstance(outbound, dict):
+        return "tcp"
+    stream = outbound.get("streamSettings")
+    if not isinstance(stream, dict):
+        return "tcp"
+    return str(stream.get("network") or "tcp").strip().lower()
+
 
 def _normalise_text(text) -> str:
     """BOM и все варианты переводов строк → обычный текст с ``\\n``."""
@@ -92,6 +111,18 @@ def _servers_from_links(links: list[str],
             number = lines[position] if lines else 0
             where = f"строка {number}" if number else f"ссылка {position + 1}"
             warnings.append(f"{where}: {exc}")
+            continue
+        # Аудит c2dbaa8, I01: фильтрация транспорта по версии движка —
+        # h2/http/quic Xray отвергает кодом 23, импорт не принимает их в
+        # профиль. Без пригодных кандидатов серверов не остаётся и прежний
+        # профиль сохраняется (NO_SERVERS_ERROR).
+        network = _transport_of(parsed)
+        if network not in _SUPPORTED_TRANSPORTS:
+            number = lines[position] if lines else 0
+            where = f"строка {number}" if number else f"ссылка {position + 1}"
+            warnings.append(
+                f"{where}: транспорт {network} не поддерживается движком "
+                f"(принимаются: {', '.join(sorted(_SUPPORTED_TRANSPORTS))})")
             continue
         servers.append({
             "link": link,

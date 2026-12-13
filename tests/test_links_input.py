@@ -194,3 +194,46 @@ class TestDecodeSubscription:
         links = [vless(), trojan()]
         body = b64("\n".join(links)).rstrip("=")
         assert decode_subscription(body) == links
+
+
+class TestAuditC2dbaa8I01:
+    def test_unsupported_transport_rejected(self) -> None:
+        # type=http — Xray 26.3.27 отвергает кодом 23; импорт не принимает
+        # такой транспорт в профиль.
+        link = (f"vless://{UUID}@h.example.com:443?type=http"
+                f"&path=%2Fx&security=none")
+        result = parse_input(link)
+        assert result["servers"] == []
+        assert not result["ok"]
+        assert any("не поддерживается" in w for w in result["warnings"]), \
+            result["warnings"]
+
+    def test_h2_alias_rejected(self) -> None:
+        # Алиас h2→http ядро выполняет само — он тоже вне списка движка.
+        link = (f"vless://{UUID}@h.example.com:443?type=h2"
+                f"&path=%2Fx&security=none")
+        result = parse_input(link)
+        assert result["servers"] == []
+        assert not result["ok"]
+
+    def test_quic_transport_rejected(self) -> None:
+        link = f"vless://{UUID}@h.example.com:443?type=quic&security=none"
+        result = parse_input(link)
+        assert result["servers"] == []
+        assert not result["ok"]
+
+    def test_supported_transport_accepted(self) -> None:
+        # Контроль: поддерживаемый транспорт (ws) принимается.
+        result = parse_input(vless())
+        assert len(result["servers"]) == 1
+        assert result["ok"]
+
+    def test_mixed_keeps_supported(self) -> None:
+        # Битый транспорт — предупреждение, остальные серверы импорта
+        # сохраняются.
+        bad = (f"vless://{UUID}@bad.example.com:443?type=quic"
+               f"&security=none")
+        result = parse_input(f"{vless()}\n{bad}")
+        hosts = [s["host"] for s in result["servers"]]
+        assert "de.example.com" in hosts
+        assert "bad.example.com" not in hosts

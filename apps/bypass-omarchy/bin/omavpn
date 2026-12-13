@@ -2158,9 +2158,10 @@ def _stream_settings(net, security, p: dict, host: str) -> dict:
             ws["headers"] = {"Host": hdr_host}
         ss["wsSettings"] = ws
     elif net == "grpc":
-        gs: dict = {"serviceName": service}
-        if p.get("mode") == "multi":
-            gs["multiMode"] = True
+        # Аудит c2dbaa8, I04: единое соответствие режимов с ядром —
+        # ``multi`` даёт multiMode=True (поле задаётся всегда).
+        gs: dict = {"serviceName": service,
+                    "multiMode": p.get("mode") == "multi"}
         ss["grpcSettings"] = gs
     elif net == "httpupgrade":
         hu: dict = {"path": path}

@@ -238,3 +238,34 @@ class TestLinksFromText:
         assert links_from_text("просто текст") == []
         assert links_from_text("") == []
         assert links_from_text(None) == []  # type: ignore[arg-type]
+
+
+class TestAuditC2dbaa8I04:
+    """Единое соответствие режимов gRPC в ядре (аудит c2dbaa8, I04)."""
+
+    def test_vless_grpc_mode_multi(self) -> None:
+        link = (f"vless://{UUID}@h.example.com:443?type=grpc"
+                f"&serviceName=svc&mode=multi&security=none")
+        stream = parse_link(link)["outbound"]["streamSettings"]
+        assert stream["grpcSettings"]["multiMode"] is True
+
+    def test_vless_grpc_mode_gun_is_not_multi(self) -> None:
+        # Раньше ядро ставило multiMode=True для «gun» — соответствие
+        # инвертировано относительно Omarchy.
+        link = (f"vless://{UUID}@h.example.com:443?type=grpc"
+                f"&serviceName=svc&mode=gun&security=none")
+        stream = parse_link(link)["outbound"]["streamSettings"]
+        assert stream["grpcSettings"]["multiMode"] is False
+
+    def test_vless_grpc_mode_absent(self) -> None:
+        link = (f"vless://{UUID}@h.example.com:443?type=grpc"
+                f"&serviceName=svc&security=none")
+        stream = parse_link(link)["outbound"]["streamSettings"]
+        assert stream["grpcSettings"]["multiMode"] is False
+
+    def test_trojan_grpc_carries_mode(self) -> None:
+        # Trojan-ветка раньше не переносила режим вовсе.
+        link = ("trojan://pw@h.example.com:443?type=grpc"
+                "&serviceName=svc&mode=multi&security=none")
+        stream = parse_link(link)["outbound"]["streamSettings"]
+        assert stream["grpcSettings"]["multiMode"] is True
