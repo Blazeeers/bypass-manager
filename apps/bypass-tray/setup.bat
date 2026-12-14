@@ -31,6 +31,11 @@ call ".venv\Scripts\python.exe" -m pip install --upgrade pip --quiet
 call ".venv\Scripts\pip.exe" install -r requirements.txt --quiet
 if errorlevel 1 ( echo [!] Не удалось поставить зависимости & pause & exit /b 1 )
 call ".venv\Scripts\pip.exe" install -e . --quiet
+rem Аудит d5d0ed4, Q02: общее ядро bypass-manager (корень монорепо) — та же
+rem строка, что в install.bat; без ядра чистая установка падает на
+rem ModuleNotFoundError при первом подключении.
+call ".venv\Scripts\pip.exe" install -e ..\.. --quiet
+if errorlevel 1 ( echo [!] Не удалось поставить общее ядро bypass-manager & pause & exit /b 1 )
 
 echo [3/3] Скачиваю обходы и запускаю виджет...
 echo.
