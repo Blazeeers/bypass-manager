@@ -101,7 +101,12 @@ class UpdateGuard:
         if not active:
             return
         for tx in active:
-            self._restore_intent(tx)
+            try:
+                self._restore_intent(tx)
+            except Exception as exc:  # noqa: BLE001 — старт не роняем
+                # сбой сверки зафиксирован в транзакции (виден в состоянии);
+                # пауза снята независимо — установка не блокируется вечно.
+                tx["restore_error"] = str(exc)
             tx["state"] = TX_ABORTED
         self._save_tx()
 

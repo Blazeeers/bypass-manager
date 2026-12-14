@@ -112,6 +112,35 @@ def test_backup_generation_after_move(tmp_path: Path) -> None:
     assert u2.status()["active_version"] == "2.0.0"
 
 
+def test_promote_crash_before_move_repromotes(tmp_path: Path,
+                                              monkeypatch) -> None:
+    """Свежая ревизия U05: авария ПРИ переносе копии (манифест уже записан,
+    файлы старые, попытка на месте) — переоткрытие повторяет promotion,
+    откат возвращает B со статусом B."""
+    import bypass_manager_updater.updater as upmod
+    u = make_updater(tmp_path)
+    u.install("ab", "rel-b", "1.0.0")
+    real_move = upmod.shutil.move
+    calls = {"n": 0}
+
+    def flaky_move(src, dst):
+        calls["n"] += 1
+        if calls["n"] == 2:  # перенос при коммите второй установки
+            raise Crash("авария при переносе копии")
+        return real_move(src, dst)
+
+    monkeypatch.setattr(upmod.shutil, "move", flaky_move)
+    try:
+        u.install("ac", "rel-c", "2.0.0")
+    except Crash:
+        pass
+    u2 = make_updater(tmp_path)
+    rb = u2.rollback("rb")
+    assert rb["phase"] == "rolled_back"
+    assert marker(tmp_path) == "B"
+    assert u2.status()["active_version"] == "2.0.0"
+
+
 def test_retry_rollback_after_checksum_restored(tmp_path: Path) -> None:
     """Потеря файла контрольной суммы: первый откат корректно оставляет B;
     после восстановления суммы и перезапуска повтор отката работает
@@ -212,6 +241,44 @@ def test_guard_before_save_aborts_preparation(tmp_path: Path,
         assert core.backend.actual() == "running"
     finally:
         core.close()
+
+
+def test_reconcile_survives_restore_failure(tmp_path: Path,
+                                            monkeypatch) -> None:
+    """Свежая ревизия N05: сбой восстановления намерения при стартовой
+    сверке не роняет запуск — транзакция завершена (aborted), сбой
+    зафиксирован в записи (restore_error), пауза снята."""
+    from bypass_manager.daemon.state import DaemonState
+    core = DaemonCore(data_dir=tmp_path, instance_id="n05r", simulate=True)
+    try:
+        assert core.backend.start()
+        core.state.set_desired("on")
+        assert core.update_guard.prepare("tx", True)["paused"]
+    finally:
+        core.close()
+
+    def boom(self, desired):
+        raise OSError("сбой записи намерения")
+
+    with monkeypatch.context() as m:
+        m.setattr(DaemonState, "set_desired", boom)
+        cold = DaemonCore(data_dir=tmp_path, instance_id="n05r2",
+                          simulate=True)
+        try:
+            assert not cold.update_guard.has_active()
+            guard = json.loads((tmp_path / "update_guard.json").read_text(
+                encoding="utf-8"))
+            assert guard["tx"]["state"] == "aborted"
+            assert "restore_error" in guard["tx"]
+        finally:
+            cold.close()
+    # После восстановления set_desired следующая установка возможна.
+    cold2 = DaemonCore(data_dir=tmp_path, instance_id="n05r3", simulate=True)
+    try:
+        assert cold2.update_guard.prepare("tx2", True)["paused"]
+        cold2.update_guard.abort("tx2")
+    finally:
+        cold2.close()
 
 
 def test_abort_visible_to_event_clients(tmp_path: Path) -> None:

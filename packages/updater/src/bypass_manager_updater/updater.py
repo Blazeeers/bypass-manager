@@ -852,15 +852,14 @@ class Updater:
         """
         if not self._attempt_backup_dir.exists():
             return
-        if self._backup_dir.exists():
-            shutil.rmtree(self._backup_dir)
-        shutil.move(str(self._attempt_backup_dir), str(self._backup_dir))
-        if self._attempt_checksum_path.exists():
-            self._backup_checksum_path.write_text(
-                self._attempt_checksum_path.read_text(encoding="utf-8"),
-                encoding="utf-8")
-        # Манифест — best-effort: без него сверка поколений пропускается
-        # (прежние проверки целостности суммы остаются обязательными).
+        # Аудит 2f60ff8, U05 (свежая ревизия): манифест пишется ДО переноса —
+        # иначе окно «новые файлы + СТАРЫЙ манифест + старая запись» давало
+        # откат новых файлов под меткой старой версии (завершение пропускало
+        # переключение записи при несовпадении манифеста, а сверка отката
+        # проходила: старый манифест == старая запись). Авария после
+        # манифеста, но до переноса, безопасна: попытка на месте, файлы
+        # старые — завершение повторит promotion. Манифест — best-effort:
+        # без него сверка поколений пропускается (сумма обязательна).
         try:
             tmp = self._generation_manifest_path().with_suffix(".tmp")
             tmp.write_text(json.dumps(
@@ -870,6 +869,13 @@ class Updater:
             tmp.replace(self._generation_manifest_path())
         except OSError:
             pass
+        if self._backup_dir.exists():
+            shutil.rmtree(self._backup_dir)
+        shutil.move(str(self._attempt_backup_dir), str(self._backup_dir))
+        if self._attempt_checksum_path.exists():
+            self._backup_checksum_path.write_text(
+                self._attempt_checksum_path.read_text(encoding="utf-8"),
+                encoding="utf-8")
 
     def _switching(self, transaction: Transaction, release: Release) -> None:
         self._set_phase(transaction, PHASE_SWITCHING)
