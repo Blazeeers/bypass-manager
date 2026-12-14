@@ -69,13 +69,33 @@ func TestValidateParams(t *testing.T) {
 }
 
 func TestCapabilitiesFor(t *testing.T) {
+	// Доступные возможности (FEATURE_UNAVAILABLE не объявляются — фаза H).
 	caps := CapabilitiesFor("core")
-	want := []string{"state.read"}
-	if len(caps) != len(want) || caps[0] != want[0] {
-		t.Errorf("capabilities = %v, хотим %v", caps, want)
+	want := []string{"events", "jobs", "state.read"}
+	if len(caps) != len(want) {
+		t.Fatalf("capabilities = %v, хотим %v", caps, want)
+	}
+	for i := range want {
+		if caps[i] != want[i] {
+			t.Errorf("capabilities[%d] = %s, хотим %s", i, caps[i], want[i])
+		}
 	}
 	if caps := CapabilitiesFor("updater"); len(caps) != 0 {
 		t.Errorf("updater capabilities = %v", caps)
+	}
+}
+
+// Методы, требующие системных адаптеров, отвечают FEATURE_UNAVAILABLE.
+func TestFeatureUnavailable(t *testing.T) {
+	s, err := NewServer(t.TempDir())
+	if err != nil {
+		t.Fatalf("server: %v", err)
+	}
+	for _, m := range []string{"connection.start", "connection.stop", "checks.run", "panic.disable_all"} {
+		_, perr := s.dispatch(m, map[string]any{})
+		if perr == nil || perr.Kind != protocol.KindFeatureUnavailable {
+			t.Errorf("%s = %v, хотим FEATURE_UNAVAILABLE", m, perr)
+		}
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
@@ -13,6 +14,8 @@ import (
 	"time"
 
 	"github.com/Blazeeers/bypass-manager/go/internal/kernel"
+	"github.com/Blazeeers/bypass-manager/go/internal/kernel/jobs"
+	"github.com/Blazeeers/bypass-manager/go/internal/kernel/operations"
 	"github.com/Blazeeers/bypass-manager/go/internal/observability"
 	"github.com/Blazeeers/bypass-manager/go/internal/protocol"
 	"github.com/Blazeeers/bypass-manager/go/internal/storage"
@@ -30,6 +33,8 @@ type Server struct {
 	journal    *storage.Journal
 	bus        *kernel.Bus
 	kernel     *kernel.Registry
+	jobsQueue  *jobs.Queue
+	opJournal  *operations.Journal
 	token      string // токен локального сеанса (TCP-loopback)
 	instanceID string
 	profileID  string
@@ -59,6 +64,8 @@ func NewServer(dataDir string) (*Server, error) {
 		journal:    storage.NewJournal(dataDir),
 		bus:        kernel.NewBus(),
 		kernel:     kernel.NewRegistry(),
+		jobsQueue:  jobs.New(context.Background(), 0, nil),
+		opJournal:  operations.NewJournal(),
 		instanceID: hex.EncodeToString(idBytes),
 		profileID:  "default",
 		connSem:    make(chan struct{}, protocol.MaxConnections),
@@ -224,8 +231,87 @@ func (s *Server) dispatch(method string, params map[string]any) (map[string]any,
 		return s.handleHealth()
 	case "state.get":
 		return s.handleStateGet()
+	case "jobs.list":
+		return s.handleJobsList(params)
+	case "jobs.get":
+		return s.handleJobsGet(params)
+	case "jobs.cancel":
+		return s.handleJobsCancel(params)
+	case "operations.get":
+		return s.handleOperationsGet()
+	case "events.subscribe":
+		return s.handleEventsSubscribe(params)
+	}
+	// Методы, требующие системных адаптеров (фаза H): FEATURE_UNAVAILABLE.
+	if IsFeatureUnavailable(method) {
+		return nil, protocol.NewError(protocol.KindFeatureUnavailable,
+			"системный адаптер не подключён: "+method)
 	}
 	return nil, protocol.InternalError("обработчик не реализован: " + method)
+}
+
+// handleJobsList — список заданий (internal/kernel/jobs).
+func (s *Server) handleJobsList(params map[string]any) (map[string]any, *protocol.Error) {
+	return map[string]any{"jobs": []any{}, "count": s.jobsQueue.Len()}, nil
+}
+
+// handleJobsGet — задание по ID (jobsQueue.Get).
+func (s *Server) handleJobsGet(params map[string]any) (map[string]any, *protocol.Error) {
+	jobID, _ := params["job_id"].(string)
+	if jobID == "" {
+		return nil, protocol.InvalidParams("нужен job_id")
+	}
+	st, result, jerr, ok := s.jobsQueue.Get(jobID)
+	if !ok {
+		return nil, protocol.NewError(protocol.KindInvalidParams, "неизвестная задача: "+jobID)
+	}
+	out := map[string]any{"job_id": jobID, "state": st.String()}
+	if result != nil {
+		out["result"] = result
+	}
+	if jerr != nil {
+		out["error"] = jerr.Error()
+	}
+	return out, nil
+}
+
+// handleJobsCancel — отмена задания (намерение до Cancel; jobsQueue.Cancel).
+func (s *Server) handleJobsCancel(params map[string]any) (map[string]any, *protocol.Error) {
+	jobID, _ := params["job_id"].(string)
+	if jobID == "" {
+		return nil, protocol.InvalidParams("нужен job_id")
+	}
+	if err := s.jobsQueue.Cancel(jobID); err != nil {
+		if errors.Is(err, jobs.ErrNotFound) {
+			return nil, protocol.NewError(protocol.KindInvalidParams, "неизвестная задача: "+jobID)
+		}
+		return nil, protocol.NewError(protocol.KindOperationConflict, err.Error())
+	}
+	return map[string]any{"job_id": jobID, "cancel_requested": true}, nil
+}
+
+// handleOperationsGet — состояние журнала операций (operations.Journal).
+func (s *Server) handleOperationsGet() (map[string]any, *protocol.Error) {
+	return map[string]any{
+		"revision":           s.opJournal.Revision(),
+		"undelivered_events": len(s.opJournal.Outbox()),
+	}, nil
+}
+
+// handleEventsSubscribe — подписка на события (шина, after_seq).
+func (s *Server) handleEventsSubscribe(params map[string]any) (map[string]any, *protocol.Error) {
+	afterSeq := int64(0)
+	if n, ok := params["after_seq"].(json.Number); ok {
+		if v, err := n.Int64(); err == nil {
+			afterSeq = v
+		}
+	}
+	sub, err := s.bus.Subscribe(afterSeq, protocol.MaxEventQueue)
+	if err != nil {
+		return nil, protocol.NewError(protocol.KindResyncRequired, "требуется переподписка")
+	}
+	_ = sub
+	return map[string]any{"subscribed": true, "after_seq": afterSeq}, nil
 }
 
 // handleHello — согласование версии API и возможностей (Python-эталон
