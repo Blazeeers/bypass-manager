@@ -1,0 +1,5 @@
+{
+  "error": "trojan: в ссылке нет адреса или пароля",
+  "error_type": "ValueError",
+  "ok": false
+}

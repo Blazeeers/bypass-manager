@@ -1,0 +1,5 @@
+{
+  "error": "ss: ссылка не декодируется",
+  "error_type": "ValueError",
+  "ok": false
+}

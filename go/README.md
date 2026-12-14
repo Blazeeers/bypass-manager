@@ -6,8 +6,8 @@ Python-реализация (`src/`, `packages/`, `apps/`) сохранена б
 [docs/go/BASELINE.md](../docs/go/BASELINE.md).
 
 Документация новой реализации: [docs/go/](../docs/go/README.md). План
-разработки: [docs/GO-PLAN.md](../docs/GO-PLAN.md) — **на момент подготовки
-репозитория план не создан** (см. [docs/go/progress/NEXT.md](../docs/go/progress/NEXT.md)).
+разработки: [docs/GO-PLAN.md](../docs/GO-PLAN.md) (добавлен 14.12.2026);
+журнал выполнения — [docs/progress/NEXT.md](../docs/progress/NEXT.md).
 
 ## Текущее состояние
 

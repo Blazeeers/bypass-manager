@@ -1,0 +1,23 @@
+{
+  "ok": true,
+  "result": {
+    "host": "example.invalid",
+    "link": "ss://chacha20-ietf-poly1305:testpass@example.invalid:8388#ss",
+    "name": "ss",
+    "outbound": {
+      "protocol": "shadowsocks",
+      "settings": {
+        "servers": [
+          {
+            "address": "example.invalid",
+            "method": "chacha20-ietf-poly1305",
+            "password": "testpass",
+            "port": 8388
+          }
+        ]
+      },
+      "tag": "proxy"
+    },
+    "port": 8388
+  }
+}

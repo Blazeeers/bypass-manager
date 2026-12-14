@@ -1,0 +1,36 @@
+{
+  "ok": true,
+  "result": {
+    "host": "example.invalid",
+    "link": "vless://11111111-2222-3333-4444-555555555555@example.invalid:443?encryption=none&security=tls#min",
+    "name": "min",
+    "outbound": {
+      "protocol": "vless",
+      "settings": {
+        "vnext": [
+          {
+            "address": "example.invalid",
+            "port": 443,
+            "users": [
+              {
+                "encryption": "none",
+                "flow": "",
+                "id": "11111111-2222-3333-4444-555555555555"
+              }
+            ]
+          }
+        ]
+      },
+      "streamSettings": {
+        "network": "tcp",
+        "security": "tls",
+        "tlsSettings": {
+          "fingerprint": "chrome",
+          "serverName": "example.invalid"
+        }
+      },
+      "tag": "proxy"
+    },
+    "port": 443
+  }
+}

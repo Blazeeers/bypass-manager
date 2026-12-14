@@ -26,9 +26,10 @@ SECURITY.md, COMPATIBILITY.md, PERFORMANCE.md, `api/`, `releases/`.
 
 ## Связанные документы вне docs/go/
 
-- [docs/GO-PLAN.md](../GO-PLAN.md) — основной план разработки Go-ядра.
-  **На момент подготовки репозитория (14.12.2026) файл отсутствует** — см.
-  [progress/NEXT.md](progress/NEXT.md).
+- [docs/GO-PLAN.md](../GO-PLAN.md) — основной план разработки Go-ядра
+  (добавлен 14.12.2026). Журнал выполнения по плану — `docs/progress/`
+  (корень репозитория); этот каталог `docs/go/progress/` — история прежней
+  работы по ROADMAP (R2-xx).
 - [docs/CONTRACT.md](../CONTRACT.md), [docs/IPC.md](../IPC.md) — контракты
   Python-ядра (эталон API/IPC для переноса).
 - [docs/decisions.md](../decisions.md) — журнал решений Python-проекта

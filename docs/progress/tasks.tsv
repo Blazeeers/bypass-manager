@@ -1,0 +1,16 @@
+# Журнал выполнения docs/GO-PLAN.md. Формат: TSV (разделитель — табуляция).
+# Статусы: TODO | ACTIVE | BLOCKED | VERIFIED. Родитель закрывается после всех дочерних.
+# source_revision — HEAD репозитория на момент взятия задачи. platform: local | linux | windows | ci.
+# История прежнего журнала (R2-xx, ROADMAP) — docs/go/progress/HISTORY.md; сопоставление — docs/progress/NEXT.md.
+id	status	source_revision	platform	changed_paths	checks	evidence	blocker	next
+A01	VERIFIED	62589c5	local	docs/GO-PLAN.md docs/progress/ docs/index.md CONTRIBUTING.md SECURITY.md QWEN.md docs/go/README.md go/README.md	git status --short; ссылки (ALL LINKS OK); маршрут README→index→NEXT→A02	14.12.2026	отложенная проверка A01.3: маршрут в новом сеансе без истории	-	A02
+A02	VERIFIED	62589c5	local	docs/baseline.md artifacts/62589c5/windows/A02/ .gitignore	python -m pytest (1716 passed/33 skipped); ruff (OK); gen_ipc_registry --check; validate_manifest; go vet+test (8 пакетов OK); tray unittest (1762 OK — системный прокси тронут, инцидент); omarchy: 5 Linux-only модулей	artifacts/62589c5/windows/A02/	отложено: повтор снимка, omarchy на Linux VM, xray-золотые (сеть — решение владельца)	A03
+A03	VERIFIED	62589c5	local	docs/requirements.md go/contracts/parity.tsv	parity.tsv: 356 строк, все по 14 полей; сверка трёх контуров API (§9 requirements.md)	14.12.2026	все дочерние выполнены	A04
+A03.settings	VERIFIED	62589c5	local	docs/requirements.md §9	ключи извлечены импортом config.py (tray 50, omarchy 21, демон — структура state.py)	14.12.2026	-	-
+A03.tray-menu	VERIFIED	62589c5	local	docs/requirements.md §9	app.py build_menu прочитан целиком	14.12.2026	-	-
+A03.omarchy-panel	VERIFIED	62589c5	local	docs/requirements.md §9	manifest.json + PanelV4.qml прочитаны; AppPanel — вне репозитория (зафиксировано)	14.12.2026	-	-
+A03.cli-deep	VERIFIED	62589c5	local	docs/requirements.md §9	omavpnctl/agent/updater/guard разобраны	14.12.2026	-	-
+A03.tray-deep	VERIFIED	62589c5	local	docs/requirements.md §9	диспетчер _invoke/_save_cfg/PUBLIC_METHODS зафиксирован	14.12.2026	-	-
+A04	VERIFIED	62589c5	local	docs/architecture.md docs/threat-model.md docs/go/adr/ADR-016-plugins.md docs/go/adr/ADR-001..015	сверка ADR с §2-3 (15 обновлены + ADR-016); три истории разобраны (architecture.md §5)	14.12.2026	-	A05
+A05	VERIFIED	62589c5	local	fixtures/legacy/	generator.py: 25 сценариев; --check (детерминизм ок); --selftest (подмена поля обнаружена: result.host); registry.tsv (D-005, SHARE-LINKS)	14.12.2026	корпус transfer/xrayconfig/secrets — follow-up (механизм доказан на links/subscription)	A06
+A06	VERIFIED	62589c5	local	docs/performance/baseline.md artifacts/62589c5/windows/A06/	2 прогона × 5 сценариев; медианы стабильны (≤4 мс); сырые строки в baseline.md	14.12.2026	idle и сеть — не измерялись (запреты §1)	-

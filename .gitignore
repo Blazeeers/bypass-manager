@@ -4,8 +4,11 @@ __pycache__/
 build/
 dist/
 .venv/
+.venv-a02/
 .pytest_cache/
 .ruff_cache/
+# Артефакты проверок по docs/GO-PLAN.md (§1): не коммитятся.
+artifacts/
 
 # Go-реализация (каталог go/). go.mod и go.sum НЕ игнорируются.
 go/bin/

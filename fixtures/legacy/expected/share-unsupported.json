@@ -1,0 +1,5 @@
+{
+  "error": "не удалось разобрать ссылки; неподдерживаемые схемы: hysteria2",
+  "error_type": "RuntimeError",
+  "ok": false
+}

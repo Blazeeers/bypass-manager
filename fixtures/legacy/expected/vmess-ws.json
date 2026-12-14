@@ -1,0 +1,42 @@
+{
+  "ok": true,
+  "result": {
+    "host": "example.invalid",
+    "link": "vmess://eyJhZGQiOiAiZXhhbXBsZS5pbnZhbGlkIiwgInBvcnQiOiA0NDMsICJpZCI6ICIxMTExMTExMS0yMjIyLTMzMzMtNDQ0NC01NTU1NTU1NTU1NTUiLCAicHMiOiAid3MiLCAibmV0IjogIndzIiwgInBhdGgiOiAiL3dzIiwgImhvc3QiOiAiY2RuLmV4YW1wbGUuaW52YWxpZCIsICJ0bHMiOiAidGxzIiwgInNuaSI6ICJleGFtcGxlLmludmFsaWQifQ==",
+    "name": "ws",
+    "outbound": {
+      "protocol": "vmess",
+      "settings": {
+        "vnext": [
+          {
+            "address": "example.invalid",
+            "port": 443,
+            "users": [
+              {
+                "alterId": 0,
+                "id": "11111111-2222-3333-4444-555555555555",
+                "security": "auto"
+              }
+            ]
+          }
+        ]
+      },
+      "streamSettings": {
+        "network": "ws",
+        "security": "tls",
+        "tlsSettings": {
+          "fingerprint": "chrome",
+          "serverName": "example.invalid"
+        },
+        "wsSettings": {
+          "headers": {
+            "Host": "cdn.example.invalid"
+          },
+          "path": "/ws"
+        }
+      },
+      "tag": "proxy"
+    },
+    "port": 443
+  }
+}

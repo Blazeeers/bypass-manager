@@ -1,0 +1,5 @@
+{
+  "error": "vmess: ссылка не декодируется",
+  "error_type": "ValueError",
+  "ok": false
+}

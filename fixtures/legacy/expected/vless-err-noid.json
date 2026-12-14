@@ -1,0 +1,5 @@
+{
+  "error": "vless: в ссылке нет идентификатора (id)",
+  "error_type": "ValueError",
+  "ok": false
+}
