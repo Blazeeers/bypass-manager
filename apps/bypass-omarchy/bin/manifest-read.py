@@ -61,6 +61,17 @@ def _find_manifest(explicit: str | None) -> Path:
                      / "manifest" / "components.json")
         if candidate.is_file():
             return candidate
+    # Аудит d5d0ed4, N06: в раздельной установке поиск по дереву пуст —
+    # резерв: резолвер пакета ядра (манифест входит в поставку wheel ядра).
+    try:
+        from bypass_manager.core.services.manifest import (
+            default_manifest_path,
+        )
+        candidate = default_manifest_path()
+        if candidate is not None and Path(str(candidate)).is_file():
+            return Path(str(candidate))
+    except ImportError:
+        pass
     raise FileNotFoundError(
         "src/bypass_manager/manifest/components.json не найден выше по дереву")
 

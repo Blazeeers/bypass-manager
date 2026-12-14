@@ -253,3 +253,17 @@ class TestAuditD5d0ed4UpdaterServerToken:
         server._token = "secret"
         resp = self._hello(server, {"api_versions": [1], "token": "secret"})
         assert resp["result"]["api_version"] == 1
+
+    def test_c07_token_not_in_log_output(self, tmp_path: Path) -> None:
+        # Аудит d5d0ed4, C07 (повторный аудит 57cf174): токен — контрольное
+        # значение, в stdout/stderr (логи CI) его быть не должно.
+        # safe_endpoint_info токен исключает; endpoint.json (для клиента) —
+        # сохраняет (клиенту токен нужен для подключения).
+        server = UpdaterServer(setup_a(tmp_path), tmp_path)
+        server._token = "secret-token-value"
+        server._info = {"transport": "tcp", "host": "127.0.0.1",
+                        "port": 1234, "token": "secret-token-value"}
+        safe = server.safe_endpoint_info
+        assert "token" not in safe
+        assert "secret-token-value" not in f"endpoint {safe}"
+        assert server.endpoint_info["token"] == "secret-token-value"

@@ -76,7 +76,10 @@ def main() -> int:
             print(f"ОШИБКА: state.get без instance_id: {state}")
             return 1
 
-        print(f"endpoint: {info}")
+        # Аудит d5d0ed4, C07: в лог CI — только безопасные поля эндпоинта
+        # (токен локального сеанса — контрольное значение, не печатаем).
+        safe_info = {k: v for k, v in info.items() if k != "token"}
+        print(f"endpoint: {safe_info}")
         print(f"hello: api_version={negotiated.get('api_version')}, "
               f"instance_id={negotiated.get('instance_id')}")
         print(f"health: status={health.get('status')}, "

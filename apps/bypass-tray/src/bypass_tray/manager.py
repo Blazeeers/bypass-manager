@@ -30,6 +30,7 @@ from bypass_manager.core.domain.manifest import detect_platform
 from bypass_manager.core.services.manifest import (
     ComponentInstaller,
     ManifestError,
+    default_manifest_path,
     load_manifest,
 )
 
@@ -261,6 +262,15 @@ def find_manifest_path() -> Path:
                      / "manifest" / "components.json")
         if candidate.is_file():
             return candidate
+    # Аудит d5d0ed4, N06: в раздельной установке (колесо tray распаковано
+    # вне монорепо) поиск по дереву пуст — резерв: резолвер пакета ядра
+    # (манифест входит в поставку wheel ядра, Q03).
+    try:
+        candidate = default_manifest_path()
+    except Exception:  # noqa: BLE001 — ядро недоступно: манифест не найден
+        candidate = None
+    if candidate is not None and Path(candidate).is_file():
+        return Path(candidate)
     raise ManifestError(
         "src/bypass_manager/manifest/components.json не найден — укажите "
         f"путь в переменной {MANIFEST_ENV}")

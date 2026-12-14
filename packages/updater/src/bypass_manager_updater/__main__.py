@@ -53,7 +53,8 @@ def main(argv: list[str] | None = None) -> int:
                       active_version=args.active_version)
     server = UpdaterServer(updater, data_dir)
     server.start()
-    print(f"bypass-manager-updater: эндпоинт {server.endpoint_info}",
+    # Аудит d5d0ed4, C07: в лог — только безопасные поля (без токена).
+    print(f"bypass-manager-updater: эндпоинт {server.safe_endpoint_info}",
           flush=True)
 
     stop = {"flag": False}

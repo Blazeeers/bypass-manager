@@ -26,6 +26,11 @@ from .updater import UpdateError, Updater
 _RECV_CHUNK = 65536
 ENDPOINT_FILENAME = "endpoint.json"
 
+#: Возможности, которые объявляет обновлятор (аудит d5d0ed4, U11): у всех
+#: его методов capability=null, поэтому именованных возможностей нет —
+#: требование любой из них в ``required`` рукопожатия есть Недостающая.
+UPDATER_CAPABILITIES: tuple[str, ...] = ()
+
 #: Разрешённые поля параметров ``updater.*`` (аудит d5d0ed4, U11): лишние
 #: ключи отвергаются, контракт сервера и клиента совпадают.
 _UPDATER_PARAM_FIELDS: dict[str, set[str]] = {
@@ -121,8 +126,18 @@ class UpdaterServer:
 
     @property
     def endpoint_info(self) -> dict[str, Any]:
-        """Описание занятого эндпоинта (для ``endpoint.json`` и лога)."""
+        """Описание занятого эндпоинта (для ``endpoint.json``)."""
         return dict(self._info)
+
+    @property
+    def safe_endpoint_info(self) -> dict[str, Any]:
+        """Описание эндпоинта БЕЗ секретов — для stdout/stderr.
+
+        Аудит d5d0ed4, C07: токен локального сеанса — контрольное значение;
+        stdout/stderr попадают в логи CI, поэтому в лог выводится только
+        тип транспорта и безопасные диагностические поля (хост/порт/путь).
+        """
+        return {k: v for k, v in self._info.items() if k != "token"}
 
     @property
     def token(self) -> str | None:
@@ -256,7 +271,8 @@ class UpdaterServer:
             # Аудит c2dbaa8, U11: рукопожатие сверяет версии API — клиент без
             # общей версии получает отказ ДО любых изменений, а не успех с
             # заведомо чужой версией.
-            api_versions = (msg.get("params") or {}).get("api_versions") or []
+            params = msg.get("params") or {}
+            api_versions = params.get("api_versions") or []
             common = [v for v in api_versions
                       if isinstance(v, int) and not isinstance(v, bool)
                       and 1 <= v <= UPDATER_API_VERSION]
@@ -268,6 +284,27 @@ class UpdaterServer:
                                      "data": {"kind": "API_INCOMPATIBLE",
                                               "supported_versions":
                                                   [UPDATER_API_VERSION]}}})
+                return
+            # Аудит d5d0ed4, U11: обязательные возможности и поля
+            # рукопожатия сверяются ДО вызова. Обновлятор не объявляет
+            # возможностей (capability=null у его методов), поэтому
+            # требование любой возможности — Недостающая (отказ до изменений).
+            required = params.get("required") or []
+            if not isinstance(required, list) or \
+                    not all(isinstance(c, str) for c in required):
+                conn.send({"jsonrpc": "2.0", "id": msg.get("id"),
+                           "error": {"code": -32602,
+                                     "message": "поле required — список строк",
+                                     "data": {"kind": "INVALID_PARAMS"}}})
+                return
+            missing = [c for c in required if c not in UPDATER_CAPABILITIES]
+            if missing:
+                conn.send({"jsonrpc": "2.0", "id": msg.get("id"),
+                           "error": {"code": -32001,
+                                     "message": "Недостающие возможности: "
+                                                + ", ".join(missing),
+                                     "data": {"kind": "API_INCOMPATIBLE",
+                                              "missing": missing}}})
                 return
             conn.send({"jsonrpc": "2.0", "id": msg.get("id"),
                        "result": {"api_version": max(common),

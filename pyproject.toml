@@ -27,6 +27,12 @@ dev = [
 [project.urls]
 Homepage = "https://github.com/Blazeeers/bypass-manager"
 
+[project.scripts]
+# Аудит d5d0ed4, N07: команда, обещанная в README, — консольная точка входа
+# (раньше работал только запуск модулем ``python -m bypass_manager.daemon``).
+# Обновлятор остаётся с документированным запуском модулем (README).
+bypass-managerd = "bypass_manager.daemon.__main__:main"
+
 [tool.setuptools.packages.find]
 where = ["src"]
 
