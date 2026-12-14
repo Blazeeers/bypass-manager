@@ -104,8 +104,10 @@ flowchart TB
 
 Полный путь — от нажатия «Подключиться» в приложении до туннеля:
 
-1. **Компоненты.** Ядро читает [`manifest/components.json`](manifest/components.json)
-   — единственный источник правды о версиях и хешах. Загрузка из закреплённых
+1. **Компоненты.** Ядро читает [`manifest/components.json`](src/bypass_manager/manifest/components.json)
+   — единственный источник правды о версиях и хешах (часть поставки ядра:
+   включается в wheel через package-data, резолвер —
+   `core/services/manifest.default_manifest_path`). Загрузка из закреплённых
    релизов, **сверка sha256 до распаковки**, атомарная замена комплекта.
 2. **Серверы.** Подписка или ссылки (vless/vmess/trojan/ss/socks) разбираются
    доменным парсером; в кэше узлов — только имя/протокол/адрес/порт (ни ссылок
@@ -154,7 +156,7 @@ pip install -e ".[dev]"          # ядро + pytest/ruff
 ```bash
 python -m pytest                          # офлайн-тесты ядра
 ruff check src tests tools                # линт
-python tools/validate_manifest.py manifest/components.json
+python tools/validate_manifest.py          # манифест — путь из резолвера ядра
 python tools/ci_xray_goldens.py install   # Xray из манифеста (sha256 до распаковки)
 python tools/ci_xray_goldens.py test      # xray -test по golden-конфигам
 ```

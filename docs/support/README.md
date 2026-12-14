@@ -15,7 +15,7 @@
 | `runbook.md` | сценарии: симптом → вопрос → диагностика → действие → если не помогло |
 | `../CONTRACT.md` | ЕДИНЫЙ источник полных таблиц действий (tray 71 + omarchy 85) — дрейф-пин `tests/test_contract_table.py` |
 | `../RELEASE.md` | версионирование и процедура релиза ядра |
-| `../../manifest/components.json` | версии/хеши компонентов (schema_version 1) |
+| `../../src/bypass_manager/manifest/components.json` | версии/хеши компонентов (schema_version 1; часть поставки ядра) |
 
 ## Что разрешено агенту
 

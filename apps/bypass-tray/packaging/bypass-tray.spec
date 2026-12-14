@@ -17,8 +17,12 @@ VERSION_FILE = ROOT / "packaging" / "version_info.txt"
 # Manifest bypass-manager (единый источник пинов компонентов): в исходном
 # дереве manager.find_manifest_path ищет его вверх от __file__, но в собранном
 # приложении (__file__ внутри _MEIPASS) поиска «вверх» нет — манифест должен
-# лежать в bundle. Корень монорепо — ROOT.parent.parent (ROOT = apps/bypass-tray).
-MANIFEST = ROOT.parent.parent / "manifest" / "components.json"
+# лежать в bundle. Аудит d5d0ed4, Q03: в монорепо манифест живёт внутри пакета
+# ядра (src/bypass_manager/manifest/); в bundle кладём по-прежнему в
+# «manifest/» — frozen-рантайм (manager.find_manifest_path) его там и ищет.
+# Корень монорепо — ROOT.parent.parent (ROOT = apps/bypass-tray).
+MANIFEST = (ROOT.parent.parent / "src" / "bypass_manager"
+            / "manifest" / "components.json")
 # issue #2.2: общее ядро bypass-manager (корень монорепо, src-layout) —
 # приложение делегирует ему генерацию конфига/разбор ссылок (3E); в собранном
 # архиве ядро должно быть импортируемо, поэтому src монорепо на pathex, а

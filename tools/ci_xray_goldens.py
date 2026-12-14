@@ -53,7 +53,8 @@ def _utf8_stdout() -> None:
         except (AttributeError, ValueError):
             pass
 
-MANIFEST = ROOT / "manifest" / "components.json"
+# Аудит d5d0ed4, Q03: манифест переехал внутрь пакета ядра.
+MANIFEST = ROOT / "src" / "bypass_manager" / "manifest" / "components.json"
 GOLDEN_TRANSFORM = ROOT / "tests" / "goldens" / "xrayconfig_transform.json"
 GOLDEN_GENERATION = ROOT / "tests" / "goldens" / "xraygeneration_corpus.json"
 COMPONENT = "xray"

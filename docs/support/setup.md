@@ -6,8 +6,8 @@ read-only части («что сделано, какой шаг следующ�
 
 Источники истины: `apps/bypass-omarchy/install.sh` (usage: `-h/--help`,
 `--plugin-only`), `apps/bypass-tray/install.bat`/`setup.bat`/`build.bat`,
-`manifest/components.json` (версии/хеши компонентов), `docs/RELEASE.md`
-(релизы ядра).
+`src/bypass_manager/manifest/components.json` (версии/хеши компонентов),
+`docs/RELEASE.md` (релизы ядра).
 
 ## Linux (bypass-omarchy)
 

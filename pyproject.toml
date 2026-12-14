@@ -30,6 +30,13 @@ Homepage = "https://github.com/Blazeeers/bypass-manager"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+# Аудит d5d0ed4, Q03: манифест компонентов — часть поставки ядра.
+# Лежит внутри пакета (src/bypass_manager/manifest/), поэтому включается
+# в wheel через package-data и доступен установленной библиотеке без
+# дерева исходников (резолвер — core/services/manifest.default_manifest_path).
+[tool.setuptools.package-data]
+bypass_manager = ["manifest/*.json"]
+
 [tool.setuptools.dynamic]
 version = { attr = "bypass_manager.__version__" }
 

@@ -9,8 +9,9 @@
     MAN_TGWS_VER / MAN_TGWS_SHA256 / MAN_TGWS_ASSET
 
 Порядок поиска манифеста: ``--manifest`` → ``$BYPASS_MANAGER_MANIFEST`` →
-поиск вверх от этого файла (в монорепо находит ``<корень>/manifest/
-components.json``). Архитектура: ``--arch`` → ``uname -m``.
+поиск вверх от этого файла (в монорепо находит ``<корень>/src/bypass_manager/
+manifest/components.json`` — аудит d5d0ed4, Q03: манифест часть пакета ядра).
+Архитектура: ``--arch`` → ``uname -m``.
 
 Коды возврата:
   0 — пины получены (для tgws ассет может быть пуст: архитектура без
@@ -54,11 +55,14 @@ def _find_manifest(explicit: str | None) -> Path:
     env = os.environ.get("BYPASS_MANAGER_MANIFEST", "").strip()
     if env:
         return Path(env)
+    # Аудит d5d0ed4, Q03: манифест — часть пакета ядра (src-layout).
     for parent in Path(__file__).resolve().parents:
-        candidate = parent / "manifest" / "components.json"
+        candidate = (parent / "src" / "bypass_manager"
+                     / "manifest" / "components.json")
         if candidate.is_file():
             return candidate
-    raise FileNotFoundError("manifest/components.json не найден выше по дереву")
+    raise FileNotFoundError(
+        "src/bypass_manager/manifest/components.json не найден выше по дереву")
 
 
 def _machine_arch() -> str:

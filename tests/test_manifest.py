@@ -17,7 +17,8 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 from validate_manifest import load_manifest, validate  # noqa: E402
 
-REAL_MANIFEST = ROOT / "manifest" / "components.json"
+# Аудит d5d0ed4, Q03: манифест — часть пакета ядра.
+REAL_MANIFEST = ROOT / "src" / "bypass_manager" / "manifest" / "components.json"
 
 
 def minimal_manifest() -> dict:

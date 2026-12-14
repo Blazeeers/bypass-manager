@@ -21,7 +21,9 @@ REPO = Path(__file__).resolve().parents[1]          # apps/bypass-omarchy
 MONOREPO = REPO.parents[1]                          # корень монорепо
 HELPER = REPO / "bin" / "manifest-read.py"
 INSTALL = REPO / "install.sh"
-MANIFEST = MONOREPO / "manifest" / "components.json"
+# Аудит d5d0ed4, Q03: манифест — часть пакета ядра (src-layout).
+MANIFEST = (MONOREPO / "src" / "bypass_manager"
+            / "manifest" / "components.json")
 BASH = "/bin/bash"
 
 pytestmark = pytest.mark.skipif(not HELPER.is_file(),

@@ -23,7 +23,7 @@ SECTIONS = ("schema", "kind", "purpose", "program", "contract",
             "agent_permissions")
 
 REFERENCED = (
-    "manifest/components.json",
+    "src/bypass_manager/manifest/components.json",
     "docs/CONTRACT.md",
     "docs/RELEASE.md",
     "docs/support/README.md",

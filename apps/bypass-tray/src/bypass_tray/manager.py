@@ -253,13 +253,17 @@ def find_manifest_path() -> Path:
         candidate = Path(frozen) / "manifest" / "components.json"
         if candidate.is_file():
             return candidate
+    # Аудит d5d0ed4, Q03: в монорепо манифест — часть пакета ядра
+    # (src/bypass_manager/manifest/); frozen-ветка выше не меняется —
+    # спека кладёт его в bundle по-прежнему в «manifest/».
     for parent in Path(__file__).resolve().parents:
-        candidate = parent / "manifest" / "components.json"
+        candidate = (parent / "src" / "bypass_manager"
+                     / "manifest" / "components.json")
         if candidate.is_file():
             return candidate
     raise ManifestError(
-        "manifest/components.json не найден — укажите путь в "
-        f"переменной {MANIFEST_ENV}")
+        "src/bypass_manager/manifest/components.json не найден — укажите "
+        f"путь в переменной {MANIFEST_ENV}")
 
 
 def current_platform_key() -> str | None:

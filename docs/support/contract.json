@@ -27,8 +27,8 @@
         "docs": "apps/bypass-omarchy/README.md"
       }
     },
-    "manifest": "manifest/components.json",
-    "manifest_note": "единый источник версий/хеши компонентов обеих ОС; schema_version 1"
+    "manifest": "src/bypass_manager/manifest/components.json",
+    "manifest_note": "единый источник версий/хеши компонентов обеих ОС; schema_version 1; часть поставки ядра (wheel)"
   },
   "contract": {
     "rpc_table": "docs/CONTRACT.md §5 — ЕДИНЫЙ источник полных таблиц действий (tray 71 + omarchy 85); здесь — только классификация для агентов, таблицы не дублируются",

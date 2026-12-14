@@ -18,9 +18,11 @@ import sys
 from pathlib import Path
 
 from bypass_manager.core.domain.manifest import validate
+from bypass_manager.core.services.manifest import default_manifest_path
 
-DEFAULT_MANIFEST = (Path(__file__).resolve().parent.parent
-                    / "manifest" / "components.json")
+# Аудит d5d0ed4, Q03: манифест — часть пакета; путь из резолвера, а не
+# от корня дерева (файл живёт в src/bypass_manager/manifest/).
+DEFAULT_MANIFEST = default_manifest_path()
 
 
 def _utf8_stdout() -> None:

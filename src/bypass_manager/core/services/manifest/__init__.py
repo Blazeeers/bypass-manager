@@ -6,10 +6,11 @@
 
 from .errors import ManifestError
 from .installer import ComponentInstaller
-from .loader import load_manifest
+from .loader import default_manifest_path, load_manifest
 
 __all__ = [
     "ComponentInstaller",
     "ManifestError",
+    "default_manifest_path",
     "load_manifest",
 ]
