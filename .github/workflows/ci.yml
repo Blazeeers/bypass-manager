@@ -35,7 +35,9 @@ jobs:
         # Аудит c2dbaa8, Q07: packages (ipc-client, updater) входят в линт.
         run: ruff check src tests tools packages
       - name: Валидатор манифеста
-        run: python tools/validate_manifest.py manifest/components.json
+        # Аудит d5d0ed4, Q03: манифест — часть пакета; путь по умолчанию
+        # из резолвера ядра (аргумент не нужен).
+        run: python tools/validate_manifest.py
 
   # Вендоренные приложения (D-016): сьюты живут в своих каталогах и
   # запускаются на своей штатной ОС — tray разрабатывался под Windows
@@ -107,3 +109,38 @@ jobs:
         run: python tools/ci_xray_goldens.py install
       - name: xray -test golden-конфигов
         run: python tools/ci_xray_goldens.py test
+
+  # Аудит d5d0ed4, Q03/Q07: самодостаточность колеса + сквозной запуск
+  # демона. Колеса (ядро + ipc-client) собираются и ставятся в ЧИСТОЕ
+  # окружение (дерево исходников на пути рантайма нет): проверяются манифест
+  # в поставке + импорт + сборка конфигурации (Q03, п. 4) и запуск демона без
+  # simulate с рабочим IPC-обменом (Q07). Транспорт: Unix-сокет (Linux) /
+  # TCP-loopback (Windows) — обе ОС в матрице.
+  wheel-e2e:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Сборка, установка в чистое окружение и проверки
+        shell: bash
+        run: |
+          python -m pip install build
+          python -m build --wheel --outdir dist .
+          python -m build --wheel --outdir dist packages/ipc-client
+          python -m venv clean-venv
+          if [ -x clean-venv/Scripts/python.exe ]; then
+            PY=clean-venv/Scripts/python.exe
+          else
+            PY=clean-venv/bin/python
+          fi
+          "$PY" -m pip install dist/bypass_manager-*.whl \
+            dist/bypass_manager_ipc_client-*.whl
+          "$PY" tools/ci_wheel_check.py
+          "$PY" tools/ci_daemon_e2e.py
