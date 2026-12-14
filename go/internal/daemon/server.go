@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Blazeeers/bypass-manager/go/internal/kernel"
+	"github.com/Blazeeers/bypass-manager/go/internal/observability"
 	"github.com/Blazeeers/bypass-manager/go/internal/protocol"
 	"github.com/Blazeeers/bypass-manager/go/internal/storage"
 	"github.com/Blazeeers/bypass-manager/go/internal/transport"
@@ -37,7 +39,13 @@ type Server struct {
 	connSem  chan struct{}
 	stopOnce sync.Once
 	stopCh   chan struct{}
+
+	log *observability.Logger
 }
+
+// SetLogger устанавливает журнал событий (B04.1: зависимости передаются
+// явно из main).
+func (s *Server) SetLogger(log *observability.Logger) { s.log = log }
 
 // NewServer создаёт сервер в каталоге данных профиля.
 func NewServer(dataDir string) (*Server, error) {
@@ -360,20 +368,38 @@ func join(items []string) string {
 }
 
 // Run блокирует процесс до сигнала остановки (SIGINT/SIGTERM).
-func Run(dataDir string) error {
+// Журнал (observability.Logger) строится в main и передаётся явно (B04.1);
+// nil допустим — событийная запись тогда отключена.
+func Run(dataDir string, log *observability.Logger) error {
 	server, err := NewServer(dataDir)
 	if err != nil {
 		return err
 	}
+	server.SetLogger(log)
 	if err := server.Start(); err != nil {
 		return fmt.Errorf("демон не запущен: %w", err)
 	}
-	fmt.Fprintf(os.Stderr, "bypass-manager: демон запущен, профиль %s\n", server.profileID)
+	server.emit(observability.Event{
+		OperationID: "lifecycle", ModuleID: "daemon", Generation: 1,
+		ResultCode: observability.CodeOK,
+	}, "daemon.started")
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 	<-sigCh
 	server.Stop()
 	// Даем accept-циклу завершиться.
 	time.Sleep(50 * time.Millisecond)
+	server.emit(observability.Event{
+		OperationID: "lifecycle", ModuleID: "daemon", Generation: 1,
+		ResultCode: observability.CodeOK,
+	}, "daemon.stopped")
 	return nil
+}
+
+// emit выводит событие журнала, если журнал установлен.
+func (s *Server) emit(ev observability.Event, msg string) {
+	if s.log == nil {
+		return
+	}
+	s.log.Log(context.Background(), ev, msg)
 }

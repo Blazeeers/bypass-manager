@@ -11,22 +11,37 @@ Python-реализация (`src/`, `packages/`, `apps/`) сохранена б
 
 ## Текущее состояние
 
-Реализовано (этап подготовки):
+Реализовано (каркас + фаза B плана docs/GO-PLAN.md):
 
-- `cmd/bypass-manager` — точка входа: команды `version`, `help`, коды выхода
-  (0 — успех, 2 — неверные аргументы);
+- `cmd/bypass-manager` — точка входа: команды `version`, `help`, `serve`
+  (демон JSON-RPC API v1); коды выхода (0 — успех, 2 — неверные аргументы);
+- `cmd/devcheck` — проверочные команды (GO-PLAN §6): реализована `arch`
+  (границы импортов); остальные подкоманды появляются по карточкам плана;
 - `internal/buildinfo` — сведения о сборке (версия `dev`, commit, версия API,
-  ОС, архитектура, версия Go); ldflags-переменные задокументированы в пакете.
+  ОС, архитектура, версия Go); ldflags-переменные задокументированы в пакете;
+- `internal/protocol`, `internal/transport`, `internal/kernel`,
+  `internal/storage`, `internal/daemon`, `internal/client` — каркас ядра
+  (этап 2 ROADMAP, см. docs/go/STATUS.md);
+- `internal/depguard` — правила границ импортов и разбор графа `go list`;
+- `internal/observability` — структурированные события (ограниченный набор
+  атрибутов) и маскирование секретов (карточка B04);
+- `internal/testkit` — изоляция профилей/каналов/среды/часов, помощник из
+  тестового бинарника (карточка B03);
+- `tests/integration` — интеграционные тесты (build-tag `integration`).
 
-Остальные каталог целевой структуры (`internal/domain`, `internal/kernel`,
-`internal/daemon`, `internal/protocol`, `internal/rpc`, `internal/transport`,
-`internal/client`, `internal/supervisor`, `internal/worker`, `internal/storage`,
-`internal/migration`, `internal/platform`, `internal/update`,
-`internal/observability`, `internal/testkit`, `cmd/bypass-ctl`,
-`cmd/bypass-updater`, `cmd/devcheck`, `sdk/`, `tests/`, `packaging/`,
-`scripts/`, `fixtures/`) **пока не созданы**: пустые Go-пакеты не плодим,
-создаём по мере появления функциональности. Целевая структура зафиксирована
-в [docs/go/ARCHITECTURE.md](../docs/go/ARCHITECTURE.md).
+Остальные каталоги целевой структуры (`internal/domain`, `internal/rpc`,
+`internal/supervisor`, `internal/worker`, `internal/migration`,
+`internal/platform`, `internal/update`, `cmd/bypass-ctl`,
+`cmd/bypass-updater`, `sdk/`, `packaging/`) **пока не созданы**: пустые
+Go-пакеты не плодим, создаём по мере появления функциональности. Целевая
+структура зафиксирована в [docs/go/ARCHITECTURE.md](../docs/go/ARCHITECTURE.md).
+
+## Зависимости и лицензии
+
+Внешних зависимостей нет: только стандартная библиотека и пакеты модуля.
+Лицензия проекта — MIT (корневой LICENSE). CI (задание `deps`) роняет
+сборку при появлении внешнего модуля без записи лицензии — при добавлении
+зависимости обновите этот раздел и `.github/workflows/go-ci.yml`.
 
 ## Сборка и тесты
 
@@ -37,6 +52,7 @@ go build ./...
 go test -count=1 ./...
 go run ./cmd/bypass-manager version
 go run ./cmd/bypass-manager help
+go run ./cmd/devcheck arch        # границы импортов (GO-PLAN §6)
 ```
 
 Форматирование — `gofmt` (проверка `gofmt -l .` должна быть пустой).

@@ -12,6 +12,7 @@ import (
 
 	"github.com/Blazeeers/bypass-manager/go/internal/buildinfo"
 	"github.com/Blazeeers/bypass-manager/go/internal/daemon"
+	"github.com/Blazeeers/bypass-manager/go/internal/observability"
 )
 
 const usageText = `bypass-manager — ядро (сборка разработки, миграция с Python).
@@ -45,11 +46,11 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "bypass-manager serve: укажите -data-dir")
 		return 2
 	}
-	if err := daemon.Run(*dataDir); err != nil {
+	log := observability.New(stderr)
+	if err := daemon.Run(*dataDir, log); err != nil {
 		fmt.Fprintln(stderr, "bypass-manager serve:", err)
 		return 1
 	}
-	fmt.Fprintln(stdout, "bypass-manager: демон остановлен")
 	return 0
 }
 

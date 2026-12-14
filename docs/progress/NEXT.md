@@ -5,35 +5,33 @@
 
 ## Текущая цель
 
-Фаза A закрыта (A01–A06 VERIFIED). Следующая — фаза B (инструменты Go и CI):
-B01 (Go-модуль и точки входа — каркас уже есть в go/, проверить по приёмке
-B01), затем B02 (CI), B03 (devcheck), B04 (диагностика без секретов).
+Фаза B закрыта (B01–B04 VERIFIED). Следующая — фаза C (сквозной прототип):
+C01 (строгий кодек — каркас internal/protocol есть, проверить по приёмке
+C01: fuzz, дубли ключей, границы кадра), затем C02–C06.
 
 ## Последние проверенные ID
 
-A01 — VERIFIED 14.12.2026 (артефакты созданы, ссылки проверены).
-A02 — VERIFIED 14.12.2026 (docs/baseline.md, отчёты в
-artifacts/62589c5/windows/A02/).
-A03 — VERIFIED 14.12.2026 (requirements.md + parity.tsv 356 строк, три
-контура API сверены, все дочерние проходы закрыты).
-A04 — VERIFIED 14.12.2026 (architecture.md, threat-model.md, ADR-016,
-15 ADR обновлены под план).
-A05 — VERIFIED 14.12.2026 (fixtures/legacy: 25 сценариев, детерминизм,
-самтест подмены поля).
-A06 — VERIFIED 14.12.2026 (docs/performance/baseline.md, 2 прогона).
+A01–A06 — VERIFIED 14.12.2026 (см. git log 5c2e6d7).
+B01 — VERIFIED 14.12.2026 (go env, version, пустой кэш, cross-build,
+go.mod/go.sum не изменены).
+B02 — VERIFIED 14.12.2026 (go-ci.yml: независимые задания, теги, лицензии/
+секреты/версии; depguard: тест ловит domain→storage на временном графе).
+B03 — VERIFIED 14.12.2026 (devcheck arch: реальный модуль 13 рёбер/0
+нарушений, временный граф — fail; testkit: изоляция, помощник, kill).
+B04 — VERIFIED 14.12.2026 (observability: атрибуты, маскирование, StableCode,
+отказ записи; smoke serve — событие daemon.started в stderr).
 Отложенные проверки: A01.3 — маршрут README в новом сеансе без истории чата;
 A02 — повтор снимка; omarchy-сьют на Linux VM; xray-золотые (сеть — решение
 владельца от 14.12.2026); A05 — корпус transfer/xrayconfig/secrets;
-A06 — idle-замеры на VM.
+A06 — idle-замеры на VM; B01 — воспроизводимость сборки на Linux (CI/VM);
+B04 — скан распакованного архива (при появлении диагностических архивов).
 
 ## Незакоммиченные правки
 
-Нет — фаза A закоммичена (см. git log). Состав коммита: новые docs/GO-PLAN.md,
-docs/index.md, docs/baseline.md, docs/requirements.md, docs/architecture.md,
-docs/threat-model.md, docs/performance/baseline.md, docs/progress/,
-docs/go/adr/ADR-016-plugins.md, CONTRIBUTING.md, SECURITY.md, fixtures/legacy/;
-изменены .gitignore, QWEN.md, docs/go/README.md, docs/go/adr/ADR-001..015,
-go/README.md, go/contracts/parity.tsv.
+Фаза B (коммит готовится): новые go/internal/depguard/, go/internal/observability/,
+go/internal/testkit/, go/cmd/devcheck/; изменены .github/workflows/go-ci.yml,
+go/internal/daemon/server.go, go/cmd/bypass-manager/main.go, go/README.md,
+docs/progress/.
 
 ## Открытые риски
 
