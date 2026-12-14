@@ -4,9 +4,9 @@
 // результат, путь к очищенному логу. Нулевое число выбранных тестов и пропуск
 // обязательного сценария считаются незавершённой проверкой.
 //
-// Реализовано на этапе B03: arch. Остальные подкоманды появляются по карточкам
-// плана (contracts — C01, smoke — C05, bench — C06, recovery — D08, parity —
-// E08, package — I01, acceptance — K01) и до этого возвращают ненулевой код.
+// Реализовано: arch (B03), parity (E08). Остальные подкоманды появляются по
+// карточкам плана (contracts — C01, smoke — C05, bench — C06, recovery — D08,
+// package — I01, acceptance — K01) и до этого возвращают ненулевой код.
 package main
 
 import (
@@ -109,10 +109,16 @@ func run(args []string, stdout io.Writer, stderr io.Writer) int {
 	name, rest := args[0], args[1:]
 	start := time.Now()
 	switch name {
-	case "arch":
-		rep, err := cmdArch(rest, stdout)
+	case "arch", "parity":
+		var rep report
+		var err error
+		if name == "arch" {
+			rep, err = cmdArch(rest, stdout)
+		} else {
+			rep, err = cmdParity(rest, stdout)
+		}
 		if err != nil {
-			fmt.Fprintln(stderr, "devcheck arch:", err)
+			fmt.Fprintln(stderr, "devcheck", name+":", err)
 			return 2
 		}
 		rep.Duration = time.Since(start).Round(time.Millisecond).String()
