@@ -5,33 +5,34 @@
 
 ## Текущая цель
 
-Фаза B закрыта (B01–B04 VERIFIED). Следующая — фаза C (сквозной прототип):
-C01 (строгий кодек — каркас internal/protocol есть, проверить по приёмке
-C01: fuzz, дубли ключей, границы кадра), затем C02–C06.
+Фазы A, B, C закрыты. Следующая — фаза D (состояние и восстановление):
+начать с модели переходов (D01 чистые переходы состояний), затем подключение
+хранения и реальных процессов (D02–D08). Вход D: «Начинать с модели переходов,
+затем подключить хранение и реальные процессы».
 
 ## Последние проверенные ID
 
-A01–A06 — VERIFIED 14.12.2026 (см. git log 5c2e6d7).
-B01 — VERIFIED 14.12.2026 (go env, version, пустой кэш, cross-build,
-go.mod/go.sum не изменены).
-B02 — VERIFIED 14.12.2026 (go-ci.yml: независимые задания, теги, лицензии/
-секреты/версии; depguard: тест ловит domain→storage на временном графе).
-B03 — VERIFIED 14.12.2026 (devcheck arch: реальный модуль 13 рёбер/0
-нарушений, временный граф — fail; testkit: изоляция, помощник, kill).
-B04 — VERIFIED 14.12.2026 (observability: атрибуты, маскирование, StableCode,
-отказ записи; smoke serve — событие daemon.started в stderr).
-Отложенные проверки: A01.3 — маршрут README в новом сеансе без истории чата;
-A02 — повтор снимка; omarchy-сьют на Linux VM; xray-золотые (сеть — решение
-владельца от 14.12.2026); A05 — корпус transfer/xrayconfig/secrets;
-A06 — idle-замеры на VM; B01 — воспроизводимость сборки на Linux (CI/VM);
-B04 — скан распакованного архива (при появлении диагностических архивов).
+A01–A06 — VERIFIED 14.12.2026 (git log 5c2e6d7).
+B01–B04 — VERIFIED 14.12.2026 (git log 6e1a945).
+C01 — VERIFIED (6e75409): кодек проверен fuzz'ом, паника на '}' починена,
+  эталоны hello/health.
+C02 — BLOCKED: каркас транспорта готов, многопользовательская проверка и
+  устаревший endpoint требуют Linux VM с двумя пользователями (H02/H03).
+C03 — VERIFIED (597fd33): bypass-ctl, коды выхода, integration с бинарником.
+C04 — VERIFIED (f7e622a): индекс capability→модуль, модуль сводки, счётчики.
+C05 — VERIFIED (2848029): worker (протокол, Runner, режимы сбоя, integration).
+C06 — VERIFIED: ADR-017 (in-process ~100 нс vs worker ~11 мс; таблица размещения).
+Отложенные проверки: A01.3 (маршрут в новом сеансе); A02 (повтор снимка);
+omarchy-сьют на Linux VM; xray-золотые (сеть); A05 (корпус transfer/xrayconfig/
+secrets); A06 (idle на VM); B01 (воспроизводимость на Linux); B04 (скан архива);
+C02 (Linux VM); C06 (долгоживущий worker — D05).
 
 ## Незакоммиченные правки
 
-Фаза B (коммит готовится): новые go/internal/depguard/, go/internal/observability/,
-go/internal/testkit/, go/cmd/devcheck/; изменены .github/workflows/go-ci.yml,
-go/internal/daemon/server.go, go/cmd/bypass-manager/main.go, go/README.md,
-docs/progress/.
+C06 (коммит готовится): новые go/internal/worker/bench_c06_test.go,
+docs/go/adr/ADR-017-worker-placement.md; изменены go/internal/worker/worker_test.go
+(helper эхо-ит задание для сверки результата), docs/progress/. Карточки C01,
+C03, C04, C05 закоммичены ранее (6e75409, 597fd33, f7e622a, 2848029).
 
 ## Открытые риски
 

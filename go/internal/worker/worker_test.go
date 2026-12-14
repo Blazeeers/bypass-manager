@@ -40,8 +40,9 @@ func runWorkerHelper(mode string) {
 	case "ok":
 		send(map[string]any{"type": TypeReady, "v": ProtocolVersion})
 		m := readRun()
+		// Эхо задания — тот же результат, что in-process diag (C06.1).
 		send(map[string]any{"type": TypeResult, "launch_id": m["launch_id"],
-			"report": map[string]any{"status": "ok"}})
+			"report": map[string]any{"status": "ok", "echo": m["task"]}})
 		for in.Scan() {
 		} // ждём закрытия stdin (shutdown)
 		os.Exit(0)
