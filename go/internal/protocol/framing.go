@@ -148,6 +148,9 @@ func scanDuplicateKeys(text []byte) *Error {
 		case '[':
 			expectKey = false
 		case '}':
+			if len(stack) == 0 {
+				return ParseError("несбалансированный '}': нет открывающего объекта")
+			}
 			stack = stack[:len(stack)-1]
 			expectKey = false
 		case ']':
