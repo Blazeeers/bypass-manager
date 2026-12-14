@@ -144,3 +144,37 @@ def test_u09_late_repeat_after_rollback_does_not_reinstall(
     res = u.install("ab", "B", "1.0.0")
     assert res["phase"] == "rolled_back"
     assert (install / "marker").read_text() == "A"
+
+
+def test_u01_rollback_recovery_two_launches(tmp_path: Path) -> None:
+    """Аудит 80dec1f, U01: восстановление после прерванного отката выдерживает
+    ДВА последовательных запуска — статус совпадает с данными на диске (а не
+    с устаревшим аргументом/подтверждённой записью)."""
+    install = tmp_path / "install"
+    install.mkdir()  # пустой install — откат прерван до переименований
+    backup = tmp_path / "backup"
+    backup.mkdir()
+    (backup / "marker").write_text("A")
+    (tmp_path / "backup.sha256").write_text(compute_checksum(backup))
+    (tmp_path / "transaction.json").write_text(json.dumps({
+        "transaction_id": "tx-1", "operation_id": "undo", "release_id": "B",
+        "phase": "rolling_back", "previous_version": "1.0.0",
+        "version": "2.0.0"}))
+    (tmp_path / "committed.json").write_text(json.dumps({
+        "transaction_id": "tx-0", "operation_id": "ab", "release_id": "B",
+        "phase": "committed", "previous_version": "1.0.0",
+        "version": "2.0.0"}))
+    # Первый запуск: восстановление завершает откат (install=A, устаревшая
+    # подтверждённая запись очищена).
+    u1 = Updater(data_dir=tmp_path, active_version="2.0.0",
+                 coordinator=NullCoordinator(),
+                 release_source=SimulatedReleaseSource(tmp_path / "rel"))
+    assert (install / "marker").read_text() == "A"
+    assert u1.status()["active_version"] == "1.0.0"
+    assert not (tmp_path / "committed.json").exists()
+    # Второй запуск: статус совпадает с данными на диске, а не с аргументом.
+    u2 = Updater(data_dir=tmp_path, active_version="2.0.0",
+                 coordinator=NullCoordinator(),
+                 release_source=SimulatedReleaseSource(tmp_path / "rel"))
+    assert u2.status()["active_version"] == "1.0.0"
+    assert (install / "marker").read_text() == "A"

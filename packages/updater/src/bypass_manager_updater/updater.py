@@ -273,6 +273,14 @@ class Updater:
         # статус противоречит данным на диске (на диске B, в статусе A).
         if self._last_committed is not None and self._last_committed.version:
             self._active_version = self._last_committed.version
+        # Аудит 80dec1f, U01: для завершённого отката (rolled_back) активная
+        # версия — цель отката (previous_version), а не устаревший аргумент;
+        # иначе второй запуск после восстановления отката давал статус,
+        # расходящийся с данными на диске.
+        if self._transaction is not None and \
+                self._transaction.phase == PHASE_ROLLED_BACK and \
+                self._transaction.previous_version:
+            self._active_version = self._transaction.previous_version
         if self._transaction is None:
             return
         phase = self._transaction.phase
@@ -322,12 +330,14 @@ class Updater:
         # (switching/verifying/backed_up) восстанавливается из резерва
         # ПОПЫТКИ (установка до попытки); прерванный откат (rolling_back /
         # committed при пустом install) — из подтверждённой копии.
-        if tx.phase in (PHASE_SWITCHING, PHASE_VERIFYING, PHASE_BACKED_UP):
-            backup_dir = self._attempt_backup_dir
-            checksum_path = self._attempt_checksum_path
-        else:
+        is_rollback = tx.phase not in (PHASE_SWITCHING, PHASE_VERIFYING,
+                                       PHASE_BACKED_UP)
+        if is_rollback:
             backup_dir = self._backup_dir
             checksum_path = self._backup_checksum_path
+        else:
+            backup_dir = self._attempt_backup_dir
+            checksum_path = self._attempt_checksum_path
         backup_ok = backup_dir.exists() and checksum_path.exists()
         if backup_ok:
             try:
@@ -345,6 +355,16 @@ class Updater:
                 tx.error = None
                 tx.finished_at = time.time()
                 self._save_transaction(tx)
+                # Аудит 80dec1f, U01: после прерванного отката подтверждённая
+                # запись (откатываемая версия) устарела — очищаем, иначе при
+                # следующем запуске статус берётся из неё и расходится с
+                # данными на диске. При прерванной публикации подтверждённая
+                # запись — предыдущая версия, она сохраняется.
+                if is_rollback and self._committed_path.exists():
+                    try:
+                        self._committed_path.unlink()
+                    except OSError:
+                        pass
                 return
             except (UpdateError, OSError):
                 pass
@@ -765,6 +785,11 @@ class Updater:
         was_committed = transaction.phase == PHASE_COMMITTED
         backup_path = self._backup_dir
         self._set_phase(transaction, PHASE_ROLLING_BACK)
+        # Аудит 80dec1f, U01/U05: намерение отката сохраняется на диск ДО
+        # изменения пути — гибель между переименованиями оставляет журнал в
+        # ``rolling_back``, и восстановление завершает откат, а не принимает
+        # полновосстановленный install за подтверждённую версию.
+        self._save_transaction(transaction)
         try:
             # Аудит d5d0ed4, U05: ручной откат восстанавливает ПОДТВЕРЖДЁННУЮ
             # копию (backup) — цель предыдущей успешной установки.
