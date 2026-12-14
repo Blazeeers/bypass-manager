@@ -78,7 +78,8 @@ class TestAuditC2dbaa8UpdaterServer:
         try:
             sock_b.sendall(_encode(
                 {"jsonrpc": "2.0", "id": 1, "method": "updater.hello",
-                 "params": {"api_versions": [99]}}))
+                 "params": {"client": "t", "client_version": "1",
+                            "api_versions": [99]}}))
             server._handle(sock_a)  # завершится после отказа
             sock_a.close()
             raw = b""
@@ -93,6 +94,33 @@ class TestAuditC2dbaa8UpdaterServer:
                 pass
             resp = json.loads(raw.decode().split("\n")[0])
             assert resp["error"]["data"]["kind"] == "API_INCOMPATIBLE"
+        finally:
+            sock_a.close()
+            sock_b.close()
+
+    def test_u11_incomplete_hello_rejected(self, server) -> None:
+        # Аудит 80dec1f, U11: hello без client/client_version отвергается
+        # (полнота контракта рукопожатия), а не принимается по одному
+        # api_versions — раньше такой hello проходил согласование.
+        sock_a, sock_b = socket.socketpair()
+        try:
+            sock_b.sendall(_encode(
+                {"jsonrpc": "2.0", "id": 1, "method": "updater.hello",
+                 "params": {"api_versions": [1]}}))
+            server._handle(sock_a)  # завершится после отказа
+            sock_a.close()
+            raw = b""
+            sock_b.settimeout(1.0)
+            try:
+                while True:
+                    chunk = sock_b.recv(65536)
+                    if not chunk:
+                        break
+                    raw += chunk
+            except OSError:
+                pass
+            resp = json.loads(raw.decode().split("\n")[0])
+            assert resp["error"]["data"]["kind"] == "INVALID_PARAMS"
         finally:
             sock_a.close()
             sock_b.close()

@@ -251,7 +251,8 @@ class TestAuditD5d0ed4UpdaterServerToken:
         # TCP-loopback: hello с верным токеном проходит рукопожатие.
         server = UpdaterServer(setup_a(tmp_path), tmp_path)
         server._token = "secret"
-        resp = self._hello(server, {"api_versions": [1], "token": "secret"})
+        resp = self._hello(server, {"client": "t", "client_version": "1",
+                                    "api_versions": [1], "token": "secret"})
         assert resp["result"]["api_version"] == 1
 
     def test_c07_token_not_in_log_output(self, tmp_path: Path) -> None:

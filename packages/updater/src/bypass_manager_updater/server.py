@@ -289,6 +289,23 @@ class UpdaterServer:
             # общей версии получает отказ ДО любых изменений, а не успех с
             # заведомо чужой версией.
             params = msg.get("params") or {}
+            # Аудит 80dec1f, U11: полнота контракта рукопожатия — client и
+            # client_version обязательны (зеркало _COMMON_HELLO_PARAMS
+            # реестра ядра); hello без них отвергается до согласования версии.
+            # Канал (channel) — специфика демона (команды/события), у
+            # обновлятора каналов IPC нет, поэтому здесь не требуется.
+            client = params.get("client")
+            client_version = params.get("client_version")
+            if not isinstance(client, str) or not client.strip() \
+                    or not isinstance(client_version, str) \
+                    or not client_version.strip():
+                conn.send({"jsonrpc": "2.0", "id": msg.get("id"),
+                           "error": {"code": -32602,
+                                     "message": "поля client и "
+                                                "client_version — "
+                                                "непустые строки",
+                                     "data": {"kind": "INVALID_PARAMS"}}})
+                return
             api_versions = params.get("api_versions") or []
             common = [v for v in api_versions
                       if isinstance(v, int) and not isinstance(v, bool)
