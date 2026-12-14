@@ -12,12 +12,12 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Barrier
 
+from bypass_manager_updater import NullCoordinator, SimulatedReleaseSource, Updater
+from bypass_manager_updater.updater import compute_checksum
+
 from bypass_manager.daemon.context import DaemonCore
 from bypass_manager.daemon.errors import IpcError
 from bypass_manager.daemon.handlers import HANDLERS
-from bypass_manager_updater import (NullCoordinator, SimulatedReleaseSource,
-                                    Updater)
-from bypass_manager_updater.updater import compute_checksum
 
 
 def test_n10_panic_survives_restart_abort(tmp_path: Path) -> None:

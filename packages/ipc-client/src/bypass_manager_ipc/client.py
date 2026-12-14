@@ -345,4 +345,11 @@ class _EventStream:
                             f"разрыв последовательности событий: ожидалось "
                             f"{self._after_seq + 1}, получено {seq}")
                     self._after_seq = seq
+                # Аудит 80dec1f, N11: тема ``resync_required`` — сигнал
+                # перечитать снимок (демон подменяет им чрезмерное событие),
+                # а не рядовое событие: приложение получает снимок через
+                # ``on_resync``, обычный обработчик его не видит.
+                if params.get("topic") == "resync_required":
+                    self._resync_snapshot()
+                    continue
                 self._callback(params)
