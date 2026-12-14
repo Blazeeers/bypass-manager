@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"sync"
+	"time"
 
 	"github.com/Blazeeers/bypass-manager/go/internal/protocol"
 	"github.com/Blazeeers/bypass-manager/go/internal/transport"
@@ -60,6 +61,10 @@ func (c *Client) Token(dataDir string) string {
 
 // Close закрывает соединение.
 func (c *Client) Close() error { return c.conn.Close() }
+
+// SetDeadline устанавливает предел на чтение и запись соединения (C03.1:
+// deadline на чтение и запись; истечение — ошибка в пределах вызова).
+func (c *Client) SetDeadline(t time.Time) error { return c.conn.SetDeadline(t) }
 
 // Call отправляет запрос и ждёт ответ с тем же id (однопоточное
 // использование соединения).

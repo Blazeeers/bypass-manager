@@ -19,8 +19,8 @@ B02	VERIFIED	5c2e6d7	local	.github/workflows/go-ci.yml go/internal/depguard/	н�
 B03	VERIFIED	5c2e6d7	local	go/cmd/devcheck/ go/internal/testkit/	arch по реальному модулю (13 рёбер, 0 нарушений); временный граф с domain→storage — fail; неизвестная/нереализованная команда — exit 2; параллельные прогоны без общих путей	14.12.2026	подкоманды contracts/smoke/bench/recovery/parity/package/acceptance — по карточкам C01/C05/C06/D08/E08/I01/K01	B04
 B04	VERIFIED	5c2e6d7	local	go/internal/observability/ go/internal/daemon/server.go go/cmd/bypass-manager/main.go	ограниченный набор атрибутов события; маскирование DTO/URL; StableCode; отказ записи не прерывает; smoke serve — событие в stderr	14.12.2026	скан распакованного архива — при появлении диагностических архивов	C01
 C01	VERIFIED	6e1a945	local	go/internal/protocol/ contracts/ipc/v1/examples/	fuzz FuzzFrame 20s+ (877k execs, без падений); нарезка кадра на каждой позиции; граница размера; починена паника на несбалансированной '}' (scanDuplicateKeys); эталоны hello/health	14.12.2026	-	C02
-C02	TODO	-	local	-	-	-	-	C01
-C03	TODO	-	local	-	-	-	-	C02
-C04	TODO	-	local	-	-	-	-	C03
+C02	BLOCKED	6e75409	local	go/internal/transport/ (каркас)	блокировка профиля (TestDaemonProfileLock), endpoint.json, unix/tcp	каркас готов; многопользовательская проверка и устаревший endpoint — требуют Linux VM с двумя тестовыми пользователями	Linux VM + 2 пользователя (H02/H03)	C03
+C03	VERIFIED	6e1a945	local	go/cmd/bypass-ctl/ go/internal/client/client.go	version/status JSON; коды выхода 0/1/2/3/4 документированы; integration: реальный бинарник читает данные демона, демон недоступен — код 1; SetDeadline	14.12.2026	пути несовместимости (3) и тайм-аут после hello (4) — по дизайну, автоматом на этой машине не триггерятся	C04
+C04	ACTIVE	-	local	-	-	-	-	C03
 C05	TODO	-	local	-	-	-	-	C04
 C06	TODO	-	local	-	-	-	-	C05
