@@ -323,7 +323,14 @@ class UpdaterServer:
             # рукопожатия сверяются ДО вызова. Обновлятор не объявляет
             # возможностей (capability=null у его методов), поэтому
             # требование любой возможности — Недостающая (отказ до изменений).
-            required = params.get("required") or []
+            # Аудит 2f60ff8, U11: тип проверяется ДО подстановки —
+            # ``params.get("required") or []`` стирал разницу между
+            # false/{}/0/"" и пустым массивом (любой falsy принимался).
+            # Реестр (_COMMON_HELLO_PARAMS) помечает required как массив
+            # строк; клиент всегда шлёт массив — отсутствие поля
+            # отвергается так же, как неверный тип. Пустой массив —
+            # корректный положительный случай.
+            required = params.get("required")
             if not isinstance(required, list) or \
                     not all(isinstance(c, str) for c in required):
                 conn.send({"jsonrpc": "2.0", "id": msg.get("id"),

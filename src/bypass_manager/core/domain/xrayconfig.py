@@ -205,29 +205,51 @@ def resolve_prefix_collisions(cfg: dict,
     # та же запись совпадает со служебным выходом. Шире прежнего точного
     # ``t in selector_entries``: короткий селектор «b» захватывает ноду
     # «b1» и сервис «b1-direct» (аудит 57cf174, R01).
-    colliding = [t for t in node_tags
-                 if any(_prefix_captures(s, t)
-                        and any(_prefix_captures(s, st)
-                                for st in service_tags)
-                        for s in selector_entries)]
+    service_colliding = [t for t in node_tags
+                         if any(_prefix_captures(s, t)
+                                and any(_prefix_captures(s, st)
+                                        for st in service_tags)
+                                for s in selector_entries)]
+    # Аудит 2f60ff8, N09: запись селектора, ТОЧНО совпадающая с нодой,
+    # затягивает по префиксу и другие ноды (Xray сопоставляет selector по
+    # ПРЕФИКСУ среди всех выходов): группа «b1» включает «b10» — лишний
+    # адресат. Такая нода получает внутренний тег, который НЕ захватывается
+    # префиксом ни одной записи селектора (и не захватывает служебные
+    # выходы) — «b10-internal» всё ещё начинается с «b1», поэтому кандидат
+    # с префиксом «n-».
+    node_captured = {t for t in node_tags
+                     if any(s != t and t.startswith(s) and s in node_set
+                            for s in selector_entries)}
+    colliding = list(dict.fromkeys(service_colliding + sorted(node_captured)))
     if not colliding and not risky:
         return list(node_tags), warnings
 
     used = set(all_tags)
     renames: dict[str, str] = {}
+
+    def _free(candidate: str) -> bool:
+        return candidate not in used and \
+            not any(s.startswith(candidate) for s in service_tags) and \
+            not any(candidate.startswith(s) for s in selector_entries)
+
     for t in colliding:
-        base = f"{t}-internal"
-        candidate = base
+        candidate = f"{t}-internal"
+        if not _free(candidate):
+            candidate = f"n-{t}"
         suffix = 2
-        while (candidate in used
-               or any(s.startswith(candidate) for s in service_tags)):
-            candidate = f"{base}-{suffix}"
+        while not _free(candidate):
+            candidate = f"n-{t}-{suffix}"
             suffix += 1
         used.add(candidate)
         renames[t] = candidate
+        if t in node_captured and t not in service_colliding:
+            reason = ("запись селектора затягивает ноду по префиксу: Xray "
+                      "включил бы её в группу помимо намеченной ноды")
+        else:
+            reason = ("префикс служебного выхода: Xray затянул бы её в "
+                      "группу и пустил бы трафик напрямую")
         warnings.append(
-            f"нода «{t}» — префикс служебного выхода: Xray затянул бы его в "
-            f"группу и пустил бы трафик напрямую. Присвоен внутренний тег "
+            f"нода «{t}» — {reason}. Присвоен внутренний тег "
             f"«{candidate}»")
 
     def _rename(value):

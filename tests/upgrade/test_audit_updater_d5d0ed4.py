@@ -249,10 +249,13 @@ class TestAuditD5d0ed4UpdaterServerToken:
 
     def test_c07_hello_with_token_accepted(self, tmp_path: Path) -> None:
         # TCP-loopback: hello с верным токеном проходит рукопожатие.
+        # Аудит 2f60ff8, U11: required — обязательное поле реестра
+        # (_COMMON_HELLO_PARAMS); положительный случай — пустой массив.
         server = UpdaterServer(setup_a(tmp_path), tmp_path)
         server._token = "secret"
         resp = self._hello(server, {"client": "t", "client_version": "1",
-                                    "api_versions": [1], "token": "secret"})
+                                    "api_versions": [1], "required": [],
+                                    "token": "secret"})
         assert resp["result"]["api_version"] == 1
 
     def test_c07_token_not_in_log_output(self, tmp_path: Path) -> None:

@@ -54,6 +54,12 @@ BACKUP_DIRNAME = "backup"
 #: Фазы публикации, прерванные аварией: установка может быть пуста.
 _INTERRUPTIBLE_PUBLISH = (PHASE_BACKED_UP, PHASE_SWITCHING, PHASE_VERIFYING)
 
+#: Срок гарантии идемпотентности operation_id (аудит 2f60ff8, U09):
+#: результат команды хранится в журнале операций независимо от последней
+#: попытки — запоздалый точный повтор в пределах срока возвращает сохранённый
+#: результат, а не исполняет установку заново.
+IDEMPOTENCY_WINDOW_SECONDS = 24 * 3600.0
+
 
 def _dir_has_files(path: Path) -> bool:
     """Есть ли в каталоге (рекурсивно) хотя бы один файл (аудит c2dbaa8, U02)."""
@@ -171,6 +177,11 @@ class Transaction:
     #: U09): тот же operation_id с иным allow_interrupt — конфликт, а не
     #: повтор (раньше согласие упускалось и повтор возвращал старый успех).
     allow_interrupt: bool = False
+    #: Отказ возобновления соединения после коммита (аудит 2f60ff8, U07):
+    #: файлы обновлены, соединение не восстановлено — диагностический
+    #: результат хранится в транзакции (виден в статусе), а не теряется
+    #: внутри ответа координатора.
+    resume_error: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {"transaction_id": self.transaction_id,
@@ -181,7 +192,8 @@ class Transaction:
                 "previous_version": self.previous_version,
                 "version": self.version,
                 "running_version": self.running_version,
-                "allow_interrupt": self.allow_interrupt}
+                "allow_interrupt": self.allow_interrupt,
+                "resume_error": self.resume_error}
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Transaction:
@@ -196,7 +208,8 @@ class Transaction:
                    previous_version=str(data.get("previous_version", "")),
                    version=str(data.get("version", "")),
                    running_version=str(data.get("running_version", "")),
-                   allow_interrupt=bool(data.get("allow_interrupt", False)))
+                   allow_interrupt=bool(data.get("allow_interrupt", False)),
+                   resume_error=data.get("resume_error"))
 
 
 class Updater:
@@ -230,6 +243,10 @@ class Updater:
         self._attempt_backup_dir = self._data_dir / "backup.attempt"
         self._attempt_checksum_path = \
             self._data_dir / "backup.attempt.sha256"
+        # Аудит 2f60ff8, U09: журнал операций — результат с отпечатком
+        # параметров по operation_id независимо от последней попытки
+        # (срок гарантии идемпотентности).
+        self._operations_path = self._data_dir / "operations.json"
         # Аудит c2dbaa8, U03: единый владелец операций установки и отката на
         # каталог — install и rollback не могут исполняться одновременно.
         self._op_lock = threading.Lock()
@@ -287,6 +304,12 @@ class Updater:
         phase = self._transaction.phase
         if phase == PHASE_COMMITTED:
             if self._install_dir.exists() and _dir_has_files(self._install_dir):
+                # Аудит 2f60ff8, U05: журнал committed, а запись устарела —
+                # авария между записью журнала и переключением записи.
+                # Завершаем фиксацию под владением каталога ДО разрешения
+                # версии: иначе откат берёт устаревшую цель.
+                self._complete_commit_record_locked(self._transaction)
+                self._last_committed = self._load_committed()
                 if self._transaction.version:
                     self._active_version = self._transaction.version
                 if self._last_committed is None:
@@ -297,6 +320,60 @@ class Updater:
                 self._recover_interrupted_locked()
         elif phase in _INTERRUPTIBLE_PUBLISH or phase == PHASE_ROLLING_BACK:
             self._recover_interrupted_locked()
+
+    def _generation_manifest_path(self) -> Path:
+        """Манифест поколения копии (sidecar вне каталога — сумма каталога
+        считается ДО манифеста и не должна его включать)."""
+        return self._data_dir / "backup.generation.json"
+
+    def _read_generation_manifest(self) -> dict[str, Any] | None:
+        """Манифест поколения; битый/отсутствующий — None (пропуск сверки)."""
+        try:
+            data = json.loads(self._generation_manifest_path().read_text(
+                encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        return data if isinstance(data, dict) else None
+
+    def _complete_commit_record_locked(self,
+                                       transaction: Transaction | None) -> None:
+        """Завершение фиксации под владением каталога (занят — пропуск)."""
+        if not self._catalog_lock.try_acquire():
+            return
+        try:
+            self._complete_commit_record(transaction)
+        finally:
+            self._catalog_lock.release()
+
+    def _complete_commit_record(self, transaction: Transaction | None) -> None:
+        """Завершить прерванную фиксацию поколения (аудит 2f60ff8, U05).
+
+        Журнал ``committed``, а запись (committed.json) устарела — авария
+        между записью журнала и переключением записи. Перенос поколения мог
+        уже состояться: promotion идемпотентен (манифест в каталоге
+        идентифицирует поколение). Переключение записи — последний шаг;
+        после завершения цель отката и копия согласованы. Легаси-каталог
+        (без манифеста) не переключается — сверка поколений для него
+        отсутствует (миграция N12 обрабатывает случай отсутствующей записи).
+        """
+        if transaction is None or transaction.phase != PHASE_COMMITTED or \
+                not transaction.version:
+            return
+        if not (self._install_dir.exists()
+                and _dir_has_files(self._install_dir)):
+            return  # install пуст — это прерванный откат, не фиксация
+        record = self._load_committed()
+        if record is not None and \
+                record.transaction_id == transaction.transaction_id and \
+                record.version == transaction.version:
+            return  # запись актуальна
+        if self._attempt_backup_dir.exists():
+            self._promote_attempt_backup(transaction)
+        manifest = self._read_generation_manifest()
+        if manifest is None or \
+                manifest.get("generation_id") != transaction.transaction_id:
+            return  # легаси-каталог или чужое поколение — запись не трогаем
+        self._save_committed(transaction)
 
     def _recover_interrupted_locked(self) -> None:
         """Восстановление под владением каталога (аудит 80dec1f, U03/C08).
@@ -384,11 +461,24 @@ class Updater:
         итог. Незавершённую транзакцию в памяти НЕ затираем: она относится к
         текущей операции этого объекта (например, застывшая публикация).
         """
+        disk = self._load_transaction()
+        # Аудит 2f60ff8, U05: завершить прерванную фиксацию поколения под
+        # владением каталога (журнал committed, запись устарела) — до
+        # разрешения версии, чтобы цель отката и копия были согласованы.
+        self._complete_commit_record(disk)
         # Аудит d5d0ed4, U05: подтверждённая запись грузется из
         # committed.json — она переживает провал текущей попытки
         # (transaction.json) и чужой откат (после отката запись пуста).
         self._last_committed = self._load_committed()
-        disk = self._load_transaction()
+        # Аудит 2f60ff8, U03: актуальная версия вычисляется из единственного
+        # подтверждённого состояния для ВСЕХ конечных фаз журнала — живой
+        # объект не должен оставлять устаревшую память между командами
+        # (устаревшее условие установки принималось): committed — версия
+        # транзакции, rolled_back — фактический итог отката
+        # (previous_version), failed — последняя успешная версия
+        # (committed.json): провал попытки установленную версию не меняет.
+        if self._last_committed is not None and self._last_committed.version:
+            self._active_version = self._last_committed.version
         if disk is not None and disk.phase == PHASE_COMMITTED and \
                 disk.version:
             # Аудит d5d0ed4, U03: авторитетная активная версия — та, что на
@@ -396,6 +486,11 @@ class Updater:
             # создан; иначе второй владелец со старой версией A принимает
             # запрос после установки B.
             self._active_version = disk.version
+        elif disk is not None and disk.phase == PHASE_ROLLED_BACK and \
+                disk.previous_version:
+            # Аудит 2f60ff8, U03: после чужого отката активна откатанная
+            # версия (итог отката), а не устаревшая память объекта.
+            self._active_version = disk.previous_version
         in_progress = self._transaction is not None and \
             self._transaction.phase not in TERMINAL_PHASES
         if not in_progress:
@@ -454,6 +549,67 @@ class Updater:
         tmp.write_text(json.dumps(transaction.to_dict(), ensure_ascii=False,
                                   indent=2), encoding="utf-8")
         tmp.replace(self._committed_path)
+
+    # -- журнал операций (идемпотентность, аудит 2f60ff8, U09) ---------------
+
+    def _load_operations(self) -> dict[str, Any]:
+        """Журнал операций; битый файл — как пустой."""
+        try:
+            data = json.loads(self._operations_path.read_text(
+                encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    def _store_operation(self, operation_id: str, fingerprint: tuple,
+                         result: dict[str, Any]) -> None:
+        """Сохранить результат команды по operation_id (атомарно).
+
+        Записи вне срока гарантии удаляются — журнал ограничен.
+        """
+        now = time.time()
+        operations = {
+            key: value for key, value in self._load_operations().items()
+            if isinstance(value, dict)
+            and isinstance(value.get("stored_at"), (int, float))
+            and now - value["stored_at"] <= IDEMPOTENCY_WINDOW_SECONDS
+        }
+        operations[str(operation_id)] = {
+            "fingerprint": list(fingerprint),
+            "result": result,
+            "stored_at": now,
+        }
+        try:
+            self._data_dir.mkdir(parents=True, exist_ok=True)
+            tmp = self._operations_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(operations, ensure_ascii=False,
+                                      indent=2), encoding="utf-8")
+            tmp.replace(self._operations_path)
+        except OSError:
+            pass  # журнал — best-effort: гарантия идемпотентности не
+            # критична для корректности установки, повтор просто исполнится
+
+    def _replay_operation(self, operation_id: str,
+                          fingerprint: tuple) -> dict[str, Any] | None:
+        """Повтор в пределах гарантии: сохранённый результат или None.
+
+        Тот же operation_id с ДРУГИМ отпечатком — явный конфликт; срок
+        гарантии истёк (или записи нет) — None, вызывающий исполняет
+        команду заново.
+        """
+        entry = self._load_operations().get(str(operation_id))
+        if not isinstance(entry, dict):
+            return None
+        stored_at = entry.get("stored_at")
+        if not isinstance(stored_at, (int, float)) or \
+                time.time() - stored_at > IDEMPOTENCY_WINDOW_SECONDS:
+            return None
+        if tuple(entry.get("fingerprint") or ()) != fingerprint:
+            raise UpdateError(
+                "operation_id уже использован для другого запроса",
+                kind="OPERATION_CONFLICT")
+        result = entry.get("result")
+        return result if isinstance(result, dict) else None
 
     def _set_phase(self, transaction: Transaction, new_phase: str) -> None:
         """Сменить фазу через проверку автомата переходов (аудит U03).
@@ -560,6 +716,7 @@ class Updater:
         # а итог противоречил действующей версии и маркеру на диске).
         # Аудит d5d0ed4, U09: сверяется отпечаток команды — тот же
         # operation_id с ДРУГИМ выпуском/версией это конфликт, а не повтор.
+        fingerprint = (release_id, expected_active_version, allow_interrupt)
         if self._transaction is not None and \
                 self._transaction.operation_id == operation_id and \
                 self._transaction.phase in (PHASE_COMMITTED,
@@ -576,7 +733,17 @@ class Updater:
                     f"({self._transaction.release_id} @ "
                     f"{self._transaction.previous_version})",
                     kind="OPERATION_CONFLICT")
-            return self._transaction.to_dict()
+            result = self._transaction.to_dict()
+            self._store_operation(operation_id, fingerprint, result)
+            return result
+        # Аудит 2f60ff8, U09: транзакция могла быть перезаписана
+        # промежуточным отказом ДРУГОЙ команды — журнал операций хранит
+        # результат с отпечатком по operation_id независимо от последней
+        # попытки; в пределах срока гарантии точный повтор возвращает
+        # сохранённый результат, а не исполняет установку заново.
+        replay = self._replay_operation(operation_id, fingerprint)
+        if replay is not None:
+            return replay
         if self._transaction is not None and \
                 self._transaction.phase not in (PHASE_COMMITTED,
                                                 PHASE_ROLLED_BACK,
@@ -605,10 +772,17 @@ class Updater:
             self._verifying(transaction, release)
             self._commit(transaction)
         except UpdateError as exc:
-            return self._fail(transaction, exc, backup_path)
+            result = self._fail(transaction, exc, backup_path)
+            self._store_operation(operation_id, fingerprint, result)
+            return result
         except Exception as exc:  # noqa: BLE001 — сбой транзакции → откат
-            return self._fail(transaction, UpdateError(str(exc)), backup_path)
-        return transaction.to_dict()
+            result = self._fail(transaction, UpdateError(str(exc)),
+                                backup_path)
+            self._store_operation(operation_id, fingerprint, result)
+            return result
+        result = transaction.to_dict()
+        self._store_operation(operation_id, fingerprint, result)
+        return result
 
     def _checking(self, transaction: Transaction) -> Release:
         transaction.phase = PHASE_CHECKING
@@ -666,12 +840,15 @@ class Updater:
             compute_checksum(backup_path), encoding="utf-8")
         return backup_path
 
-    def _promote_attempt_backup(self) -> None:
+    def _promote_attempt_backup(self, transaction: Transaction) -> None:
         """Повысить резерв попытки в подтверждённый (backup/).
 
         Аудит d5d0ed4, U05: версия до данной установки становится целью
         ручного отката следующего поколения — подтверждённая копия
-        обновляется только при коммите.
+        обновляется только при коммите. Аудит 2f60ff8, U05: манифест
+        поколения (идентификатор транзакции + версия сохранённой копии)
+        фиксирует идентичность копии — запись и каталог сверяются при
+        откате и завершении прерванной фиксации.
         """
         if not self._attempt_backup_dir.exists():
             return
@@ -682,6 +859,17 @@ class Updater:
             self._backup_checksum_path.write_text(
                 self._attempt_checksum_path.read_text(encoding="utf-8"),
                 encoding="utf-8")
+        # Манифест — best-effort: без него сверка поколений пропускается
+        # (прежние проверки целостности суммы остаются обязательными).
+        try:
+            tmp = self._generation_manifest_path().with_suffix(".tmp")
+            tmp.write_text(json.dumps(
+                {"generation_id": transaction.transaction_id,
+                 "version": transaction.previous_version},
+                ensure_ascii=False), encoding="utf-8")
+            tmp.replace(self._generation_manifest_path())
+        except OSError:
+            pass
 
     def _switching(self, transaction: Transaction, release: Release) -> None:
         self._set_phase(transaction, PHASE_SWITCHING)
@@ -702,7 +890,14 @@ class Updater:
                               kind="VERIFY_FAILED")
 
     def _commit(self, transaction: Transaction) -> None:
-        self._coordinator.commit_update(transaction.transaction_id)
+        commit_result = self._coordinator.commit_update(
+            transaction.transaction_id)
+        # Аудит 2f60ff8, U07: коммита может сопровождаться отказ
+        # возобновления соединения — диагностический результат координатора
+        # сохраняется в транзакции (виден в статусе), а не теряется внутри
+        # ответа commit_update.
+        if isinstance(commit_result, dict) and commit_result.get("error"):
+            transaction.resume_error = str(commit_result["error"])
         self._set_phase(transaction, PHASE_COMMITTED)
         transaction.finished_at = time.time()
         # Действующая версия меняется после успешной фиксации. Аудит
@@ -722,7 +917,8 @@ class Updater:
         # Аудит d5d0ed4, U05: резерв попытки повышается в подтверждённый
         # (версия до данной установки — цель ручного отката), подтверждённая
         # запись — в committed.json (переживает провал следующей попытки).
-        self._promote_attempt_backup()
+        # Аудит 2f60ff8, U05: манифест поколения пишется вместе с переносом.
+        self._promote_attempt_backup(transaction)
         self._save_committed(transaction)
         self._last_committed = transaction
 
@@ -798,6 +994,17 @@ class Updater:
             result = transaction.to_dict()
             result["operation_id"] = operation_id
             return result
+        # Аудит 2f60ff8, U05: сверка поколения — backup/ обязан нести то
+        # поколение, на которое указывает запись (идентичность манифеста);
+        # расхождение — отказ, а не восстановление чужой версии. Легаси-
+        # каталог (без манифеста) — сверка пропускается.
+        record = self._load_committed()
+        manifest = self._read_generation_manifest()
+        if manifest is not None and record is not None and \
+                manifest.get("generation_id") != record.transaction_id:
+            raise UpdateError(
+                "резервная копия не соответствует поколению цели отката — "
+                "откат невозможен", kind="DATA_INCOMPATIBLE")
         backup_path = self._backup_dir
         self._set_phase(transaction, PHASE_ROLLING_BACK)
         # Аудит 80dec1f, U01/U05: намерение отката сохраняется на диск ДО
@@ -837,12 +1044,16 @@ class Updater:
         # Аудит d5d0ed4, U05: после отката подтверждённая запись больше не
         # цель отката (устаревший владелец после чужого отката не подтвердит
         # возврат той же установки); текущей становится откатанная транзакция.
-        if self._committed_path.exists():
-            try:
-                self._committed_path.unlink()
-            except OSError:
-                pass
-        self._last_committed = None
+        # Аудит 2f60ff8, U05: запись удаляется ТОЛЬКО при успешном откате —
+        # при сбое восстановления подтверждённая цель сохраняется (повтор
+        # после починки копии обязан работать, а не «нет транзакции»).
+        if transaction.phase == PHASE_ROLLED_BACK:
+            if self._committed_path.exists():
+                try:
+                    self._committed_path.unlink()
+                except OSError:
+                    pass
+            self._last_committed = None
         self._transaction = transaction
         result = transaction.to_dict()
         # Аудит 80dec1f, U09: ответ несёт id отката, а транзакция установки

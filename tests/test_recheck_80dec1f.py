@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Barrier
 
+import pytest
 from bypass_manager_updater import NullCoordinator, SimulatedReleaseSource, Updater
 from bypass_manager_updater.updater import compute_checksum
 
@@ -34,8 +35,10 @@ def test_n10_panic_survives_restart_abort(tmp_path: Path) -> None:
         core.close()
     cold = DaemonCore(data_dir=tmp_path, instance_id="n10b", simulate=True)
     try:
-        assert cold.update_guard.has_active()
-        cold.update_guard.abort("tx")
+        # Аудит 2f60ff8, N05: старт идемпотентно завершает прерванную
+        # транзакцию (пауза не переживает перезапуск); приоритет panic
+        # сохранён — намерение не поднято, соединение не запущено.
+        assert not cold.update_guard.has_active()
         assert cold.state.connection_intent()["desired"] == "off"
         assert cold.backend.actual() != "running"
     finally:
@@ -55,7 +58,11 @@ def test_n10_panic_survives_restart_commit(tmp_path: Path) -> None:
         core.close()
     cold = DaemonCore(data_dir=tmp_path, instance_id="n10d", simulate=True)
     try:
-        cold.update_guard.commit("tx")
+        # Аудит 2f60ff8, N05: старт идемпотентно завершает прерванную
+        # транзакцию; явный commit после этого отвергается как завершённая.
+        # Приоритет panic сохранён: намерение off, соединение остановлено.
+        with pytest.raises(IpcError):
+            cold.update_guard.commit("tx")
         assert cold.state.connection_intent()["desired"] == "off"
         assert cold.backend.actual() != "running"
     finally:

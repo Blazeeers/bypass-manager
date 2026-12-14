@@ -53,6 +53,13 @@ class UpdateGuard:
         # а намерение оставалось «off» без возможности восстановления).
         self._tx_path = Path(getattr(core, "data_dir", ".")) / GUARD_FILENAME
         self._tx: dict[str, dict[str, Any]] = self._load_tx()
+        # Аудит 2f60ff8, N05: согласование незавершённого состояния на
+        # старте — активная запись переживала перезапуск демона как
+        # «вечная» пауза и блокировала следующую установку
+        # UPDATE_IN_PROGRESS. Завершаем её идемпотентно как abort: пауза
+        # снята, намерение восстановлено (приоритет panic сохраняется —
+        # _restore_intent его уважает).
+        self._reconcile_active_on_start()
 
     def _load_tx(self) -> dict[str, dict[str, Any]]:
         """Прочитать сохранённые транзакции; битый файл — как отсутствующий."""
@@ -64,16 +71,39 @@ class UpdateGuard:
             return {}
         return {str(k): v for k, v in data.items() if isinstance(v, dict)}
 
-    def _save_tx(self) -> None:
-        """Атомарно сохранить транзакции на диск."""
+    def _save_tx(self) -> bool:
+        """Атомарно сохранить транзакции на диск; True — запись успешна.
+
+        Аудит 2f60ff8, N05: prepare обязан знать об ошибке записи —
+        при отказе подготовка прекращается до системных изменений.
+        """
         try:
             self._tx_path.parent.mkdir(parents=True, exist_ok=True)
             tmp = self._tx_path.with_suffix(".tmp")
             tmp.write_text(json.dumps(self._tx, ensure_ascii=False),
                            encoding="utf-8")
             tmp.replace(self._tx_path)
+            return True
         except OSError:
-            pass  # персистентность — best-effort; в памяти транзакция есть
+            return False  # в памяти транзакция есть; вызывающий решает
+
+    def _reconcile_active_on_start(self) -> None:
+        """Идемпотентно завершить активные транзакции после перезапуска.
+
+        Аудит 2f60ff8, N05: перезапуск прерывает координацию — терминальная
+        запись (committed/aborted) не трогается, активная (prepared/
+        committing/rolling_back) — остаток прерванной установки: снимаем
+        паузу и восстанавливаем намерение (abort-семантика). Повторный
+        запуск ничего не находит — завершение идемпотентно.
+        """
+        active = [tx for tx in self._tx.values()
+                  if tx.get("state") in TX_ACTIVE]
+        if not active:
+            return
+        for tx in active:
+            self._restore_intent(tx)
+            tx["state"] = TX_ABORTED
+        self._save_tx()
 
     # -- фазы транзакции -----------------------------------------------------
 
@@ -114,10 +144,34 @@ class UpdateGuard:
                             "Обновление без прерывания соединения невозможно: "
                             "соединение работает.",
                             retryable=False)
+                # Аудит 2f60ff8, N05: запись намерения с общим идентификатором
+                # СОХРАНЯЕТСЯ ДО выключения — при ошибке записи подготовка
+                # прекращается (системные изменения не начаты): пауза и
+                # намерение не расходятся, перезапуск не находит записи без
+                # снимка для восстановления.
+                intent = self._core.state.connection_intent()
+                self._tx[transaction_id] = {
+                    "transaction_id": transaction_id,
+                    "state": TX_PREPARED,
+                    "rollback_intent": intent,
+                    # Аудит c2dbaa8, U07: была ли аварийная остановка во
+                    # время обновления — commit/abort её уважают (намерение
+                    # не поднимают обратно).
+                    "panic_during_update": False,
+                }
+                if not self._save_tx():
+                    del self._tx[transaction_id]
+                    raise IpcError(
+                        "INTERNAL_ERROR",
+                        "Не удалось сохранить состояние обновления — "
+                        "подготовка прекращена.",
+                        retryable=True)
                 # Аудит d5d0ed4, U07: результат каждого действия проверяется.
                 # Отказ исполнителя остановить соединение — пауза не выполнена,
                 # транзакция не создаётся, намерение не меняется.
                 if not self._core.backend.stop():
+                    del self._tx[transaction_id]
+                    self._save_tx()
                     raise IpcError(
                         "FEATURE_UNAVAILABLE",
                         "Не удалось поставить соединение на паузу.",
@@ -126,24 +180,13 @@ class UpdateGuard:
                 # true при продолжающейся работе означает, что пауза не
                 # выполнена (пауза не заявляется).
                 if self._core.backend.actual() == "running":
+                    del self._tx[transaction_id]
+                    self._save_tx()
                     raise IpcError(
                         "FEATURE_UNAVAILABLE",
                         "Соединение не остановлено — пауза не выполнена.",
                         retryable=True)
-                intent = self._core.state.connection_intent()
                 self._core.state.set_desired("off")
-            self._tx[transaction_id] = {
-                "transaction_id": transaction_id,
-                "state": TX_PREPARED,
-                "rollback_intent": intent,
-                # Аудит c2dbaa8, U07: была ли аварийная остановка во время
-                # обновления — commit/abort её уважают (намерение не
-                # поднимают обратно).
-                "panic_during_update": False,
-            }
-            # Аудит d5d0ed4, N05: подготовка сохраняется на диск до системных
-            # действий — переживает перезапуск демона.
-            self._save_tx()
             return {"transaction_id": transaction_id, "state": TX_PREPARED,
                     "paused": True}
 
@@ -183,8 +226,11 @@ class UpdateGuard:
                 # Аудит d5d0ed4, U07: проверяется ответ возобновления —
                 # false/исключение означают, что подключение не восстановлено
                 # (видимый частичный отказ, а не чистый commit).
+                # Аудит 2f60ff8, U07: true — не факт восстановления:
+                # проверяется фактическое состояние (start мог вернуть true,
+                # не переведя исполнителя в running).
                 started = self._core.backend.start()
-                if not started:
+                if not started or self._core.backend.actual() != "running":
                     tx["resume_failed"] = True
             except Exception:  # noqa: BLE001 — отказ исполнителя зафиксирован
                 tx["resume_failed"] = True
@@ -209,6 +255,12 @@ class UpdateGuard:
                 self._core.bus.publish(
                     "update.committed", transaction_id=transaction_id,
                     config_rev=self._core.state.config_rev)
+            # Аудит 2f60ff8, U07: результат возобновления сохранён в событии —
+            # клиент видит отказ без опроса (даже без изменения ревизии).
+            if tx.get("resume_failed"):
+                self._core.bus.publish(
+                    "update.resume_failed",
+                    transaction_id=transaction_id)
             self._save_tx()
             result: dict[str, Any] = {
                 "transaction_id": transaction_id, "state": TX_COMMITTED}
@@ -223,11 +275,20 @@ class UpdateGuard:
         """Откатить транзакцию: восстановить намерение, снять паузу."""
         with self._lock:
             tx = self._require(transaction_id)
+            rev_before = self._core.state.config_rev
             tx["state"] = TX_ROLLING_BACK
             # Аудит c2dbaa8, U07: намерение восстановлено и пауза снята;
             # последующая аварийная остановка уважается.
             self._restore_intent(tx)
             tx["state"] = TX_ABORTED
+            # Аудит 2f60ff8, N05: откат, изменивший ревизию, виден
+            # подписчикам событий — раньше ревизия менялась 2→4, а
+            # последовательность событий оставалась 0: клиент не мог
+            # обнаружить изменение без опроса.
+            if self._core.state.config_rev != rev_before:
+                self._core.bus.publish(
+                    "update.aborted", transaction_id=transaction_id,
+                    config_rev=self._core.state.config_rev)
             self._save_tx()
             return {"transaction_id": transaction_id, "state": TX_ABORTED}
 
