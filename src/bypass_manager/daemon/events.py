@@ -55,7 +55,12 @@ class Subscriber:
         """Следующее событие; ``None`` — переполнение/закрытие/тайм-аут."""
         with self._cond:
             while not self._queue and not self.overflowed and not self.closed:
-                self._cond.wait(timeout)
+                # Аудит d5d0ed4, C01: ``wait`` на тайм-ауте возвращает False —
+                # выходим и отдаём None, а не перезапугиваем в цикле. Иначе
+                # событийный канал вечный блок и не замечает мёртвого peer
+                # (см. зонд в dispatcher._stream).
+                if not self._cond.wait(timeout):
+                    break
             if self.overflowed or self.closed:
                 return None
             if self._queue:

@@ -246,10 +246,17 @@ class Dispatcher:
             self._core.bus.unsubscribe(sub)
 
     def _stream(self, conn: Connection, sub: Subscriber) -> None:
+        # Аудит d5d0ed4, C01: событийный канал не читает сокет, поэтому
+        # мёртвое соединение замечается лишь при отправке. На тайм-ауте
+        # чтения зондируем отключение peer, если соединение это умеет
+        # (минимальные тестовые двойники peer_closed не имеют).
+        probe = getattr(conn, "peer_closed", None)
         while True:
             event = sub.get(timeout=0.5)
             if event is None:
                 if sub.overflowed or sub.closed:
+                    return
+                if probe is not None and probe():
                     return
                 continue
             conn.send(self._event_message(event))

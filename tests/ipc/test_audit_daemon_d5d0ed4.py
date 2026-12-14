@@ -19,7 +19,7 @@ from unittest.mock import patch
 
 import pytest
 
-from bypass_manager.daemon import context, handlers, protocol
+from bypass_manager.daemon import context, handlers, protocol, transport
 from bypass_manager.daemon.dispatcher import Dispatcher
 from bypass_manager.daemon.errors import IpcError
 from bypass_manager.daemon.jsonrpc import encode_message
@@ -322,5 +322,38 @@ class TestAuditD5d0ed4Daemon:
             finally:
                 sock_b.close()
                 sock_a.close()
+        finally:
+            core.close()
+
+    def test_c01_server_drops_client_without_events(
+            self, tmp_path: Path) -> None:
+        # Аудит d5d0ed4, C01: после закрытия клиента сервер освобождает
+        # подписчика даже без новых публикаций — зонд живости на тайм-ауте
+        # чтения событийного канала, а не ожидание следующей отправки.
+        core = context.DaemonCore(data_dir=tmp_path, instance_id="c01")
+        try:
+            disp = Dispatcher(core)
+            sock_a, sock_b = socket.socketpair()
+            conn = transport.SocketConnection(sock_a)
+            thread = Thread(target=lambda: disp.serve(conn), daemon=True)
+            thread.start()
+            sock_b.sendall(encode_message(
+                {"jsonrpc": "2.0", "id": "h", "method": "core.hello",
+                 "params": {"client": "t", "client_version": "1",
+                            "api_versions": [1], "required": [],
+                            "channel": "events"}}))
+            sock_b.sendall(encode_message(
+                {"jsonrpc": "2.0", "id": "s", "method": "events.subscribe",
+                 "params": {"instance_id": "c01", "after_seq": 0}}))
+            deadline = time.time() + 3.0
+            while core.bus.subscriber_count == 0 and time.time() < deadline:
+                time.sleep(0.02)
+            assert core.bus.subscriber_count == 1
+            sock_b.close()  # клиент ушёл; событий не публикуем
+            deadline = time.time() + 3.0
+            while core.bus.subscriber_count != 0 and time.time() < deadline:
+                time.sleep(0.05)
+            assert core.bus.subscriber_count == 0
+            sock_a.close()
         finally:
             core.close()

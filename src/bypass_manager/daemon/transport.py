@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import os
 import secrets
+import select
 import socket
 import sys
 import tempfile
@@ -84,6 +85,23 @@ class SocketConnection:
     def send(self, data: bytes) -> None:
         with self._send_lock:
             self._sock.sendall(data)
+
+    def peer_closed(self) -> bool:
+        """Peer закрыл соединение? Непоблокирующая проверка без чтения.
+
+        Аудит d5d0ed4, C01: сервер событийного канала не читает сокет,
+        поэтому мёртвое соединение замечается лишь при следующей отправке.
+        Непоблокирующий peek (select + MSG_PEEK) обнаруживает EOF, не
+        забирая данные из буфера; ошибка сокета означает разрыв.
+        """
+        sock = self._sock
+        try:
+            readable, _, _ = select.select([sock], [], [], 0)
+            if not readable:
+                return False
+            return sock.recv(1, socket.MSG_PEEK) == b""
+        except OSError:
+            return True
 
     def close(self) -> None:
         try:
