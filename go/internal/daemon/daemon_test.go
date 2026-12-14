@@ -1,0 +1,157 @@
+package daemon
+
+import (
+	"encoding/json"
+	"testing"
+
+	"github.com/Blazeeers/bypass-manager/go/internal/protocol"
+	"github.com/Blazeeers/bypass-manager/go/internal/storage"
+)
+
+func TestValidateParams(t *testing.T) {
+	tests := []struct {
+		name   string
+		method string
+		params map[string]any
+		ok     bool
+	}{
+		{
+			"hello полный", "core.hello",
+			map[string]any{
+				"client": "t", "client_version": "1",
+				"api_versions": []any{json.Number("1")},
+				"required":     []any{}, "channel": "commands",
+			}, true,
+		},
+		{
+			"hello без обязательного", "core.hello",
+			map[string]any{"client": "t"}, false,
+		},
+		{
+			"hello неизвестное поле", "core.hello",
+			map[string]any{
+				"client": "t", "client_version": "1",
+				"api_versions": []any{json.Number("1")},
+				"required":     []any{}, "channel": "commands", "extra": 1,
+			}, false,
+		},
+		{
+			"hello enum channel", "core.hello",
+			map[string]any{
+				"client": "t", "client_version": "1",
+				"api_versions": []any{json.Number("1")},
+				"required":     []any{}, "channel": "other",
+			}, false,
+		},
+		{
+			"hello api_versions не массив чисел", "core.hello",
+			map[string]any{
+				"client": "t", "client_version": "1",
+				"api_versions": []any{"x"},
+				"required":     []any{}, "channel": "commands",
+			}, false,
+		},
+		{"health без параметров", "core.health", map[string]any{}, true},
+		{"state.get без параметров", "state.get", map[string]any{}, true},
+		{"неизвестный метод", "nope", map[string]any{}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := ValidateParams(tt.method, tt.params)
+			if tt.ok && err != nil {
+				t.Errorf("ожидали успех, получили %v", err)
+			}
+			if !tt.ok && err == nil {
+				t.Error("ожидали ошибку")
+			}
+		})
+	}
+}
+
+func TestCapabilitiesFor(t *testing.T) {
+	caps := CapabilitiesFor("core")
+	want := []string{"state.read"}
+	if len(caps) != len(want) || caps[0] != want[0] {
+		t.Errorf("capabilities = %v, хотим %v", caps, want)
+	}
+	if caps := CapabilitiesFor("updater"); len(caps) != 0 {
+		t.Errorf("updater capabilities = %v", caps)
+	}
+}
+
+func TestHandleHelloToken(t *testing.T) {
+	s, err := NewServer(t.TempDir())
+	if err != nil {
+		t.Fatalf("server: %v", err)
+	}
+	s.token = "секрет"
+	params := map[string]any{
+		"client": "t", "client_version": "1",
+		"api_versions": []any{json.Number("1")},
+		"required":     []any{}, "channel": "commands",
+	}
+	_, perr := s.handleHello(params)
+	if perr == nil || perr.Kind != protocol.KindPermissionDenied {
+		t.Errorf("без токена = %v, хотим PERMISSION_DENIED", perr)
+	}
+	params["token"] = "секрет"
+	res, perr := s.handleHello(params)
+	if perr != nil {
+		t.Fatalf("с токеном: %v", perr)
+	}
+	if res["mode"] != "ready" || res["api_version"] != 1 {
+		t.Errorf("ответ = %v", res)
+	}
+}
+
+func TestHandleHelloApiIncompatible(t *testing.T) {
+	s, _ := NewServer(t.TempDir())
+	params := map[string]any{
+		"client": "t", "client_version": "1",
+		"api_versions": []any{json.Number("2")},
+		"required":     []any{}, "channel": "commands",
+	}
+	_, perr := s.handleHello(params)
+	if perr == nil || perr.Kind != protocol.KindAPIIncompatible {
+		t.Errorf("api_versions=[2] = %v, хотим API_INCOMPATIBLE", perr)
+	}
+	// Недостающая возможность.
+	params["api_versions"] = []any{json.Number("1")}
+	params["required"] = []any{"connection.control"}
+	_, perr = s.handleHello(params)
+	if perr == nil || perr.Kind != protocol.KindAPIIncompatible {
+		t.Errorf("required без исполнителя = %v, хотим API_INCOMPATIBLE", perr)
+	}
+}
+
+func TestHandleHealthAndState(t *testing.T) {
+	dir := t.TempDir()
+	s, _ := NewServer(dir)
+	res, perr := s.handleHealth()
+	if perr != nil || res["status"] != "ok" {
+		t.Fatalf("health = %v, %v", res, perr)
+	}
+	// Состояние пусто: ревизия 0.
+	res, perr = s.handleStateGet()
+	if perr != nil || res["revision"] != 0 {
+		t.Fatalf("state.get = %v, %v", res, perr)
+	}
+	// Сохраняем состояние и читаем обратно.
+	if _, err := s.store.Save(func(st *storage.State) {
+		st.Data["profile"] = "main"
+	}); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	res, perr = s.handleStateGet()
+	if perr != nil || res["revision"] != 1 || res["data"].(map[string]any)["profile"] != "main" {
+		t.Errorf("state.get после save = %v, %v", res, perr)
+	}
+}
+
+func TestDispatchUnknown(t *testing.T) {
+	s, _ := NewServer(t.TempDir())
+	_, perr := s.dispatch("core.nope", map[string]any{})
+	if perr == nil || perr.Kind != protocol.KindMethodNotFound {
+		t.Errorf("dispatch = %v, хотим METHOD_NOT_FOUND", perr)
+	}
+}

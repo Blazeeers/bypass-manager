@@ -1,0 +1,77 @@
+// Command bypass-manager — точка входа нового Go-ядра (миграция с Python).
+//
+// На этапе подготовки репозитория команда поддерживает только version и help;
+// бизнес-логика микроядра не реализована (см. docs/go/ROADMAP.md).
+package main
+
+import (
+	"flag"
+	"fmt"
+	"io"
+	"os"
+
+	"github.com/Blazeeers/bypass-manager/go/internal/buildinfo"
+	"github.com/Blazeeers/bypass-manager/go/internal/daemon"
+)
+
+const usageText = `bypass-manager — ядро (сборка разработки, миграция с Python).
+
+Использование:
+  bypass-manager <команда>
+
+Команды:
+  version                     версия и сведения о сборке
+  help                        эта справка
+  serve -data-dir <каталог>   запустить демон (JSON-RPC API v1)
+
+Коды выхода:
+  0  успех
+  2  неверные аргументы
+`
+
+func main() {
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+// runServe запускает демон до сигнала остановки.
+func runServe(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dataDir := fs.String("data-dir", "", "каталог данных профиля (обязательно)")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if *dataDir == "" {
+		fmt.Fprintln(stderr, "bypass-manager serve: укажите -data-dir")
+		return 2
+	}
+	if err := daemon.Run(*dataDir); err != nil {
+		fmt.Fprintln(stderr, "bypass-manager serve:", err)
+		return 1
+	}
+	fmt.Fprintln(stdout, "bypass-manager: демон остановлен")
+	return 0
+}
+
+// run исполняет команду и возвращает код выхода; потоки передаются
+// параметрами, чтобы поведение тестировалось без перехвата os.Stdout.
+func run(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		fmt.Fprint(stderr, usageText)
+		return 2
+	}
+	switch args[0] {
+	case "version":
+		fmt.Fprintln(stdout, buildinfo.String())
+		return 0
+	case "help", "-h", "--help":
+		fmt.Fprint(stdout, usageText)
+		return 0
+	case "serve":
+		return runServe(args[1:], stdout, stderr)
+	default:
+		fmt.Fprintf(stderr, "bypass-manager: неизвестная команда %q\n\n", args[0])
+		fmt.Fprint(stderr, usageText)
+		return 2
+	}
+}

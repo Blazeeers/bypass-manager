@@ -1,0 +1,10 @@
+# Матрица функциональной совместимости Python -> Go (parity).
+# Формат: TSV, разделитель — табуляция. Первая непустая строка без '#' — заголовок.
+# Статусы переноса: NOT_STARTED | IN_PROGRESS | DONE | DIVERGENCE_OK
+# Статусы тестирования: NOT_TESTED | TESTED | GOLDEN | DIFFERENTIAL
+#
+# ВНИМАНИЕ: полный инвентаризационный проход отложен — основной план
+# docs/GO-PLAN.md на момент подготовки репозитория не создан, колонка
+# "GO-PLAN task" не заполнима. Инвентаризация функций Python-ядра будет
+# выполнена отдельной задачей после появления плана (docs/go/progress/NEXT.md).
+id	category	name	description	source_app	source_path	source_symbol	oses	expected_behavior	go_location	go_plan_task	port_status	test_status	known_divergences

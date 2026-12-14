@@ -1,0 +1,17 @@
+# Реестр задач Go-миграции. Формат: TSV (разделитель — табуляция).
+# Статусы: TODO | ACTIVE | BLOCKED | VERIFIED. Родительская задача не может
+# быть VERIFIED, пока обязательные дочерние не выполнены.
+# ВНИМАНИЕ: идентификаторы A01–K04 из docs/GO-PLAN.md не перенесены — план
+# не создан (см. NEXT.md). Идентификаторы R2-xx — временные, по этапам
+# ROADMAP (этап 2 «ядро-каркас»); при появлении плана будут сопоставлены.
+id	name	phase	dependencies	status	owner_files	tests	verification_result	commit	blockers	next_step
+R2-01	internal/protocol: константы, коды ошибок, кадровый разбор, оболочка	2	—	VERIFIED	go/internal/protocol/	go/internal/protocol/protocol_test.go	gofmt/vet/test — ok (14.12.2026)	—	—	—
+R2-02	internal/transport: unix/tcp, endpoint.json, блокировка профиля	2	R2-01	VERIFIED	go/internal/transport/	go/internal/transport/transport_test.go	тесты ok (windows); linux vet/build ok	—	—	—
+R2-03	internal/kernel: реестр модулей (ленивая инициализация), шина событий	2	—	VERIFIED	go/internal/kernel/	go/internal/kernel/kernel_test.go	тесты ok	—	—	—
+R2-04	internal/storage: состояние с ревизией (атомарная запись), журнал операций	2	—	VERIFIED	go/internal/storage/	go/internal/storage/storage_test.go	тесты ok	—	—	—
+R2-05	internal/daemon: реестр методов, валидация параметров, сервер (hello/health/state.get)	2	R2-01,R2-02,R2-03,R2-04	VERIFIED	go/internal/daemon/	go/internal/daemon/daemon_test.go	тесты ok	—	—	—
+R2-06	internal/client: SDK-клиент (endpoint.json, dial, Call, Hello)	2	R2-01,R2-02	VERIFIED	go/internal/client/	go/tests/integration/daemon_test.go	интеграционные ok	—	—	—
+R2-07	Интеграционные тесты демон+клиент (build-tag integration)	2	R2-05,R2-06	VERIFIED	go/tests/integration/	go/tests/integration/daemon_test.go	go test -tags integration — ok (5 тестов)	—	—	—
+R2-08	CLI: команда serve -data-dir (демон до сигнала остановки)	2	R2-05	VERIFIED	go/cmd/bypass-manager/	go/cmd/bypass-manager/main_test.go	тесты ok; smoke: endpoint.json создан, демон запущен	—	—	—
+R2-09	Канал событий IPC: events.subscribe + доставка шины в соединения	2	R2-03,R2-05	TODO	—	—	—	—	—	Реализовать после R2-05 (ждёт решений по каналам Python-эталона)
+R2-10	Остальные методы реестра API v1 (jobs/settings/profiles/connection/update/...)	2	R2-05,BLOCKED-домен	TODO	—	—	—	—	Домен не перенесён (этап 3 ROADMAP); requires GO-PLAN.md для приоритетов

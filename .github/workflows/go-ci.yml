@@ -1,0 +1,96 @@
+# Go CI — новая реализация ядра (ветка Go-migration).
+# Python-CI (.github/workflows/ci.yml) не трогается; релизы из Go-migration
+# не публикуются. Расширение (integration/differential/fuzz/benchmarks/
+# packaging/security) — отдельными задачами, см. docs/go/TESTING.md.
+name: Go CI
+
+on:
+  push:
+    branches: [Go-migration]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: go-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    defaults:
+      run:
+        working-directory: go
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go/go.mod
+          cache-dependency-path: go/go.sum
+
+      - name: gofmt
+        shell: bash
+        run: |
+          out=$(gofmt -l .)
+          if [ -n "$out" ]; then
+            echo "gofmt: не отформатированы файлы:"
+            echo "$out"
+            exit 1
+          fi
+
+      - name: go mod verify
+        run: go mod verify
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: go test
+        run: go test -count=1 ./...
+
+      - name: go build
+        run: go build ./...
+
+      - name: go mod tidy (go.mod/go.sum не должны измениться)
+        shell: bash
+        run: |
+          go mod tidy
+          if ! git diff --exit-code -- go.mod go.sum; then
+            echo "go mod tidy изменил go.mod/go.sum — запустите tidy локально и закоммитьте"
+            exit 1
+          fi
+
+      # Race доступен только с cgo: на Linux-раннере — да, на Windows без
+      # gcc — нет. Гонки проверяем на ubuntu.
+      - name: go test -race (Linux)
+        if: runner.os == 'Linux'
+        run: go test -race -count=1 ./...
+
+      # Cross-компиляция целевых ОС (не заменяет тесты на соответствующих ОС).
+      - name: cross-build linux/windows
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          GOOS=linux GOARCH=amd64 go build ./...
+          GOOS=windows GOARCH=amd64 go build ./...
+
+      - name: Отчёт о тестах
+        if: always()
+        shell: bash
+        working-directory: go
+        run: |
+          go test -count=1 ./... > test-report.txt 2>&1 || true
+          echo "report generated"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: go-test-report-${{ matrix.os }}
+          path: go/test-report.txt
+          if-no-files-found: ignore

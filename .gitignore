@@ -6,3 +6,14 @@ dist/
 .venv/
 .pytest_cache/
 .ruff_cache/
+
+# Go-реализация (каталог go/). go.mod и go.sum НЕ игнорируются.
+go/bin/
+*.test
+*.out
+*.prof
+coverage.*
+go/test-report.txt
+go/tests/.tmp/
+*.log.local
+.env.local
