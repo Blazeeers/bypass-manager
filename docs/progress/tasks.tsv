@@ -40,3 +40,12 @@ E05	TODO	-	local	-	-	-	-	E04
 E06	TODO	-	local	-	-	-	-	E05
 E07	TODO	-	local	-	-	-	-	E06
 E08	TODO	-	local	-	-	-	-	E07
+F01	VERIFIED	38d1335	local	go/internal/platform/paths/	резолвер путей (AppPaths): XDG Linux (песочница через env-корень), Windows %APPDATA%, portable (bin/data рядом с exe), производные runtime/temp/locks/logs; инъекция environ (тесты без реального профиля/FS); разделение каталогов	14.12.2026	нормализация UNC/long paths Windows — уточнить в H03 (Linux VM)	F02
+F02	TODO	-	local	-	-	-	-	F01
+F03	TODO	-	local	-	-	-	-	F02
+F04	TODO	-	local	-	-	-	-	F03
+F05	TODO	-	local	-	-	-	-	F04
+G01	TODO	-	local	-	-	-	-	F01
+G02	TODO	-	local	-	-	-	-	G01
+G03	TODO	-	local	-	-	-	-	G02
+G04	TODO	-	local	-	-	-	-	G03
