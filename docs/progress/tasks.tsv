@@ -21,6 +21,6 @@ B04	VERIFIED	5c2e6d7	local	go/internal/observability/ go/internal/daemon/server.
 C01	VERIFIED	6e1a945	local	go/internal/protocol/ contracts/ipc/v1/examples/	fuzz FuzzFrame 20s+ (877k execs, без падений); нарезка кадра на каждой позиции; граница размера; починена паника на несбалансированной '}' (scanDuplicateKeys); эталоны hello/health	14.12.2026	-	C02
 C02	BLOCKED	6e75409	local	go/internal/transport/ (каркас)	блокировка профиля (TestDaemonProfileLock), endpoint.json, unix/tcp	каркас готов; многопользовательская проверка и устаревший endpoint — требуют Linux VM с двумя тестовыми пользователями	Linux VM + 2 пользователя (H02/H03)	C03
 C03	VERIFIED	6e1a945	local	go/cmd/bypass-ctl/ go/internal/client/client.go	version/status JSON; коды выхода 0/1/2/3/4 документированы; integration: реальный бинарник читает данные демона, демон недоступен — код 1; SetDeadline	14.12.2026	пути несовместимости (3) и тайм-аут после hello (4) — по дизайну, автоматом на этой машине не триггерятся	C04
-C04	ACTIVE	-	local	-	-	-	-	C03
-C05	TODO	-	local	-	-	-	-	C04
+C04	VERIFIED	597fd33	local	go/internal/kernel/summary.go go/internal/kernel/registry.go	индекс capability→модуль (неизменяемый снимок, детерминизм); модуль сводки (инъецированное хранилище); счётчики: 0 после регистрации/status, 20 конкурентных → 1 инициализация, новый запуск после отказа	14.12.2026	отмена одного ожидающего — модель lease/Acquire отложена до D04	C05
+C05	ACTIVE	-	local	-	-	-	-	C04
 C06	TODO	-	local	-	-	-	-	C05

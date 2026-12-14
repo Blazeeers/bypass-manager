@@ -149,3 +149,31 @@ func (r *Registry) Capabilities() []string {
 	sort.Strings(caps)
 	return caps
 }
+
+// CapabilityIndex — неизменяемый снимок индекса capability → имя модуля
+// (карточка C04.1). При совпадении возможностей выигрывает модуль с меньшим
+// именем (детерминизм). Индекс строится по требованию, регистрация и
+// Capabilities его не создают и не инициализируют модули.
+func (r *Registry) CapabilityIndex() map[string]string {
+	r.mu.Lock()
+	names := make([]string, 0, len(r.entries))
+	for name := range r.entries {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	entries := make([]*entry, 0, len(names))
+	for _, name := range names {
+		entries = append(entries, r.entries[name])
+	}
+	r.mu.Unlock()
+
+	idx := map[string]string{}
+	for _, e := range entries {
+		for _, cap := range e.mod.Capabilities() {
+			if _, exists := idx[cap]; !exists {
+				idx[cap] = e.mod.Name()
+			}
+		}
+	}
+	return idx
+}
