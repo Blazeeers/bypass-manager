@@ -102,6 +102,10 @@ class DaemonCore:
         # (авария или закрытие во время работы) классифицируются при старте —
         # клиент не видит «вечных» заданий, история сохраняется.
         self.journal.recover_incomplete()
+        # Аудит d5d0ed4, D01: состояние, оставленное старой версией
+        # (принятые операции без задания, расхождения терминальных состояний),
+        # выявляется при старте — клиент получает явный результат о сверке.
+        self._reconciliation = self.journal.reconcile_legacy()
         self.jobs = JobManager(self.journal, self.bus)
         # Аудит c2dbaa8, D05: симуляция — ЯВНЫЙ тестовый режим. backend задан
         # — используем его; simulate=True — SimulatedBackend; simulate=False —
@@ -128,9 +132,12 @@ class DaemonCore:
         ``core.health`` раньше отвечал ``ok`` всегда; теперь проверяются
         открытое хранилище и живой поток исполнителя заданий.
         """
+        # Аудит d5d0ed4, D01: сводка сверки состояния, оставленного старой
+        # версией, — явный сигнал клиенту о необходимости сверки.
         return {"storage": self.journal.is_open(),
                 "worker": self.jobs.worker_alive(),
-                "executor": self.backend is not None}
+                "executor": self.backend is not None,
+                "reconciliation": self._reconciliation}
 
     def close(self) -> None:
         self.jobs.stop()

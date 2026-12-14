@@ -1,5 +1,5 @@
-"""Регрессии повторного аудита d5d0ed4 для демона: N01, U07, U08, D09, D10,
-D13, C09.
+"""Регрессии повторного аудита d5d0ed4 для демона: N01, U07, U08, D01, D09,
+D10, D13, C09.
 
 Сценарии из отчёта: обычный запуск без исполнителя не меняет намерение,
 отказ паузы не создаёт транзакцию, preparation согласуется с принятым start,
@@ -22,6 +22,7 @@ import pytest
 from bypass_manager.daemon import context, handlers, protocol, transport
 from bypass_manager.daemon.dispatcher import Dispatcher
 from bypass_manager.daemon.errors import IpcError
+from bypass_manager.daemon.journal import OP_ACCEPTED, JournalStore, fingerprint
 from bypass_manager.daemon.jsonrpc import encode_message
 
 HANDLERS = handlers.HANDLERS
@@ -152,6 +153,55 @@ class TestAuditD5d0ed4Daemon:
             HANDLERS["jobs.cancel"](
                 core, {"operation_id": "b", "job_id": job["job_id"]})
             assert core.operation_result("b")["status"] != "unknown"
+        finally:
+            core.close()
+
+    def test_d01_legacy_orphan_operation_reconciled(self, tmp_path: Path) -> None:
+        # Аудит d5d0ed4, D01: старая версия оставила принятой операцию без
+        # задания (коллизия при создании задания). Новая версия выявляет её
+        # при старте: помечает failed с явным результатом «требуется сверка»,
+        # история сохраняется, действие вслепую не повторяется; повтор даёт
+        # явный отказ, а не «queued, job_id=null».
+        params = {"operation_id": "two"}
+        store = JournalStore(tmp_path / "operations.db")
+        store.record_operation("two", "connection.start",
+                               fingerprint("connection.start", params),
+                               OP_ACCEPTED)
+        store.close()
+        core = context.DaemonCore(data_dir=tmp_path, instance_id="d01")
+        try:
+            op = core.journal.find_operation("two")
+            assert op["status"] == "failed"
+            assert "требуется сверка" in op["result_json"]
+            assert core.journal.find_job_by_operation("two") is None
+            executed = []
+            with pytest.raises(IpcError) as exc_info:
+                core.run_mutate("connection.start", params,
+                                lambda: executed.append(1) or {}, "checks")
+            assert exc_info.value.kind == "OUTCOME_UNKNOWN"
+            assert executed == []
+            health = HANDLERS["core.health"](core, {})
+            assert health["readiness"]["reconciliation"]["orphaned"] == ["two"]
+        finally:
+            core.close()
+
+    def test_d01_legacy_terminal_mismatch_reported(self, tmp_path: Path) -> None:
+        # Аудит d5d0ed4, D01: несовпадающие терминальные состояния двух
+        # таблиц (операция completed, задание failed) репортятся для сверки;
+        # строки не переписываются — история сохраняется.
+        store = JournalStore(tmp_path / "operations.db")
+        store.reserve_operation("op-x", "checks.run", "fp", "j1", "checks",
+                                "queued")
+        store.update_job("j1", state="failed", result={"error": "X"})
+        store.complete_operation("op-x", "completed", {"ok": True})
+        store.close()
+        core = context.DaemonCore(data_dir=tmp_path, instance_id="d01m")
+        try:
+            op = core.journal.find_operation("op-x")
+            assert op["status"] == "completed"  # строка не переписана
+            health = HANDLERS["core.health"](core, {})
+            assert health["readiness"]["reconciliation"]["mismatched"] \
+                == ["op-x"]
         finally:
             core.close()
 

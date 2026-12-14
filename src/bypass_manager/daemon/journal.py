@@ -25,6 +25,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from . import protocol
+
 #: Имя файла журнала в каталоге данных профиля.
 JOURNAL_FILENAME = "operations.db"
 
@@ -152,6 +154,56 @@ class JournalStore:
                         (OP_FAILED, now, row["operation_id"], OP_ACCEPTED))
             self._conn.commit()
         return [str(row["job_id"]) for row in rows]
+
+    def reconcile_legacy(self) -> dict[str, list[str]]:
+        """Миграция состояния, оставленного старой версией (аудит d5d0ed4,
+        D01).
+
+        Старая версия фиксировала операцию отдельно от задания: при сбое
+        создания задания (коллизия ID) операция оставалась ``accepted`` без
+        задания, а обрыв между терминальной записью задания и записью
+        операции оставлял таблицы в расхождении. Восстановление, которое
+        начинается с таблицы jobs, такие записи не видит. Выявляем их
+        отдельно: ``accepted``-операции без задания помечаются ``failed`` с
+        явным результатом «требуется сверка» (история сохраняется, старое
+        внешнее действие вслепую не повторяется); расхождения терминальных
+        состояний только репортятся — строки не переписываем.
+        """
+        now = time.time()
+        reconcile_result = json.dumps(
+            {"error": "OUTCOME_UNKNOWN",
+             "message": "операция принята старой версией без задания — итог "
+                        "неопределён, требуется сверка",
+             "retryable": False},
+            ensure_ascii=False)
+        with self._lock:
+            orphaned = [str(row["operation_id"]) for row in
+                        self._conn.execute(
+                            "SELECT o.operation_id FROM operations o "
+                            "LEFT JOIN jobs j ON j.operation_id = "
+                            "o.operation_id "
+                            "WHERE o.status = ? AND j.job_id IS NULL",
+                            (OP_ACCEPTED,))]
+            for operation_id in orphaned:
+                self._conn.execute(
+                    "UPDATE operations SET status = ?, result_json = ?, "
+                    "updated_at = ? WHERE operation_id = ?",
+                    (OP_FAILED, reconcile_result, now, operation_id))
+            mismatched = [str(row["operation_id"]) for row in
+                          self._conn.execute(
+                              "SELECT DISTINCT o.operation_id FROM "
+                              "operations o JOIN jobs j ON "
+                              "j.operation_id = o.operation_id "
+                              "WHERE (o.status = ? AND j.state IN "
+                              "(?, ?, ?)) "
+                              "OR (o.status = ? AND j.state IN (?, ?)) "
+                              "OR (o.status = ? AND j.state = ?)",
+                              (OP_ACCEPTED, *protocol.JOB_TERMINAL,
+                               OP_COMPLETED, protocol.JOB_FAILED,
+                               protocol.JOB_CANCELLED,
+                               OP_FAILED, protocol.JOB_SUCCEEDED))]
+            self._conn.commit()
+        return {"orphaned": orphaned, "mismatched": mismatched}
 
     # -- операции ------------------------------------------------------------
 
