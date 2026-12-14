@@ -189,7 +189,15 @@ class Dispatcher:
                 if handler is None:
                     raise internal_error(f"нет обработчика: {method}")
                 result = handler(self._core, params)
-            _send(conn, {"jsonrpc": "2.0", "id": request_id, "result": result})
+            response = {"jsonrpc": "2.0", "id": request_id, "result": result}
+            # Аудит d5d0ed4, C12: ограничиваем закодированный ответ до
+            # отправки. Клиент отклонит сообщение больше лимита протокола,
+            # поэтому вместо переполненного ответа отдаём явный отказ.
+            if len(encode_message(response)) > protocol.MAX_MESSAGE_BYTES:
+                raise IpcError("RESPONSE_TOO_LARGE",
+                               "ответ превышает лимит протокола",
+                               retryable=False)
+            _send(conn, response)
         except IpcError as exc:
             _send(conn, exc.to_response(request_id))
         except Exception as exc:  # noqa: BLE001 — изоляция запроса

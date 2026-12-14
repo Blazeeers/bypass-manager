@@ -10,6 +10,7 @@ D13, C09.
 from __future__ import annotations
 
 import json
+import socket
 import time
 from pathlib import Path
 from threading import Event, Thread
@@ -18,8 +19,10 @@ from unittest.mock import patch
 
 import pytest
 
-from bypass_manager.daemon import context, handlers
+from bypass_manager.daemon import context, handlers, protocol
+from bypass_manager.daemon.dispatcher import Dispatcher
 from bypass_manager.daemon.errors import IpcError
+from bypass_manager.daemon.jsonrpc import encode_message
 
 HANDLERS = handlers.HANDLERS
 
@@ -295,3 +298,29 @@ class TestAuditD5d0ed4Daemon:
             assert not core.jobs.worker_alive()
         finally:
             release.set()
+
+    def test_c12_oversized_response_rejected(
+            self, tmp_path: Path, monkeypatch) -> None:
+        # Аудит d5d0ed4, C12: ответ больше лимита протокола не отправляется —
+        # клиент отклонил бы непроверяемое сообщение; вместо него явный отказ.
+        core = context.DaemonCore(data_dir=tmp_path, instance_id="c12",
+                                  simulate=True)
+        try:
+            dispatcher = Dispatcher(core)
+            sock_a, sock_b = socket.socketpair()
+            try:
+                big = {"pad": "x" * (protocol.MAX_MESSAGE_BYTES + 16)}
+                monkeypatch.setitem(HANDLERS, "connection.nodes",
+                                    lambda c, p: big)
+                raw = encode_message({"jsonrpc": "2.0", "id": 1,
+                                      "method": "connection.nodes",
+                                      "params": {}})
+                dispatcher._handle_request(sock_a, raw)
+                sock_b.settimeout(2.0)
+                resp = json.loads(sock_b.recv(65536).decode().split("\n")[0])
+                assert resp["error"]["data"]["kind"] == "RESPONSE_TOO_LARGE"
+            finally:
+                sock_b.close()
+                sock_a.close()
+        finally:
+            core.close()
