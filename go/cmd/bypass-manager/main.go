@@ -13,6 +13,7 @@ import (
 	"github.com/Blazeeers/bypass-manager/go/internal/buildinfo"
 	"github.com/Blazeeers/bypass-manager/go/internal/daemon"
 	"github.com/Blazeeers/bypass-manager/go/internal/observability"
+	"github.com/Blazeeers/bypass-manager/go/internal/worker"
 )
 
 const usageText = `bypass-manager — ядро (сборка разработки, миграция с Python).
@@ -24,6 +25,8 @@ const usageText = `bypass-manager — ядро (сборка разработк�
   version                     версия и сведения о сборке
   help                        эта справка
   serve -data-dir <каталог>   запустить демон (JSON-RPC API v1)
+  worker                      внутренняя роль: дочерний процесс диагностики
+                              (запускается демоном, не для ручного вызова)
 
 Коды выхода:
   0  успех
@@ -70,9 +73,25 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 0
 	case "serve":
 		return runServe(args[1:], stdout, stderr)
+	case "worker":
+		return runWorker(stdout)
 	default:
 		fmt.Fprintf(stderr, "bypass-manager: неизвестная команда %q\n\n", args[0])
 		fmt.Fprint(stderr, usageText)
 		return 2
 	}
+}
+
+// runWorker — worker-роль (карточка C05): diagnostics over stdin/stdout.
+// Реальная логика диагностики появится в отдельных карточках; здесь —
+// каркас, возвращающий отчёт по заданию.
+func runWorker(stdout io.Writer) int {
+	handler := func(task map[string]any) (map[string]any, error) {
+		return map[string]any{"status": "ok", "echo": task}, nil
+	}
+	if err := worker.ServeWorker(os.Stdin, stdout, 1, handler); err != nil {
+		fmt.Fprintln(os.Stderr, "bypass-manager worker:", err)
+		return 1
+	}
+	return 0
 }
