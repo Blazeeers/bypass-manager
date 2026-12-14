@@ -42,7 +42,7 @@ E07	TODO	-	local	-	-	-	-	E06
 E08	TODO	-	local	-	-	-	-	E07
 F01	VERIFIED	38d1335	local	go/internal/platform/paths/	резолвер путей (AppPaths): XDG Linux (песочница через env-корень), Windows %APPDATA%, portable (bin/data рядом с exe), производные runtime/temp/locks/logs; инъекция environ (тесты без реального профиля/FS); разделение каталогов	14.12.2026	нормализация UNC/long paths Windows — уточнить в H03 (Linux VM)	F02
 F02	TODO	-	local	-	-	-	-	F01
-F03	TODO	-	local	-	-	-	-	F02
+F03	VERIFIED	0f2c50f	local	go/internal/migration/	перенос migrate.py (атомы omavpn): Truthy/AsInt/AsFloat/JSONNorm (сортировка ключей, компактно, без ASCII-экрана)/NormDomain/CountEntries/RouteOverrides (строка→path, не-объект и неизвестный путь→заметка+пропуск, сортировка по домену)/NormaliseAutoUpdateComponents/MigrateAutoUpdate (правило §12.1: already_migrated сохраняет выбор, нет ключа→дефолт False, true→заметка)	14.12.2026	Scan/Apply (сравнение схем old/new) — F04	H01
 F04	TODO	-	local	-	-	-	-	F03
 F05	TODO	-	local	-	-	-	-	F04
 G01	VERIFIED	8cbc1c3	local	go/internal/rpc/	диспетчер: реестр методов (семейства), валидация параметров, бюджет незавершённых запросов (BUSY), отмена ctx; маппинг ошибок — внутренняя ошибка → код без стек-трейса, типизированные (PermissionDenied) отличимы от internal; неизвестный метод → MethodNotFound	14.12.2026	интеграция с daemon (server.go) — связка всех семейств v1	G02
