@@ -1,0 +1,81 @@
+// Применение миграции (карточка F04): идемпотентный перенос старых ключей
+// конфигурации в новые поверх атомов F03. Backup — до записи (вызывающей
+// стороной через Fs); здесь — чистое преобразование old → new.
+//
+// Идемпотентность: повторное применение к уже мигрированному конфигу даёт
+// тот же результат (новые ключи не переписываются, старые — игнорируются).
+package migration
+
+// ApplyIdempotent — применить миграцию к конфигу (old → new), идемпотентно.
+// Переносит задокументированные старые ключи в новые:
+//   - auto_update_components → правило §12.1 (MigrateAutoUpdate);
+//   - refilter / refilter_enabled → blocked_list_enabled (LEGACY_KEYS omarchy);
+//   - theme → theme_mode (миграция tray при чтении).
+//
+// Новые ключи имеют приоритет: если новый ключ уже задан — старый игнорируется.
+func ApplyIdempotent(cfg map[string]any, alreadyMigrated bool) map[string]any {
+	if cfg == nil {
+		return map[string]any{}
+	}
+	out := make(map[string]any, len(cfg))
+	for k, v := range cfg {
+		out[k] = v
+	}
+
+	// auto_update_components: правило §12.1 (зависит от already_migrated).
+	if raw, present := out["auto_update_components"]; present || alreadyMigrated {
+		val, note := MigrateAutoUpdate(raw, present, alreadyMigrated)
+		out["auto_update_components"] = val
+		_ = note // заметка — дело вызывающего (журнал/предупреждение)
+	}
+
+	// refilter / refilter_enabled → blocked_list_enabled (LEGACY_KEYS).
+	// Новый ключ приоритетнее: если blocked_list_enabled уже задан — не трогаем.
+	// Legacy-ключи удаляются: «в новый файл они не попадают» (эталон omarchy).
+	if _, hasNew := out["blocked_list_enabled"]; !hasNew {
+		for _, legacy := range []string{"refilter", "refilter_enabled"} {
+			if v, ok := out[legacy]; ok {
+				out["blocked_list_enabled"] = Truthy(v)
+				break
+			}
+		}
+	}
+	delete(out, "refilter")
+	delete(out, "refilter_enabled")
+
+	// theme → theme_mode (tray: прежний ключ мигрирует при чтении); theme удаляется.
+	if _, hasNew := out["theme_mode"]; !hasNew {
+		if v, ok := out["theme"]; ok {
+			out["theme_mode"] = v
+		}
+	}
+	delete(out, "theme")
+
+	return out
+}
+
+// MigrateNotes — заметки миграции (что перенесено) для журнала вызывающего.
+func MigrateNotes(cfg map[string]any) []string {
+	var notes []string
+	if _, ok := cfg["refilter"]; ok {
+		notes = append(notes, "refilter → blocked_list_enabled")
+	}
+	if _, ok := cfg["refilter_enabled"]; ok {
+		notes = append(notes, "refilter_enabled → blocked_list_enabled")
+	}
+	if _, ok := cfg["theme"]; ok {
+		notes = append(notes, "theme → theme_mode")
+	}
+	return notes
+}
+
+// IsMigrated — конфигурация уже в новом виде (нет устаревших ключей).
+func IsMigrated(cfg map[string]any) bool {
+	for _, legacy := range []string{"refilter", "refilter_enabled", "theme"} {
+		if _, ok := cfg[legacy]; ok {
+			return false
+		}
+	}
+	// theme_mode присутствует (если theme был) — признак миграции.
+	return true
+}
