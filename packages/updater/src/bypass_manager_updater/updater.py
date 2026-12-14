@@ -40,6 +40,7 @@ from .phases import (
     TERMINAL_PHASES,
     UNINTERRUPTIBLE,
     assert_transition,
+    can_transition,
     needs_rollback,
 )
 from .policy import UpdatePolicy, load_policy, save_policy
@@ -783,6 +784,20 @@ class Updater:
         # запоздавший точный повтор команды установки не распознавался бы как
         # идемпотентный и ставил бы версию поверх отката.
         was_committed = transaction.phase == PHASE_COMMITTED
+        # Аудит 5540294: checking/staging — ядро не затрагнуто, и автомат
+        # фаз не пускает из них в rolling_back: откат завершается явным
+        # отказом (отмена пользователем), без изменения пути и без abort —
+        # демон на этой стадии не ставился на паузу. Раньше _set_phase
+        # бросал PhaseError вне try, и поток IPC сервера умирал без ответа.
+        if not can_transition(transaction.phase, PHASE_ROLLING_BACK):
+            transaction.phase = PHASE_FAILED
+            transaction.error = "откат до затронтия ядра — транзакция отменена"
+            transaction.finished_at = time.time()
+            self._save_transaction(transaction)
+            self._transaction = transaction
+            result = transaction.to_dict()
+            result["operation_id"] = operation_id
+            return result
         backup_path = self._backup_dir
         self._set_phase(transaction, PHASE_ROLLING_BACK)
         # Аудит 80dec1f, U01/U05: намерение отката сохраняется на диск ДО
@@ -790,20 +805,32 @@ class Updater:
         # ``rolling_back``, и восстановление завершает откат, а не принимает
         # полновосстановленный install за подтверждённую версию.
         self._save_transaction(transaction)
+        # Аудит d5d0ed4, U05: ручной откат восстанавливает ПОДТВЕРЖДЁННУЮ
+        # копию (backup) — цель предыдущей успешной установки.
+        # Аудит 5540294 (принцип U06 из _fail): сбой восстановления НЕ
+        # пропускает снятие паузы — abort вызывается независимо от итога
+        # копии, иначе демон оставался на паузе навсегда (guard персистентен,
+        # следующие установки получали UPDATE_IN_PROGRESS).
+        restore_error: str | None = None
         try:
-            # Аудит d5d0ed4, U05: ручной откат восстанавливает ПОДТВЕРЖДЁННУЮ
-            # копию (backup) — цель предыдущей успешной установки.
             self._restore_backup(backup_path, self._backup_checksum_path)
-            if not was_committed:
-                # Незавершённая транзакция: снять паузу с демона.
+        except Exception as exc:  # noqa: BLE001
+            restore_error = str(exc)
+        if not was_committed:
+            # Незавершённая транзакция: снять паузу с демона.
+            try:
                 self._coordinator.abort_update(transaction.transaction_id)
+            except Exception as exc:  # noqa: BLE001
+                if restore_error is None:
+                    restore_error = str(exc)
+        if restore_error is None:
             # Вернуть предыдущую версию ядра (файлы уже восстановлены).
             if transaction.previous_version:
                 self._active_version = transaction.previous_version
             self._set_phase(transaction, PHASE_ROLLED_BACK)
-        except Exception as exc:  # noqa: BLE001
+        else:
             transaction.phase = PHASE_FAILED
-            transaction.error = str(exc)
+            transaction.error = restore_error
         transaction.finished_at = time.time()
         # Аудит c2dbaa8, U05: итог отката сохраняется на диск.
         self._save_transaction(transaction)

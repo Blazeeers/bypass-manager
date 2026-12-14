@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "bypass-manager-updater"
 description = "Самостоятельный обновлятор bypass-manager: транзакционное обновление с откатом"
 readme = "README.md"
-license = { text = "MIT" }
+license = "MIT"
 requires-python = ">=3.10"
 dependencies = []
 dynamic = ["version"]

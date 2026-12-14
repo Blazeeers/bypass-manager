@@ -127,7 +127,12 @@ def handle_jobs_cancel(core: DaemonCore, params: dict[str, Any]) -> dict[str, An
                 "operation_id уже использован другой операцией",
                 retryable=False)
         if status == "repeat":
-            return stored if stored is not None else {}
+            if stored is not None:
+                return stored
+            # Аудит 5540294: резерв без итога — первая попытка упала между
+            # резервацией и записью (например, задание не найдено): повтор
+            # исполняет отмену ЗАНОВО (jobs.cancel идемпотентна), а не
+            # возвращает пустой успех, не отменив задание.
     result = core.jobs.cancel(params["job_id"])
     # Аудит d5d0ed4, D13: результат отмены фиксируется в журнале, в том
     # числе когда отменять уже нечего (задание терминально) — иначе

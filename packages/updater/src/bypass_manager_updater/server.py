@@ -385,7 +385,10 @@ class UpdaterServer:
             conn.send({"jsonrpc": "2.0", "id": request_id,
                        "error": {"code": code, "message": str(exc),
                                  "data": {"kind": exc.kind}}})
-        except (OSError, ValueError) as exc:
+        # Аудит 5540294: изоляция запроса — любое неожиданное исключение
+        # (не только OSError/ValueError) даёт определённую ошибку, а не
+        # гибель потока соединения без ответа (зеркало диспетчера демона).
+        except Exception as exc:  # noqa: BLE001
             conn.send({"jsonrpc": "2.0", "id": request_id,
                        "error": {"code": -32603,
                                  "message": f"внутренняя ошибка: {exc}"}})
