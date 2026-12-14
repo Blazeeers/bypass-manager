@@ -34,7 +34,7 @@ D07	VERIFIED	81d713d	local	go/internal/kernel/events.go go/internal/kernel/event
 D08	VERIFIED	f11d650	local	go/internal/kernel/recovery/	план восстановления из намерения (desired_state up/down → Start/Stop), журнала операций (pending/reconciling/conflict → Reconcile, applied не повторяется), outbox (недоставленные события), фазы обновления; прерванное обновление ≠ коммит (committed только фаза committed); план конечен и детерминирован (вечных задач нет)	14.12.2026	перезапуск worker'ов по плану — интеграция с daemon/supervisor (фаза G/H)	E01
 E01	VERIFIED	a9e3766	local	go/internal/domain/model/	типизированные Server (идентичность=отпечаток без секрета, версия), Profile, RoutingMode (взаимное исключение direct/proxy/block), Rule (валидация), Preset, WizardStep, Transfer (без секретов), типизированные ошибки; NewServer из парсера ссылок	14.12.2026	-	E03
 E02	VERIFIED	cd0083a	local	go/internal/domain/links/	парсеры vless/vmess/trojan/ss/socks + parse_link + parse_share_links + LinksFromText; точное соответствие Python-эталону на fixtures A05 (22 кейса: ok+error, share, text); секреты не печатаются	14.12.2026	parse_input (классификация вставки) — E03	E03
-E03	TODO	-	local	-	-	-	-	E02
+E03	VERIFIED	3151333	local	go/internal/domain/links/import_input.go	ParseInput (классификация subscription/json/links/empty), DecodeSubscription, лимиты байт (512КБ) и ссылок (500), построчные предупреждения (битая строка — не исключение импорта), дедупликация с сохранением порядка, base64-рекурсия в LinksFromText (глубина<3); сверка с fixtures A05 (sub-base64/sub-plain/input-empty)	14.12.2026	JSON-объекты/конфиг Xray в LinksFromText — follow-up	E04
 E04	TODO	-	local	-	-	-	-	E03
 E05	TODO	-	local	-	-	-	-	E04
 E06	TODO	-	local	-	-	-	-	E05

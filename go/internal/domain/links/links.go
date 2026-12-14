@@ -717,22 +717,52 @@ func str(v any) string {
 	}
 }
 
-// LinksFromText извлекает ссылки из текста (подписки): режет по разделителю,
-// оставляет только строки со поддерживаемой схемой.
+// LinksFromText достаёт ссылки поддерживаемых протоколов из произвольного
+// текста: построчный список, base64-подписка (в т.ч. закодированная дважды,
+// глубина < 3), несколько ссылок в строке через разделитель. Нераспознанное
+// молча отбрасывается; повторы убираются с сохранением порядка; на мусор
+// исключений нет. (JSON-объекты/конфиг Xray — отдельный follow-up.)
 func LinksFromText(text string) []string {
-	text = strings.ReplaceAll(text, "\r", "\n")
-	var out []string
-	for _, line := range strings.Split(text, "\n") {
-		for _, piece := range splitLinks(strings.TrimSpace(line)) {
-			piece = strings.TrimSpace(piece)
-			if piece == "" || !strings.Contains(piece, "://") {
+	var found []string
+	seen := map[string]bool{}
+	var take func(block string, depth int)
+	take = func(block string, depth int) {
+		block = strings.ReplaceAll(block, "\ufeff", "")
+		if !strings.Contains(block, "://") {
+			// Рекурсия по факту удачного декодирования (base64 от base64).
+			if depth < 3 {
+				if decoded := b64Text(block); decoded != "" && decoded != block {
+					take(decoded, depth+1)
+				}
+			}
+			return
+		}
+		for _, raw := range strings.Split(block, "\n") {
+			line := strings.TrimSpace(strings.Trim(strings.TrimSpace(raw), "[]\","))
+			if line == "" {
 				continue
 			}
-			scheme := strings.ToLower(piece[:strings.Index(piece, "://")])
-			if isSupported(scheme) {
-				out = append(out, piece)
+			if !strings.Contains(line, "://") {
+				if depth < 3 {
+					if decoded := b64Text(line); decoded != "" && decoded != line {
+						take(decoded, depth+1)
+					}
+				}
+				continue
+			}
+			for _, piece := range splitLinks(line) {
+				link := strings.TrimSpace(strings.Trim(strings.TrimSpace(piece), "[]\","))
+				if !strings.Contains(link, "://") {
+					continue
+				}
+				scheme := strings.ToLower(link[:strings.Index(link, "://")])
+				if isSupported(scheme) && !seen[link] {
+					seen[link] = true
+					found = append(found, link)
+				}
 			}
 		}
 	}
-	return out
+	take(strings.ReplaceAll(text, "\r", "\n"), 0)
+	return found
 }
