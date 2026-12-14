@@ -234,6 +234,38 @@ class JournalStore:
                  now, now))
             self._conn.commit()
 
+    def reserve_cancel(self, operation_id: str, method: str,
+                       params_hash: str) -> tuple[str, dict[str, Any] | None]:
+        """Атомарно зарезервировать operation_id отмены (аудит 80dec1f, D13).
+
+        Раньше проверка (``find_operation``) и запись (``record_operation``)
+        были разными захватами блокировки: две одновременные отмены разных
+        заданий с одним ID обе читали «ID свободен» и обе записывали
+        результат (вторая затирала первую), конфликт не сообщался. Теперь
+        проверка и резервация — одна критическая секция:
+        ``("reserved", None)`` — ID свободен и зарезервирован;
+        ``("repeat", result)`` — точный повтор (тот же отпечаток), исходный
+        результат; ``("conflict", None)`` — ID занят другим отпечатком.
+        """
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT method, params_hash, result_json FROM operations "
+                "WHERE operation_id = ?", (operation_id,)).fetchone()
+            if row is not None:
+                if (row["method"] == method
+                        and row["params_hash"] == params_hash):
+                    stored = (json.loads(row["result_json"])
+                              if row["result_json"] else None)
+                    return ("repeat", stored)
+                return ("conflict", None)
+            now = time.time()
+            self._conn.execute(
+                "INSERT INTO operations (operation_id, method, params_hash, "
+                "status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (operation_id, method, params_hash, OP_ACCEPTED, now, now))
+            self._conn.commit()
+            return ("reserved", None)
+
     def list_operations(self, limit: int = 50) -> list[dict[str, Any]]:
         with self._lock:
             rows = self._conn.execute(

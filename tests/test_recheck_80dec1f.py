@@ -6,9 +6,14 @@
 
 from __future__ import annotations
 
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier
 
 from bypass_manager.daemon.context import DaemonCore
+from bypass_manager.daemon.errors import IpcError
+from bypass_manager.daemon.handlers import HANDLERS
 
 
 def test_n10_panic_survives_restart_abort(tmp_path: Path) -> None:
@@ -51,3 +56,37 @@ def test_n10_panic_survives_restart_commit(tmp_path: Path) -> None:
         assert cold.backend.actual() != "running"
     finally:
         cold.close()
+
+
+def test_d13_concurrent_cancel_conflict(tmp_path: Path) -> None:
+    """Аудит 80dec1f, D13: две одновременные отмены РАЗНЫХ заданий с одним
+    operation_id — резервация атомарна, вторая получает конфликт, исходный
+    результат операции не затирается."""
+    core = DaemonCore(data_dir=tmp_path, instance_id="d13", simulate=True)
+    try:
+        t1 = HANDLERS["checks.run"](core, {"operation_id": "j1"})
+        t2 = HANDLERS["checks.run"](core, {"operation_id": "j2"})
+        for _ in range(250):
+            if (core.operation_result("j1")["status"] == "completed"
+                    and core.operation_result("j2")["status"] == "completed"):
+                break
+            time.sleep(0.01)
+        barrier = Barrier(2, timeout=5)
+
+        def cancel(job_id: str) -> str:
+            barrier.wait()
+            try:
+                HANDLERS["jobs.cancel"](core, {"job_id": job_id,
+                                               "operation_id": "same"})
+                return "ok"
+            except IpcError as exc:
+                return exc.kind
+
+        with ThreadPoolExecutor(2) as pool:
+            results = sorted(pool.map(cancel, [t1["job_id"], t2["job_id"]]))
+        assert results == ["OPERATION_CONFLICT", "ok"]
+        # Исходные результаты проверок целы (отмена шла под другим ID).
+        assert core.operation_result("j1")["status"] == "completed"
+        assert core.operation_result("j2")["status"] == "completed"
+    finally:
+        core.close()

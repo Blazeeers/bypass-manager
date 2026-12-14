@@ -12,7 +12,6 @@
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable
 from typing import Any
 
@@ -112,23 +111,23 @@ def handle_jobs_get(core: DaemonCore, params: dict[str, Any]) -> dict[str, Any]:
 
 
 def handle_jobs_cancel(core: DaemonCore, params: dict[str, Any]) -> dict[str, Any]:
-    # Аудит d5d0ed4, D13: метод и отпечаток operation_id сверяются ДО
-    # изменения задания — повторный вызов с чужим ID не затирает результат
-    # той операции (конфликт), а точный повтор отмены возвращает исходный
-    # ответ (идемпотентность), не записывая запись заново.
+    # Аудит d5d0ed4, D13 + 80dec1f D13: operation_id атомарно резервируется
+    # ДО отмены (проверка и резервация — одна критическая секция). Две
+    # одновременные отмены с одним ID не проходят обе: вторая получает
+    # конфликт; точный повтор (тот же отпечаток) возвращает исходный
+    # результат, не записывая запись заново.
     operation_id = params.get("operation_id")
     if operation_id:
         params_hash = fingerprint("jobs.cancel", params)
-        existing = core.journal.find_operation(str(operation_id))
-        if existing is not None:
-            if existing["method"] == "jobs.cancel" and \
-                    existing["params_hash"] == params_hash:
-                stored = existing.get("result_json")
-                return json.loads(stored) if stored else {}
+        status, stored = core.journal.reserve_cancel(
+            str(operation_id), "jobs.cancel", params_hash)
+        if status == "conflict":
             raise IpcError(
                 "OPERATION_CONFLICT",
                 "operation_id уже использован другой операцией",
                 retryable=False)
+        if status == "repeat":
+            return stored if stored is not None else {}
     result = core.jobs.cancel(params["job_id"])
     # Аудит d5d0ed4, D13: результат отмены фиксируется в журнале, в том
     # числе когда отменять уже нечего (задание терминально) — иначе
