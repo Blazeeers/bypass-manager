@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import json
+import os
 import secrets
 import socket
 import sys
@@ -115,6 +116,8 @@ class UpdaterServer:
         # Аудит d5d0ed4, C07: токен локального сеанса для TCP-loopback.
         # Unix-сокет токена не имеет (права файла ограничивают доступ).
         self._token: str | None = None
+        # Аудит d5d0ed4, C08: дескриптор владельческой блокировки профиля.
+        self._owner_fh: Any = None
 
     @property
     def endpoint_info(self) -> dict[str, Any]:
@@ -129,6 +132,10 @@ class UpdaterServer:
     # -- транспорт -----------------------------------------------------------
 
     def start(self) -> None:
+        # Аудит d5d0ed4, C08: владение профилем захватывается ДО публикации
+        # адреса — второй обновлятор на том же каталоге не стартует (два
+        # сервера на одном профиле одновременно не поднимаются).
+        self._acquire_ownership()
         if sys.platform == "win32" or not hasattr(socket, "AF_UNIX"):
             sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             sock.bind(("127.0.0.1", 0))
@@ -165,6 +172,52 @@ class UpdaterServer:
             except OSError:
                 pass
             self._sock = None
+        self._release_ownership()
+
+    # -- владение профилем (аудит d5d0ed4, C08) ------------------------------
+
+    def _acquire_ownership(self) -> None:
+        """Единственный владелец каталога: блокировка на всё время жизни.
+
+        ОС снимает блокировку при выходе процесса, поэтому «осиротевшая»
+        блокировка не зависает. Занятая — явный отказ (BUSY), адрес
+        endpoint.json не публикуется.
+        """
+        path = self._data_dir / "updater-owner.lock"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fh = path.open("a+")
+        try:
+            if sys.platform == "win32":
+                import msvcrt
+                msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            fh.close()
+            raise UpdateError(
+                "профиль уже используется другим обновлятором",
+                kind="BUSY") from exc
+        fh.seek(0)
+        fh.truncate()
+        fh.write(f"{os.getpid()}\n")
+        fh.flush()
+        self._owner_fh = fh
+
+    def _release_ownership(self) -> None:
+        fh = self._owner_fh
+        if fh is None:
+            return
+        try:
+            if sys.platform == "win32":
+                import msvcrt
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+        except OSError:
+            pass
+        finally:
+            fh.close()
+            self._owner_fh = None
 
     def serve_forever(self) -> None:
         assert self._sock is not None, "сервер не запущен"
@@ -243,6 +296,11 @@ class UpdaterServer:
         request_id: Any = None
         try:
             msg = _decode(line)
+            # Аудит d5d0ed4, U11: сообщение без ``id`` — уведомление; не
+            # исполняется и не получает ответ (JSON-RPC 2.0 §4.1, как ядро
+            # C10). Раньше ``updater.policy.set`` без ID менял политику.
+            if "id" not in msg:
+                return
             request_id = msg.get("id")
             method = msg.get("method", "")
             params = msg.get("params", {})
@@ -288,11 +346,20 @@ class UpdaterServer:
         if method == "updater.install":
             # U11: обязательные поля проверяются явно — отсутствие ключа
             # не должно завершаться необработанным KeyError.
+            # Аудит d5d0ed4, U11: тип согласия проверяется ДО приведения —
+            # строка ``"false"`` не булево значение и отвергается (раньше
+            # ``bool("false")`` давало true и сервер разрешал паузу).
+            allow_interrupt = params.get("allow_interrupt", False)
+            if "allow_interrupt" in params and \
+                    not isinstance(allow_interrupt, bool):
+                raise UpdateError(
+                    "поле allow_interrupt — булево значение",
+                    kind="INVALID_PARAMS")
             return self._updater.install(
                 self._require_str(params, "operation_id"),
                 self._require_str(params, "release_id"),
                 self._require_str(params, "expected_active_version"),
-                bool(params.get("allow_interrupt", False)))
+                allow_interrupt)
         if method == "updater.rollback":
             return self._updater.rollback(
                 self._require_str(params, "operation_id"),

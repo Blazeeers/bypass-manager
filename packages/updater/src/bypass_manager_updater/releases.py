@@ -146,9 +146,15 @@ class SimulatedReleaseSource:
                 payload = {}
             if not isinstance(payload, dict):
                 continue
+            # Аудит d5d0ed4, U02: выпуск ОБЯЗАН иметь версию — meta.json без
+            # неё не кандидат (раньше подставлялось «0.0.0», и выпуск без
+            # версии подтверждался как валидная установка).
+            version = meta.get("version")
+            if not isinstance(version, str) or not version.strip():
+                continue
             releases.append(Release(
                 release_id=str(meta.get("release_id", child.name)),
-                version=str(meta.get("version", "0.0.0")),
+                version=version.strip(),
                 channel=str(meta.get("channel", "stable")),
                 notes=str(meta.get("notes", "")),
                 payload={str(k): str(v) for k, v in payload.items()}))

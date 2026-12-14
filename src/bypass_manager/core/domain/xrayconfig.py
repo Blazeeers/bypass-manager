@@ -186,14 +186,31 @@ def resolve_prefix_collisions(cfg: dict,
         if isinstance(obs, dict):
             selector_entries.update(as_selectors(obs.get("subjectSelector")))
 
-    # Переименовываем только ноды, которые реально стоят в селекторе И чей
-    # тег — префикс служебного выхода. Нода без селектора префиксного
-    # соединения не даёт, служебный выход переименовывать нельзя на него
-    # ссылаются явные правила.
+    def _prefix_captures(entry: str, tag: str) -> bool:
+        return bool(entry) and tag.startswith(entry)
+
+    # Аудит 57cf174, R01: запись селектора «опасно» захватывает служебный
+    # выход по префиксу И совпадает с реальной нодой — Xray затягивает
+    # сервис в группу (трафик уходит напрямую). Запись, которая сама явля-
+    # ется тегом ноды/сервиса, — явная ссылка, а не захват префиксом.
+    def _is_risky(entry: str) -> bool:
+        if entry in node_set or entry in service_tags:
+            return False
+        return (any(_prefix_captures(entry, st) for st in service_tags)
+                and any(_prefix_captures(entry, t) for t in node_tags))
+
+    risky = {s for s in selector_entries if _is_risky(s)}
+
+    # Нода конфликтует, если запись селектора совпадает с ней по ПРЕФИКСУ и
+    # та же запись совпадает со служебным выходом. Шире прежнего точного
+    # ``t in selector_entries``: короткий селектор «b» захватывает ноду
+    # «b1» и сервис «b1-direct» (аудит 57cf174, R01).
     colliding = [t for t in node_tags
-                 if t in selector_entries
-                 and any(s.startswith(t) for s in service_tags)]
-    if not colliding:
+                 if any(_prefix_captures(s, t)
+                        and any(_prefix_captures(s, st)
+                                for st in service_tags)
+                        for s in selector_entries)]
+    if not colliding and not risky:
         return list(node_tags), warnings
 
     used = set(all_tags)
@@ -216,6 +233,23 @@ def resolve_prefix_collisions(cfg: dict,
     def _rename(value):
         return renames.get(value, value)
 
+    def _resolve_selector_entry(entry: str) -> list[str]:
+        """Одна запись селектора -> список тегов выходов.
+
+        Точное переименование ноды — один тег; «опасный» префикс (захват
+        сервиса) заменяется явными тегами совпавших нод (после переимено-
+        вания) — группа сохраняет назначение, но не затягивает служебный
+        выход (аудит 57cf174, R01).
+        """
+        if entry in renames:
+            return [renames[entry]]
+        if entry in risky:
+            matched = [renames.get(t, t) for t in node_tags
+                       if _prefix_captures(entry, t)]
+            if matched:
+                return matched
+        return [entry]
+
     for o in outbounds:
         if isinstance(o, dict) and o.get("tag") in renames:
             o["tag"] = renames[o["tag"]]
@@ -226,14 +260,19 @@ def resolve_prefix_collisions(cfg: dict,
         if not isinstance(bal, dict):
             continue
         if isinstance(bal.get("selector"), list):
-            bal["selector"] = [_rename(s) for s in bal["selector"]]
+            resolved: list[str] = []
+            for s in bal["selector"]:
+                resolved.extend(_resolve_selector_entry(str(s)))
+            bal["selector"] = resolved
         if bal.get("fallbackTag") in renames:
             bal["fallbackTag"] = renames[bal["fallbackTag"]]
     for key in ("observatory", "burstObservatory"):
         obs = cfg.get(key)
         if isinstance(obs, dict) and isinstance(obs.get("subjectSelector"), list):
-            obs["subjectSelector"] = [_rename(s)
-                                      for s in obs["subjectSelector"]]
+            resolved_obs: list[str] = []
+            for s in obs["subjectSelector"]:
+                resolved_obs.extend(_resolve_selector_entry(str(s)))
+            obs["subjectSelector"] = resolved_obs
 
     return [renames.get(t, t) for t in node_tags], warnings
 

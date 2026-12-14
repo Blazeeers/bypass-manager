@@ -523,13 +523,30 @@ class FileSecretsStore:
     на POSIX файл хранится с режимом 0600. Битый файл — честная ошибка
     (молча сбрасывать секреты нельзя)."""
 
+    # Аудит d5d0ed4, F03 (повторный аудит 57cf174): блокировка цикла
+    # чтения-изменения-замены — на УРОВНЕ ПУТИ, а не экземпляра. Два
+    # экземпляра на одном файле имели разные ``threading.Lock`` и затирали
+    # запись друг друга (оставался один ключ при двух успешных put); на
+    # Windows параллельная замена давала ещё и PermissionError. Блокировка
+    # разделяется экземплярами в процессе; между процессами она не
+    # покрывает (файловую блокировку выносить отдельно — вне тестов).
+    _path_locks: dict[str, threading.Lock] = {}
+    _locks_guard = threading.Lock()
+
+    @classmethod
+    def _lock_for(cls, path: Path) -> threading.Lock:
+        key = str(Path(path).resolve())
+        with cls._locks_guard:
+            lock = cls._path_locks.get(key)
+            if lock is None:
+                lock = threading.Lock()
+                cls._path_locks[key] = lock
+            return lock
+
     def __init__(self, fs: Any, path: Path) -> None:
         self._fs = fs
         self._path = Path(path)
-        # Аудит d5d0ed4, F03: весь цикл чтения-записи под одной блокировкой —
-        # иначе два потока с разными ключами читают одно состояние и затирают
-        # запись друг друга (оставался один ключ при двух успешных put).
-        self._lock = threading.Lock()
+        self._lock = self._lock_for(self._path)
 
     def _load(self) -> dict[str, str]:
         if not self._fs.exists(self._path):

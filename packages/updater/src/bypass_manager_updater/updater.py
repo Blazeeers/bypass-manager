@@ -141,6 +141,10 @@ class Transaction:
     #: файлы уже переключены, но запущенный демон может исполнять старое
     #: ядро — смену подтверждает только его ответ, а не маркер на диске.
     running_version: str = ""
+    #: Согласие на прерывание — часть отпечатка команды (аудит d5d0ed4,
+    #: U09): тот же operation_id с иным allow_interrupt — конфликт, а не
+    #: повтор (раньше согласие упускалось и повтор возвращал старый успех).
+    allow_interrupt: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {"transaction_id": self.transaction_id,
@@ -150,7 +154,8 @@ class Transaction:
                 "finished_at": self.finished_at,
                 "previous_version": self.previous_version,
                 "version": self.version,
-                "running_version": self.running_version}
+                "running_version": self.running_version,
+                "allow_interrupt": self.allow_interrupt}
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Transaction:
@@ -164,7 +169,8 @@ class Transaction:
                    finished_at=data.get("finished_at"),
                    previous_version=str(data.get("previous_version", "")),
                    version=str(data.get("version", "")),
-                   running_version=str(data.get("running_version", "")))
+                   running_version=str(data.get("running_version", "")),
+                   allow_interrupt=bool(data.get("allow_interrupt", False)))
 
 
 class Updater:
@@ -188,6 +194,16 @@ class Updater:
         self._backup_checksum_path = self._data_dir / "backup.sha256"
         #: Путь журнала транзакции (аудит c2dbaa8, U05).
         self._transaction_path = self._data_dir / "transaction.json"
+        # Аудит d5d0ed4, U05: подтверждённая установка хранится ОТДЕЛЬНО от
+        # текущей попытки — провал попытки не затирает ни подтверждённую
+        # запись (цель ручного отката), ни подтверждённую копию. Резерв
+        # текущей попытки (backup.attempt) отделяется от подтверждённой
+        # копии (backup); копия попытки повышается в подтверждённую при
+        # коммите.
+        self._committed_path = self._data_dir / "committed.json"
+        self._attempt_backup_dir = self._data_dir / "backup.attempt"
+        self._attempt_checksum_path = \
+            self._data_dir / "backup.attempt.sha256"
         # Аудит c2dbaa8, U03: единый владелец операций установки и отката на
         # каталог — install и rollback не могут исполняться одновременно.
         self._op_lock = threading.Lock()
@@ -204,40 +220,89 @@ class Updater:
         self._reconcile_on_start()
 
     def _reconcile_on_start(self) -> None:
-        """Сверить журнал, установку и копию до приёма команд (U05).
+        """Сверить журнал, установку и копию до приёма команд (U01/U05).
 
         Аргумент ``--active-version`` может противоречить журналу: версия на
-        диске — зафиксированная транзакция, она и важнее. Прерванную публикацию
-        (авария между удалением и копированием) восстанавливаем из копии.
+        диске — зафиксированная транзакция, она и важнее. Авария, прервавшая
+        публикацию или откат (install пуст или скопирован не полностью),
+        завершается восстановлением последней рабочей версии и записью
+        терминальной фазы — следующая установка принимается. Журнал может
+        противоречить данным: ``committed`` при пустом install — это прерванный
+        откат, он тоже восстанавливается.
         """
+        # Аудит d5d0ed4, U05: подтверждённая запись грузется из committed.json
+        # — она переживает провал текущей попытки (transaction.json).
+        self._last_committed = self._load_committed()
+        # Версия на диске (подтверждённая запись) важнее аргумента
+        # ``--active-version``: иначе после перезапуска с исходным аргументом
+        # статус противоречит данным на диске (на диске B, в статусе A).
+        if self._last_committed is not None and self._last_committed.version:
+            self._active_version = self._last_committed.version
         if self._transaction is None:
             return
-        if self._transaction.phase == PHASE_COMMITTED:
-            if self._transaction.version:
-                self._active_version = self._transaction.version
-            self._last_committed = self._transaction
-        elif self._transaction.phase in _INTERRUPTIBLE_PUBLISH:
-            self._recover_incomplete_switch()
+        phase = self._transaction.phase
+        if phase == PHASE_COMMITTED:
+            if self._install_dir.exists() and _dir_has_files(self._install_dir):
+                if self._transaction.version:
+                    self._active_version = self._transaction.version
+                if self._last_committed is None:
+                    self._last_committed = self._transaction
+            else:
+                # Аудит d5d0ed4, U01: журнал говорит «committed», но install
+                # пуст — откат прерван до записи журнала. Завершаем откат.
+                self._recover_interrupted()
+        elif phase in _INTERRUPTIBLE_PUBLISH or phase == PHASE_ROLLING_BACK:
+            self._recover_interrupted()
 
-    def _recover_incomplete_switch(self) -> None:
-        """Восстановить install из копии, если публикация прервалась (U05)."""
-        if self._install_dir.exists() and _dir_has_files(self._install_dir):
-            return  # установка на месте — публикация успела завершиться
-        if not self._backup_dir.exists() or not self._backup_checksum_path.exists():
-            return  # нечего восстанавливать — install не трогаем
-        try:
-            expected = self._backup_checksum_path.read_text(
-                encoding="utf-8").strip()
-            if not expected or compute_checksum(self._backup_dir) != expected:
-                return  # копия нецела — не восстанавливаем вслепую
-        except OSError:
+    def _recover_interrupted(self) -> None:
+        """Завершить прерванное аварийей действие и записать терминальную фазу.
+
+        Аудит d5d0ed4, U01/U05: гибель процесса между переименованиями
+        оставляет install пустым или скопированным не полностью, а журнал —
+        в промежуточной фазе (или в ``committed`` прерванного отката).
+        Восстанавливаем последнюю рабочую версию (копию), если она целая, и
+        пишем терминальную фазу — следующая установка принимается. Если копия
+        не целая — явный статус ``failed``, без объявления готовности и без
+        удаления копий.
+        """
+        tx = self._transaction
+        if tx is None:
             return
-        try:
-            self._restore_backup(self._backup_dir)
-            if self._transaction is not None and self._transaction.previous_version:
-                self._active_version = self._transaction.previous_version
-        except (UpdateError, OSError):
-            pass
+        # Аудит d5d0ed4, U01/U05: прерванная публикация
+        # (switching/verifying/backed_up) восстанавливается из резерва
+        # ПОПЫТКИ (установка до попытки); прерванный откат (rolling_back /
+        # committed при пустом install) — из подтверждённой копии.
+        if tx.phase in (PHASE_SWITCHING, PHASE_VERIFYING, PHASE_BACKED_UP):
+            backup_dir = self._attempt_backup_dir
+            checksum_path = self._attempt_checksum_path
+        else:
+            backup_dir = self._backup_dir
+            checksum_path = self._backup_checksum_path
+        backup_ok = backup_dir.exists() and checksum_path.exists()
+        if backup_ok:
+            try:
+                expected = checksum_path.read_text(encoding="utf-8").strip()
+                backup_ok = bool(expected) and \
+                    compute_checksum(backup_dir) == expected
+            except OSError:
+                backup_ok = False
+        if backup_ok:
+            try:
+                self._restore_backup(backup_dir, checksum_path)
+                if tx.previous_version:
+                    self._active_version = tx.previous_version
+                tx.phase = PHASE_ROLLED_BACK
+                tx.error = None
+                tx.finished_at = time.time()
+                self._save_transaction(tx)
+                return
+            except (UpdateError, OSError):
+                pass
+        # Копии нет или она не целая — готовность не объявляем, копии храним.
+        tx.phase = PHASE_FAILED
+        tx.error = "восстановление после аварии: нет целой копии"
+        tx.finished_at = time.time()
+        self._save_transaction(tx)
 
     def _reload_state(self) -> None:
         """Перечитать журнал и подтверждённую установку с диска (U03).
@@ -248,9 +313,18 @@ class Updater:
         итог. Незавершённую транзакцию в памяти НЕ затираем: она относится к
         текущей операции этого объекта (например, застывшая публикация).
         """
+        # Аудит d5d0ed4, U05: подтверждённая запись грузется из
+        # committed.json — она переживает провал текущей попытки
+        # (transaction.json) и чужой откат (после отката запись пуста).
+        self._last_committed = self._load_committed()
         disk = self._load_transaction()
-        if disk is not None and disk.phase == PHASE_COMMITTED:
-            self._last_committed = disk
+        if disk is not None and disk.phase == PHASE_COMMITTED and \
+                disk.version:
+            # Аудит d5d0ed4, U03: авторитетная активная версия — та, что на
+            # диске (закоммиченная транзакция), а не та, с которой объект
+            # создан; иначе второй владелец со старой версией A принимает
+            # запрос после установки B.
+            self._active_version = disk.version
         in_progress = self._transaction is not None and \
             self._transaction.phase not in TERMINAL_PHASES
         if not in_progress:
@@ -283,6 +357,32 @@ class Updater:
         tmp.write_text(json.dumps(transaction.to_dict(), ensure_ascii=False,
                                   indent=2), encoding="utf-8")
         tmp.replace(self._transaction_path)
+
+    def _load_committed(self) -> Transaction | None:
+        """Подтверждённая запись (committed.json); битая — как отсутствующая.
+
+        Аудит d5d0ed4, U05: подтверждённая установка хранится отдельно от
+        текущей попытки (transaction.json) — провал попытки не затирает цель
+        ручного отката.
+        """
+        if not self._committed_path.exists():
+            return None
+        try:
+            data = json.loads(self._committed_path.read_text(
+                encoding="utf-8"))
+            if not isinstance(data, dict):
+                return None
+            return Transaction.from_dict(data)
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+
+    def _save_committed(self, transaction: Transaction) -> None:
+        """Сохранить подтверждённую запись (атомарно)."""
+        self._data_dir.mkdir(parents=True, exist_ok=True)
+        tmp = self._committed_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(transaction.to_dict(), ensure_ascii=False,
+                                  indent=2), encoding="utf-8")
+        tmp.replace(self._committed_path)
 
     def _set_phase(self, transaction: Transaction, new_phase: str) -> None:
         """Сменить фазу через проверку автомата переходов (аудит U03).
@@ -394,8 +494,12 @@ class Updater:
                 self._transaction.phase in (PHASE_COMMITTED,
                                             PHASE_ROLLED_BACK,
                                             PHASE_FAILED):
+            # Аудит d5d0ed4, U09: отпечаток команды — выпуск, ожидаемая
+            # версия И согласие на прерывание; расхождение любого —
+            # конфликт, а не повтор прежнего успеха.
             if self._transaction.release_id != release_id or \
-                    self._transaction.previous_version != expected_active_version:
+                    self._transaction.previous_version != expected_active_version or \
+                    self._transaction.allow_interrupt != allow_interrupt:
                 raise UpdateError(
                     "operation_id уже использован для другого запроса "
                     f"({self._transaction.release_id} @ "
@@ -416,7 +520,8 @@ class Updater:
         transaction = Transaction(transaction_id=f"tx-{uuid.uuid4().hex[:12]}",
                                   operation_id=operation_id,
                                   release_id=release_id,
-                                  previous_version=self._active_version)
+                                  previous_version=self._active_version,
+                                  allow_interrupt=allow_interrupt)
         self._transaction = transaction
         backup_path: Path | None = None
         try:
@@ -472,7 +577,10 @@ class Updater:
                                          allow_interrupt)
 
     def _backup_current(self) -> Path:
-        backup_path = self._backup_dir
+        # Аудит d5d0ed4, U05: резерв ТЕКУЩЕЙ попытки хранится отдельно
+        # (backup.attempt) — подтверждённая копия (backup) не перезаписывается
+        # проваленной попыткой и остаётся целью ручного отката.
+        backup_path = self._attempt_backup_dir
         if backup_path.exists():
             shutil.rmtree(backup_path)
         backup_path.parent.mkdir(parents=True, exist_ok=True)
@@ -483,9 +591,26 @@ class Updater:
         # Аудит c2dbaa8, U01: контрольная сумма копии фиксируется при
         # резервировании — откат сверяет целостность до изменения активного
         # каталога.
-        self._backup_checksum_path.write_text(
+        self._attempt_checksum_path.write_text(
             compute_checksum(backup_path), encoding="utf-8")
         return backup_path
+
+    def _promote_attempt_backup(self) -> None:
+        """Повысить резерв попытки в подтверждённый (backup/).
+
+        Аудит d5d0ed4, U05: версия до данной установки становится целью
+        ручного отката следующего поколения — подтверждённая копия
+        обновляется только при коммите.
+        """
+        if not self._attempt_backup_dir.exists():
+            return
+        if self._backup_dir.exists():
+            shutil.rmtree(self._backup_dir)
+        shutil.move(str(self._attempt_backup_dir), str(self._backup_dir))
+        if self._attempt_checksum_path.exists():
+            self._backup_checksum_path.write_text(
+                self._attempt_checksum_path.read_text(encoding="utf-8"),
+                encoding="utf-8")
 
     def _switching(self, transaction: Transaction, release: Release) -> None:
         self._set_phase(transaction, PHASE_SWITCHING)
@@ -523,7 +648,11 @@ class Updater:
         # Аудит c2dbaa8, U05: зафиксированная транзакция сохраняется —
         # откат к предыдущей версии возможен и после перезапуска.
         self._save_transaction(transaction)
-        # Аудит d5d0ed4, U05: подтверждённая установка — цель отката.
+        # Аудит d5d0ed4, U05: резерв попытки повышается в подтверждённый
+        # (версия до данной установки — цель ручного отката), подтверждённая
+        # запись — в committed.json (переживает провал следующей попытки).
+        self._promote_attempt_backup()
+        self._save_committed(transaction)
         self._last_committed = transaction
 
     # -- откат ---------------------------------------------------------------
@@ -579,11 +708,17 @@ class Updater:
         if transaction.phase in UNINTERRUPTIBLE:
             raise UpdateError(
                 "идёт публикация — откат недоступен", kind="BUSY")
+        # Аудит d5d0ed4, U09: откат — самостоятельная операция со своим
+        # operation_id; ответ несёт id отката, а не установки (раньше
+        # undo-1 возвращал install-1).
+        transaction.operation_id = operation_id
         was_committed = transaction.phase == PHASE_COMMITTED
         backup_path = self._backup_dir
         self._set_phase(transaction, PHASE_ROLLING_BACK)
         try:
-            self._restore_backup(backup_path)
+            # Аудит d5d0ed4, U05: ручной откат восстанавливает ПОДТВЕРЖДЁННУЮ
+            # копию (backup) — цель предыдущей успешной установки.
+            self._restore_backup(backup_path, self._backup_checksum_path)
             if not was_committed:
                 # Незавершённая транзакция: снять паузу с демона.
                 self._coordinator.abort_update(transaction.transaction_id)
@@ -597,17 +732,25 @@ class Updater:
         transaction.finished_at = time.time()
         # Аудит c2dbaa8, U05: итог отката сохраняется на диск.
         self._save_transaction(transaction)
-        # Аудит d5d0ed4, U05: после отката подтверждённая установка больше не
-        # цель отката; текущей становится откатанная транзакция.
+        # Аудит d5d0ed4, U05: после отката подтверждённая запись больше не
+        # цель отката (устаревший владелец после чужого отката не подтвердит
+        # возврат той же установки); текущей становится откатанная транзакция.
+        if self._committed_path.exists():
+            try:
+                self._committed_path.unlink()
+            except OSError:
+                pass
         self._last_committed = None
         self._transaction = transaction
         return transaction.to_dict()
 
-    def _restore_backup(self, backup_path: Path) -> None:
+    def _restore_backup(self, backup_path: Path,
+                        checksum_path: Path) -> None:
         # Аудит c2dbaa8, U01: до изменения активного каталога проверяем
         # существование и целостность копии. При отсутствии копии B
         # остаётся на месте, откат объявляется невозможным — каталог
-        # установки не опустевает.
+        # установки не опустевает. Аудит d5d0ed4, U05: путь копии и путь
+        # её суммы параметризуемы (резерв попытки vs подтверждённая копия).
         if not backup_path.exists():
             raise UpdateError(
                 "резервная копия отсутствует — откат невозможен, "
@@ -616,13 +759,12 @@ class Updater:
         # Аудит d5d0ed4, U01: контрольная сумма ОБЯЗАТЕЛЬНА. Неполная копия
         # без суммы (или с пустой) не восстанавливается — иначе в install
         # попал бы обрезанный набор файлов.
-        if not self._backup_checksum_path.exists():
+        if not checksum_path.exists():
             raise UpdateError(
                 "нет контрольной суммы резервной копии — откат невозможен, "
                 "действующая установка сохранена",
                 kind="DATA_INCOMPATIBLE")
-        expected = self._backup_checksum_path.read_text(
-            encoding="utf-8").strip()
+        expected = checksum_path.read_text(encoding="utf-8").strip()
         if not expected:
             raise UpdateError(
                 "контрольная сумма резервной копии пуста — откат невозможен, "
@@ -666,7 +808,11 @@ class Updater:
             self._set_phase(transaction, PHASE_ROLLING_BACK)
             try:
                 if backup_path is not None:
-                    self._restore_backup(backup_path)
+                    # Аудит d5d0ed4, U05: провал попытки откатывает её
+                    # резерв (backup.attempt) — подтверждённая копия не
+                    # тронута.
+                    self._restore_backup(backup_path,
+                                         self._attempt_checksum_path)
                 # Аудит c2dbaa8, U06: факт успешной паузы учитывается
                 # отдельно от копии. При отказе до переключения пауза
                 # снимается НЕЗАВИСИМО от наличия резервной копии — иначе
