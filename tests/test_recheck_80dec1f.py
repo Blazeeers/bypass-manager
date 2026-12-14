@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import json
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -14,6 +15,9 @@ from threading import Barrier
 from bypass_manager.daemon.context import DaemonCore
 from bypass_manager.daemon.errors import IpcError
 from bypass_manager.daemon.handlers import HANDLERS
+from bypass_manager_updater import (NullCoordinator, SimulatedReleaseSource,
+                                    Updater)
+from bypass_manager_updater.updater import compute_checksum
 
 
 def test_n10_panic_survives_restart_abort(tmp_path: Path) -> None:
@@ -90,3 +94,53 @@ def test_d13_concurrent_cancel_conflict(tmp_path: Path) -> None:
         assert core.operation_result("j2")["status"] == "completed"
     finally:
         core.close()
+
+
+def test_n12_old_format_migration_restores_rollback(tmp_path: Path) -> None:
+    """Аудит 80dec1f, N12: старый формат (нет committed.json) — подтверждённая
+    транзакция мигрирует при первом открытии, и откат после обновления не
+    теряет цель («нет транзакции для отката»)."""
+    install = tmp_path / "install"
+    install.mkdir()
+    (install / "marker").write_text("B")
+    backup = tmp_path / "backup"
+    backup.mkdir()
+    (backup / "marker").write_text("A")
+    (tmp_path / "backup.sha256").write_text(compute_checksum(backup))
+    (tmp_path / "transaction.json").write_text(json.dumps({
+        "transaction_id": "tx-1", "operation_id": "ab", "release_id": "B",
+        "phase": "committed", "previous_version": "1.0.0",
+        "version": "2.0.0"}))
+    u = Updater(data_dir=tmp_path, active_version="1.0.0",
+                coordinator=NullCoordinator(),
+                release_source=SimulatedReleaseSource(tmp_path / "rel"))
+    # Миграция: committed.json создан из transaction.json.
+    assert (tmp_path / "committed.json").exists()
+    res = u.rollback("undo")
+    assert res["phase"] == "rolled_back"
+    assert (install / "marker").read_text() == "A"
+
+
+def test_u09_late_repeat_after_rollback_does_not_reinstall(
+        tmp_path: Path) -> None:
+    """Аудит 80dec1f, U09: запоздавший точный повтор команды установки после
+    отката не переустанавливает (маркер остаётся A) — транзакция установки
+    сохраняет свой id для идемпотентности повтора."""
+    install = tmp_path / "install"
+    install.mkdir()
+    (install / "marker").write_text("A")
+    rel = tmp_path / "rel" / "B"
+    rel.mkdir(parents=True)
+    (rel / "meta.json").write_text(json.dumps(
+        {"version": "2.0.0", "payload": {"marker": "B"}}))
+    u = Updater(data_dir=tmp_path, active_version="1.0.0",
+                coordinator=NullCoordinator(),
+                release_source=SimulatedReleaseSource(tmp_path / "rel"))
+    assert u.install("ab", "B", "1.0.0")["phase"] == "committed"
+    assert (install / "marker").read_text() == "B"
+    assert u.rollback("undo")["phase"] == "rolled_back"
+    assert (install / "marker").read_text() == "A"
+    # Повтор той же команды установки — исходный итог, файлы не меняются.
+    res = u.install("ab", "B", "1.0.0")
+    assert res["phase"] == "rolled_back"
+    assert (install / "marker").read_text() == "A"

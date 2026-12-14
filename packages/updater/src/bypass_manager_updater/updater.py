@@ -258,6 +258,16 @@ class Updater:
         # Аудит d5d0ed4, U05: подтверждённая запись грузется из committed.json
         # — она переживает провал текущей попытки (transaction.json).
         self._last_committed = self._load_committed()
+        # Аудит 80dec1f, N12: миграция со старого формата (нет committed.json)
+        # — подтверждённая транзакция из transaction.json переносится в новый
+        # формат, иначе откат после обновления терял цель («нет транзакции
+        # для отката»). Исходные данные сохраняются; запись атомарна и
+        # идемпотентна (только при отсутствующем committed.json), миграция
+        # переживает прерывание и повторный запуск.
+        if self._last_committed is None and self._transaction is not None \
+                and self._transaction.phase == PHASE_COMMITTED:
+            self._last_committed = self._transaction
+            self._save_committed(self._transaction)
         # Версия на диске (подтверждённая запись) важнее аргумента
         # ``--active-version``: иначе после перезапуска с исходным аргументом
         # статус противоречит данным на диске (на диске B, в статусе A).
@@ -748,10 +758,10 @@ class Updater:
         if transaction.phase in UNINTERRUPTIBLE:
             raise UpdateError(
                 "идёт публикация — откат недоступен", kind="BUSY")
-        # Аудит d5d0ed4, U09: откат — самостоятельная операция со своим
-        # operation_id; ответ несёт id отката, а не установки (раньше
-        # undo-1 возвращал install-1).
-        transaction.operation_id = operation_id
+        # Аудит d5d0ed4, U09 + 80dec1f, U09: ответ отката несёт собственный
+        # operation_id, но id транзакции установки НЕ затирается — иначе
+        # запоздавший точный повтор команды установки не распознавался бы как
+        # идемпотентный и ставил бы версию поверх отката.
         was_committed = transaction.phase == PHASE_COMMITTED
         backup_path = self._backup_dir
         self._set_phase(transaction, PHASE_ROLLING_BACK)
@@ -782,7 +792,11 @@ class Updater:
                 pass
         self._last_committed = None
         self._transaction = transaction
-        return transaction.to_dict()
+        result = transaction.to_dict()
+        # Аудит 80dec1f, U09: ответ несёт id отката, а транзакция установки
+        # сохраняет свой id (идемпотентность повтора команды установки).
+        result["operation_id"] = operation_id
+        return result
 
     def _restore_backup(self, backup_path: Path,
                         checksum_path: Path) -> None:
