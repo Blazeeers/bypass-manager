@@ -46,6 +46,6 @@ F03	TODO	-	local	-	-	-	-	F02
 F04	TODO	-	local	-	-	-	-	F03
 F05	TODO	-	local	-	-	-	-	F04
 G01	VERIFIED	8cbc1c3	local	go/internal/rpc/	диспетчер: реестр методов (семейства), валидация параметров, бюджет незавершённых запросов (BUSY), отмена ctx; маппинг ошибок — внутренняя ошибка → код без стек-трейса, типизированные (PermissionDenied) отличимы от internal; неизвестный метод → MethodNotFound	14.12.2026	интеграция с daemon (server.go) — связка всех семейств v1	G02
-G02	TODO	-	local	-	-	-	-	G01
+G02	VERIFIED	bb49e07	local	go/internal/kernel/capabilities.go	NegotiateHello: статические возможности сборки vs рантайм-готовность; совместимость версий API (пересечение), канал, токен, обязательный набор; отсутствие обязательной возможности → Missing + объяснимый отказ (API_INCOMPATIBLE); устаревший клиент — объяснимый отказ; единый набор capabilities для сборки/платформы	14.12.2026	связка с daemon.handleHello — формализация	G03
 G03	TODO	-	local	-	-	-	-	G02
 G04	TODO	-	local	-	-	-	-	G03
