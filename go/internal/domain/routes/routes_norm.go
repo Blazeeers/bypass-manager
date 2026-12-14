@@ -13,6 +13,35 @@ type RouteEntry struct {
 	Server string // пусто — сервер не указан
 }
 
+// RoutesPayload — ``xray_routes`` из формы настроек: строка без сервера,
+// объект с ним. Обратная сторона NormaliseRoutes. Без сервера правило
+// пишется строкой — файл остаётся понятным прежним версиям; правило proxy
+// со своим сервером становится объектом {"route", "server"}.
+func RoutesPayload(routesMap map[string]string, servers map[string]string) map[string]any {
+	payload := map[string]any{}
+	for raw, route := range routesMap {
+		name := NormalizeUserDomain(raw)
+		route = strings.TrimSpace(route)
+		if name == "" || (route != "direct" && route != "proxy") {
+			continue
+		}
+		server := ""
+		if route == "proxy" && servers != nil {
+			if value, ok := servers[name]; ok && strings.TrimSpace(value) != "" {
+				server = strings.TrimSpace(value)
+			} else if value, ok := servers[raw]; ok && strings.TrimSpace(value) != "" {
+				server = strings.TrimSpace(value)
+			}
+		}
+		if server != "" {
+			payload[name] = map[string]any{"route": "proxy", "server": server}
+		} else {
+			payload[name] = route
+		}
+	}
+	return payload
+}
+
 func strAny(v any) string {
 	switch t := v.(type) {
 	case string:
