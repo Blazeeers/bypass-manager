@@ -15,8 +15,10 @@
 ## Последние проверенные ID
 
 A01–A06 (5c2e6d7); B01–B04 (6e1a945); C01/C03/C04/C05/C06 (6e75409…e03e5d0),
-C02 BLOCKED (Linux VM); D01/D03–D08 (d87609f…cd0083a), D02 отложен (SQLite);
-E01 (3151333), E02 (a9e3766), E03 (38d1335); F01 (8cbc1c3); G01 — VERIFIED.
+C02 BLOCKED (Linux VM); D01–D08 (d87609f…cd0083a) — фаза D закрыта полностью:
+D02 решена владельцем 14.12.2026 (SQLite отклонён как излишний, JSON-стор за
+портом, ADR-008 → Accepted); E01 (3151333), E02 (a9e3766), E03 (38d1335),
+E04 (0f2c50f); F01 (8cbc1c3), F03 (94ec40d); G01–G04 (bb49e07…958c5d0) — VERIFIED.
 Отложенные: A01.3, A02 повтор, omarchy/xray на VM/сети, A05 корпуса
 transfer/xrayconfig/secrets, A06 idle, B01 Linux, B04 архив, C02 Linux VM,
 C06 долгоживущий worker, D02 SQLite, F05 старые сборки.
