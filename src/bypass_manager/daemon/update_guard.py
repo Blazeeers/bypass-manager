@@ -17,10 +17,15 @@ verifying) → ``commit_update`` либо ``abort_update`` (откат).
 
 from __future__ import annotations
 
+import json
 import threading
+from pathlib import Path
 from typing import Any
 
 from .errors import IpcError
+
+#: Имя файла персистентного состояния транзакции в каталоге данных профиля.
+GUARD_FILENAME = "update_guard.json"
 
 #: Состояния транзакции обновления.
 TX_PREPARED = "prepared"
@@ -42,7 +47,33 @@ class UpdateGuard:
     def __init__(self, core: Any) -> None:
         self._core = core
         self._lock = threading.Lock()
-        self._tx: dict[str, dict[str, Any]] = {}
+        # Аудит d5d0ed4, N05: сведения о подготовке сохраняются на диск до
+        # системных действий и восстанавливаются при старте — пауза и
+        # исходное намерение переживают перезапуск демона (иначе _tx пустел,
+        # а намерение оставалось «off» без возможности восстановления).
+        self._tx_path = Path(getattr(core, "data_dir", ".")) / GUARD_FILENAME
+        self._tx: dict[str, dict[str, Any]] = self._load_tx()
+
+    def _load_tx(self) -> dict[str, dict[str, Any]]:
+        """Прочитать сохранённые транзакции; битый файл — как отсутствующий."""
+        try:
+            data = json.loads(self._tx_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        if not isinstance(data, dict):
+            return {}
+        return {str(k): v for k, v in data.items() if isinstance(v, dict)}
+
+    def _save_tx(self) -> None:
+        """Атомарно сохранить транзакции на диск."""
+        try:
+            self._tx_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self._tx_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self._tx, ensure_ascii=False),
+                           encoding="utf-8")
+            tmp.replace(self._tx_path)
+        except OSError:
+            pass  # персистентность — best-effort; в памяти транзакция есть
 
     # -- фазы транзакции -----------------------------------------------------
 
@@ -91,6 +122,14 @@ class UpdateGuard:
                         "FEATURE_UNAVAILABLE",
                         "Не удалось поставить соединение на паузу.",
                         retryable=True)
+                # Аудит d5d0ed4, U07: проверяется ФАКТ после stop — ответ
+                # true при продолжающейся работе означает, что пауза не
+                # выполнена (пауза не заявляется).
+                if self._core.backend.actual() == "running":
+                    raise IpcError(
+                        "FEATURE_UNAVAILABLE",
+                        "Соединение не остановлено — пауза не выполнена.",
+                        retryable=True)
                 intent = self._core.state.connection_intent()
                 self._core.state.set_desired("off")
             self._tx[transaction_id] = {
@@ -102,6 +141,9 @@ class UpdateGuard:
                 # поднимают обратно).
                 "panic_during_update": False,
             }
+            # Аудит d5d0ed4, N05: подготовка сохраняется на диск до системных
+            # действий — переживает перезапуск демона.
+            self._save_tx()
             return {"transaction_id": transaction_id, "state": TX_PREPARED,
                     "paused": True}
 
@@ -134,15 +176,21 @@ class UpdateGuard:
         self._core.state.set_desired(desired)
         if desired == "on" and self._core.backend.actual() != "running":
             try:
-                self._core.backend.start()
+                # Аудит d5d0ed4, U07: проверяется ответ возобновления —
+                # false/исключение означают, что подключение не восстановлено
+                # (видимый частичный отказ, а не чистый commit).
+                started = self._core.backend.start()
+                if not started:
+                    tx["resume_failed"] = True
             except Exception:  # noqa: BLE001 — отказ исполнителя зафиксирован
-                pass
+                tx["resume_failed"] = True
 
     def commit(self, transaction_id: str) -> dict[str, Any]:
         """Зафиксировать обновление: перечитать состояние с диска."""
         with self._lock:
             tx = self._require(transaction_id)
             tx["state"] = TX_COMMITTING
+            rev_before = self._core.state.config_rev
             # Обновлятор уже заменил файлы; демон перечитывает состояние.
             self._core.state.reload()
             # Аудит c2dbaa8, U07: после commit намерение пользователя
@@ -150,7 +198,22 @@ class UpdateGuard:
             # оставалось off/stopped после успешного обновления.
             self._restore_intent(tx)
             tx["state"] = TX_COMMITTED
-            return {"transaction_id": transaction_id, "state": TX_COMMITTED}
+            # Аудит d5d0ed4, N05: после изменения публичной ревизии —
+            # событие; клиент на канала событий не считает старую
+            # config_rev актуальной (иначе — пересинхронизация).
+            if self._core.state.config_rev != rev_before:
+                self._core.bus.publish(
+                    "update.committed", transaction_id=transaction_id,
+                    config_rev=self._core.state.config_rev)
+            self._save_tx()
+            result: dict[str, Any] = {
+                "transaction_id": transaction_id, "state": TX_COMMITTED}
+            # Аудит d5d0ed4, U07: возобновление не удалось — видимый
+            # частичный отказ (файлы обновлены, соединение не поднято).
+            if tx.get("resume_failed"):
+                result["error"] = ("Соединение не возобновлено после "
+                                   "обновления — требуется проверка")
+            return result
 
     def abort(self, transaction_id: str) -> dict[str, Any]:
         """Откатить транзакцию: восстановить намерение, снять паузу."""
@@ -161,6 +224,7 @@ class UpdateGuard:
             # последующая аварийная остановка уважается.
             self._restore_intent(tx)
             tx["state"] = TX_ABORTED
+            self._save_tx()
             return {"transaction_id": transaction_id, "state": TX_ABORTED}
 
     def status(self) -> dict[str, Any]:

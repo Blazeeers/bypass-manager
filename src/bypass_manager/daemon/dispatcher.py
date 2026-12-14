@@ -35,8 +35,37 @@ _RECV_CHUNK = 65536
 
 
 def _send(conn: Connection, obj: dict[str, Any]) -> None:
-    """Закодировать сообщение и отправить в соединение."""
-    conn.send(encode_message(obj))
+    """Закодировать сообщение и отправить в соединение.
+
+    Аудит d5d0ed4, C12: лимит применяется в общем пути кодирования —
+    и результатам, и ошибкам. Переполненное сообщение клиент отклонил бы
+    на разборе, поэтому вместо него отдаётся небольшая определённая
+    протоколом ошибка (kind стабилен, текст локализуем).
+    """
+    data = encode_message(obj)
+    if len(data) > protocol.MAX_MESSAGE_BYTES:
+        data = encode_message({
+            "jsonrpc": "2.0", "id": obj.get("id"),
+            "error": {"code": protocol.ERROR_CODES["RESPONSE_TOO_LARGE"],
+                      "message": "сообщение превышает лимит протокола",
+                      "data": {"kind": "RESPONSE_TOO_LARGE",
+                               "retryable": False}}})
+    conn.send(data)
+
+
+def _send_event(conn: Connection, event: dict[str, Any]) -> None:
+    """Отправить событие; чрезмерное — заменой на требование снимка (C12)."""
+    data = encode_message({"jsonrpc": "2.0", "method": "event",
+                           "params": event})
+    if len(data) > protocol.MAX_MESSAGE_BYTES:
+        data = encode_message({
+            "jsonrpc": "2.0", "method": "event",
+            "params": {"instance_id": event.get("instance_id"),
+                       "seq": event.get("seq"),
+                       "topic": "resync_required",
+                       "reason": "событие превышает лимит протокола — "
+                                 "перечитайте снимок"}})
+    conn.send(data)
 
 
 @runtime_checkable
@@ -238,7 +267,7 @@ class Dispatcher:
             "after_seq": params["after_seq"], "accepted": True}})
         try:
             for event in missed:
-                conn.send(self._event_message(event))
+                _send_event(conn, event)
             self._stream(conn, sub)
         except (OSError, IpcError):
             pass
@@ -259,12 +288,7 @@ class Dispatcher:
                 if probe is not None and probe():
                     return
                 continue
-            conn.send(self._event_message(event))
-
-    @staticmethod
-    def _event_message(event: dict[str, Any]) -> bytes:
-        return encode_message({"jsonrpc": "2.0", "method": "event",
-                               "params": event})
+            _send_event(conn, event)
 
     # -- чтение сообщений ----------------------------------------------------
 

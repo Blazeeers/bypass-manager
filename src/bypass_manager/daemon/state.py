@@ -177,13 +177,22 @@ class DaemonState:
                 f"{type(data['connection']).__name__}")
         conn = data.get("connection")
         if isinstance(conn, dict):
-            desired = conn.get("desired")
-            if desired is not None and desired not in (DESIRED_OFF,
-                                                       DESIRED_ON):
+            # Аудит d5d0ed4, D11: отсутствие поля и недопустимое значение
+            # различаются — присутствующий ``desired=null`` / ``selected=123``
+            # отклоняется (схема снимка требует on/off и строку|null), а не
+            # молча подменяется умолчанием и не ломает схему снимка.
+            if "desired" in conn and \
+                    conn["desired"] not in (DESIRED_OFF, DESIRED_ON):
                 raise IpcError(
                     "DATA_INCOMPATIBLE",
                     f"config.json: неизвестный режим соединения "
-                    f"{desired!r}")
+                    f"{conn['desired']!r}")
+            if "selected" in conn:
+                selected = conn["selected"]
+                if selected is not None and not isinstance(selected, str):
+                    raise IpcError(
+                        "DATA_INCOMPATIBLE",
+                        "config.json: connection.selected — строка или null")
             mode = conn.get("mode")
             if mode is not None and not isinstance(mode, str):
                 raise IpcError(
@@ -200,6 +209,14 @@ class DaemonState:
                 "DATA_INCOMPATIBLE",
                 f"catalog.json: nodes — список, получено "
                 f"{type(data['nodes']).__name__}")
+        # Аудит d5d0ed4, D11: элементы каталога проверяются — узел
+        # ``nodes=[null]`` не должен читаться и попадать в снимок.
+        if isinstance(data.get("nodes"), list):
+            for node in data["nodes"]:
+                if not isinstance(node, dict):
+                    raise IpcError(
+                        "DATA_INCOMPATIBLE",
+                        "catalog.json: элемент nodes — объект")
         if "catalog_rev" in data:
             rev = data["catalog_rev"]
             if isinstance(rev, bool) or not isinstance(rev, int) or rev < 1:

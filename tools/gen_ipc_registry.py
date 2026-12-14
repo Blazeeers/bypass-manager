@@ -39,7 +39,11 @@ def build_registry_doc() -> dict:
             "op_type": spec["op_type"],
             "channels": list(spec["channels"]),
             "resources": list(spec["resources"]),
-            "params": {field: dict(pspec)
+            # enum в реестре — кортеж; в JSON это массив. Приводим к списку,
+            # чтобы собранный документ равнялся разобранному из файла
+            # (аудит d5d0ed4, N04: полная сверка зеркала).
+            "params": {field: {key: (list(val) if key == "enum" else val)
+                               for key, val in pspec.items()}
                        for field, pspec in spec["params"].items()},
             "errors": list(spec["errors"]),
             "masking": list(spec["masking"]),

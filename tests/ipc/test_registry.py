@@ -75,17 +75,20 @@ class TestRegistryConsistency:
 
 class TestRegistryMirror:
     def test_registry_json_matches_python(self) -> None:
-        """Зеркало registry.json не должно расходиться с Python-реестром."""
+        """Зеркало registry.json не должно расходиться с Python-реестром.
+
+        Аудит d5d0ed4, N04: сверяется ВСЁ содержимое (включая таблицу
+        ``error_codes``), а не только набор методов — пропуск кодов в
+        зеркале ранее не ловился.
+        """
         assert REGISTRY_JSON.exists(), "запустите tools/gen_ipc_registry.py"
+        import sys
+        tools = str(ROOT / "tools")
+        if tools not in sys.path:
+            sys.path.insert(0, tools)
+        from gen_ipc_registry import build_registry_doc
         doc = json.loads(REGISTRY_JSON.read_text(encoding="utf-8"))
-        assert doc["api_version"] == 1
-        assert set(doc["methods"]) == set(registry.REGISTRY)
-        for name, spec in registry.REGISTRY.items():
-            mirror = doc["methods"][name]
-            assert mirror["service"] == spec["service"], name
-            assert mirror["op_type"] == spec["op_type"], name
-            assert set(mirror["params"]) == set(spec["params"]), name
-            assert mirror["errors"] == list(spec["errors"]), name
+        assert doc == build_registry_doc()
 
 
 class TestHandlerConsistency:

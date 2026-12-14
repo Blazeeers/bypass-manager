@@ -34,6 +34,10 @@ jobs:
       - name: ruff
         # Аудит c2dbaa8, Q07: packages (ipc-client, updater) входят в линт.
         run: ruff check src tests tools packages
+      - name: Реестр IPC актуален
+        # Аудит d5d0ed4, N04: зеркало registry.json сверяется с Python-
+        # реестром целиком (включая error_codes) — расхождение роняет шаг.
+        run: python tools/gen_ipc_registry.py --check
       - name: Валидатор манифеста
         # Аудит d5d0ed4, Q03: манифест — часть пакета; путь по умолчанию
         # из резолвера ядра (аргумент не нужен).

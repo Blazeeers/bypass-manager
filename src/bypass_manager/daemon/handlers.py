@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from typing import Any
 
@@ -111,11 +112,27 @@ def handle_jobs_get(core: DaemonCore, params: dict[str, Any]) -> dict[str, Any]:
 
 
 def handle_jobs_cancel(core: DaemonCore, params: dict[str, Any]) -> dict[str, Any]:
+    # Аудит d5d0ed4, D13: метод и отпечаток operation_id сверяются ДО
+    # изменения задания — повторный вызов с чужим ID не затирает результат
+    # той операции (конфликт), а точный повтор отмены возвращает исходный
+    # ответ (идемпотентность), не записывая запись заново.
+    operation_id = params.get("operation_id")
+    if operation_id:
+        params_hash = fingerprint("jobs.cancel", params)
+        existing = core.journal.find_operation(str(operation_id))
+        if existing is not None:
+            if existing["method"] == "jobs.cancel" and \
+                    existing["params_hash"] == params_hash:
+                stored = existing.get("result_json")
+                return json.loads(stored) if stored else {}
+            raise IpcError(
+                "OPERATION_CONFLICT",
+                "operation_id уже использован другой операцией",
+                retryable=False)
     result = core.jobs.cancel(params["job_id"])
     # Аудит d5d0ed4, D13: результат отмены фиксируется в журнале, в том
     # числе когда отменять уже нечего (задание терминально) — иначе
     # operations.get по ID отмены возвращает unknown.
-    operation_id = params.get("operation_id")
     if operation_id:
         core.journal.record_operation(
             str(operation_id), "jobs.cancel",
