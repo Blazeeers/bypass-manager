@@ -20,6 +20,7 @@ import shutil
 import struct
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -95,9 +96,22 @@ class LocalFs:
         if not atomic:
             path.write_bytes(data)
             return
-        temp = path.with_name(path.name + f".tmp-{os.getpid()}")
+        # Аудит d5d0ed4, F02: mkstemp создаёт файл закрытым (0600 на POSIX)
+        # и с уникальным именем; исходные (более строгие) права существующей
+        # цели сохраняются, иначе запись секрета при umask 022 давала 0644.
+        fd, temp_name = tempfile.mkstemp(dir=str(path.parent),
+                                         prefix=path.name + ".tmp-",
+                                         suffix=".part")
+        temp = Path(temp_name)
         try:
-            temp.write_bytes(data)
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(data)
+            if os.name == "posix":
+                try:
+                    mode = os.stat(path).st_mode & 0o777
+                except OSError:
+                    mode = 0o600
+                os.chmod(temp, mode)
             os.replace(temp, path)
         finally:
             try:
@@ -137,20 +151,46 @@ class LocalFs:
 
 
 class LockFileLocks:
-    """Порт Locks: лок-файл в стабильном каталоге, ожидание до timeout.
+    """Порт Locks: системная блокировка лок-файла (аудит d5d0ed4, F04).
 
-    Лок-файл старше ``LOCK_STALE_SECONDS`` считается брошенным мёртвым
-    процессом и отбирается. Механика portable (O_CREAT|O_EXCL) — работает
-    и на Windows, и на Linux без fcntl/msvcrt.
+    Блокировка держится на ОТКРЫТОМ файловом дескрипторе системной
+    блокировкой (``fcntl.flock`` на POSIX, ``msvcrt.locking`` на Windows):
+    ядро снимает её при смерти процесса, поэтому чужую блокировку нельзя
+    «отобрать по возрасту» (старый лок-файл старше ``LOCK_STALE_SECONDS``
+    мог забрать лок живого владельца). ``release`` закрывает только свой
+    дескриптор — чужую блокировку освободить нельзя.
     """
 
     def __init__(self, lock_dir: Path | None = None) -> None:
         self._dir = lock_dir or (
             Path(tempfile.gettempdir()) / LOCK_DIR_NAME)
+        # key -> открытый дескриптор с системной блокировкой.
+        self._handles: dict[str, int] = {}
+        self._lock = threading.Lock()
 
     def _path(self, key: str) -> Path:
         safe = re.sub(r"[^A-Za-z0-9._-]+", "_", key)
         return self._dir / f"{safe}.lock"
+
+    @staticmethod
+    def _lock_exclusive(fd: int) -> None:
+        if os.name == "nt":
+            import msvcrt
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    @staticmethod
+    def _unlock(fd: int) -> None:
+        if os.name == "nt":
+            import msvcrt
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_UN)
 
     def acquire(self, key: str, timeout: float = 10.0) -> bool:
         path = self._path(key)
@@ -161,34 +201,39 @@ class LockFileLocks:
             return False
         while True:
             try:
-                descriptor = os.open(
-                    path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            except FileExistsError:
-                try:
-                    age = time.time() - path.stat().st_mtime
-                except OSError:
-                    age = 0.0
-                if age > LOCK_STALE_SECONDS:
-                    try:
-                        path.unlink()
-                        continue
-                    except OSError:
-                        pass
+                fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+            except OSError:
+                return False
+            try:
+                self._lock_exclusive(fd)
+            except OSError:
+                # Лок занят другим владельцем (в т.ч. этим экземпляром) —
+                # ждём до дедлайна.
+                os.close(fd)
                 if time.monotonic() >= deadline:
                     return False
                 time.sleep(0.05)
                 continue
-            except OSError:
-                return False
             try:
-                os.write(descriptor, f"{os.getpid()}\n".encode("utf-8"))
-            finally:
-                os.close(descriptor)
+                os.ftruncate(fd, 0)
+                os.write(fd, f"{os.getpid()}\n".encode("utf-8"))
+            except OSError:
+                pass  # PID — для диагностики; блокировка уже есть
+            with self._lock:
+                self._handles[key] = fd
             return True
 
     def release(self, key: str) -> None:
+        with self._lock:
+            fd = self._handles.pop(key, None)
+        if fd is None:
+            return  # не наш лок — чужой не трогаем
         try:
-            self._path(key).unlink(missing_ok=True)
+            self._unlock(fd)
+        except OSError:
+            pass
+        try:
+            os.close(fd)
         except OSError:
             pass
 

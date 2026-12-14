@@ -590,6 +590,10 @@ def rank_servers(links: list[str], limit: int | None = None,
     укладывается в остаток бюджета, а когда он вышел — осмотр обрывается.
     Иначе сорок серверов по пять секунд держали бы _LOCK двести секунд.
     """
+    from bypass_manager.core.domain.links.import_input import (
+        transport_supported,
+    )
+
     servers = []
     deadline = time.monotonic() + max(0.0, time_budget)
     for link in links:
@@ -599,6 +603,10 @@ def rank_servers(links: list[str], limit: int | None = None,
         try:
             server = parse_link(link)
         except Exception:  # noqa: BLE001
+            continue
+        # Аудит d5d0ed4, I01: единый фильтр совместимости — транспорт,
+        # который движок отвергает (h2/http/quic), не пробуем и не ранжируем.
+        if not transport_supported(server):
             continue
         latency = probe_server(server, timeout=min(PROBE_TIMEOUT, remaining))
         server["latency"] = latency
@@ -1518,12 +1526,21 @@ def refresh_servers(cfg: dict | None = None,
         return {"ok": False, "count": 0,
                 "error": "нет подписки и своих конфигов"}
 
+    from bypass_manager.core.domain.links.import_input import (
+        transport_supported,
+    )
+
     parsed: list[dict] = []
     for link in unique:
         try:
-            parsed.append(parse_link(link))
+            server = parse_link(link)
         except Exception:  # noqa: BLE001
             continue
+        # Аудит d5d0ed4, I01: единый фильтр совместимости — движок
+        # отвергает транспорт h2/http/quic, в список он не попадает.
+        if not transport_supported(server):
+            continue
+        parsed.append(server)
     if not parsed:
         return {"ok": False, "count": 0, "error": "ссылки не разобраны"}
 

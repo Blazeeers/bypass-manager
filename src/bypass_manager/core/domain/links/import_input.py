@@ -43,6 +43,16 @@ def _transport_of(parsed: dict) -> str:
     return str(stream.get("network") or "tcp").strip().lower()
 
 
+def transport_supported(parsed: dict) -> bool:
+    """Совместим ли транспорт разобранного outbound с движком.
+
+    Аудит d5d0ed4, I01: единый фильтр совместимости для прямого разбора
+    ссылок вне ``parse_input`` (tray.rank_servers и подобные). Список тот
+    же, что и в импорте: h2/http/quic движок отвергает кодом 23.
+    """
+    return _transport_of(parsed) in _SUPPORTED_TRANSPORTS
+
+
 def _normalise_text(text) -> str:
     """BOM и все варианты переводов строк → обычный текст с ``\\n``."""
     if not isinstance(text, str):

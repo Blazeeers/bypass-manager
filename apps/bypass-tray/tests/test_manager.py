@@ -186,12 +186,14 @@ class TestLockFileLocks(unittest.TestCase):
         self.assertFalse(self.locks.acquire("k", timeout=0.05))
         self.locks.release("k")
 
-    def test_stale_lock_is_stolen(self) -> None:
+    def test_stale_lock_is_not_stolen(self) -> None:
+        # Аудит d5d0ed4, F04: старение лок-файла не отбирает лок живого
+        # владельца — системная блокировка держится до release/смерти.
         self.locks.acquire("k")
         lock_file = self.locks._path("k")
         old = time.time() - manager.LOCK_STALE_SECONDS - 10
         os.utime(lock_file, (old, old))
-        self.assertTrue(self.locks.acquire("k", timeout=0.05))
+        self.assertFalse(self.locks.acquire("k", timeout=0.05))
         self.locks.release("k")
 
 
