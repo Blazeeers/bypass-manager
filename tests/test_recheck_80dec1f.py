@@ -178,3 +178,47 @@ def test_u01_rollback_recovery_two_launches(tmp_path: Path) -> None:
                  release_source=SimulatedReleaseSource(tmp_path / "rel"))
     assert u2.status()["active_version"] == "1.0.0"
     assert (install / "marker").read_text() == "A"
+
+
+def test_f03_two_processes_both_keys(tmp_path: Path) -> None:
+    """Аудит 80dec1f, F03: два НЕЗАВИСИМЫХ процесса пишут разные ключи — оба
+    ключа сохраняются (межпроцессная блокировка всего цикла чтения-записи);
+    третий владелец видит оба значения."""
+    import os
+    import subprocess
+    import sys
+
+    from bypass_manager.platforms.common import FileSecretsStore, LocalFs
+
+    root = Path(__file__).resolve().parents[1]
+    env = dict(os.environ)
+    env["PYTHONPATH"] = (str(root / "src") + os.pathsep
+                         + env.get("PYTHONPATH", ""))
+    path = tmp_path / "values"
+    gate = tmp_path / "gate"
+    # Задержка внутри чтения расширяет окно гонки: без межпроцессной
+    # блокировки оба процесса читают одно состояние и затирают друг друга.
+    code = (
+        "import os, sys, time\n"
+        "from bypass_manager.platforms import common\n"
+        "store = common.FileSecretsStore(common.LocalFs(), sys.argv[1])\n"
+        "orig = store._load\n"
+        "def slow():\n"
+        "    data = orig()\n"
+        "    time.sleep(0.4)\n"
+        "    return data\n"
+        "store._load = slow\n"
+        "while not os.path.exists(sys.argv[3]):\n"
+        "    time.sleep(0.01)\n"
+        "store.put(sys.argv[2], 'DEMO')\n"
+    )
+    procs = [subprocess.Popen(
+        [sys.executable, "-c", code, str(path), key, str(gate)],
+        env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        for key in ("one", "two")]
+    gate.write_text("go", encoding="utf-8")
+    for proc in procs:
+        _out, err = proc.communicate(timeout=30)
+        assert proc.returncode == 0, err.decode(errors="replace")
+    # Третий владелец: оба ключа на месте.
+    assert set(FileSecretsStore(LocalFs(), path)._load()) == {"one", "two"}

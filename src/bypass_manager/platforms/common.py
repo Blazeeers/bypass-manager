@@ -20,6 +20,7 @@ Windows-ветки (шлюз, kill/list по имени) верифицирую�
 
 from __future__ import annotations
 
+import contextlib
 import csv
 import io
 import json
@@ -518,6 +519,32 @@ class LoggingNotify:
         self._log.warning(text)
 
 
+@contextlib.contextmanager
+def _os_file_lock(fd: int):
+    """Исключительная блокировка дескриптора файла между процессами (F03).
+
+    Windows — ``msvcrt.locking`` (байтовый диапазон, повтор до 10 с), POSIX —
+    ``fcntl.flock``. Блокировка снимается в ``finally``.
+    """
+    if os.name == "nt":
+        import msvcrt
+        msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+        try:
+            yield
+        finally:
+            try:
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+            except OSError:
+                pass
+    else:
+        import fcntl
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+
+
 class FileSecretsStore:
     """Порт SecretsStore: JSON-файл через Fs-порт. Значения ядро не логирует;
     на POSIX файл хранится с режимом 0600. Битый файл — честная ошибка
@@ -527,9 +554,12 @@ class FileSecretsStore:
     # чтения-изменения-замены — на УРОВНЕ ПУТИ, а не экземпляра. Два
     # экземпляра на одном файле имели разные ``threading.Lock`` и затирали
     # запись друг друга (оставался один ключ при двух успешных put); на
-    # Windows параллельная замена давала ещё и PermissionError. Блокировка
-    # разделяется экземплярами в процессе; между процессами она не
-    # покрывает (файловую блокировку выносить отдельно — вне тестов).
+    # Windows параллельная замена давала ещё и PermissionError.
+    # Аудит 80dec1f, F03: ``threading.Lock`` покрывает только потоки одного
+    # процесса. Два НЕЗАВИСИМЫХ процесса читали файл до записи и оба put
+    # завершались успехом, сохраняя один ключ. Цикл защищён также
+    # межпроцессной блокировкой пути (``<файл>.lock``): msvcrt на Windows,
+    # flock на POSIX — на весь чтение-изменение-запись.
     _path_locks: dict[str, threading.Lock] = {}
     _locks_guard = threading.Lock()
 
@@ -548,6 +578,31 @@ class FileSecretsStore:
         self._path = Path(path)
         self._lock = self._lock_for(self._path)
 
+    @contextlib.contextmanager
+    def _cross_process_lock(self):
+        """Исключительная блокировка пути на весь цикл чтения-записи (F03).
+
+        Отдельный файл-блокировка ``<файл>.lock`` — основной файл заменяется
+        целиком, поэтому блокировать его дескриптор ненадёжно. Если каталог
+        только что создан и блокировку взять нельзя, цикл остаётся под
+        внутрипроцессной блокировкой (деградация без сбоя записи).
+        """
+        lock_path = self._path.with_name(self._path.name + ".lock")
+        fd: int | None = None
+        try:
+            lock_path.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(str(lock_path), os.O_RDWR | os.O_CREAT, 0o600)
+        except OSError:
+            fd = None
+        if fd is None:
+            yield
+            return
+        try:
+            with _os_file_lock(fd):
+                yield
+        finally:
+            os.close(fd)
+
     def _load(self) -> dict[str, str]:
         if not self._fs.exists(self._path):
             return {}
@@ -561,7 +616,7 @@ class FileSecretsStore:
         return {str(key): str(value) for key, value in data.items()}
 
     def put(self, key: str, value: str) -> None:
-        with self._lock:
+        with self._lock, self._cross_process_lock():
             data = self._load()
             data[str(key)] = str(value)
             self._fs.write_text(self._path,
@@ -574,7 +629,7 @@ class FileSecretsStore:
                     pass
 
     def get(self, key: str) -> str | None:
-        with self._lock:
+        with self._lock, self._cross_process_lock():
             return self._load().get(str(key))
 
 
