@@ -25,6 +25,10 @@ from .policy import parse_version
 #: разделителей — ID не должен выводить путь за пределы разрешённого корня.
 _RELEASE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
+#: Допустимая грамматика версии (аудит 80dec1f, U02): ``X.Y.Z`` с необязательным
+#: префиксом ``v``. Строка вида ``wrong`` — не корректная версия и не кандидат.
+_VERSION_RE = re.compile(r"^v?\d+\.\d+\.\d+$")
+
 
 def _safe_child(root: Path, name: str) -> Path:
     """Путь внутри ``root``, не выходящий через ``..``/абсолютный путь (U13).
@@ -149,8 +153,11 @@ class SimulatedReleaseSource:
             # Аудит d5d0ed4, U02: выпуск ОБЯЗАН иметь версию — meta.json без
             # неё не кандидат (раньше подставлялось «0.0.0», и выпуск без
             # версии подтверждался как валидная установка).
+            # Аудит 80dec1f, U02: версия проверяется по грамматике ``X.Y.Z``
+            # (опциональный префикс ``v``) — строка ``wrong`` не кандидат.
             version = meta.get("version")
-            if not isinstance(version, str) or not version.strip():
+            if not isinstance(version, str) or \
+                    not _VERSION_RE.match(version.strip()):
                 continue
             releases.append(Release(
                 release_id=str(meta.get("release_id", child.name)),

@@ -31,6 +31,23 @@ ENDPOINT_FILENAME = "endpoint.json"
 #: требование любой из них в ``required`` рукопожатия есть Недостающая.
 UPDATER_CAPABILITIES: tuple[str, ...] = ()
 
+#: Числовой код JSON-RPC по стабильной причине (аудит 80dec1f, U11): код
+#: обязан соответствовать полю ``kind`` (OPERATION_CONFLICT — -32006, а не
+#: -32602). Зеркало protocol.ERROR_CODES демона для видов отказов, которые
+#: поднимает обновлятор; обновлятор автономен и свою копию держит.
+_ERROR_CODES: dict[str, int] = {
+    "INVALID_REQUEST": -32600,
+    "METHOD_NOT_FOUND": -32601,
+    "INVALID_PARAMS": -32602,
+    "INTERNAL_ERROR": -32603,
+    "API_INCOMPATIBLE": -32001,
+    "BUSY": -32002,
+    "OPERATION_CONFLICT": -32006,
+    "UPDATE_IN_PROGRESS": -32008,
+    "DATA_INCOMPATIBLE": -32009,
+    "VERIFY_FAILED": -32010,
+}
+
 #: Разрешённые поля параметров ``updater.*`` (аудит d5d0ed4, U11): лишние
 #: ключи отвергаются, контракт сервера и клиента совпадают.
 _UPDATER_PARAM_FIELDS: dict[str, set[str]] = {
@@ -344,9 +361,10 @@ class UpdaterServer:
             result = self._call(method, params)
             conn.send({"jsonrpc": "2.0", "id": request_id, "result": result})
         except UpdateError as exc:
-            # Аудит c2dbaa8, U11: METHOD_NOT_FOUND — стандартный код
-            # -32601, а не -32602 (INVALID_PARAMS).
-            code = -32601 if exc.kind == "METHOD_NOT_FOUND" else -32602
+            # Аудит 80dec1f, U11: числовой код соответствует полю ``kind``
+            # (OPERATION_CONFLICT — -32006, а не -32602); неизвестный вид —
+            # внутренняя ошибка (-32603).
+            code = _ERROR_CODES.get(exc.kind, -32603)
             conn.send({"jsonrpc": "2.0", "id": request_id,
                        "error": {"code": code, "message": str(exc),
                                  "data": {"kind": exc.kind}}})
