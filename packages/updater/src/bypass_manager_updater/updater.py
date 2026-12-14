@@ -97,6 +97,31 @@ class _CatalogLock:
         self._fh.write(f"{os.getpid()}\n")
         self._fh.flush()
 
+    def try_acquire(self) -> bool:
+        """Неблокирующее владение каталогом (аудит 80dec1f, U03/C08).
+
+        ``False`` — каталог занят активной операцией; вызывающий не меняет
+        данные чужой операции (восстановление пропускается).
+        """
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        self._fh = self._path.open("a+")
+        try:
+            if sys.platform == "win32":
+                import msvcrt
+                msvcrt.locking(self._fh.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(self._fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            self._fh.close()
+            self._fh = None
+            return False
+        self._fh.seek(0)
+        self._fh.truncate()
+        self._fh.write(f"{os.getpid()}\n")
+        self._fh.flush()
+        return True
+
     def release(self) -> None:
         if self._fh is None:
             return
@@ -250,9 +275,24 @@ class Updater:
             else:
                 # Аудит d5d0ed4, U01: журнал говорит «committed», но install
                 # пуст — откат прерван до записи журнала. Завершаем откат.
-                self._recover_interrupted()
+                self._recover_interrupted_locked()
         elif phase in _INTERRUPTIBLE_PUBLISH or phase == PHASE_ROLLING_BACK:
+            self._recover_interrupted_locked()
+
+    def _recover_interrupted_locked(self) -> None:
+        """Восстановление под владением каталога (аудит 80dec1f, U03/C08).
+
+        Восстановление МЕНЯЕТ данные, поэтому выполняется под блокировкой
+        каталога. Каталога занят (активная операция другого экземпляра) —
+        восстановление пропускается: ни один файл идущей операции не
+        изменяется (устаревший экземпляр не трогает чужую установку).
+        """
+        if not self._catalog_lock.try_acquire():
+            return
+        try:
             self._recover_interrupted()
+        finally:
+            self._catalog_lock.release()
 
     def _recover_interrupted(self) -> None:
         """Завершить прерванное аварийей действие и записать терминальную фазу.
