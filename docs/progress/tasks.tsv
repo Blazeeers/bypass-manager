@@ -28,8 +28,8 @@ Q4-G01	VERIFIED	427c093ac996636c2fe128b4f2e12c6d1c8e97aa	windows	internal/daemon
 Q4-G02	VERIFIED	45c2bc9579f18514fc4b280679c6bc557289061a	windows	internal/daemon/settings.go; internal/daemon/settings_test.go	settings.get/patch; STALE_REVISION; повтор без дубля эффекта; маскирование секретов	TestSettingsGetPatch/GetKeys; capability settings объявляется; README/api.md обновлены	-	Q4-G03
 Q4-G03	VERIFIED	fe8c517dac0e642a0bf1d2ebeda27e142afdbb55	windows	internal/daemon/data.go; internal/daemon/data_test.go	profiles.list/apply; STALE_REVISION; неизвестный профиль; повтор без дубля	TestProfilesListApply; capability profiles	-	Q4-G04
 Q4-G04	VERIFIED	fe8c517dac0e642a0bf1d2ebeda27e142afdbb55	windows	internal/daemon/data.go; internal/daemon/data_test.go	connection.nodes/select; catalog_rev; INVALID_REQUEST; STALE_REVISION; повтор	TestConnectionNodesSelect; capabilities connection.read/connection.select	-	Q4-G05
-Q4-G05	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	internal/client; cmd/bypass-ctl	тайм-ауты; повтор; коды выхода	-	-	Q4-G06
-Q4-G06	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	internal/daemon	capabilities по готовности исполнителя	-	-	Q4-H01
+Q4-G05	VERIFIED	d8c5454490bc3c4fb1af612e1300bbd75a3de326	windows	internal/client/client.go; internal/client/timeout_test.go; cmd/bypass-ctl/main.go	тайм-аут отличим от отказа (IsTimeout); повтор идемпотентных через SDK; коды выхода 4/5 документированы	TestClientTimeoutDistinct; SDK-повтор существующими тестами	-	Q4-G06
+Q4-G06	VERIFIED	d8c5454490bc3c4fb1af612e1300bbd75a3de326	windows	internal/daemon/daemon_test.go	capabilities по готовности исполнителя; сверка required	TestHelloCapabilitiesReadiness; гейт IsFeatureUnavailable	-	Q4-H01
 Q4-H01	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	internal/platform	владение ресурсами; F07 PID reuse	-	-	Q4-H02
 Q4-H02	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	linux	internal/platform/linux	Linux VM; блокировка: нет VM	-	-	Q4-H03
 Q4-H03	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	internal/platform/windows	Windows VM; блокировка: нет VM	-	-	Q4-H04

@@ -62,8 +62,10 @@ const usageText = `bypass-ctl — клиент публичного API ядра
   1  демон не запущен / транспортная ошибка
   2  неверные аргументы
   3  несовместимость версии API
-  4  неопределённый ответ (тайм-аут или обрыв соединения после hello)
+  4  неопределённый ответ (тайм-аут соединения или обрыв после hello)
   5  сервер отклонил метод (BUSY, OPERATION_CONFLICT, INVALID_PARAMS и т.п.)
+
+Тайм-аут отличим от отказа: истечение предела — код 4, отказ сервера — код 5.
 `
 
 func main() {
@@ -137,9 +139,13 @@ func runStatus(args []string, stdout, stderr io.Writer) int {
 
 	health, perr := c.Call("core.health", nil)
 	if perr != nil {
-		// hello прошёл, но итог получен не полностью — неопределённый ответ.
-		fmt.Fprintf(stderr, "bypass-ctl: неопределённый ответ сервера: %s\n", perr.Message)
-		return exitIndet
+		// Тайм-аут — неопределённый ответ; отказ сервера — отдельный код.
+		if client.IsTimeout(perr) {
+			fmt.Fprintf(stderr, "bypass-ctl: тайм-аут соединения: %s\n", perr.Message)
+			return exitIndet
+		}
+		fmt.Fprintf(stderr, "bypass-ctl: сервер отклонил core.health: %s\n", perr.Message)
+		return exitRefused
 	}
 
 	out := map[string]any{"hello": hello, "health": health}
@@ -175,6 +181,11 @@ func callMethod(dataDir string, timeout time.Duration, method string, params map
 	}
 	res, perr := c.Call(method, params)
 	if perr != nil {
+		// Тайм-аут — неопределённый ответ; отказ сервера — отдельный код.
+		if client.IsTimeout(perr) {
+			fmt.Fprintf(stderr, "bypass-ctl: %s: тайм-аут соединения: %s\n", method, perr.Message)
+			return exitIndet
+		}
 		fmt.Fprintf(stderr, "bypass-ctl: %s: %s\n", method, perr.Message)
 		return exitRefused
 	}

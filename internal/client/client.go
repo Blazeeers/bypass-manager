@@ -4,6 +4,7 @@ package client
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"sync"
@@ -94,13 +95,13 @@ func (c *Client) Call(method string, params map[string]any) (map[string]any, *pr
 		return nil, perr
 	}
 	if _, err := c.conn.Write(raw); err != nil {
-		return nil, protocol.NewError(protocol.KindInternalError, "отправка запроса: "+err.Error())
+		return nil, transportError(err, "отправка запроса")
 	}
 	for {
 		buf := make([]byte, 4096)
 		n, err := c.conn.Read(buf)
 		if err != nil || n == 0 {
-			return nil, protocol.NewError(protocol.KindInternalError, "соединение закрыто")
+			return nil, transportError(err, "соединение закрыто")
 		}
 		messages := c.reader.Feed(buf[:n])
 		if c.reader.Overflowed() {
@@ -142,6 +143,38 @@ func (c *Client) Hello(clientName, clientVersion, channel string, token string) 
 		params["token"] = token
 	}
 	return c.Call("core.hello", params)
+}
+
+// transportError — транспортная ошибка соединения: истечение предела
+// помечается Data{"timeout": true} (отличимо от отказа демона и от чистого
+// обрыва; Q4-G05).
+func transportError(err error, context string) *protocol.Error {
+	if err != nil && isTimeout(err) {
+		return &protocol.Error{
+			Kind:    protocol.KindInternalError,
+			Message: "предел времени истёк: " + context,
+			Data:    map[string]any{"timeout": true},
+		}
+	}
+	return protocol.NewError(protocol.KindInternalError, context+": "+err.Error())
+}
+
+func isTimeout(err error) bool {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
+}
+
+// IsTimeout — ошибка является истечением предела соединения (тайм-аут
+// отличим от отказа сервера; Q4-G05).
+func IsTimeout(perr *protocol.Error) bool {
+	if perr == nil || perr.Data == nil {
+		return false
+	}
+	data, ok := perr.Data.(map[string]any)
+	return ok && data["timeout"] == true
 }
 
 func decodeError(e map[string]any) *protocol.Error {

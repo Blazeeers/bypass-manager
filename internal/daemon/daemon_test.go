@@ -124,6 +124,47 @@ func TestHandleHelloToken(t *testing.T) {
 	}
 }
 
+// TestHelloCapabilitiesReadiness — capabilities в hello отражают готовность
+// исполнителей: объявляются только возможности реализованных методов
+// (гейт IsFeatureUnavailable), требуемая клиентом возможность сверяется
+// (Q4-G06).
+func TestHelloCapabilitiesReadiness(t *testing.T) {
+	s, err := NewServer(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	params := map[string]any{
+		"client": "t", "client_version": "1",
+		"api_versions": []any{json.Number("1")},
+		"required":     []any{}, "channel": "commands",
+	}
+	res, perr := s.handleHello(params)
+	if perr != nil {
+		t.Fatal(perr)
+	}
+	caps, _ := res["capabilities"].([]string)
+	want := CapabilitiesFor("core")
+	if len(caps) != len(want) {
+		t.Fatalf("capabilities = %v, хотим %v", caps, want)
+	}
+	for i := range want {
+		if caps[i] != want[i] {
+			t.Errorf("capabilities[%d] = %s, хотим %s", i, caps[i], want[i])
+		}
+	}
+	// Требуемая готовая возможность согласуется.
+	params["required"] = []any{"checks"}
+	if _, perr := s.handleHello(params); perr != nil {
+		t.Errorf("required=[checks]: %v", perr)
+	}
+	// Требуемая неподключённая — API_INCOMPATIBLE с перечнем недостающих.
+	params["required"] = []any{"connection.control", "panic.control"}
+	_, perr = s.handleHello(params)
+	if perr == nil || perr.Kind != protocol.KindAPIIncompatible {
+		t.Errorf("required без исполнителя = %v, хотим API_INCOMPATIBLE", perr)
+	}
+}
+
 func TestHandleHelloApiIncompatible(t *testing.T) {
 	s, _ := NewServer(t.TempDir())
 	params := map[string]any{
