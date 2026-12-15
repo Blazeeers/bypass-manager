@@ -286,7 +286,17 @@ func containsKey(list []string, key string) bool {
 	return false
 }
 
+// injectWriteFailure — точка инъекции отказов записи (QR05): если задана,
+// atomicWrite завершается ошибкой для указанного пути до записи (имитация
+// полного диска или обрыва фазы). nil — штатное поведение.
+var injectWriteFailure func(path string) error
+
 func atomicWrite(path string, data []byte) error {
+	if injectWriteFailure != nil {
+		if err := injectWriteFailure(path); err != nil {
+			return err
+		}
+	}
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err

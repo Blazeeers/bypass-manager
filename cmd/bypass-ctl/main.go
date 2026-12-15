@@ -113,6 +113,8 @@ const usageText = `bypass-ctl — клиент публичного API ядра
     -path <путь>                   файл переноса (обязательно)
     -expected-rev <n>              ожидаемая ревизия конфигурации (обязательно)
     -operation-id <id>             ключ операции (обязательно)
+    -sha256 <отпечаток>            отпечаток из анализа (необязательно;
+                                   несовпадение — отказ до записи)
   transfer-restore -data-dir <каталог>  восстановление: transfer.restore
     -import-id <id>                идентификатор импорта (обязательно)
     -expected-rev <n>              ожидаемая ревизия конфигурации (обязательно)
@@ -775,6 +777,7 @@ func runTransferImport(args []string, stdout, stderr io.Writer) int {
 	path := fs.String("path", "", "файл переноса (обязательно)")
 	expectedRev := fs.Int("expected-rev", -1, "ожидаемая ревизия конфигурации (обязательно)")
 	opID := fs.String("operation-id", "", "ключ операции (обязательно)")
+	sha256 := fs.String("sha256", "", "отпечаток файла из анализа (необязательно)")
 	timeout := fs.Duration("timeout", 10*time.Second, "предел на чтение/запись")
 	if err := fs.Parse(args); err != nil {
 		return exitArgs
@@ -787,11 +790,15 @@ func runTransferImport(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "bypass-ctl transfer-import: укажите -expected-rev")
 		return exitArgs
 	}
-	return callMethod(*dataDir, *timeout, "transfer.import", map[string]any{
+	params := map[string]any{
 		"operation_id":        *opID,
 		"expected_config_rev": json.Number(fmt.Sprint(*expectedRev)),
 		"path":                *path,
-	}, stdout, stderr)
+	}
+	if *sha256 != "" {
+		params["sha256"] = *sha256
+	}
+	return callMethod(*dataDir, *timeout, "transfer.import", params, stdout, stderr)
 }
 
 func runTransferRestore(args []string, stdout, stderr io.Writer) int {

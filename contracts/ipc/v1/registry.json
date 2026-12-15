@@ -958,6 +958,10 @@
         "path": {
           "type": "string",
           "required": true
+        },
+        "sha256": {
+          "type": "string",
+          "required": false
         }
       },
       "errors": [

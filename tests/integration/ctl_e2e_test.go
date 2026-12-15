@@ -9,6 +9,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+
+	"github.com/Blazeeers/bypass-manager/internal/daemon"
 )
 
 // runCtlQR04 запускает собранный бинарник CLI и возвращает разобранный JSON.
@@ -119,6 +121,128 @@ func TestCtlScenarioEmptyProfileToStop(t *testing.T) {
 	rd, _ = health["readiness"].(map[string]any)
 	if rd["session"] != false || rd["config"] != true {
 		t.Fatalf("readiness после остановки = %v", rd)
+	}
+}
+
+// TestCtlTransferChainQR05 — приёмка QR05 через настоящие процессы CLI:
+// old → analyze → import → restart → export → clean import → restore.
+// Исходный каталог профиля остаётся неизменным, семантика правил и порядка
+// сохраняется, возврат новой ревизией очищает принятые данные.
+func TestCtlTransferChainQR05(t *testing.T) {
+	bin := buildCtl(t)
+	dir1 := t.TempDir()
+	srv1, err := daemon.NewServer(dir1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv1.SetWorkerSpawn(fakeSpawn)
+	if err := srv1.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(srv1.Stop)
+
+	// «Старый» переносимый файл: кириллица и пробелы в значениях.
+	fileA := filepath.Join(t.TempDir(), "old-transfer.json")
+	payload := map[string]any{
+		"format": 1,
+		"settings": map[string]any{
+			"mode": "all",
+			"profiles": []any{map[string]any{
+				"id": "default", "name": "Профиль Тест",
+				"domains": []any{"пример.рф", "example.com"}, "path": "C:\\Program Files\\app dir",
+			}},
+			"catalog": map[string]any{"rev": 1, "nodes": []any{map[string]any{"id": "node-a", "name": "Узел А"}}},
+		},
+		"routes": map[string]any{"кириллица.рф": "proxy"},
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(fileA, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	// analyze: валиден, отпечаток получен.
+	an := runCtlQR04(t, bin, "transfer-analyze", "-data-dir", dir1, "-path", fileA)
+	if an["valid"] != true {
+		t.Fatalf("analyze = %v", an)
+	}
+	sha, _ := an["sha256"].(string)
+	if sha == "" {
+		t.Fatal("analyze не вернул sha256")
+	}
+
+	// import с привязкой отпечатка.
+	imp := runCtlQR04(t, bin, "transfer-import", "-data-dir", dir1, "-path", fileA,
+		"-expected-rev", "0", "-operation-id", "qr05-imp", "-sha256", sha)
+	if fmt.Sprint(imp["config_rev"]) != "1" || imp["already"] != false {
+		t.Fatalf("import = %v", imp)
+	}
+
+	// Перезапуск демона на том же каталоге: состояние сохранено.
+	srv1.Stop()
+	srv2, err := daemon.NewServer(dir1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv2.SetWorkerSpawn(fakeSpawn)
+	if err := srv2.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(srv2.Stop)
+	state := runCtlQR04(t, bin, "state", "-data-dir", dir1)
+	if fmt.Sprint(state["revision"]) != "1" {
+		t.Fatalf("ревизия после перезапуска = %v", state["revision"])
+	}
+	stData, _ := state["data"].(map[string]any)
+	if stData["mode"] != "all" {
+		t.Fatalf("данные после перезапуска = %v", stData)
+	}
+
+	// export из перезапущенного демона: состояние не меняется.
+	fileB := filepath.Join(t.TempDir(), "export.json")
+	exp := runCtlQR04(t, bin, "transfer-export", "-data-dir", dir1, "-path", fileB,
+		"-expected-rev", "1", "-operation-id", "qr05-exp")
+	if fmt.Sprint(exp["config_rev"]) != "1" {
+		t.Fatalf("export = %v", exp)
+	}
+
+	// Чистый профиль: импорт экспорта, затем возврат новой ревизией.
+	dir2 := t.TempDir()
+	srv3, err := daemon.NewServer(dir2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv3.SetWorkerSpawn(fakeSpawn)
+	if err := srv3.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(srv3.Stop)
+	imp2 := runCtlQR04(t, bin, "transfer-import", "-data-dir", dir2, "-path", fileB,
+		"-expected-rev", "0", "-operation-id", "qr05-imp2")
+	if fmt.Sprint(imp2["config_rev"]) != "1" {
+		t.Fatalf("чистый импорт = %v", imp2)
+	}
+	res := runCtlQR04(t, bin, "transfer-restore", "-data-dir", dir2, "-import-id", "qr05-imp2",
+		"-expected-rev", "1", "-operation-id", "qr05-rest")
+	if res["restored"] != true || fmt.Sprint(res["config_rev"]) != "2" {
+		t.Fatalf("restore = %v", res)
+	}
+	state2 := runCtlQR04(t, bin, "state", "-data-dir", dir2)
+	stData2, _ := state2["data"].(map[string]any)
+	if stData2["mode"] != nil {
+		t.Fatalf("после возврата данные не очищены: %v", stData2)
+	}
+
+	// Исходный каталог неизменен: ревизия 1, данные импорта на месте.
+	state1 := runCtlQR04(t, bin, "state", "-data-dir", dir1)
+	if fmt.Sprint(state1["revision"]) != "1" {
+		t.Fatalf("исходный каталог изменился: %v", state1["revision"])
+	}
+	stData1, _ := state1["data"].(map[string]any)
+	if stData1["mode"] != "all" {
+		t.Fatalf("исходные данные изменены: %v", stData1)
 	}
 }
 

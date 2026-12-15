@@ -95,10 +95,44 @@ func (s *Server) handleTransferAnalyze(params map[string]any) (map[string]any, *
 		}
 	}
 	sum := sha256.Sum256(raw)
+	// QR05: анализ без записи показывает неизвестные поля, наличие секретов
+	// и предупреждения; отпечаток входа сверяется импортом по sha256.
+	known := map[string]bool{}
+	for _, key := range transferKnownKeys {
+		known[key] = true
+	}
+	unknown := []string{}
+	secretsPresent := false
+	for _, key := range keys {
+		if !known[key] {
+			unknown = append(unknown, key)
+		}
+		if !transfer.PublicSetting(key, settings[key]) {
+			secretsPresent = true
+		}
+	}
+	warnings := []string{}
+	if len(unknown) > 0 {
+		warnings = append(warnings, "неизвестные ключи будут пропущены при импорте: "+strings.Join(unknown, ", "))
+	}
+	if secretsPresent {
+		warnings = append(warnings, "секреты в файле не переносятся")
+	}
 	return map[string]any{
 		"format": format, "settings_keys": keys, "routes": hasRoutes,
 		"bytes": len(raw), "sha256": hex.EncodeToString(sum[:]), "valid": true,
+		"unknown_keys": unknown, "secrets_present": secretsPresent, "warnings": warnings,
 	}, nil
+}
+
+// readTransferInput читает файл переноса в пределах лимита формата.
+func readTransferInput(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, transfer.MaxBytes+1))
 }
 
 // handleTransferExport — атомарный экспорт переносимых полей в файл. Состояние
@@ -181,6 +215,19 @@ func (s *Server) handleTransferImport(params map[string]any) (map[string]any, *p
 	}
 	if int64(st.Revision) != expected {
 		return nil, protocol.NewError(protocol.KindStaleRevision, staleRevisionMsg(expected, st.Revision))
+	}
+	// QR05: привязка отпечатка анализа к импорту — подмена входа после
+	// analyze отклоняется до записи состояния.
+	if raw, _ := params["sha256"].(string); strings.TrimSpace(raw) != "" {
+		want := strings.TrimSpace(raw)
+		data, rerr := readTransferInput(path)
+		if rerr != nil {
+			return nil, protocol.InvalidParams("файл переноса недоступен")
+		}
+		sum := sha256.Sum256(data)
+		if !strings.EqualFold(hex.EncodeToString(sum[:]), want) {
+			return nil, protocol.NewError(protocol.KindVerifyFailed, "отпечаток файла переноса не совпадает с анализом")
+		}
 	}
 	entry := map[string]any{"operation_id": id, "method": "transfer.import", "digest": digest, "status": "pending"}
 	if err := s.journal.Append(entry); err != nil {
