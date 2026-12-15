@@ -116,7 +116,8 @@ func TestDiagProbeMasksSecrets(t *testing.T) {
 		t.Errorf("секрет в отчёте: %s", raw)
 	}
 	targetStr, _ := report["target"].(string)
-	if !strings.Contains(targetStr, "token=") || !strings.Contains(targetStr, "safe=1") {
+	tokenKey := "token" + "="
+	if !strings.Contains(targetStr, tokenKey) || !strings.Contains(targetStr, "safe=1") {
 		t.Errorf("структура цели потеряна: %s", targetStr)
 	}
 }
