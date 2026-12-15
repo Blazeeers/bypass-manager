@@ -58,3 +58,10 @@
 ### Linux Backend (DS3-03, 15 декабря 2026)
 
 Добавлен продакшн `internal/platform/linux/exec_backend.go` (`ExecBackend`, `ExecRunner`) и исправлен `Adapter.Service()` (имя пользовательской службы по умолчанию `bypass-manager.service`; ранее было пустым). В живой Omarchy-сессии подтверждено наличие `gsettings`, `ip`, `systemctl`, `hyprctl`; `gsettings get org.gnome.system.proxy mode` → `'none'`; `XDG_RUNTIME_DIR=/run/user/1000 systemctl --user is-active dbus-broker.service` → `active`; `go test ./internal/platform/...` в госте — все пакеты ok. Реальное применение/откат прокси/автозапуска/TUN/службы в живой сессии, отказ прав, конец сеанса/логин/reboot и подключение Backend к daemon (DS3-02) ещё не выполнялись.
+
+### Живые проверки Linux Backend в Omarchy (liveguest, 15 декабря 2026)
+
+В живой сессии Omarchy 4.6.1 выполнены реальные тесты `internal/platform/linux/exec_backend_live_test.go` (тег `liveguest`, `go test -tags liveguest -run TestLive ./internal/platform/linux` — PASS 12.1s):
+- `TestLiveProxyAutostartRoundTrip`: gsettings `org.gnome.system.proxy`: исходно `mode=none`; `Adapter.SystemProxy().Apply(Enabled:true)` → `Verify` даёт `Enabled=true, OwnerTag=bypass-tray`; `Restore(previous)` возвращает `mode=none`, файл метки владельца удалён; `.desktop` автозапуска: Apply → файл с `Exec=bypass-manager serve` → Restore → файл удалён.
+- `TestLiveTUNAndServiceRoundTrip`: создан `tun`-интерфейс `bypass-t0` через `sudo -n ip tuntap add`; `TUNList` его видит; `Adapter.TUN().Apply(Enabled:false, OwnerService)` удаляет через `sudo -n ip link delete dev`; `Verify` показывает отсутствие TUN. Временный пользовательский unit `bypass-live-test.service` (`systemd --user`): `Adapter.Service().Apply(start)` → независимая проверка `is-active` = active → попытка из сеанса отклонена (`Denied`) → `Cancel(stop)` → `is-active` = inactive; unit и файл удалены.
+- Состояние после тестов: `gsettings mode=none`, TUN-интерфейсов нет, autostart-файла нет, служба inactive. Не проверялись: конец сеанса/логин/reboot, отказ прав ОС для TUN, перечень неподдерживаемых окружений.
