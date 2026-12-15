@@ -34,3 +34,23 @@
 - Windows-гость (bypass-tray): нужен Windows-образ/лицензия и аппаратная виртуализация (или другой гипервизор с правами администратора). Process tests для Windows идут в CI `windows-latest`, но не в VM с независимым наблюдением.
 - Реальная сессия Omarchy (Hyprland/Wayland, systemd --user, D-Bus, gsettings, NetworkManager): в Alpine-госте только SSH-сессия root; системные адаптеры Linux на целевой ОС остаются непроверенными (DS3-03).
 - Реальный сетевой выход Xray и реальные подписки: использованы только синтетические локальные цели.
+
+## Omarchy VM (образ владельца, 15 декабря 2026)
+
+Образ: `C:\Users\Egor Egorov\Downloads\omarchy-4.6.1-x86.iso` (6 427 947 008 байт, SHA-256 `9421056D1963885737E2748CCD8E4C64776A04C335588C8DD70C97B621D4A594`), запущен в QEMU 11.2.0-rc4 под UEFI (OVMF `edk2-x86_64-code.fd`), TCG, 4 vCPU, 4 GiB RAM, диск 40 GiB (`vms/omarchy-live/disk.qcow2`), VNC `127.0.0.1:5901`, монитор `127.0.0.1:5601`, SSH `127.0.0.1:2223` (стендовый ключ `keys/id_ed25519`, пользователь `omarchy`, sudo без пароля). Загрузка live-сессии Omarchy 4.6.1 под TCG заняла около 10 минут; SSH-доступ настроен через добавление стендового ключа в `~/.ssh/authorized_keys` из live-терминала.
+
+Подтверждённая среда сессии (через SSH):
+- `loginctl show-session`: `Type=wayland`, `Desktop=Hyprland`, `Remote=no`, `State=active`; `systemctl --user is-system-running` → `running`; `DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus`.
+- `hyprctl version`: Hyprland 0.57.2 (commit 11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947), подпись инстанса `11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947_1797364569_1551388738`.
+- Гость: Omarchy, Linux 7.3.6-17-omarchy x86_64, 4 CPU, 3.9 GiB RAM, корень live-образа 2.0 GiB (≈1.5 GiB свободно), Go 1.27.4 установлен через `pacman -Sy go` по разрешению владельца, git/curl/pacman/hyprctl/loginctl присутствуют.
+
+Прогоны в live-сессии Omarchy на HEAD `035ab8f5` (код `28e2b40` + журнал), `CGO_ENABLED=0`:
+| Проверка | Результат |
+|---|---|
+| `go build ./...` | OK, 5m35s (TCG) |
+| `go vet ./...` | OK |
+| `go test -count=1 -timeout 1500s ./...` | все пакеты ok, 5m06s; единственный сбой первого холодного прогона — `TestSupervisor_RealWorkerGracefulStopNoProcessAfter` (тайм-аут помощника 5s на холодной сборке под TCG), повторный прогон `./internal/supervisor` — ok 0.55s |
+| `go test -tags integration -count=1 -timeout 1500s ./tests/integration ./internal/...` | все ok, 2m52s |
+| `go test -tags system -count=1 -timeout 1500s -v -run '^TestHosted$' ./tests/system` | PASS 22.18s: Lifecycle (worker PID 18498 → 18516 → stopped), Recovery, Updater, Load (RSS ~8.4→13.5 MiB, fds 13), Resilience; лог `results/omarchy-hosted-live-4.6.1.log` |
+
+Ограничения: образ live (не установленная система на диске), без реальных системных изменений сети/прокси; Windows-гость не запускался по указанию владельца (образ `D:\Torrent\ru_windows_11_25h2_Pro_x64_2026_26200.7840.iso` скачан, SHA-256 `4CA08E4FA3181DDB1AC8EDFBCCE681B07ADD2BA2D064B7538B37E261F7A913B5`; попытка загрузки под TCG UEFI упёрлась в таймаут DVD в OVMF).
