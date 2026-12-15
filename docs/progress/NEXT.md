@@ -4,11 +4,11 @@
 
 ## Журнал Qwen4 (рабочее состояние)
 
-- Текущая задача: Q4-P01 (актуализация матрицы parity.tsv).
-- Последний проверенный SHA: 105259bd72fe0c738dc6a2adcdaa39bb10b796df (D05).
-- Сделано: Q4-S01–S06, Q4-R01–Q4-R06, Q4-D01–Q4-D06 VERIFIED. D06: маркеры секретов не попадают в результаты/события/журнал/журнал операций (TestChecksRunPrivacy, TestChecksRunErrorPrivacy); ошибки диагностики без цели; endpoint.json 0600 на POSIX. Этап D закрыт.
+- Текущая задача: Q4-P02 (импорт: форматы ссылок, JSON, текст, подписки, кодировки).
+- Последний проверенный SHA: 1b0388c40e58980f61ad878451d1c1c75c8c2b82 (D06).
+- Сделано: Q4-S01–S06, Q4-R01–Q4-R06, Q4-D01–Q4-D06, Q4-P01 VERIFIED. P01: таблица доказательств [parity-evidence.tsv](parity-evidence.tsv) (ID→тест→ОС→результат); test_status 8 методов daemon обновлён до TESTED; devcheck parity pass (355 строк, фиктивных DONE нет).
 - Примечание: локальный gofmt -l задевает все файлы из-за core.autocrlf=true (в индексе LF); форматирование новых файлов контролируется CI.
-- Состояние отправки: D06 → commit/push; CI для D05 прошёл.
+- Состояние отправки: P01 → commit/push; CI для D06 ожидается.
 - Открытые блокеры: нет.
 - Команда продолжения: `pwsh -NoProfile -Command "Set-Location 'C:\Users\Egor Egorov\bypass-manager'; git fetch origin refs/heads/Go-migration:refs/remotes/origin/Go-migration"` затем первая строка TODO в [tasks.tsv](tasks.tsv).
 - Читать: QWEN4-PLAN.md, docs/architecture.md, docs/api.md, ADR-016…019.
