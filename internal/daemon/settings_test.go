@@ -2,10 +2,80 @@ package daemon
 
 import (
 	"encoding/json"
+	"fmt"
+	"sync"
 	"testing"
 
 	"github.com/Blazeeers/bypass-manager/internal/protocol"
 )
+
+// TestSettingsPatchConcurrentSameRevision — F1-01: два разных изменения
+// одной ревизии одновременно. Проходит ровно одно; остальные получают
+// STALE_REVISION; данные победителя сохранены; ревизия увеличена на 1.
+func TestSettingsPatchConcurrentSameRevision(t *testing.T) {
+	s, err := NewServer(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, e := s.dispatch("settings.patch", map[string]any{
+		"operation_id":        "op-base",
+		"patch":               map[string]any{"mode": "all"},
+		"expected_config_rev": json.Number("0"),
+	}); e != nil {
+		t.Fatal(e)
+	}
+	const n = 8
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	wins, stale, other := 0, 0, 0
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			_, e := s.dispatch("settings.patch", map[string]any{
+				"operation_id":        fmt.Sprintf("op-conc-%d", i),
+				"patch":               map[string]any{"mode": fmt.Sprintf("mode-%d", i)},
+				"expected_config_rev": json.Number("1"),
+			})
+			mu.Lock()
+			switch {
+			case e == nil:
+				wins++
+			case e.Kind == protocol.KindStaleRevision:
+				stale++
+			default:
+				other++
+			}
+			mu.Unlock()
+		}(i)
+	}
+	wg.Wait()
+	if wins != 1 {
+		t.Errorf("успешных патчей = %d, хотим ровно 1", wins)
+	}
+	if stale != n-1 {
+		t.Errorf("STALE_REVISION = %d, хотим %d", stale, n-1)
+	}
+	if other != 0 {
+		t.Errorf("иных ошибок = %d, хотим 0", other)
+	}
+	st, err := s.store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Revision != 2 {
+		t.Errorf("ревизия = %d, хотим 2 (одно изменение)", st.Revision)
+	}
+	out, e := s.dispatch("settings.get", map[string]any{})
+	if e != nil {
+		t.Fatal(e)
+	}
+	settings, _ := out["settings"].(map[string]any)
+	mode, _ := settings["mode"].(string)
+	if len(mode) != len("mode-0") {
+		t.Errorf("mode = %v, хотим значение победителя", mode)
+	}
+}
 
 // TestSettingsGetPatch — чтение и патч настроек (Q4-G02): ревизия,
 // STALE_REVISION, идемпотентность по operation_id, маскирование секретов.
