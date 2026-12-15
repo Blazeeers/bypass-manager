@@ -147,9 +147,15 @@ func TestHandleHelloApiIncompatible(t *testing.T) {
 func TestHandleHealthAndState(t *testing.T) {
 	dir := t.TempDir()
 	s, _ := NewServer(dir)
+	// Надзор не запущен (Start не вызывался): worker не готов — честный
+	// degraded; готовность хранилища при этом истинна.
 	res, perr := s.handleHealth()
-	if perr != nil || res["status"] != "ok" {
+	if perr != nil || res["status"] != "degraded" {
 		t.Fatalf("health = %v, %v", res, perr)
+	}
+	readiness, _ := res["readiness"].(map[string]any)
+	if readiness["storage"] != true || readiness["worker"] != false {
+		t.Errorf("readiness = %v", readiness)
 	}
 	// Состояние пусто: ревизия 0.
 	res, perr = s.handleStateGet()

@@ -3,6 +3,7 @@ package integration
 import (
 	"context"
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -10,7 +11,28 @@ import (
 	"github.com/Blazeeers/bypass-manager/go/internal/daemon"
 	"github.com/Blazeeers/bypass-manager/go/internal/protocol"
 	"github.com/Blazeeers/bypass-manager/go/internal/storage"
+	"github.com/Blazeeers/bypass-manager/go/internal/supervisor"
 )
+
+// fakeHandle — помощник надзора: готов сразу, завершается по Kill.
+type fakeHandle struct {
+	ready    chan struct{}
+	done     chan error
+	killOnce sync.Once
+}
+
+func (h *fakeHandle) Ready() <-chan struct{} { return h.ready }
+func (h *fakeHandle) Wait() error            { return <-h.done }
+func (h *fakeHandle) Kill() error {
+	h.killOnce.Do(func() { h.done <- nil })
+	return nil
+}
+
+func fakeSpawn(context.Context) (supervisor.Handle, error) {
+	h := &fakeHandle{ready: make(chan struct{}), done: make(chan error, 1)}
+	close(h.ready)
+	return h, nil
+}
 
 func startServer(t *testing.T) (*daemon.Server, string) {
 	t.Helper()
@@ -19,6 +41,7 @@ func startServer(t *testing.T) (*daemon.Server, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	srv.SetWorkerSpawn(fakeSpawn)
 	if err := srv.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -67,6 +90,10 @@ func TestDaemonEndToEnd(t *testing.T) {
 	if readiness["storage"] != true {
 		t.Errorf("readiness.storage = %v", readiness["storage"])
 	}
+	// worker под надзором: готовность фактическая (инъекция — fakeSpawn).
+	if readiness["worker"] != true {
+		t.Errorf("readiness.worker = %v", readiness["worker"])
+	}
 
 	if _, perr := c.Call("state.get", nil); perr != nil {
 		t.Errorf("state.get: %v", perr)
@@ -80,11 +107,12 @@ func TestDaemonEndToEnd(t *testing.T) {
 	if _, perr := c.Call("operations.get", nil); perr != nil {
 		t.Errorf("operations.get: %v", perr)
 	}
+	// Догонка на канале команд: одноразовая, без стрима.
 	sub, perr := c.Call("events.subscribe", map[string]any{"after_seq": 0})
 	if perr != nil {
 		t.Errorf("events.subscribe: %v", perr)
-	} else if sub["subscribed"] != true {
-		t.Errorf("events.subscribe: %v", sub)
+	} else if _, ok := sub["events"].([]any); !ok {
+		t.Errorf("events.subscribe: нет списка событий: %v", sub)
 	}
 
 	// Неизвестный метод — METHOD_NOT_FOUND.
@@ -141,6 +169,9 @@ func TestDaemonStorageComposition(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := dial(t, dir)
+	if _, perr := c.Hello("integration", "1.0", protocol.ChannelCommands, c.Token(dir)); perr != nil {
+		t.Fatal(perr)
+	}
 	got, perr := c.Call("state.get", nil)
 	if perr != nil {
 		t.Fatalf("state.get: %v", perr)
@@ -186,6 +217,9 @@ func TestDaemonRestartPersistence(t *testing.T) {
 		t.Error("instance_id должен быть новым после перезапуска")
 	}
 	c := dial(t, dir)
+	if _, perr := c.Hello("integration", "1.0", protocol.ChannelCommands, c.Token(dir)); perr != nil {
+		t.Fatal(perr)
+	}
 	got, perr := c.Call("state.get", nil)
 	if perr != nil {
 		t.Fatalf("state.get после перезапуска: %v", perr)

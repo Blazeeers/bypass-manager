@@ -20,6 +20,7 @@ import (
 	"github.com/Blazeeers/bypass-manager/go/internal/observability"
 	"github.com/Blazeeers/bypass-manager/go/internal/protocol"
 	"github.com/Blazeeers/bypass-manager/go/internal/storage"
+	"github.com/Blazeeers/bypass-manager/go/internal/supervisor"
 	"github.com/Blazeeers/bypass-manager/go/internal/transport"
 )
 
@@ -46,12 +47,25 @@ type Server struct {
 	stopOnce sync.Once
 	stopCh   chan struct{}
 
+	// Надзор worker'а (D05): spawn инъектируется в тестах (SetWorkerSpawn),
+	// по умолчанию — worker-роль этого же бинарника.
+	supervisor   *supervisor.Supervisor
+	supCancel    context.CancelFunc
+	supDone      chan struct{}
+	spawnWorker  func(context.Context) (supervisor.Handle, error)
+
 	log *observability.Logger
 }
 
 // SetLogger устанавливает журнал событий (B04.1: зависимости передаются
 // явно из main).
 func (s *Server) SetLogger(log *observability.Logger) { s.log = log }
+
+// SetWorkerSpawn инъектирует запуск worker'а (тесты: фиктивный помощник).
+// До Start; по умолчанию — worker-роль этого же бинарника.
+func (s *Server) SetWorkerSpawn(spawn func(context.Context) (supervisor.Handle, error)) {
+	s.spawnWorker = spawn
+}
 
 // NewServer создаёт сервер в каталоге данных профиля.
 func NewServer(dataDir string) (*Server, error) {
@@ -113,11 +127,41 @@ func (s *Server) Start() error {
 	s.mu.Lock()
 	s.tr = tr
 	s.mu.Unlock()
+	if err := s.startSupervisor(); err != nil {
+		tr.Stop()
+		lock.Release()
+		return err
+	}
 	go s.acceptLoop(tr, lock)
 	return nil
 }
 
-// Stop останавливает приём соединений (эндпоинт освобождается transport'ом).
+// startSupervisor запускает надзор worker'а: по умолчанию — worker-роль
+// этого же бинарника (доверенный путь, фиксированный аргумент).
+func (s *Server) startSupervisor() error {
+	spawn := s.spawnWorker
+	if spawn == nil {
+		exe, err := os.Executable()
+		if err != nil {
+			return fmt.Errorf("worker: бинарник: %w", err)
+		}
+		spawn = func(ctx context.Context) (supervisor.Handle, error) {
+			return spawnWorkerProcess(ctx, exe)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s.supCancel = cancel
+	s.supervisor = supervisor.New(supervisor.Config{ModuleID: "worker"}, spawn)
+	s.supDone = make(chan struct{})
+	go func() {
+		defer close(s.supDone)
+		_ = s.supervisor.Run(ctx)
+	}()
+	return nil
+}
+
+// Stop останавливает приём соединений (эндпоинт освобождается transport'ом)
+// и надзор worker'а.
 func (s *Server) Stop() {
 	s.stopOnce.Do(func() {
 		close(s.stopCh)
@@ -126,6 +170,14 @@ func (s *Server) Stop() {
 		s.mu.Unlock()
 		if tr != nil {
 			tr.Stop() // разблокирует Accept
+		}
+		if s.supCancel != nil {
+			s.supCancel()
+			select {
+			case <-s.supDone:
+			case <-time.After(2 * time.Second):
+				// Надзор завис — не держим остановку вечно.
+			}
 		}
 	})
 }
@@ -161,32 +213,197 @@ func (s *Server) acceptLoop(tr transport.Transport, lock *transport.ProfileLock)
 	}
 }
 
-// serve обслуживает одно соединение: кадры → разбор → диспетчеризация.
-// Переполнение лимита сообщения разрывает соединение (Python-эталон).
+// serve обслуживает одно соединение от hello до закрытия (Python-эталон
+// dispatcher.serve): первое сообщение — core.hello (рукопожатие), затем
+// канал команд (запрос/ответ) или канал событий (догонка + стрим).
+// Переполнение лимита сообщения разрывает соединение.
 func (s *Server) serve(conn transport.Connection) {
 	defer conn.Close()
 	reader := protocol.NewMessageReader()
+	first, ok := s.nextMessage(conn, reader)
+	if !ok {
+		return
+	}
+	channel, ok := s.handshake(conn, first)
+	if !ok {
+		return
+	}
+	if channel == protocol.ChannelEvents {
+		s.serveEvents(conn, reader)
+		return
+	}
+	s.serveCommands(conn, reader)
+}
+
+// nextMessage читает одно сообщение; ok=false — соединение закрыто или
+// переполнен лимит.
+func (s *Server) nextMessage(conn transport.Connection, reader *protocol.MessageReader) ([]byte, bool) {
 	for {
 		n, err := conn.Recv(4096)
 		if err != nil || len(n) == 0 {
-			return // соединение закрыто
+			return nil, false
 		}
 		messages := reader.Feed(n)
 		if reader.Overflowed() {
+			return nil, false
+		}
+		if len(messages) > 0 {
+			return messages[0], true
+		}
+	}
+}
+
+// handshake — первое сообщение соединения: core.hello. Возвращает канал
+// из параметров; ok=false — ответ отправлен или соединение разорвано.
+func (s *Server) handshake(conn transport.Connection, raw []byte) (string, bool) {
+	msg, perr := protocol.ParseMessage(raw)
+	if perr != nil {
+		s.sendRaw(conn, errorResponse(nil, perr))
+		return "", false
+	}
+	if !protocol.HasID(msg) {
+		s.sendRaw(conn, errorResponse(nil, protocol.InvalidRequest("рукопожатие: нужен запрос с id")))
+		return "", false
+	}
+	id := msg["id"]
+	method, _ := msg["method"].(string)
+	if method != "core.hello" {
+		s.sendRaw(conn, errorResponse(id, protocol.MethodNotFound(method)))
+		return "", false
+	}
+	if verr := protocol.ValidateRequestEnvelope(msg); verr != nil {
+		s.sendRaw(conn, errorResponse(id, verr))
+		return "", false
+	}
+	params, _ := msg["params"].(map[string]any)
+	if params == nil {
+		params = map[string]any{}
+	}
+	if perr := ValidateParams("core.hello", params); perr != nil {
+		s.sendRaw(conn, errorResponse(id, perr))
+		return "", false
+	}
+	result, derr := s.handleHello(params)
+	if derr != nil {
+		s.sendRaw(conn, errorResponse(id, derr))
+		return "", false
+	}
+	resp, _ := successResponse(id, result)
+	if !s.sendRaw(conn, resp) {
+		return "", false
+	}
+	channel, _ := params["channel"].(string)
+	return channel, true
+}
+
+func (s *Server) sendRaw(conn transport.Connection, raw []byte) bool {
+	if raw == nil {
+		return true
+	}
+	return conn.Send(raw) == nil
+}
+
+// serveCommands — канал команд: запросы до закрытия соединения.
+func (s *Server) serveCommands(conn transport.Connection, reader *protocol.MessageReader) {
+	for {
+		raw, ok := s.nextMessage(conn, reader)
+		if !ok {
 			return
 		}
-		for _, raw := range messages {
-			resp, close := s.handleMessage(raw)
-			if close {
+		resp, close := s.handleMessage(raw)
+		if close {
+			return
+		}
+		if resp != nil {
+			if err := conn.Send(resp); err != nil {
 				return
-			}
-			if resp != nil {
-				if err := conn.Send(resp); err != nil {
-					return
-				}
 			}
 		}
 	}
+}
+
+// serveEvents — канал событий (Python-эталон _serve_events): первое
+// сообщение — events.subscribe; ответ с accepted, затем догонка и стрим
+// событий нотификациями {"method":"event"} до закрытия соединения.
+// Сокет не читается: мёртвое соединение замечается при отправке.
+func (s *Server) serveEvents(conn transport.Connection, reader *protocol.MessageReader) {
+	raw, ok := s.nextMessage(conn, reader)
+	if !ok {
+		return
+	}
+	msg, perr := protocol.ParseMessage(raw)
+	if perr != nil {
+		s.sendRaw(conn, errorResponse(nil, perr))
+		return
+	}
+	id := msg["id"]
+	method, _ := msg["method"].(string)
+	if method != "events.subscribe" {
+		s.sendRaw(conn, errorResponse(id, protocol.MethodNotFound(method)))
+		return
+	}
+	params, _ := msg["params"].(map[string]any)
+	if params == nil {
+		params = map[string]any{}
+	}
+	if perr := ValidateParams("events.subscribe", params); perr != nil {
+		s.sendRaw(conn, errorResponse(id, perr))
+		return
+	}
+	afterSeq := int64(0)
+	if n, ok := params["after_seq"].(json.Number); ok {
+		if v, err := n.Int64(); err == nil {
+			afterSeq = v
+		}
+	}
+	sub, err := s.bus.Subscribe(afterSeq, protocol.MaxEventQueue)
+	if err != nil {
+		s.sendRaw(conn, errorResponse(id, protocol.NewError(protocol.KindResyncRequired,
+			"требуется переподписка")))
+		return
+	}
+	defer s.bus.Unsubscribe(sub)
+	resp, _ := successResponse(id, map[string]any{
+		"instance_id": s.instanceID, "after_seq": afterSeq, "accepted": true,
+	})
+	if !s.sendRaw(conn, resp) {
+		return
+	}
+	for ev := range sub.Events() {
+		if !s.sendRaw(conn, s.encodeEvent(ev)) {
+			return
+		}
+	}
+}
+
+// eventParams — параметры события в нотификации (Python-эталон:
+// instance_id/seq/topic + данные).
+func (s *Server) eventParams(ev kernel.Event) map[string]any {
+	return map[string]any{
+		"instance_id": s.instanceID,
+		"seq":         ev.Seq,
+		"topic":       ev.Type,
+		"data":        ev.Data,
+	}
+}
+
+// encodeEvent — нотификация события; чрезмерная — требование снимка
+// (Python-эталон C12).
+func (s *Server) encodeEvent(ev kernel.Event) []byte {
+	data, _ := protocol.EncodeMessage(map[string]any{
+		"jsonrpc": "2.0", "method": "event", "params": s.eventParams(ev),
+	})
+	if len(data) > int(protocol.MaxMessageBytes) {
+		data, _ = protocol.EncodeMessage(map[string]any{
+			"jsonrpc": "2.0", "method": "event",
+			"params": map[string]any{
+				"instance_id": s.instanceID, "seq": ev.Seq,
+				"topic": "resync_required",
+				"reason": "событие превышает лимит протокола — перечитайте снимок",
+			},
+		})
+	}
+	return data
 }
 
 // handleMessage разбирает одно сообщение и формирует ответ.
@@ -299,7 +516,9 @@ func (s *Server) handleOperationsGet() (map[string]any, *protocol.Error) {
 	}, nil
 }
 
-// handleEventsSubscribe — подписка на события (шина, after_seq).
+// handleEventsSubscribe — одноразовая догонка пропущенных событий на
+// канале команд (Python-эталон _events_catchup): подписка, сбор пропущенного,
+// отписка; стрим — только на канале событий.
 func (s *Server) handleEventsSubscribe(params map[string]any) (map[string]any, *protocol.Error) {
 	afterSeq := int64(0)
 	if n, ok := params["after_seq"].(json.Number); ok {
@@ -311,8 +530,20 @@ func (s *Server) handleEventsSubscribe(params map[string]any) (map[string]any, *
 	if err != nil {
 		return nil, protocol.NewError(protocol.KindResyncRequired, "требуется переподписка")
 	}
-	_ = sub
-	return map[string]any{"subscribed": true, "after_seq": afterSeq}, nil
+	events := []any{}
+	for {
+		select {
+		case ev := <-sub.Events():
+			events = append(events, s.eventParams(ev))
+		default:
+			s.bus.Unsubscribe(sub)
+			return map[string]any{
+				"instance_id": s.instanceID,
+				"after_seq":   afterSeq,
+				"events":      events,
+			}, nil
+		}
+	}
 }
 
 // handleHello — согласование версии API и возможностей (Python-эталон
@@ -397,12 +628,13 @@ func (s *Server) handleHello(params map[string]any) (map[string]any, *protocol.E
 }
 
 func (s *Server) handleHealth() (map[string]any, *protocol.Error) {
-	// Готовность хранилища проверяется; worker-процессов в каркасе нет —
-	// готовность условная (отметить в parity.tsv при переносе health).
+	// Готовность хранилища и worker'а — фактическая: worker под надзором
+	// (D05), ready = состояние надзора running.
 	_, err := s.store.Load()
 	storageReady := err == nil
+	workerReady := s.supervisor != nil && s.supervisor.State() == supervisor.StateRunning
 	status := "ok"
-	if !storageReady {
+	if !storageReady || !workerReady {
 		status = "degraded"
 	}
 	return map[string]any{
@@ -413,7 +645,7 @@ func (s *Server) handleHealth() (map[string]any, *protocol.Error) {
 		"profile_id":  s.profileID,
 		"readiness": map[string]any{
 			"storage": storageReady,
-			"worker":  true,
+			"worker":  workerReady,
 		},
 	}, nil
 }

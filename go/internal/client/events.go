@@ -1,0 +1,103 @@
+package client
+
+import (
+	"encoding/json"
+	"fmt"
+	"sync"
+
+	"github.com/Blazeeers/bypass-manager/go/internal/protocol"
+)
+
+// EventStream — канал событий (Python-эталон: отдельное соединение с
+// channel=events): рукопожатие, events.subscribe, затем горoutine-читатель
+// доставляет нотификации {"method":"event"} в канал Events.
+//
+// Соединение событий раздельно от командного: Call однопоточен и держит
+// соединение под запрос/ответ; стрим событий — отдельный поток чтения.
+type EventStream struct {
+	client    *Client
+	events    chan map[string]any
+	done      chan struct{}
+	closeOnce sync.Once
+}
+
+// DialEvents соединяется с демоном на канале событий и подписывается
+// (afterSeq — номер события, после которого нужны новые; 0 — всё из буфера).
+func DialEvents(dataDir string, afterSeq int64) (*EventStream, error) {
+	c, err := Dial(dataDir)
+	if err != nil {
+		return nil, err
+	}
+	token := c.Token(dataDir)
+	if _, perr := c.Hello("bypass-events", "1.0", protocol.ChannelEvents, token); perr != nil {
+		c.Close()
+		return nil, fmt.Errorf("hello (событийный канал): %w", perr)
+	}
+	if _, perr := c.Call("events.subscribe", map[string]any{"after_seq": afterSeq}); perr != nil {
+		c.Close()
+		return nil, fmt.Errorf("events.subscribe: %w", perr)
+	}
+	es := &EventStream{
+		client: c,
+		events: make(chan map[string]any, protocol.MaxEventQueue),
+		done:   make(chan struct{}),
+	}
+	go es.readLoop()
+	return es, nil
+}
+
+// readLoop — читатель кадров соединения: нотификации method=event —
+// в канал; прочие кадры (ответ на subscribe уже получен) игнорируются.
+func (es *EventStream) readLoop() {
+	defer close(es.events)
+	buf := make([]byte, 4096)
+	for {
+		select {
+		case <-es.done:
+			return
+		default:
+		}
+		n, err := es.client.conn.Read(buf)
+		if err != nil {
+			return
+		}
+		if n == 0 {
+			continue
+		}
+		messages := es.client.reader.Feed(buf[:n])
+		if es.client.reader.Overflowed() {
+			return
+		}
+		for _, msg := range messages {
+			var decoded map[string]any
+			if err := json.Unmarshal(msg, &decoded); err != nil {
+				continue
+			}
+			method, _ := decoded["method"].(string)
+			if method != "event" {
+				continue
+			}
+			params, _ := decoded["params"].(map[string]any)
+			if params == nil {
+				params = map[string]any{}
+			}
+			select {
+			case es.events <- params:
+			case <-es.done:
+				return
+			}
+		}
+	}
+}
+
+// Events — канал событий (закрывается при Close или обрыве соединения).
+func (es *EventStream) Events() <-chan map[string]any { return es.events }
+
+// Done — канал завершения читателя.
+func (es *EventStream) Done() <-chan struct{} { return es.done }
+
+// Close закрывает соединение событийный поток.
+func (es *EventStream) Close() error {
+	es.closeOnce.Do(func() { close(es.done) })
+	return es.client.Close()
+}
