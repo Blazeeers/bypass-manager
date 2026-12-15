@@ -60,6 +60,53 @@ func TestInitiatorAndParams(t *testing.T) {
 	}
 }
 
+// TestContractSimFailures — F3-02: отказ до действия (read), во время
+// действия (apply/cancel) и при восстановлении (restore); состояние порта
+// не изменяется, частичных применений нет.
+func TestContractSimFailures(t *testing.T) {
+	p := NewSimPort(ResourceSystemProxy, PrivilegeNone, State{Enabled: true, OwnerTag: "bypass-tray"}, false)
+	// До действия: чтение недоступно.
+	p.SetFailure("read", true)
+	if _, err := p.Read(); err == nil {
+		t.Error("отказ чтения не возвращён")
+	}
+	p.SetFailure("read", false)
+	// Во время действия: применение отклонено, состояние прежнее.
+	p.SetFailure("apply", true)
+	if _, err := p.Apply(State{Enabled: false}, sessionInit); err == nil {
+		t.Error("отказ применения не возвращён")
+	}
+	st, err := p.Read()
+	if err != nil || !st.Enabled || st.OwnerTag != "bypass-tray" {
+		t.Errorf("состояние изменено при отказе применения: %+v, %v", st, err)
+	}
+	if _, err := p.Cancel(sessionInit); err == nil {
+		t.Error("отказ отмены не возвращён")
+	}
+	p.SetFailure("apply", false)
+	// При восстановлении: отказ возвращён, состояние прежнее.
+	if _, err := p.Apply(State{Enabled: false}, sessionInit); err != nil {
+		t.Fatal(err)
+	}
+	p.SetFailure("restore", true)
+	if _, err := p.Restore(State{Enabled: true, OwnerTag: "bypass-tray"}, sessionInit); err == nil {
+		t.Error("отказ восстановления не возвращён")
+	}
+	st, _ = p.Read()
+	if st.Enabled {
+		t.Errorf("состояние изменено при отказе восстановления: %+v", st)
+	}
+	// Снятие отказа: восстановление работает.
+	p.SetFailure("restore", false)
+	if _, err := p.Restore(State{Enabled: true, OwnerTag: "bypass-tray"}, sessionInit); err != nil {
+		t.Fatal(err)
+	}
+	st, _ = p.Read()
+	if !st.Enabled {
+		t.Errorf("восстановление не сработало после снятия отказа: %+v", st)
+	}
+}
+
 func TestTableCompleteness(t *testing.T) {
 	// Таблица H01: каждый ресурс имеет владельца, права, наблюдение, восстановление.
 	seen := map[string]bool{}
