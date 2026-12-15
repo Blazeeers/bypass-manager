@@ -17,6 +17,55 @@
 - `internal/supervisor` отслеживает готовность и завершение worker. Текущий обработчик проверяет обмен сообщениями. Выполнение системных операций остаётся задачей интеграции.
 - `internal/update` и `packaging` содержат проверки пакетов и модель фаз установки. CLI обновления запускается как отдельный процесс. В режиме симуляции он работает с отдельным журналом.
 
+## Карта исполнения (Q4-R01)
+
+Сквозной вызов от CLI до результата:
+
+```
+cmd/bypass-ctl (runStatus)
+  → internal/client.Dial/Call (endpoint.json → unix/TCP, hello + запрос)
+  → internal/transport (соединение, блокировка профиля, токен)
+  → internal/daemon.Server.serve → serveCommands → handleMessage → dispatch
+      (реестр internal/daemon/registry.go из contracts/ipc/v1/registry.json)
+  → обработчики: jobs.list/get/cancel → internal/kernel/jobs.Queue
+      (Submit/Cancel/Get/List; состояния queued…terminal, терминальный
+      результат пишет один владелец)
+  → отмена: handleJobsCancel фиксирует намерение в internal/storage.Journal
+      (operations.jsonl) до Cancel, итог — повторной записью
+  → worker: internal/supervisor.Run держит долгоживущий процесс
+      (internal/daemon/worker_spawn.go: Ready-рукопожатие, Wait, Kill)
+```
+
+Владелец ресурсов:
+
+| Ресурс | Владелец | Механизм |
+|---|---|---|
+| Процесс worker'а | `internal/supervisor` | spawn-инъекция, ReadyTimeout, бюджет перезапусков, backoff |
+| Ожидание завершения worker'а | `workerHandle` (daemon) | одиночный `cmd.Wait` в горутине spawn'а |
+| Отмена задания | `internal/kernel/jobs.Queue.Cancel` | ctx задания; до запуска — queued→cancelled сразу |
+| Дедлайн соединения | `internal/client` | `SetDeadline` от CLI; на стороне демона пределов нет |
+| Дедлайн worker-задания | `internal/worker.Runner.Run` | ReadyTimeout/RunTimeout/ShutdownTimeout (в пути демона не используется) |
+| Терминальный результат задания | горутина работы в `Queue.Submit` | `setTerminal` один раз; `SetResult` игнорируется после терминала |
+| Намерение и итог отмены | `internal/storage.Journal` | pending → completed/conflict, повтор по operation_id |
+| Состояние профиля | `internal/storage.Store` | state.json через временный файл и замену |
+
+Точки подключения (разрывы, закрываются карточками R02–R06):
+
+1. `Queue.Submit` не вызывается из публичного API: ни один метод не создаёт
+   работу. `checks.run` и `connection.start/stop/restart` возвращают
+   FEATURE_UNAVAILABLE; очередь пуста (тест `TestExecutionMapGap`).
+2. `internal/worker.Runner` (полный цикл Ready/Run/Cancel/Result) не
+   подключён к демону: надзор выполняет только рукопожатие Ready, задания
+   через worker не проходят. Обработчик worker'а в
+   `cmd/bypass-manager/main.go` — echo.
+3. `internal/rpc.Registry.Dispatch` (бюджет запросов, валидаторы, маппинг
+   ошибок) дублируется собственной диспетчеризацией `internal/daemon`
+   (см. Q4-G01).
+4. `jobs.New(context.Background(), 0, nil)`: лимит очереди и лимиты классов
+   не заданы (см. Q4-R05).
+5. Журнал операций пополняется только отменами; запуск заданий не
+   фиксируется (см. Q4-D03, Q4-D04).
+
 ## Решения
 
 - [Реестр встроенных реализаций](adr/ADR-016-plugins.md)

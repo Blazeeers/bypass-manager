@@ -4,8 +4,8 @@ Q4-S02	VERIFIED	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows		git status; gi
 Q4-S03	VERIFIED	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows		git fetch; rev-list --left-right --count HEAD...origin/Go-migration	0/4 до ff; merge --ff-only до 28fc136; после 0/0	-	Q4-S04
 Q4-S04	VERIFIED	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows		git ls-tree; git ls-files *.py; go env GOMOD; go list -m	HEAD=28fc136=origin; go.mod в корне; модуль github.com/Blazeeers/bypass-manager; go1.27.4 windows/amd64; *.py не отслеживаются	-	Q4-S05
 Q4-S05	VERIFIED	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	docs/progress/QWEN4-PLAN.md; docs/progress/tasks.tsv; docs/progress/NEXT.md	план перенесён; журнал создан; ссылка в NEXT.md	-	-	Q4-S06
-Q4-S06	IMPLEMENTED	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows		раздел 6 плана; первая выборочная проверка	gofmt-индексы LF; mod verify ok; tidy -diff пусто; vet 0; build 0; все тесты ok; integration ok; devcheck arch/parity pass; выборочные RUN+PASS; CLI-демон+ctl ok	VERIFIED после первого push	Q4-R01
-Q4-R01	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows		схема в docs/architecture.md; тест разрыва	-	-	Q4-R02
+Q4-S06	VERIFIED	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows		раздел 6 плана; первая выборочная проверка	gofmt-индексы LF; mod verify ok; tidy -diff пусто; vet 0; build 0; все тесты ok; integration ok; devcheck arch/parity pass; выборочные RUN+PASS; CLI-демон+ctl ok	CI run 49511643141 passed для 672f8db	Q4-R01
+Q4-R01	VERIFIED	672f8db45caca644cc139226fa20489f6a4caeea	windows	docs/architecture.md; internal/daemon/execmap_test.go	схема исполнения и точек подключения в architecture.md; TestExecutionMapGap PASS	-	-	Q4-R02
 Q4-R02	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	cmd/bypass-manager/main.go	проба; недоступная цель; формат; тайм-аут различимы	-	-	Q4-R03
 Q4-R03	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	internal/kernel/jobs; internal/daemon	checks.run сквозной; повтор ключа без дубля	-	-	Q4-R04
 Q4-R04	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	internal/worker; internal/supervisor	ADR-017; crash; зависание; бюджет перезапусков	-	-	Q4-R05
