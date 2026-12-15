@@ -189,14 +189,17 @@ func TestConnectionStartRequiresCompleteConfig(t *testing.T) {
 				if e != nil {
 					t.Fatal(e)
 				}
-				rev := revOf(t, out)
-				out, e = s.dispatch("profiles.apply", map[string]any{
-					"operation_id": "cfg-apply", "profile_id": "default", "expected_config_rev": json.Number(fmtRev(rev)),
+				_ = revOf(t, out)
+				// DS2-02: profiles.apply теперь требует каталог, поэтому
+				// состояние «профиль выбран, каталога нет» создаём напрямую
+				// в хранилище (устаревшее/частичное состояние).
+				st, err := s.store.Save(func(st2 *storage.State) {
+					st2.Data["active_profile"] = "default"
 				})
-				if e != nil {
-					t.Fatal(e)
+				if err != nil {
+					t.Fatal(err)
 				}
-				return revOf(t, out)
+				return st.Revision
 			},
 			missing: "catalog",
 		},

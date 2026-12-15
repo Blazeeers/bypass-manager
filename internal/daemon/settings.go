@@ -169,7 +169,7 @@ func publicSnapshot(data map[string]any) map[string]any {
 	out := map[string]any{}
 	for k, v := range data {
 		switch k {
-		case "profile", "active_profile", "active_node", "selection_mode", "connection", "panic_disabled", "update_transaction":
+		case "profile", "active_profile", "active_node", "selection_mode", "connection", "panic_disabled", "update_transaction", "pending_profile", "effective_profile":
 		default:
 			if !settingKey(k) {
 				continue

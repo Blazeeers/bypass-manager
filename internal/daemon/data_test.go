@@ -11,8 +11,12 @@ import (
 func seedProfiles(t *testing.T, s *Server) {
 	t.Helper()
 	if _, e := s.dispatch("settings.patch", map[string]any{
-		"operation_id":        "op-seed-profiles",
-		"patch":               map[string]any{"profiles": []any{map[string]any{"id": "main", "name": "Main"}}},
+		"operation_id": "op-seed-profiles",
+		"patch": map[string]any{
+			"mode":     "all",
+			"profiles": []any{map[string]any{"id": "main", "name": "Main"}},
+			"catalog":  map[string]any{"rev": json.Number("1"), "nodes": []any{map[string]any{"id": "node-a", "name": "Node A"}}},
+		},
 		"expected_config_rev": json.Number("0"),
 	}); e != nil {
 		t.Fatal(e)

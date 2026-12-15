@@ -112,7 +112,7 @@ func (s *Server) handleConnectionStart(params map[string]any) (map[string]any, *
 	}
 	before := s.workerGen.Load()
 	// Намерение: starting с новым поколением сеанса.
-	if _, err := s.saveSessionTransition(SessionStarting, ObsPending); err != nil {
+	if _, err := s.saveSessionStart(); err != nil {
 		return nil, protocol.InternalError("запись старта")
 	}
 	// Подтверждение: worker наблюдаемо готов (Ready после намерения).
@@ -233,7 +233,7 @@ func (s *Server) handleConnectionRestart(params map[string]any) (map[string]any,
 		return nil, protocol.InternalError("фиксация намерения перезапуска")
 	}
 	before := s.workerGen.Load()
-	if _, err := s.saveSessionTransition(SessionStarting, ObsPending); err != nil {
+	if _, err := s.saveSessionStart(); err != nil {
 		return nil, protocol.InternalError("запись перезапуска")
 	}
 	if err := s.supervisor.Restart(); err != nil {
