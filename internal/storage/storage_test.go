@@ -109,6 +109,81 @@ func TestJournalBrokenLine(t *testing.T) {
 	}
 }
 
+// TestStoreEmptyAndTruncated — пустой и обрезанный файл состояния: явная
+// ошибка чтения, запись не выполняется (Q4-D02).
+func TestStoreEmptyAndTruncated(t *testing.T) {
+	for name, raw := range map[string]string{
+		"пустой":     "",
+		"обрезанный": `{"revision":1,"data":{"k":"v"`,
+	} {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "state.json"), []byte(raw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		s := NewStore(dir)
+		if _, err := s.Load(); err == nil {
+			t.Errorf("%s: load должен давать ошибку", name)
+		}
+		if _, err := s.Save(nil); err == nil {
+			t.Errorf("%s: save не должен перезаписывать повреждённое", name)
+		}
+		data, err := os.ReadFile(filepath.Join(dir, "state.json"))
+		if err != nil || string(data) != raw {
+			t.Errorf("%s: файл изменён: %q, %v", name, data, err)
+		}
+	}
+}
+
+// TestStoreSaveFailures — отказы записи: каталог данных — файл, цель
+// замены — каталог. Система остаётся нетронутой (Q4-D02).
+func TestStoreSaveFailures(t *testing.T) {
+	// Каталог данных — файл: MkdirAll не проходит.
+	fileAsDir := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(fileAsDir, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewStore(fileAsDir).Save(nil); err == nil {
+		t.Error("save в файл-каталог должен давать ошибку")
+	}
+	// Цель замены — каталог: чтение и замена невозможны, падения нет.
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "state.json"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewStore(dir).Save(nil); err == nil {
+		t.Error("save с каталогом вместо state.json должен давать ошибку")
+	}
+}
+
+// TestTempFilesNotActiveProfile — временные файлы (авария между записью
+// и заменой) не принимаются за действующий профиль (Q4-D02).
+func TestTempFilesNotActiveProfile(t *testing.T) {
+	dir := t.TempDir()
+	valid := `{"revision":7,"data":{"k":"v"}}`
+	if err := os.WriteFile(filepath.Join(dir, "state.json"), []byte(valid), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Остатки прошлой записи: мусорный temp-файл.
+	if err := os.WriteFile(filepath.Join(dir, "state.json.tmp-orphan"), []byte("{битый"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := NewStore(dir)
+	st, err := s.Load()
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if st.Revision != 7 || st.Data["k"] != "v" {
+		t.Errorf("состояние = %+v", st)
+	}
+	out, err := s.Save(func(st *State) { st.Data["k2"] = "v2" })
+	if err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	if out.Revision != 8 {
+		t.Errorf("ревизия = %d, хотим 8", out.Revision)
+	}
+}
+
 func TestSavePreservesCorruptState(t *testing.T) {
 	for _, raw := range []string{"null", "{}", `{"revision":-1,"data":{}}`, `{"revision":1,"data":null}`} {
 		st := NewStore(t.TempDir())
