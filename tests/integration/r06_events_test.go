@@ -3,6 +3,7 @@ package integration
 import (
 	"context"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -162,10 +163,13 @@ func TestSlowReaderDisconnected(t *testing.T) {
 	}
 	defer fast.Close()
 
-	// Быстрый подписчик читает постоянно (дренаж до флуда).
+	// Быстрый подписчик читает постоянно (дренаж до флуда) и считает
+	// потреблённые события.
+	var consumed atomic.Int64
 	found := make(chan bool, 1)
 	go func() {
 		for params := range fast.Events() {
+			consumed.Add(1)
 			if topic, _ := params["topic"].(string); topic == "after-overflow" {
 				found <- true
 				return
@@ -174,13 +178,15 @@ func TestSlowReaderDisconnected(t *testing.T) {
 		found <- false
 	}()
 
-	// Флуд больше суммарных буферов (очередь подписчика + приём клиента +
-	// TCP): медленный без чтения создаёт обратное давление и отключается;
-	// паузы, чтобы сервер успевал рассылать события быстрым подписчиком.
+	// Флуд больше очереди подписчика (protocol.MaxEventQueue = 256):
+	// медленный без чтения переполняется и отключается. Темп задаётся
+	// потреблением быстрого подписчика (отставание не более 100 событий),
+	// чтобы его очередь не переполнялась на любой ОС.
 	payload := strings.Repeat("x", 512)
 	for i := range 2000 {
 		srv.Bus().Publish("flood", map[string]any{"i": i, "payload": payload})
-		if i%64 == 0 {
+		fastDeadline := time.Now().Add(2 * time.Second)
+		for consumed.Load() < int64(i-100) && time.Now().Before(fastDeadline) {
 			time.Sleep(time.Millisecond)
 		}
 	}
