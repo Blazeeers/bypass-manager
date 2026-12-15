@@ -82,7 +82,12 @@ func NewServer(dataDir string) (*Server, error) {
 		journal:   storage.NewJournal(dataDir),
 		bus:       kernel.NewBus(),
 		kernel:    kernel.NewRegistry(),
-		jobsQueue: jobs.New(context.Background(), 0, nil),
+		// Лимиты очереди (Q4-R05): GO-PLAN §C04 — первая версия обрабатывает
+		// задания последовательно одним worker в пределах профиля с
+		// ограниченной очередью. История терминальных заданий ограничена;
+		// гарантия повтора отмены — журнал операций (персистентный), а не
+		// история очереди.
+		jobsQueue: jobs.NewLimited(context.Background(), 32, map[string]int{"checks": 8}, 1, 128),
 
 		instanceID: hex.EncodeToString(idBytes),
 		profileID:  "default",

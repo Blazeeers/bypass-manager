@@ -3,6 +3,7 @@ package jobs
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -188,6 +189,136 @@ func TestJobs_SetResult(t *testing.T) {
 	// Повторный SetResult после терминала — игнорируется.
 	j, _, _, _ := q.Get(id)
 	_ = j
+}
+
+// Отмена до запуска (Q4-R05): задание ждёт слот параллелизма, отмена
+// не запускает работу; итог — cancelled.
+func TestJobs_CancelBeforeStart(t *testing.T) {
+	q := NewLimited(context.Background(), 0, nil, 1, 0)
+	release := make(chan struct{})
+	startedB := make(chan struct{}, 1)
+	if _, err := q.Submit("a", func(ctx context.Context, j *Job) error {
+		<-release
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	idB, err := q.Submit("b", func(ctx context.Context, j *Job) error {
+		select {
+		case startedB <- struct{}{}:
+		default:
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// B ждёт слот (A держит единственный). Отмена до запуска.
+	if err := q.Cancel(idB); err != nil {
+		t.Fatalf("cancel: %v", err)
+	}
+	close(release)
+	deadline := time.Now().Add(2 * time.Second)
+	for !q.state(idB).Terminal() && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if st := q.state(idB); st != StateCancelled {
+		t.Errorf("состояние B = %s, хотим cancelled", st)
+	}
+	select {
+	case <-startedB:
+		t.Error("отменённое задание не должно запускаться")
+	default:
+	}
+}
+
+// Предел параллелизма: не более maxParallel заданий running одновременно.
+func TestJobs_MaxParallel(t *testing.T) {
+	const maxParallel = 2
+	q := NewLimited(context.Background(), 0, nil, maxParallel, 0)
+	release := make(chan struct{})
+	var running, peak int
+	var mu sync.Mutex
+	ids := make([]string, 0, 3)
+	for range 3 {
+		id, err := q.Submit("w", func(ctx context.Context, j *Job) error {
+			mu.Lock()
+			running++
+			if running > peak {
+				peak = running
+			}
+			mu.Unlock()
+			<-release
+			mu.Lock()
+			running--
+			mu.Unlock()
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	// Ждём, пока два задания займут слоты (третье ждёт).
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		mu.Lock()
+		r := running
+		mu.Unlock()
+		if r == maxParallel || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	close(release)
+	for _, id := range ids {
+		deadline := time.Now().Add(2 * time.Second)
+		for !q.state(id).Terminal() && time.Now().Before(deadline) {
+			time.Sleep(time.Millisecond)
+		}
+		if st := q.state(id); st != StateSucceeded {
+			t.Errorf("состояние %s = %s", id, st)
+		}
+	}
+	mu.Lock()
+	p := peak
+	mu.Unlock()
+	if p != maxParallel {
+		t.Errorf("пик одновременных заданий = %d, предел %d", p, maxParallel)
+	}
+}
+
+// Ограничение истории: терминальные задания сверх предела удаляются
+// (самые старые); активные задания не удаляются.
+func TestJobs_HistoryPrune(t *testing.T) {
+	q := NewLimited(context.Background(), 0, nil, 0, 3)
+	for range 5 {
+		id, err := q.Submit("fast", func(ctx context.Context, j *Job) error { return nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		deadline := time.Now().Add(2 * time.Second)
+		for !q.state(id).Terminal() && time.Now().Before(deadline) {
+			time.Sleep(time.Millisecond)
+		}
+	}
+	terminal := 0
+	for i := 1; i <= 5; i++ {
+		id := fmt.Sprintf("job-%d", i)
+		if _, _, _, ok := q.Get(id); ok {
+			terminal++
+		}
+	}
+	if terminal > 3 {
+		t.Errorf("терминальных в истории = %d, предел 3", terminal)
+	}
+	// Самое старое удалено, самое новое доступно.
+	if _, _, _, ok := q.Get("job-1"); ok {
+		t.Error("job-1 должен быть удалён очисткой истории")
+	}
+	if _, _, _, ok := q.Get("job-5"); !ok {
+		t.Error("job-5 должен остаться")
+	}
 }
 
 func waitForJob(t *testing.T, q *Queue, id string) (State, map[string]any, error, bool) {

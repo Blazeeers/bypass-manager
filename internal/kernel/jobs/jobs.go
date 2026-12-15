@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"sync"
 )
 
@@ -134,18 +135,35 @@ type Queue struct {
 	byClass    map[string]int
 	classLimit map[string]int
 	nextID     int
+	// slots — семафор параллелизма (0 — без ограничения);
+	// maxHistory — предел хранимой терминальной истории (0 — без очистки).
+	slots      chan struct{}
+	maxHistory int
 }
 
 // New создаёт очередь: контекст службы (родительский для заданий), лимит
-// очереди и лимиты по классам.
+// очереди и лимиты по классам. Параллелизм и история — без ограничений.
 func New(serviceCtx context.Context, maxQueued int, classLimit map[string]int) *Queue {
+	return NewLimited(serviceCtx, maxQueued, classLimit, 0, 0)
+}
+
+// NewLimited создаёт очередь с пределом параллелизма (maxParallel одновременных
+// заданий; 0 — без ограничения) и хранимой терминальной истории (maxHistory
+// последних терминальных заданий; 0 — без очистки). Активные задания и
+// намерения отмены очистке не подлежат.
+func NewLimited(serviceCtx context.Context, maxQueued int, classLimit map[string]int, maxParallel, maxHistory int) *Queue {
 	if serviceCtx == nil {
 		serviceCtx = context.Background()
 	}
-	return &Queue{
+	q := &Queue{
 		jobs: map[string]*Job{}, serviceCtx: serviceCtx,
 		maxQueued: maxQueued, byClass: map[string]int{}, classLimit: classLimit,
+		maxHistory: maxHistory,
 	}
+	if maxParallel > 0 {
+		q.slots = make(chan struct{}, maxParallel)
+	}
+	return q
 }
 
 // Submit принимает длительную работу: устойчивый ID, собственный контекст от
@@ -173,6 +191,7 @@ func (q *Queue) Submit(class string, work func(ctx context.Context, j *Job) erro
 	j := &Job{ID: id, Class: class, state: StateQueued, ctx: ctx, cancel: cancel, done: make(chan struct{})}
 	q.jobs[id] = j
 	q.byClass[class]++
+	q.pruneLocked()
 	q.mu.Unlock()
 
 	go func() {
@@ -180,11 +199,22 @@ func (q *Queue) Submit(class string, work func(ctx context.Context, j *Job) erro
 		if ctx.Err() != nil {
 			j.mu.Unlock()
 			j.setTerminal(StateCancelled, nil, ctx.Err())
-			q.mu.Lock()
-			q.byClass[class]--
-			q.mu.Unlock()
+			q.finish(class)
 			return
 		}
+		j.mu.Unlock()
+		// Слот параллелизма: отмена до запуска возможна и в ожидании слота.
+		if q.slots != nil {
+			select {
+			case q.slots <- struct{}{}:
+				defer func() { <-q.slots }()
+			case <-ctx.Done():
+				j.setTerminal(StateCancelled, nil, ctx.Err())
+				q.finish(class)
+				return
+			}
+		}
+		j.mu.Lock()
 		j.state = StateRunning
 		j.mu.Unlock()
 		defer cancel()
@@ -210,17 +240,61 @@ func (q *Queue) Submit(class string, work func(ctx context.Context, j *Job) erro
 		default:
 			j.setTerminal(StateFailed, result, err)
 		}
-		q.mu.Lock()
-		q.byClass[class]--
-		q.mu.Unlock()
+		q.finish(class)
 	}()
 	return id, nil
+}
+
+// finish уменьшает счётчик класса и чистит историю (под q.mu).
+func (q *Queue) finish(class string) {
+	q.mu.Lock()
+	q.byClass[class]--
+	q.pruneLocked()
+	q.mu.Unlock()
 }
 
 func (j *Job) isIrreversible() bool {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	return j.irreversible
+}
+
+// pruneLocked ограничивает хранимую терминальную историю: удаляются самые
+// старые терминальные задания сверх maxHistory. Активные задания и намерения
+// отмены не удаляются. Вызывается под q.mu.
+func (q *Queue) pruneLocked() {
+	if q.maxHistory <= 0 {
+		return
+	}
+	var terminal []int
+	for id := range q.jobs {
+		j := q.jobs[id]
+		j.mu.Lock()
+		isTerm := j.state.Terminal()
+		j.mu.Unlock()
+		if isTerm {
+			terminal = append(terminal, idNum(id))
+		}
+	}
+	if len(terminal) <= q.maxHistory {
+		return
+	}
+	sort.Ints(terminal)
+	for _, n := range terminal[:len(terminal)-q.maxHistory] {
+		delete(q.jobs, fmt.Sprintf("job-%d", n))
+	}
+}
+
+// idNum — номер задания из ID "job-N".
+func idNum(id string) int {
+	n := 0
+	for _, r := range id {
+		if r < '0' || r > '9' {
+			continue
+		}
+		n = n*10 + int(r-'0')
+	}
+	return n
 }
 
 // Cancel сохраняет намерение до отправки Cancel: queued → cancelled сразу;
