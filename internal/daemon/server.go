@@ -83,6 +83,8 @@ type Server struct {
 	profileDir      string
 	updateScheduler *policy.Scheduler
 	nowFunc         func() time.Time
+	// panicTimeout — бюджет подтверждения остановки надзора при аварийной остановке.
+	panicTimeout time.Duration
 
 	log *observability.Logger
 }
@@ -145,6 +147,7 @@ func NewServer(dataDir string) (*Server, error) {
 	srv.updateJournal = newUpdateJournal(dataDir)
 	srv.updateScheduler = policy.NewScheduler(policy.Policy{})
 	srv.nowFunc = time.Now
+	srv.panicTimeout = 8 * time.Second
 	return srv, nil
 }
 

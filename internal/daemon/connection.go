@@ -1,10 +1,12 @@
 package daemon
 
 import (
+	"errors"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/Blazeeers/bypass-manager/internal/kernel/jobs"
 	"github.com/Blazeeers/bypass-manager/internal/kernel/operations"
 	"github.com/Blazeeers/bypass-manager/internal/protocol"
 	"github.com/Blazeeers/bypass-manager/internal/storage"
@@ -267,10 +269,14 @@ func (s *Server) handleConnectionRestart(params map[string]any) (map[string]any,
 	return result, nil
 }
 
-// handlePanicDisableAll — аварийная остановка (Q4-H05): собственные
-// действия остановлены (надзор: ручная остановка исключает автоперезапуск),
-// сеанс остановлен, изменения принадлежат только ядру. Повтор безопасен
-// (журнал); частичный отказ отражён по ресурсам в ответе.
+// handlePanicDisableAll — аварийная остановка (Q4-H05, DS4-04): доступна в
+// любом состоянии сеанса и при обслуживании (update_transaction не блокирует).
+// Останавливает только собственные объекты ядра: надзор worker'а (ручная
+// остановка исключает автоперезапуск), активные задания очереди и сеанс.
+// Чужие поля состояния не изменяются. Ответ содержит списки completed,
+// skipped, uncertain, failed; при неопределённом итоге worker'а состояние
+// сеанса не подменяется, запись журнала остаётся pending — повтор с новым
+// operation_id обрабатывает остаток (Halt идемпотентен).
 func (s *Server) handlePanicDisableAll(params map[string]any) (map[string]any, *protocol.Error) {
 	id, _ := params["operation_id"].(string)
 	if id == "" {
@@ -288,22 +294,74 @@ func (s *Server) handlePanicDisableAll(params map[string]any) (map[string]any, *
 	if err := s.journal.Append(entry); err != nil {
 		return nil, protocol.InternalError("фиксация намерения аварийной остановки")
 	}
-	// Собственные действия: ручная остановка надзора (автоперезапуск исключён).
+	completed := []string{}
+	skipped := []string{}
+	uncertain := []string{}
+	failed := []string{}
+	// 1. Собственный надзор worker'а: ручная остановка исключает автоперезапуск.
 	supervisorState := "absent"
-	if s.supervisor != nil {
+	if s.supervisor == nil {
+		skipped = append(skipped, "worker_supervisor")
+	} else {
 		s.supervisor.Halt()
+		timeout := s.panicTimeout
+		if timeout <= 0 {
+			timeout = 8 * time.Second
+		}
+		stopped := false
 		select {
 		case <-s.supDone:
-		case <-time.After(8 * time.Second):
-			return nil, protocol.NewError(protocol.KindOutcomeUnknown, "остановка worker не подтверждена")
+			stopped = s.supervisor.State() == supervisor.StateStopped
+		case <-time.After(timeout):
 		}
-		if s.supervisor.State() != supervisor.StateStopped {
-			return nil, protocol.NewError(protocol.KindOutcomeUnknown, "остановка worker не подтверждена")
+		if stopped {
+			supervisorState = "halted"
+			completed = append(completed, "worker_supervisor")
+		} else {
+			uncertain = append(uncertain, "worker_supervisor")
 		}
-		supervisorState = "halted"
 	}
+	// 2. Собственные фоновые задания: отменить всё необратимое/активное.
+	terminal := map[string]bool{"succeeded": true, "failed": true, "cancelled": true}
+	for _, item := range s.jobsQueue.List("", 500) {
+		obj, _ := item.(map[string]any)
+		jobID, _ := obj["job_id"].(string)
+		state, _ := obj["state"].(string)
+		if jobID == "" {
+			continue
+		}
+		if terminal[state] {
+			skipped = append(skipped, "job:"+jobID)
+			continue
+		}
+		switch err := s.jobsQueue.Cancel(jobID); {
+		case err == nil:
+			completed = append(completed, "job_cancel:"+jobID)
+		case errors.Is(err, jobs.ErrIrreversible):
+			uncertain = append(uncertain, "job_cancel:"+jobID)
+		default:
+			failed = append(failed, "job_cancel:"+jobID)
+		}
+	}
+	if len(uncertain) > 0 {
+		// Итог не подтверждён: не пишем stopped/panic_disabled и не завершаем
+		// запись журнала; повтор с новым operation_id обработает остаток.
+		return nil, &protocol.Error{
+			Kind:    protocol.KindOutcomeUnknown,
+			Message: "остановка worker не подтверждена",
+			Data: map[string]any{
+				"completed": completed, "skipped": skipped,
+				"uncertain": uncertain, "failed": failed,
+			},
+		}
+	}
+	// 3. Сеанс и собственные служебные поля. Чужие ключи state.Data не трогаем.
+	sessionAction := "completed"
 	saved, err := s.store.Save(func(st2 *storage.State) {
 		conn := connMap(st2)
+		if conn["status"] == SessionStopped {
+			sessionAction = "skipped"
+		}
 		conn["status"] = SessionStopped
 		conn["observation"] = ObsPanic
 		if _, ok := conn["generation"]; !ok {
@@ -314,12 +372,21 @@ func (s *Server) handlePanicDisableAll(params map[string]any) (map[string]any, *
 	if err != nil {
 		return nil, protocol.InternalError("запись аварийной остановки")
 	}
+	if sessionAction == "skipped" {
+		skipped = append(skipped, "session")
+	} else {
+		completed = append(completed, "session")
+	}
 	result := map[string]any{
 		"operation_id":   id,
 		"supervisor":     supervisorState,
 		"session":        SessionStopped,
 		"panic_disabled": true,
 		"config_rev":     saved.Revision,
+		"completed":      completed,
+		"skipped":        skipped,
+		"uncertain":      uncertain,
+		"failed":         failed,
 	}
 	entry["status"] = "completed"
 	entry["result"] = result
@@ -328,7 +395,6 @@ func (s *Server) handlePanicDisableAll(params map[string]any) (map[string]any, *
 	}
 	return result, nil
 }
-
 func staleRevisionMsg(expected int64, actual int) string {
 	return "ревизия настроек: ожидается " + strconv.FormatInt(expected, 10) +
 		", фактическая " + strconv.Itoa(actual)
