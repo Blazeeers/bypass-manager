@@ -148,7 +148,17 @@ func (s *Server) handleConnectionNodes(params map[string]any) (map[string]any, *
 		}
 		rev = intFromValue(catalog["rev"])
 	}
-	return map[string]any{"nodes": observability.MaskDTO(nodes), "catalog_rev": rev, "config_rev": st.Revision, "active_node": st.Data["active_node"]}, nil
+	// QR06/QR07: публичная сводка — id/name; приватный адрес подключения
+	// узла в сводку не входит.
+	public := make([]any, 0, len(nodes))
+	for _, item := range nodes {
+		obj, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		public = append(public, map[string]any{"id": obj["id"], "name": obj["name"]})
+	}
+	return map[string]any{"nodes": observability.MaskDTO(public), "catalog_rev": rev, "config_rev": st.Revision, "active_node": st.Data["active_node"]}, nil
 }
 
 // handleConnectionSelect — выбор узла (Q4-G04, DS2-03): проверяются три

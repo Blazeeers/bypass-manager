@@ -24,6 +24,8 @@ const usageText = `bypass-manager — ядро на Go (сборка разра�
   serve -data-dir <каталог>   запустить демон (JSON-RPC API v1)
   worker                      внутренняя роль: дочерний процесс диагностики
                               (запускается демоном, не для ручного вызова)
+  engine                      внутренняя роль: исполнитель сеанса
+                              (запускается демоном, не для ручного вызова)
 
 Коды выхода:
   0  успех
@@ -47,7 +49,9 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	log := observability.New(stderr)
-	if err := daemon.RunWithProbe(*dataDir, log, platformProbe()); err != nil {
+	// QR07: исполнитель сеанса подключается из комплекта (доверенный
+	// бинарник, фиксированная роль engine).
+	if err := daemon.RunWithExecutor(*dataDir, log, platformProbe(), newProcessExecutor()); err != nil {
 		fmt.Fprintln(stderr, "bypass-manager serve:", err)
 		return 1
 	}
@@ -72,6 +76,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runServe(args[1:], stdout, stderr)
 	case "worker":
 		return runWorker(stdout)
+	case "engine":
+		return runEngine(args[1:], stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "bypass-manager: неизвестная команда %q\n\n", args[0])
 		fmt.Fprint(stderr, usageText)

@@ -36,6 +36,9 @@ type catalogSource struct {
 	Nodes []struct {
 		ID   string `json:"id"`
 		Name string `json:"name"`
+		// Endpoint — приватный параметр подключения узла (host:port);
+		// в публичной сводке connection.nodes не раскрывается (QR06/QR07).
+		Endpoint string `json:"endpoint"`
 	} `json:"nodes"`
 }
 
@@ -151,6 +154,9 @@ func parseCatalogCandidate(raw []byte) (catalogSource, error) {
 		if len(n.ID) > 256 || len(n.Name) > 512 {
 			return cand, fmt.Errorf("узел %d: слишком длинные поля", i)
 		}
+		if len(n.Endpoint) > 512 {
+			return cand, fmt.Errorf("узел %d: слишком длинный endpoint", i)
+		}
 	}
 	return cand, nil
 }
@@ -239,7 +245,11 @@ func (s *Server) handleCatalogUpdate(params map[string]any) (map[string]any, *pr
 		nodesAny := make([]any, 0, len(cand.Nodes))
 		ids := map[string]bool{}
 		for _, n := range cand.Nodes {
-			nodesAny = append(nodesAny, map[string]any{"id": n.ID, "name": n.Name})
+			node := map[string]any{"id": n.ID, "name": n.Name}
+			if n.Endpoint != "" {
+				node["endpoint"] = n.Endpoint
+			}
+			nodesAny = append(nodesAny, node)
 			ids[n.ID] = true
 		}
 		var saved *storage.State

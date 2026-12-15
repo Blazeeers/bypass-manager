@@ -129,6 +129,20 @@ func (s *Server) handleConnectionStart(params map[string]any) (map[string]any, *
 		_ = s.journal.Append(entry)
 		return nil, protocol.NewError(protocol.KindBusy, "сеанс не подтверждён: worker не готов")
 	}
+	// QR07: исполнитель сеанса подтверждается до публикации running.
+	if perr := s.confirmSessionExecutor(); perr != nil {
+		degraded, derr := s.saveSessionTransition(SessionDegraded, ObsWorkerUnavailable)
+		if derr != nil {
+			return nil, protocol.NewError(protocol.KindOutcomeUnknown, "итог старта требует сверки")
+		}
+		entry["status"] = "failed"
+		entry["result"] = map[string]any{
+			"operation_id": id, "status": SessionDegraded, "config_rev": degraded.Revision,
+			"generation": connGeneration(degraded), "reason": perr.Message,
+		}
+		_ = s.journal.Append(entry)
+		return nil, perr
+	}
 	running, err := s.saveSessionTransition(SessionRunning, ObsSupervisorWorker)
 	if err != nil {
 		return nil, protocol.NewError(protocol.KindOutcomeUnknown, "итог старта требует сверки")
@@ -182,6 +196,8 @@ func (s *Server) handleConnectionStop(params map[string]any) (map[string]any, *p
 	if _, err := s.saveSessionTransition(SessionStopping, ObsClientStop); err != nil {
 		return nil, protocol.InternalError("запись остановки")
 	}
+	// QR07: остановка ждёт выхода собственного процесса исполнителя.
+	s.stopSessionExecutor()
 	saved, err := s.saveSessionTransition(SessionStopped, ObsClientStop)
 	if err != nil {
 		return nil, protocol.NewError(protocol.KindOutcomeUnknown, "итог остановки требует сверки")
@@ -233,6 +249,9 @@ func (s *Server) handleConnectionRestart(params map[string]any) (map[string]any,
 		return nil, protocol.InternalError("фиксация намерения перезапуска")
 	}
 	before := s.workerGen.Load()
+	// QR07: прежнее поколение исполнителя выходит до запуска нового —
+	// два активных поколения не допускаются.
+	s.stopSessionExecutor()
 	if _, err := s.saveSessionStart(); err != nil {
 		return nil, protocol.InternalError("запись перезапуска")
 	}
@@ -252,6 +271,20 @@ func (s *Server) handleConnectionRestart(params map[string]any) (map[string]any,
 		}
 		_ = s.journal.Append(entry)
 		return nil, protocol.NewError(protocol.KindOutcomeUnknown, "новая генерация worker не подтверждена")
+	}
+	// QR07: новое поколение исполнителя подтверждается до публикации running.
+	if perr := s.confirmSessionExecutor(); perr != nil {
+		degraded, derr := s.saveSessionTransition(SessionDegraded, ObsWorkerUnavailable)
+		if derr != nil {
+			return nil, protocol.NewError(protocol.KindOutcomeUnknown, "итог перезапуска требует сверки")
+		}
+		entry["status"] = "failed"
+		entry["result"] = map[string]any{
+			"operation_id": id, "status": SessionDegraded, "config_rev": degraded.Revision,
+			"generation": connGeneration(degraded), "reason": perr.Message,
+		}
+		_ = s.journal.Append(entry)
+		return nil, perr
 	}
 	saved, err := s.saveSessionTransition(SessionRunning, ObsSupervisorWorker)
 	if err != nil {
@@ -319,6 +352,15 @@ func (s *Server) handlePanicDisableAll(params map[string]any) (map[string]any, *
 			completed = append(completed, "worker_supervisor")
 		} else {
 			uncertain = append(uncertain, "worker_supervisor")
+		}
+	}
+	// 1a. Собственный исполнитель сеанса: ждёт выхода процесса (QR07).
+	if s.currentExecutor() != nil {
+		s.stopSessionExecutor()
+		if s.currentExecutor().Status().Running {
+			uncertain = append(uncertain, "session_executor")
+		} else {
+			completed = append(completed, "session_executor")
 		}
 	}
 	// 2. Собственные фоновые задания: отменить всё необратимое/активное.

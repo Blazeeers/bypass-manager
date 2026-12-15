@@ -94,6 +94,11 @@ type Server struct {
 
 	// platformProbe — DI-точка подключения реальных ОС-адаптеров (cmd).
 	platformProbe PlatformProbe
+
+	// sessionExecutor — DI-точка исполнительного процесса сеанса (QR07):
+	// подключается cmd до Start; nil — исполнитель не подключён.
+	sessionExecutor SessionExecutor
+	executorMu      sync.Mutex
 }
 
 // SetLogger устанавливает журнал событий (B04.1: зависимости передаются
@@ -904,21 +909,27 @@ func (s *Server) handleHealth() (map[string]any, *protocol.Error) {
 	if !storageReady || !workerReady {
 		status = "degraded"
 	}
+	// QR07: исполнитель сеанса отражается отдельно от API, worker'а,
+	// конфигурации и платформы; причина деградации видна в reason.
+	executorState := executorHealth(s.currentExecutor(), sessionRunning)
+	readiness := map[string]any{
+		"api":                apiReady,
+		"storage":            storageReady,
+		"worker":             workerReady,
+		"diagnostics_worker": workerReady,
+		"config":             configReady,
+		"session":            sessionRunning,
+		"executor":           executorState["ready"],
+	}
 	out := map[string]any{
-		"status":      status,
-		"version":     CoreVersion,
-		"api_version": protocol.APIVersion,
-		"instance_id": s.instanceID,
-		"profile_id":  s.profileID,
-		"readiness": map[string]any{
-			"api":                apiReady,
-			"storage":            storageReady,
-			"worker":             workerReady,
-			"diagnostics_worker": workerReady,
-			"config":             configReady,
-			"session":            sessionRunning,
-		},
+		"status":         status,
+		"version":        CoreVersion,
+		"api_version":    protocol.APIVersion,
+		"instance_id":    s.instanceID,
+		"profile_id":     s.profileID,
+		"readiness":      readiness,
 		"session":        session,
+		"executor":       executorState,
 		"config_missing": missing,
 		"platform":       platformHealth(s.platformProbe),
 	}
@@ -977,17 +988,23 @@ func join(items []string) string {
 // Журнал (observability.Logger) строится в main и передаётся явно (B04.1);
 // nil допустим — событийная запись тогда отключена.
 func Run(dataDir string, log *observability.Logger) error {
-	return runService(dataDir, log, false, nil)
+	return runService(dataDir, log, false, nil, nil)
 }
 
 // RunWithProbe запускает демон с подключённым ОС-адаптером (DI из cmd).
 func RunWithProbe(dataDir string, log *observability.Logger, probe PlatformProbe) error {
-	return runService(dataDir, log, false, probe)
+	return runService(dataDir, log, false, probe, nil)
 }
 
-func RunUpdater(dir string) error { return runService(dir, nil, true, nil) }
+// RunWithExecutor запускает демон с ОС-адаптером и исполнительным процессом
+// сеанса (DI из cmd, QR07).
+func RunWithExecutor(dataDir string, log *observability.Logger, probe PlatformProbe, executor SessionExecutor) error {
+	return runService(dataDir, log, false, probe, executor)
+}
 
-func runService(dataDir string, log *observability.Logger, updaterOnly bool, probe PlatformProbe) error {
+func RunUpdater(dir string) error { return runService(dir, nil, true, nil, nil) }
+
+func runService(dataDir string, log *observability.Logger, updaterOnly bool, probe PlatformProbe, executor SessionExecutor) error {
 	server, err := NewServer(dataDir)
 	if err != nil {
 		return err
@@ -1001,6 +1018,9 @@ func runService(dataDir string, log *observability.Logger, updaterOnly bool, pro
 	server.SetLogger(log)
 	if probe != nil {
 		server.SetPlatformProbe(probe)
+	}
+	if executor != nil {
+		server.SetSessionExecutor(executor)
 	}
 	if err := server.Start(); err != nil {
 		return fmt.Errorf("демон не запущен: %w", err)
