@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"sync"
@@ -47,14 +48,17 @@ func (s *Store) loadLocked() (*State, error) {
 		}
 		return nil, err
 	}
-	var st State
+	var st struct {
+		Revision *int           `json:"revision"`
+		Data     map[string]any `json:"data"`
+	}
 	if err := json.Unmarshal(data, &st); err != nil {
 		return nil, fmt.Errorf("битое состояние %s: %w", s.path, err)
 	}
-	if st.Data == nil {
-		st.Data = map[string]any{}
+	if st.Revision == nil || *st.Revision < 0 || st.Data == nil {
+		return nil, fmt.Errorf("повреждены поля revision или data в %s", s.path)
 	}
-	return &st, nil
+	return &State{Revision: *st.Revision, Data: st.Data}, nil
 }
 
 // Save атомарно записывает состояние с увеличенной ревизией
@@ -67,10 +71,17 @@ func (s *Store) Save(mutate func(st *State)) (*State, error) {
 	if err != nil {
 		return nil, err
 	}
+	if st.Revision == math.MaxInt {
+		return nil, fmt.Errorf("исчерпаны ревизии состояния")
+	}
+	next := st.Revision + 1
 	if mutate != nil {
 		mutate(st)
 	}
-	st.Revision++
+	if st.Data == nil {
+		return nil, fmt.Errorf("пустой объект данных состояния")
+	}
+	st.Revision = next
 	data, err := json.Marshal(st)
 	if err != nil {
 		return nil, err
@@ -86,6 +97,10 @@ func (s *Store) Save(mutate func(st *State)) (*State, error) {
 	tmpName := tmp.Name()
 	defer os.Remove(tmpName)
 	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return nil, err
+	}
+	if err := tmp.Sync(); err != nil {
 		tmp.Close()
 		return nil, err
 	}
@@ -125,24 +140,54 @@ func (j *Journal) Append(entry map[string]any) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	_, err = f.Write(append(data, '\n'))
-	return err
+	if _, err = f.Write(append(data, '\n')); err == nil {
+		err = f.Sync()
+	}
+	closeErr := f.Close()
+	if err != nil {
+		return err
+	}
+	return closeErr
 }
 
 // ReadLast читает последние n записей журнала (новые в конце файла).
 func (j *Journal) ReadLast(n int) ([]map[string]any, error) {
+	if n <= 0 {
+		return nil, nil
+	}
+	var all []map[string]any
+	err := j.scan(func(entry map[string]any) { all = append(all, entry) })
+	if err != nil {
+		return nil, err
+	}
+	if len(all) > n {
+		all = all[len(all)-n:]
+	}
+	return all, nil
+}
+
+// FindOperation возвращает последнюю запись без накопления журнала в памяти.
+func (j *Journal) FindOperation(id string) (map[string]any, error) {
+	var found map[string]any
+	err := j.scan(func(entry map[string]any) {
+		if entry["operation_id"] == id {
+			found = entry
+		}
+	})
+	return found, err
+}
+func (j *Journal) scan(visit func(map[string]any)) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	f, err := os.Open(j.path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, nil
+			return nil
 		}
-		return nil, err
+		return err
 	}
 	defer f.Close()
-	var all []map[string]any
+
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	for sc.Scan() {
@@ -152,15 +197,12 @@ func (j *Journal) ReadLast(n int) ([]map[string]any, error) {
 		}
 		var entry map[string]any
 		if err := json.Unmarshal(line, &entry); err != nil {
-			return nil, fmt.Errorf("битая запись журнала: %w", err)
+			return fmt.Errorf("битая запись журнала: %w", err)
 		}
-		all = append(all, entry)
+		visit(entry)
 	}
 	if err := sc.Err(); err != nil {
-		return nil, err
+		return err
 	}
-	if len(all) > n {
-		all = all[len(all)-n:]
-	}
-	return all, nil
+	return nil
 }

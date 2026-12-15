@@ -1,6 +1,8 @@
 package integration
 
 import (
+	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
@@ -8,28 +10,20 @@ import (
 	"github.com/Blazeeers/bypass-manager/go/internal/protocol"
 )
 
-// TestDaemonEventChannel — композиция каналов: догонка на канале команд
-// (одноразовая) и стрим на канале событий (рукопожатие channel=events +
-// нотификации method=event).
 func TestDaemonEventChannel(t *testing.T) {
 	srv, dir := startServer(t)
-	c := dial(t, dir)
-	if _, perr := c.Hello("integration", "1.0", protocol.ChannelCommands, c.Token(dir)); perr != nil {
-		t.Fatal(perr)
-	}
 	srv.Bus().Publish("test.one", map[string]any{"n": 1})
 	srv.Bus().Publish("test.two", nil)
 
-	// Догонка на канале команд: оба события сразу, подписка закрыта.
-	res, perr := c.Call("events.subscribe", map[string]any{"after_seq": 0})
-	if perr != nil {
-		t.Fatalf("догонка: %v", perr)
+	old, err := client.ResumeEvents(dir, "previous", 1)
+	if err == nil {
+		old.Close()
+		t.Fatal("accepted stale instance")
 	}
-	events, _ := res["events"].([]any)
-	if len(events) != 2 {
-		t.Errorf("догонка = %d событий, хотим 2: %v", len(events), res["events"])
+	var perr *protocol.Error
+	if !errors.As(err, &perr) || perr.Kind != protocol.KindResyncRequired {
+		t.Fatal(err)
 	}
-
 	// Канал событий: догонка + живой стрим.
 	es, err := client.DialEvents(dir, 0)
 	if err != nil {
@@ -68,5 +62,44 @@ func TestDaemonEventResync(t *testing.T) {
 	if err == nil {
 		es.Close()
 		t.Fatal("ожидался отказ RESYNC_REQUIRED")
+	}
+}
+
+func TestResumeFromSnapshot(t *testing.T) {
+	srv, dir := startServer(t)
+	srv.Bus().Publish("before", nil)
+	c := dial(t, dir)
+	if _, e := c.Hello("test", "1", protocol.ChannelCommands, c.Token(dir)); e != nil {
+		t.Fatal(e)
+	}
+	snap, e := c.Call("state.get", nil)
+	if e != nil {
+		t.Fatal(e)
+	}
+	id, ok := snap["instance_id"].(string)
+	if !ok || id != srv.InstanceID() {
+		t.Fatal(snap)
+	}
+	cursor, ok := snap["event_seq"].(json.Number)
+	if !ok {
+		t.Fatal(snap)
+	}
+	seq, err := cursor.Int64()
+	if err != nil || seq != 1 {
+		t.Fatal(cursor)
+	}
+	srv.Bus().Publish("after", nil)
+	stream, err := client.ResumeEvents(dir, id, seq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	select {
+	case ev := <-stream.Events():
+		if ev["topic"] != "after" {
+			t.Fatal(ev)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("event missing")
 	}
 }

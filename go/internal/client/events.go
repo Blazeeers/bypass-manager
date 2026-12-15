@@ -9,7 +9,7 @@ import (
 )
 
 // EventStream — канал событий (Python-эталон: отдельное соединение с
-// channel=events): рукопожатие, events.subscribe, затем горoutine-читатель
+// channel=events): рукопожатие, events.subscribe, затем горутина чтения
 // доставляет нотификации {"method":"event"} в канал Events.
 //
 // Соединение событий раздельно от командного: Call однопоточен и держит
@@ -24,16 +24,26 @@ type EventStream struct {
 // DialEvents соединяется с демоном на канале событий и подписывается
 // (afterSeq — номер события, после которого нужны новые; 0 — всё из буфера).
 func DialEvents(dataDir string, afterSeq int64) (*EventStream, error) {
+	return ResumeEvents(dataDir, "", afterSeq)
+}
+
+// ResumeEvents возобновляет поток только для сохранённого instance_id.
+// Пустой идентификатор означает подписку на текущий запуск.
+func ResumeEvents(dataDir, instanceID string, afterSeq int64) (*EventStream, error) {
 	c, err := Dial(dataDir)
 	if err != nil {
 		return nil, err
 	}
 	token := c.Token(dataDir)
-	if _, perr := c.Hello("bypass-events", "1.0", protocol.ChannelEvents, token); perr != nil {
+	hello, perr := c.Hello("bypass-events", "1.0", protocol.ChannelEvents, token)
+	if perr != nil {
 		c.Close()
 		return nil, fmt.Errorf("hello (событийный канал): %w", perr)
 	}
-	if _, perr := c.Call("events.subscribe", map[string]any{"after_seq": afterSeq}); perr != nil {
+	if instanceID == "" {
+		instanceID, _ = hello["instance_id"].(string)
+	}
+	if _, perr := c.Call("events.subscribe", map[string]any{"instance_id": instanceID, "after_seq": afterSeq}); perr != nil {
 		c.Close()
 		return nil, fmt.Errorf("events.subscribe: %w", perr)
 	}

@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"os/signal"
@@ -16,7 +15,7 @@ import (
 
 	"github.com/Blazeeers/bypass-manager/go/internal/kernel"
 	"github.com/Blazeeers/bypass-manager/go/internal/kernel/jobs"
-	"github.com/Blazeeers/bypass-manager/go/internal/kernel/operations"
+
 	"github.com/Blazeeers/bypass-manager/go/internal/observability"
 	"github.com/Blazeeers/bypass-manager/go/internal/protocol"
 	"github.com/Blazeeers/bypass-manager/go/internal/storage"
@@ -30,16 +29,16 @@ const CoreVersion = "dev"
 // Server — JSON-RPC сервер ядра: транспорт, состояние, реестр модулей,
 // шина событий.
 type Server struct {
-	dataDir    string
-	store      *storage.Store
-	journal    *storage.Journal
-	bus        *kernel.Bus
-	kernel     *kernel.Registry
-	jobsQueue  *jobs.Queue
-	opJournal  *operations.Journal
-	token      string // токен локального сеанса (TCP-loopback)
-	instanceID string
-	profileID  string
+	dataDir     string
+	store       *storage.Store
+	journal     *storage.Journal
+	bus         *kernel.Bus
+	kernel      *kernel.Registry
+	jobsQueue   *jobs.Queue
+	operationMu sync.Mutex
+	token       string // токен локального сеанса (TCP-loopback)
+	instanceID  string
+	profileID   string
 
 	mu         sync.Mutex
 	tr         transport.Transport
@@ -75,13 +74,13 @@ func NewServer(dataDir string) (*Server, error) {
 		return nil, err
 	}
 	return &Server{
-		dataDir:    dataDir,
-		store:      storage.NewStore(dataDir),
-		journal:    storage.NewJournal(dataDir),
-		bus:        kernel.NewBus(),
-		kernel:     kernel.NewRegistry(),
-		jobsQueue:  jobs.New(context.Background(), 0, nil),
-		opJournal:  operations.NewJournal(),
+		dataDir:   dataDir,
+		store:     storage.NewStore(dataDir),
+		journal:   storage.NewJournal(dataDir),
+		bus:       kernel.NewBus(),
+		kernel:    kernel.NewRegistry(),
+		jobsQueue: jobs.New(context.Background(), 0, nil),
+
 		instanceID: hex.EncodeToString(idBytes),
 		profileID:  "default",
 		connSem:    make(chan struct{}, protocol.MaxConnections),
@@ -372,6 +371,10 @@ func (s *Server) serveEvents(conn transport.Connection, reader *protocol.Message
 		s.sendRaw(conn, errorResponse(id, perr))
 		return
 	}
+	if params["instance_id"] != s.instanceID {
+		s.sendRaw(conn, errorResponse(id, protocol.NewError(protocol.KindResyncRequired, "экземпляр службы изменился")))
+		return
+	}
 	afterSeq := int64(0)
 	if n, ok := params["after_seq"].(json.Number); ok {
 		if v, err := n.Int64(); err == nil {
@@ -475,6 +478,12 @@ func (s *Server) dispatch(method string, params map[string]any) (map[string]any,
 	if _, ok := GetMethod(method); !ok {
 		return nil, protocol.MethodNotFound(method)
 	}
+	if IsFeatureUnavailable(method) {
+		return nil, protocol.NewError(protocol.KindFeatureUnavailable, "метод недоступен: "+method)
+	}
+	if method == "events.subscribe" {
+		return nil, protocol.InvalidRequest("нужен канал events")
+	}
 	if perr := ValidateParams(method, params); perr != nil {
 		return nil, perr
 	}
@@ -492,14 +501,7 @@ func (s *Server) dispatch(method string, params map[string]any) (map[string]any,
 	case "jobs.cancel":
 		return s.handleJobsCancel(params)
 	case "operations.get":
-		return s.handleOperationsGet()
-	case "events.subscribe":
-		return s.handleEventsSubscribe(params)
-	}
-	// Методы, требующие системных адаптеров (фаза H): FEATURE_UNAVAILABLE.
-	if IsFeatureUnavailable(method) {
-		return nil, protocol.NewError(protocol.KindFeatureUnavailable,
-			"системный адаптер не подключён: "+method)
+		return s.handleOperationsGet(params)
 	}
 	return nil, protocol.InternalError("обработчик не реализован: " + method)
 }
@@ -507,12 +509,10 @@ func (s *Server) dispatch(method string, params map[string]any) (map[string]any,
 // handleJobsList — список заданий (internal/kernel/jobs).
 func (s *Server) handleJobsList(params map[string]any) (map[string]any, *protocol.Error) {
 	state, _ := params["state"].(string)
-	var limit int64
+	limit := int64(50)
 	if n, ok := params["limit"].(json.Number); ok {
 		limit, _ = n.Int64()
-		if limit < 1 {
-			return nil, protocol.InvalidParams("limit должен быть положительным")
-		}
+		limit = max(1, min(limit, 500))
 	}
 	items := s.jobsQueue.List(state, limit)
 	return map[string]any{"jobs": items, "count": len(items)}, nil
@@ -536,59 +536,6 @@ func (s *Server) handleJobsGet(params map[string]any) (map[string]any, *protocol
 		out["error"] = jerr.Error()
 	}
 	return out, nil
-}
-
-// handleJobsCancel — отмена задания (намерение до Cancel; jobsQueue.Cancel).
-func (s *Server) handleJobsCancel(params map[string]any) (map[string]any, *protocol.Error) {
-	jobID, _ := params["job_id"].(string)
-	if jobID == "" {
-		return nil, protocol.InvalidParams("нужен job_id")
-	}
-	if err := s.jobsQueue.Cancel(jobID); err != nil {
-		if errors.Is(err, jobs.ErrNotFound) {
-			return nil, protocol.NewError(protocol.KindInvalidParams, "неизвестная задача: "+jobID)
-		}
-		return nil, protocol.NewError(protocol.KindOperationConflict, err.Error())
-	}
-	return map[string]any{"job_id": jobID, "cancel_requested": true}, nil
-}
-
-// handleOperationsGet — состояние журнала операций (operations.Journal).
-func (s *Server) handleOperationsGet() (map[string]any, *protocol.Error) {
-	return map[string]any{
-		"revision":           s.opJournal.Revision(),
-		"undelivered_events": len(s.opJournal.Outbox()),
-	}, nil
-}
-
-// handleEventsSubscribe — одноразовая догонка пропущенных событий на
-// канале команд (Python-эталон _events_catchup): подписка, сбор пропущенного,
-// отписка; стрим — только на канале событий.
-func (s *Server) handleEventsSubscribe(params map[string]any) (map[string]any, *protocol.Error) {
-	afterSeq := int64(0)
-	if n, ok := params["after_seq"].(json.Number); ok {
-		if v, err := n.Int64(); err == nil {
-			afterSeq = v
-		}
-	}
-	sub, err := s.bus.Subscribe(afterSeq, protocol.MaxEventQueue)
-	if err != nil {
-		return nil, protocol.NewError(protocol.KindResyncRequired, "требуется переподписка")
-	}
-	events := []any{}
-	for {
-		select {
-		case ev := <-sub.Events():
-			events = append(events, s.eventParams(ev))
-		default:
-			s.bus.Unsubscribe(sub)
-			return map[string]any{
-				"instance_id": s.instanceID,
-				"after_seq":   afterSeq,
-				"events":      events,
-			}, nil
-		}
-	}
 }
 
 // handleHello — согласование версии API и возможностей (Python-эталон
@@ -696,11 +643,13 @@ func (s *Server) handleHealth() (map[string]any, *protocol.Error) {
 }
 
 func (s *Server) handleStateGet() (map[string]any, *protocol.Error) {
+	// Читаем курсор до снимка. Повтор события безопаснее пропуска изменения.
+	seq := s.bus.LatestSeq()
 	st, err := s.store.Load()
 	if err != nil {
 		return nil, protocol.InternalError("чтение состояния: " + err.Error())
 	}
-	return map[string]any{"revision": st.Revision, "data": st.Data}, nil
+	return map[string]any{"revision": st.Revision, "data": st.Data, "instance_id": s.instanceID, "event_seq": seq}, nil
 }
 
 func successResponse(id any, result map[string]any) ([]byte, bool) {

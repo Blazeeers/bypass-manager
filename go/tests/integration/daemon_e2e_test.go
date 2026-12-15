@@ -104,17 +104,15 @@ func TestDaemonEndToEnd(t *testing.T) {
 	} else if fmt.Sprint(jobsList["count"]) != "0" {
 		t.Errorf("jobs.list count = %v", jobsList["count"])
 	}
-	if _, perr := c.Call("operations.get", nil); perr != nil {
-		t.Errorf("operations.get: %v", perr)
+	if _, e := c.Call("operations.get", nil); e == nil || e.Kind != protocol.KindInvalidParams {
+		t.Fatalf("missing operation_id: %v", e)
 	}
-	// Догонка на канале команд: одноразовая, без стрима.
-	sub, perr := c.Call("events.subscribe", map[string]any{"after_seq": 0})
-	if perr != nil {
-		t.Errorf("events.subscribe: %v", perr)
-	} else if _, ok := sub["events"].([]any); !ok {
-		t.Errorf("events.subscribe: нет списка событий: %v", sub)
+	if op, e := c.Call("operations.get", map[string]any{"operation_id": "missing"}); e != nil || op["status"] != "unknown" {
+		t.Fatalf("unknown operation: %v %v", op, e)
 	}
-
+	if _, e := c.Call("events.subscribe", map[string]any{"instance_id": srv.InstanceID(), "after_seq": 0}); e == nil || e.Kind != protocol.KindInvalidRequest {
+		t.Fatalf("subscription on commands: %v", e)
+	}
 	// Неизвестный метод — METHOD_NOT_FOUND.
 	_, perr = c.Call("nope.nope", nil)
 	if perr == nil || perr.Kind != protocol.KindMethodNotFound {

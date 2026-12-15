@@ -1,7 +1,7 @@
 # Публичный API ядра bypass-manager (v1)
 
 Карточка G04. Протокол — JSON-RPC 2.0 поверх локального транспорта
-(unix-сокет на Linux, TCP-loopback / named pipe на Windows), кадры — LF-terminated
+(unix-сокет на Linux, TCP-loopback на Windows), кадры — LF-terminated
 JSON. Источник истины — [contracts/ipc/v1/](../contracts/ipc/v1/) (registry.json,
 схемы request/response/event/snapshot/error) и [docs/IPC.md](IPC.md).
 
@@ -32,7 +32,14 @@ JSON. Источник истины — [contracts/ipc/v1/](../contracts/ipc/v1/
 
 ## Доступность в Go
 
-В сборке 3f0709f сервер использует go/internal/daemon. Есть обработчики core.hello, core.health, state.get, jobs.list, jobs.get, jobs.cancel, operations.get и events.subscribe. Схемы параметров частично расходятся с контрактом. Системные действия и updater RPC недоступны. [Разбор по методам](go/AUDIT-3f0709f.md).
+Демон встраивает схемы 29 методов из contracts/ipc/v1/registry.json. После изменения контракта выполните `go generate ./internal/daemon` из каталога go/ и закоммитьте обновлённый registry.v1.json. TestContractV1 проверяет совпадение файлов. Исполняются восемь методов. Остальные возвращают FEATURE_UNAVAILABLE до подключения нужной службы или адаптера.
+
+- core.hello открывает канал. core.health сообщает состояние хранилища и готовность worker.
+- state.get возвращает revision, data, instance_id и event_seq. Курсор считывается перед снимком. При совпадении чтения и изменения возможна повторная доставка события.
+- events.subscribe требует отдельного канала events, instance_id и after_seq. Для первой подписки используйте instance_id и event_seq из снимка. Для продолжения сохраните идентификатор и номер последнего обработанного события. При RESYNC_REQUIRED прочитайте снимок заново. SDK поддерживает ResumeEvents.
+- jobs.list принимает state и limit (по умолчанию 50, диапазон 1–500). jobs.get принимает job_id. Внешних методов создания системных заданий пока нет.
+- jobs.cancel требует job_id и operation_id. Повтор идентичного запроса возвращает сохранённый ответ, включая повтор после перезапуска. Иной job_id для того же ключа даёт OPERATION_CONFLICT. Если сохранилось только намерение, повтор вернёт OUTCOME_UNKNOWN. Не отправляйте новую отмену вслепую.
+- operations.get принимает operation_id. Возвращает status и result. При отсутствии записи status равен unknown. Для известной операции также возвращается method. Сейчас журнал пополняется только при отменах.
 
 ## Целевые семейства методов
 

@@ -108,3 +108,19 @@ func TestJournalBrokenLine(t *testing.T) {
 		t.Error("битая запись должна давать ошибку")
 	}
 }
+
+func TestSavePreservesCorruptState(t *testing.T) {
+	for _, raw := range []string{"null", "{}", `{"revision":-1,"data":{}}`, `{"revision":1,"data":null}`} {
+		st := NewStore(t.TempDir())
+		if err := os.WriteFile(st.Path(), []byte(raw), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.Save(nil); err == nil {
+			t.Errorf("accepted %s", raw)
+		}
+		data, err := os.ReadFile(st.Path())
+		if err != nil || string(data) != raw {
+			t.Errorf("overwrote %s", raw)
+		}
+	}
+}

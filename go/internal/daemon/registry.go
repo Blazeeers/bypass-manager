@@ -1,13 +1,10 @@
 // Package daemon — JSON-RPC сервер Go-ядра: реестр методов, валидация
 // параметров, диспетчер соединений (Python-эталон: daemon/registry.py,
 // daemon/dispatcher.py, daemon/handlers.py).
-//
-// Этап 2 (ядро-каркас): реализовано обнаружение (core.hello, core.health)
-// и наблюдение состояния (state.get). Остальные методы реестра Python-API
-// добавляются по мере переноса доменов (parity.tsv).
 package daemon
 
 import (
+	_ "embed"
 	"encoding/json"
 	"sort"
 
@@ -26,130 +23,45 @@ type ParamSpec struct {
 type MethodSpec struct {
 	Service    string // core | updater
 	Family     string
-	MinAPI     int
+	MinAPI     int    `json:"min_api"`
 	Capability string // "" — доступна всегда
-	OpType     string
+	OpType     string `json:"op_type"`
 	Channels   []string
 	Params     map[string]ParamSpec
 	Errors     []protocol.ErrorKind
+	Resources  []string
+	Masking    []string
 }
 
-// REGISTRY — реестр методов Go-ядра. Часть методов связана с готовыми
-// компонентами ядра (jobs, operations, events); методы, требующие системных
-// адаптеров (connection.control, checks, panic, update — фаза H),
-// зарегистрированы для обнаружения/возможностей, но диспетчер отвечает
-// FEATURE_UNAVAILABLE (эталон Python: системные адаптеры демона не подключены).
-var REGISTRY = map[string]MethodSpec{
-	"core.hello": {
-		Service: "core", Family: "discovery", MinAPI: 1, OpType: protocol.OpRead,
-		Channels: []string{protocol.ChannelCommands, protocol.ChannelEvents},
-		Params: map[string]ParamSpec{
-			"client":         {Type: "string", Required: true},
-			"client_version": {Type: "string", Required: true},
-			"api_versions":   {Type: "array", Required: true, Items: "integer"},
-			"required":       {Type: "array", Required: true, Items: "string"},
-			"channel":        {Type: "string", Required: true, Enum: protocol.Channels},
-			"token":          {Type: "string"},
-		},
-		Errors: []protocol.ErrorKind{protocol.KindAPIIncompatible},
-	},
-	"core.health": {
-		Service: "core", Family: "discovery", MinAPI: 1, OpType: protocol.OpRead,
-		Channels: []string{protocol.ChannelCommands},
-		Params:   map[string]ParamSpec{},
-		Errors:   nil,
-	},
-	"state.get": {
-		Service: "core", Family: "observation", MinAPI: 1,
-		Capability: "state.read", OpType: protocol.OpRead,
-		Channels: []string{protocol.ChannelCommands},
-		Params:   map[string]ParamSpec{},
-		Errors:   nil,
-	},
-	// — связанные с готовыми компонентами ядра (фаза G/D) —
-	"jobs.list": {
-		Service: "core", Family: "jobs", MinAPI: 1, Capability: "jobs",
-		OpType: protocol.OpRead, Channels: []string{protocol.ChannelCommands},
-		Params: map[string]ParamSpec{
-			"limit": {Type: "integer"}, "state": {Type: "string"},
-		},
-		Errors: nil,
-	},
-	"jobs.get": {
-		Service: "core", Family: "jobs", MinAPI: 1, Capability: "jobs",
-		OpType: protocol.OpRead, Channels: []string{protocol.ChannelCommands},
-		Params: map[string]ParamSpec{"job_id": {Type: "string", Required: true}},
-		Errors: []protocol.ErrorKind{protocol.KindInvalidParams},
-	},
-	"jobs.cancel": {
-		Service: "core", Family: "jobs", MinAPI: 1, Capability: "jobs",
-		OpType: protocol.OpMutate, Channels: []string{protocol.ChannelCommands},
-		Params: map[string]ParamSpec{"job_id": {Type: "string", Required: true}},
-		Errors: []protocol.ErrorKind{protocol.KindBusy, protocol.KindOperationConflict},
-	},
-	"operations.get": {
-		Service: "core", Family: "operations", MinAPI: 1, Capability: "state.read",
-		OpType: protocol.OpRead, Channels: []string{protocol.ChannelCommands},
-		Params: map[string]ParamSpec{}, Errors: nil,
-	},
-	"events.subscribe": {
-		Service: "core", Family: "events", MinAPI: 1, Capability: "events",
-		OpType: protocol.OpLong, Channels: []string{protocol.ChannelEvents},
-		Params: map[string]ParamSpec{
-			"after_seq": {Type: "integer"}, "channel": {Type: "string", Enum: protocol.Channels},
-		},
-		Errors: []protocol.ErrorKind{protocol.KindResyncRequired},
-	},
-	// — требуют системных адаптеров (фаза H): FEATURE_UNAVAILABLE —
-	"connection.nodes": {
-		Service: "core", Family: "connection", MinAPI: 1, Capability: "connection.read",
-		OpType: protocol.OpRead, Channels: []string{protocol.ChannelCommands},
-		Params: map[string]ParamSpec{}, Errors: []protocol.ErrorKind{protocol.KindFeatureUnavailable},
-	},
-	"connection.select": {
-		Service: "core", Family: "connection", MinAPI: 1, Capability: "connection.select",
-		OpType: protocol.OpMutate, Channels: []string{protocol.ChannelCommands},
-		Params: map[string]ParamSpec{}, Errors: []protocol.ErrorKind{protocol.KindFeatureUnavailable},
-	},
-	"connection.start": {
-		Service: "core", Family: "connection", MinAPI: 1, Capability: "connection.control",
-		OpType: protocol.OpMutate, Channels: []string{protocol.ChannelCommands},
-		Params: map[string]ParamSpec{}, Errors: []protocol.ErrorKind{protocol.KindFeatureUnavailable},
-	},
-	"connection.stop": {
-		Service: "core", Family: "connection", MinAPI: 1, Capability: "connection.control",
-		OpType: protocol.OpMutate, Channels: []string{protocol.ChannelCommands},
-		Params: map[string]ParamSpec{}, Errors: []protocol.ErrorKind{protocol.KindFeatureUnavailable},
-	},
-	"connection.restart": {
-		Service: "core", Family: "connection", MinAPI: 1, Capability: "connection.control",
-		OpType: protocol.OpMutate, Channels: []string{protocol.ChannelCommands},
-		Params: map[string]ParamSpec{}, Errors: []protocol.ErrorKind{protocol.KindFeatureUnavailable},
-	},
-	"checks.run": {
-		Service: "core", Family: "checks", MinAPI: 1, Capability: "checks",
-		OpType: protocol.OpLong, Channels: []string{protocol.ChannelCommands},
-		Params: map[string]ParamSpec{}, Errors: []protocol.ErrorKind{protocol.KindFeatureUnavailable},
-	},
-	"panic.disable_all": {
-		Service: "core", Family: "panic", MinAPI: 1, Capability: "panic",
-		OpType: protocol.OpMutate, Channels: []string{protocol.ChannelCommands},
-		Params: map[string]ParamSpec{}, Errors: []protocol.ErrorKind{protocol.KindFeatureUnavailable},
-	},
+//go:generate go run generate.go
+//go:embed registry.v1.json
+var registryJSON []byte
+
+// REGISTRY содержит схемы обеих служб. Регистрация схемы не включает метод.
+var REGISTRY = loadRegistry()
+
+func loadRegistry() map[string]MethodSpec {
+	var spec struct {
+		API     int `json:"api_version"`
+		Methods map[string]MethodSpec
+	}
+	if err := json.Unmarshal(registryJSON, &spec); err != nil {
+		panic(err)
+	}
+	if spec.API != protocol.APIVersion || len(spec.Methods) == 0 {
+		panic("incompatible IPC registry")
+	}
+	return spec.Methods
 }
 
-// featureUnavailableMethods — методы, требующие системных адаптеров (фаза H);
-// диспетчер отвечает FEATURE_UNAVAILABLE (эталон Python: адаптеры демона
-// не подключены, сценарии не заявляются до проверки на ОС).
-var featureUnavailableMethods = map[string]bool{
-	"connection.nodes": true, "connection.select": true, "connection.start": true,
-	"connection.stop": true, "connection.restart": true, "checks.run": true,
-	"panic.disable_all": true,
+func IsFeatureUnavailable(name string) bool {
+	switch name {
+	case "core.hello", "core.health", "state.get", "jobs.list", "jobs.get", "jobs.cancel", "operations.get", "events.subscribe":
+		return false
+	}
+	_, known := REGISTRY[name]
+	return known
 }
-
-// IsFeatureUnavailable — метод зарегистрирован, но системный адаптер не
-// подключён (FEATURE_UNAVAILABLE).
-func IsFeatureUnavailable(name string) bool { return featureUnavailableMethods[name] }
 
 // GetMethod — запись метода или nil.
 func GetMethod(name string) (MethodSpec, bool) {

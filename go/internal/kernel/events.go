@@ -137,3 +137,10 @@ func (b *Bus) OldestSeq() int64 {
 
 // Overflow закрывается при потере события у медленного клиента.
 func (s *Subscription) Overflow() <-chan struct{} { return s.overflow }
+
+// LatestSeq возвращает позицию для возобновления после чтения снимка.
+func (b *Bus) LatestSeq() int64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.nextSeq
+}
