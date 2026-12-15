@@ -5,8 +5,10 @@
 ## Журнал Qwen Release (QR) — текущее состояние
 
 - База — `807ae98673f023382b4c588f247fc2f0753f892e` (origin/Go-migration, совпадает с GitHub). Локальная ветка обновлена `merge --ff-only` с d90c254; неотслеживаемые файлы владельца сохранены без изменений. План — [QWEN-RELEASE.md](QWEN-RELEASE.md), карточки QR00…QR17 добавлены в [tasks.tsv](tasks.tsv) без изменения прежних строк.
-- Стенды: Omarchy — существующий стенд `D:\bypass-vm-stand` (вне Git), VM `omarchy-live`, образ Omarchy 4.6.1 (live, не пересоздаётся); Windows — физический ПК владельца (лаборатория W0 в `%LocalAppData%\bypass-manager-lab\<run-id>`, вне Git). Текущая задача: QR00/QR01 и базовый прогон, затем QR03.
-- Точка возобновления: базовый прогон из корня чистой копии (см. раздел «Базовый прогон» в QWEN-RELEASE.md), результаты — в lab\results и ниже в этом журнале.
+- Стенды: Omarchy — существующий стенд `D:\bypass-vm-stand` (вне Git), VM `omarchy-live`, образ Omarchy 4.6.1 (live, не пересоздаётся); Windows — физический ПК владельца (лаборатория W0 в `%LocalAppData%\bypass-manager-lab\qr-20261216-002239-9`, вне Git).
+- Прогресс: QR00/QR01 IMPLEMENTED (гость проверен, TestLive повторён на HEAD 81b694d — PASS; W0-лаборатория и базовый прогон — см. ниже). QR03 — инвентарь [QWEN-SCAN.md](QWEN-SCAN.md). QR04 — `e074bba` (CLI-покрытие + E2E). QR05 — `8e17a3d` (привязка отпечатка, фазовые отказы, фикстуры, цепочка переноса).
+- Базовый прогон Windows (qr-20261216-002239-9): git/devcheck/unit/integration/TestDS×10 exit=0; TestHosted Load FAIL на этом хосте — warmup дескрипторов выше бюджета (плато 209, утечки нет, сбой существовал на d90c254, CI green на 807ae98); race пропущен (нет gcc).
+- Точка возобновления: QR06 (цельный кандидат и смена каталога при запуске), затем QR07 (реальный исполнитель сеанса и демонстрация). Команда проверки: `go test -count=1 -tags integration ./tests/integration` из корня.
 
 ## Журнал DeepSeek (рабочее состояние)
 
