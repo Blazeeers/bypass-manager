@@ -106,17 +106,23 @@ func maxContainerDepth(text []byte) int {
 }
 
 // scanDuplicateKeys — однократный проход с контролем грамматики: дубли
-// ключей объектов и максимальная глубина. Строковые литералы со скобками
-// не считаются. Возвращает ошибку дубля или nil.
+// ключей объектов и максимальная глубина. Стек контейнеров различает
+// объекты и массивы: строки внутри массива — значения, а не ключи
+// объемлющего объекта (иначе элемент массива, совпавший с именем поля
+// ответа, давал ложный PARSE_ERROR «дублирующий ключ»). Строковые литералы
+// со скобками не считаются. Возвращает ошибку дубля или nil.
 func scanDuplicateKeys(text []byte) *Error {
-	type objCtx struct{ keys map[string]bool }
-	var stack []objCtx
+	type container struct {
+		isObject bool
+		keys     map[string]bool
+	}
+	var stack []container
 	expectKey := false
 	for i := 0; i < len(text); i++ {
 		ch := text[i]
 		switch ch {
 		case '"':
-			if expectKey && len(stack) > 0 {
+			if expectKey && len(stack) > 0 && stack[len(stack)-1].isObject {
 				// Ключ объекта: находим конец строки с учётом экранирования.
 				j := i + 1
 				for j < len(text) {
@@ -136,11 +142,11 @@ func scanDuplicateKeys(text []byte) *Error {
 				if err != nil {
 					return err
 				}
-				ctx := &stack[len(stack)-1]
-				if ctx.keys[key] {
+				top := &stack[len(stack)-1]
+				if top.keys[key] {
 					return ParseError("дублирующий ключ: " + key)
 				}
-				ctx.keys[key] = true
+				top.keys[key] = true
 				expectKey = false
 				i = j
 				continue
@@ -162,20 +168,25 @@ func scanDuplicateKeys(text []byte) *Error {
 			}
 			i = j
 		case '{':
-			stack = append(stack, objCtx{keys: map[string]bool{}})
+			stack = append(stack, container{isObject: true, keys: map[string]bool{}})
 			expectKey = true
 		case '[':
+			stack = append(stack, container{isObject: false})
 			expectKey = false
 		case '}':
-			if len(stack) == 0 {
+			if len(stack) == 0 || !stack[len(stack)-1].isObject {
 				return ParseError("несбалансированный '}': нет открывающего объекта")
 			}
 			stack = stack[:len(stack)-1]
 			expectKey = false
 		case ']':
+			if len(stack) == 0 || stack[len(stack)-1].isObject {
+				return ParseError("несбалансированный ']': нет открывающего массива")
+			}
+			stack = stack[:len(stack)-1]
 			expectKey = false
 		case ',':
-			expectKey = len(stack) > 0
+			expectKey = len(stack) > 0 && stack[len(stack)-1].isObject
 		case ':':
 			expectKey = false
 		}
