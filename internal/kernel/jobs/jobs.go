@@ -66,6 +66,13 @@ var ErrIrreversible = errors.New("jobs: точка необратимости п
 // ErrNotFound — задание не найдено.
 var ErrNotFound = errors.New("jobs: задание не найдено")
 
+// JobObserver — уведомление об изменении состояния задания (ID, класс,
+// состояние). Вызывается вне блокировок очереди.
+type JobObserver func(id, class string, st State)
+
+// JobProgress — уведомление о прогрессе задания (ID, выполнено, всего).
+type JobProgress func(id string, done, total int)
+
 // Job — задание очереди.
 type Job struct {
 	ID    string
@@ -80,6 +87,14 @@ type Job struct {
 	cancel       context.CancelFunc
 	done         chan struct{} // закрывается при терминальном состоянии
 	terminalSet  bool
+	progress     JobProgress // отчёт о прогрессе (устанавливается при Submit)
+}
+
+// ReportProgress — отчёт о прогрессе (наблюдатель, если установлен).
+func (j *Job) ReportProgress(done, total int) {
+	if j.progress != nil {
+		j.progress(j.ID, done, total)
+	}
 }
 
 // MarkIrreversible помечает: точка необратимости пройдена (отмена невозможна,
@@ -139,6 +154,28 @@ type Queue struct {
 	// maxHistory — предел хранимой терминальной истории (0 — без очистки).
 	slots      chan struct{}
 	maxHistory int
+	observer   JobObserver
+	progressFn JobProgress
+}
+
+// SetObserver устанавливает наблюдатель состояний (до Submit).
+func (q *Queue) SetObserver(fn JobObserver) {
+	q.mu.Lock()
+	q.observer = fn
+	q.mu.Unlock()
+}
+
+// SetProgress устанавливает наблюдатель прогресса: применяется к заданием
+// очереди и к новым заданиям.
+func (q *Queue) SetProgress(fn JobProgress) {
+	q.mu.Lock()
+	q.progressFn = fn
+	for _, j := range q.jobs {
+		j.mu.Lock()
+		j.progress = fn
+		j.mu.Unlock()
+	}
+	q.mu.Unlock()
 }
 
 // New создаёт очередь: контекст службы (родительский для заданий), лимит
@@ -188,7 +225,8 @@ func (q *Queue) Submit(class string, work func(ctx context.Context, j *Job) erro
 	q.nextID++
 	id := fmt.Sprintf("job-%d", q.nextID)
 	ctx, cancel := context.WithCancel(q.serviceCtx)
-	j := &Job{ID: id, Class: class, state: StateQueued, ctx: ctx, cancel: cancel, done: make(chan struct{})}
+	j := &Job{ID: id, Class: class, state: StateQueued, ctx: ctx, cancel: cancel,
+		done: make(chan struct{}), progress: q.progressFn}
 	q.jobs[id] = j
 	q.byClass[class]++
 	q.pruneLocked()
@@ -199,6 +237,7 @@ func (q *Queue) Submit(class string, work func(ctx context.Context, j *Job) erro
 		if ctx.Err() != nil {
 			j.mu.Unlock()
 			j.setTerminal(StateCancelled, nil, ctx.Err())
+			q.notifyObserver(j, StateCancelled)
 			q.finish(class)
 			return
 		}
@@ -210,6 +249,7 @@ func (q *Queue) Submit(class string, work func(ctx context.Context, j *Job) erro
 				defer func() { <-q.slots }()
 			case <-ctx.Done():
 				j.setTerminal(StateCancelled, nil, ctx.Err())
+				q.notifyObserver(j, StateCancelled)
 				q.finish(class)
 				return
 			}
@@ -217,6 +257,7 @@ func (q *Queue) Submit(class string, work func(ctx context.Context, j *Job) erro
 		j.mu.Lock()
 		j.state = StateRunning
 		j.mu.Unlock()
+		q.notifyObserver(j, StateRunning)
 		defer cancel()
 		err := work(ctx, j)
 		// Терминальный результат — один владелец (горутина работы); результат
@@ -227,22 +268,37 @@ func (q *Queue) Submit(class string, work func(ctx context.Context, j *Job) erro
 		switch {
 		case err == nil:
 			j.setTerminal(StateSucceeded, result, nil)
+			q.notifyObserver(j, StateSucceeded)
 		case errors.Is(err, context.Canceled) && !j.isIrreversible():
 			j.setTerminal(StateCancelled, result, err)
+			q.notifyObserver(j, StateCancelled)
 		case j.isIrreversible():
 			// После точки необратимости — фактический итог (нужна сверка при
 			// неопределённости).
 			if err != nil {
 				j.setTerminal(StateNeedsReconciliation, result, err)
+				q.notifyObserver(j, StateNeedsReconciliation)
 			} else {
 				j.setTerminal(StateSucceeded, result, nil)
+				q.notifyObserver(j, StateSucceeded)
 			}
 		default:
 			j.setTerminal(StateFailed, result, err)
+			q.notifyObserver(j, StateFailed)
 		}
 		q.finish(class)
 	}()
 	return id, nil
+}
+
+// notifyObserver вызывает наблюдатель состояний вне блокировок очереди.
+func (q *Queue) notifyObserver(j *Job, st State) {
+	q.mu.Lock()
+	fn := q.observer
+	q.mu.Unlock()
+	if fn != nil {
+		fn(j.ID, j.Class, st)
+	}
 }
 
 // finish уменьшает счётчик класса и чистит историю (под q.mu).

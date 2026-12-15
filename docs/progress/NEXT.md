@@ -4,11 +4,11 @@
 
 ## Журнал Qwen4 (рабочее состояние)
 
-- Текущая задача: Q4-R06 (события и CLI).
-- Последний проверенный SHA: a08e1863ee9ebfbe5e862e8d55f23cb26ece86cc (R04).
-- Сделано: Q4-S01–S06, Q4-R01–Q4-R05 VERIFIED. R05: лимиты очереди NewLimited (параллелизм 1, очередь 32, класс checks 8, история 128 с очисткой терминальных); отмена до запуска в ожидании слота; гарантия повтора — журнал операций.
+- Текущая задача: Q4-D01 (гарантии хранилища, ADR).
+- Последний проверенный SHA: dc9df83b84c56cdad834106035ef0f9ce784ed02 (R05).
+- Сделано: Q4-S01–S06, Q4-R01–Q4-R06 VERIFIED. R06: события жизненного цикла заданий (job.started/progress/finished с job_id) через наблюдателей очереди; CLI bypass-ctl: check/jobs/job/cancel/operation, коды выхода 0–5 документированы; интеграционные тесты двух клиентов, медленного читателя и сохранения работы после закрытия клиента.
 - Примечание: локальный gofmt -l задевает все файлы из-за core.autocrlf=true (в индексе LF); форматирование новых файлов контролируется CI.
-- Состояние отправки: R05 → commit/push; CI перепроверяется на свежем HEAD.
+- Состояние отправки: R06 → commit/push; CI для R05 ожидается/проверен.
 - Открытые блокеры: нет.
 - Команда продолжения: `pwsh -NoProfile -Command "Set-Location 'C:\Users\Egor Egorov\bypass-manager'; git fetch origin refs/heads/Go-migration:refs/remotes/origin/Go-migration"` затем первая строка TODO в [tasks.tsv](tasks.tsv).
 - Читать: QWEN4-PLAN.md, docs/architecture.md, docs/api.md, ADR-016…019.

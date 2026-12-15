@@ -160,6 +160,59 @@ func TestChecksRunOutcomeUnknown(t *testing.T) {
 	}
 }
 
+// TestChecksRunEvents — события жизненного цикла задания (Q4-R06):
+// запуск, прогресс по целям, завершение — с идентификаторами.
+func TestChecksRunEvents(t *testing.T) {
+	s, err := NewServer(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.SetChecksRun(fakeChecksRun(t))
+	sub, err := s.Bus().Subscribe(0, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Bus().Unsubscribe(sub)
+	out, e := s.dispatch("checks.run", map[string]any{
+		"operation_id": "op-events",
+		"targets":      []any{"http://127.0.0.1:1", "http://127.0.0.1:2"},
+	})
+	if e != nil {
+		t.Fatal(e)
+	}
+	jobID, _ := out["job_id"].(string)
+	counts := map[string]int{}
+	finished := false
+	deadline := time.After(5 * time.Second)
+	for !finished {
+		select {
+		case ev, ok := <-sub.Events():
+			if !ok {
+				t.Fatal("канал событий закрыт")
+			}
+			data, _ := ev.Data.(map[string]any)
+			if id, _ := data["job_id"].(string); id != jobID {
+				continue
+			}
+			counts[ev.Type]++
+			if ev.Type == "job.finished" {
+				finished = true
+			}
+		case <-deadline:
+			t.Fatalf("событий нет: %v", counts)
+		}
+	}
+	if counts["job.started"] != 1 {
+		t.Errorf("job.started = %d, хотим 1: %v", counts["job.started"], counts)
+	}
+	if counts["job.progress"] != 2 {
+		t.Errorf("job.progress = %d, хотим 2 (по одной на цель): %v", counts["job.progress"], counts)
+	}
+	if counts["job.finished"] != 1 {
+		t.Errorf("job.finished = %d, хотим 1: %v", counts["job.finished"], counts)
+	}
+}
+
 // TestChecksRunWorkerFailure — исполнитель падает: задание failed,
 // ошибка задания читаема.
 func TestChecksRunWorkerFailure(t *testing.T) {

@@ -76,12 +76,12 @@ func NewServer(dataDir string) (*Server, error) {
 	if _, err := rand.Read(idBytes); err != nil {
 		return nil, err
 	}
-	return &Server{
-		dataDir:   dataDir,
-		store:     storage.NewStore(dataDir),
-		journal:   storage.NewJournal(dataDir),
-		bus:       kernel.NewBus(),
-		kernel:    kernel.NewRegistry(),
+	srv := &Server{
+		dataDir: dataDir,
+		store:   storage.NewStore(dataDir),
+		journal: storage.NewJournal(dataDir),
+		bus:     kernel.NewBus(),
+		kernel:  kernel.NewRegistry(),
 		// Лимиты очереди (Q4-R05): GO-PLAN §C04 — первая версия обрабатывает
 		// задания последовательно одним worker в пределах профиля с
 		// ограниченной очередью. История терминальных заданий ограничена;
@@ -93,7 +93,24 @@ func NewServer(dataDir string) (*Server, error) {
 		profileID:  "default",
 		connSem:    make(chan struct{}, protocol.MaxConnections),
 		stopCh:     make(chan struct{}),
-	}, nil
+	}
+	// События жизненного цикла заданий (Q4-R06): запуск, прогресс,
+	// завершение/отмена — с идентификаторами задания.
+	srv.jobsQueue.SetObserver(func(id, class string, st jobs.State) {
+		topic := "job.finished"
+		if st == jobs.StateRunning {
+			topic = "job.started"
+		}
+		srv.bus.Publish(topic, map[string]any{
+			"job_id": id, "class": class, "state": st.String(),
+		})
+	})
+	srv.jobsQueue.SetProgress(func(id string, done, total int) {
+		srv.bus.Publish("job.progress", map[string]any{
+			"job_id": id, "done": done, "total": total,
+		})
+	})
+	return srv, nil
 }
 
 // Bus — шина событий сервера.

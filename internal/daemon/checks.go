@@ -81,13 +81,14 @@ func (s *Server) handleChecksRun(params map[string]any) (map[string]any, *protoc
 	}
 	jobID, serr := s.jobsQueue.Submit("checks", func(ctx context.Context, j *jobs.Job) error {
 		results := make([]any, 0, len(targets))
-		for _, target := range targets {
+		for i, target := range targets {
 			task := map[string]any{"v": 1, "kind": "probe", "target": target, "timeout_ms": checksTimeoutMs}
 			data, err := run(ctx, j.ID+":"+target, task)
 			if err != nil {
 				return err
 			}
 			results = append(results, data)
+			j.ReportProgress(i+1, len(targets))
 		}
 		j.SetResult(map[string]any{"results": results})
 		return nil
