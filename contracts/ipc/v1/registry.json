@@ -25,7 +25,8 @@
     "connection.control",
     "checks",
     "panic",
-    "update"
+    "update",
+    "transfer"
   ],
   "error_codes": {
     "PARSE_ERROR": -32700,
@@ -862,6 +863,151 @@
       "params": {},
       "errors": [],
       "masking": []
+    },
+    "transfer.analyze": {
+      "service": "core",
+      "family": "data",
+      "min_api": 1,
+      "capability": "transfer",
+      "op_type": "read",
+      "channels": [
+        "commands"
+      ],
+      "resources": [
+        "config"
+      ],
+      "params": {
+        "path": {
+          "type": "string",
+          "required": true
+        }
+      },
+      "errors": [
+        "INVALID_PARAMS",
+        "VERIFY_FAILED",
+        "PERMISSION_DENIED"
+      ],
+      "masking": [
+        "content"
+      ]
+    },
+    "transfer.export": {
+      "service": "core",
+      "family": "data",
+      "min_api": 1,
+      "capability": "transfer",
+      "op_type": "mutate",
+      "channels": [
+        "commands"
+      ],
+      "resources": [
+        "config"
+      ],
+      "params": {
+        "operation_id": {
+          "type": "string",
+          "required": true
+        },
+        "expected_config_rev": {
+          "type": "integer",
+          "required": true
+        },
+        "path": {
+          "type": "string",
+          "required": true
+        },
+        "include_secrets": {
+          "type": "boolean",
+          "required": false
+        }
+      },
+      "errors": [
+        "STALE_REVISION",
+        "OPERATION_CONFLICT",
+        "BUSY",
+        "INVALID_PARAMS",
+        "VERIFY_FAILED",
+        "UPDATE_IN_PROGRESS"
+      ],
+      "masking": [
+        "content"
+      ]
+    },
+    "transfer.import": {
+      "service": "core",
+      "family": "data",
+      "min_api": 1,
+      "capability": "transfer",
+      "op_type": "mutate",
+      "channels": [
+        "commands"
+      ],
+      "resources": [
+        "config"
+      ],
+      "params": {
+        "operation_id": {
+          "type": "string",
+          "required": true
+        },
+        "expected_config_rev": {
+          "type": "integer",
+          "required": true
+        },
+        "path": {
+          "type": "string",
+          "required": true
+        }
+      },
+      "errors": [
+        "STALE_REVISION",
+        "OPERATION_CONFLICT",
+        "BUSY",
+        "INVALID_PARAMS",
+        "VERIFY_FAILED",
+        "UPDATE_IN_PROGRESS"
+      ],
+      "masking": [
+        "content"
+      ]
+    },
+    "transfer.restore": {
+      "service": "core",
+      "family": "data",
+      "min_api": 1,
+      "capability": "transfer",
+      "op_type": "mutate",
+      "channels": [
+        "commands"
+      ],
+      "resources": [
+        "config"
+      ],
+      "params": {
+        "operation_id": {
+          "type": "string",
+          "required": true
+        },
+        "expected_config_rev": {
+          "type": "integer",
+          "required": true
+        },
+        "import_id": {
+          "type": "string",
+          "required": true
+        }
+      },
+      "errors": [
+        "STALE_REVISION",
+        "OPERATION_CONFLICT",
+        "BUSY",
+        "INVALID_PARAMS",
+        "VERIFY_FAILED",
+        "UPDATE_IN_PROGRESS"
+      ],
+      "masking": [
+        "content"
+      ]
     }
   }
 }

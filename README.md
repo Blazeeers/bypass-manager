@@ -77,7 +77,7 @@ flowchart TD
 
 ## Что доступно через API
 
-В [контракте v1](contracts/ipc/v1/registry.json) описано 29 методов. В текущей сборке есть двадцать семь обработчиков. Неподключённые методы (`updater.install`, `updater.rollback` — реальная подмена бинарников) возвращают `FEATURE_UNAVAILABLE`. При согласовании версий клиенту следует проверять `hello.capabilities`.
+В [контракте v1](contracts/ipc/v1/registry.json) описано 33 метода. В текущей сборке есть тридцать один обработчик (добавлены transfer.analyze/export/import/restore). Неподключённые методы (`updater.install`, `updater.rollback` — реальная подмена бинарников) возвращают `FEATURE_UNAVAILABLE`. При согласовании версий клиенту следует проверять `hello.capabilities`.
 
 | Задача | Методы | Поведение |
 |---|---|---|

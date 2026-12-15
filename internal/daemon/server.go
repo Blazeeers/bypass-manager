@@ -232,6 +232,14 @@ func (s *Server) handlerFor(name string) func(params map[string]any) (map[string
 		return s.handleConnectionRestart
 	case "panic.disable_all":
 		return s.handlePanicDisableAll
+	case "transfer.analyze":
+		return s.handleTransferAnalyze
+	case "transfer.export":
+		return s.handleTransferExport
+	case "transfer.import":
+		return s.handleTransferImport
+	case "transfer.restore":
+		return s.handleTransferRestore
 	case "updater.hello":
 		return s.handleUpdaterHello
 	case "updater.status":
