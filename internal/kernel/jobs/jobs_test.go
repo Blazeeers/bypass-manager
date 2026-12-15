@@ -25,6 +25,9 @@ func waitFor(t *testing.T, j *Job, timeout time.Duration) State {
 }
 
 // Отмена во время работы (отменяемый контекст) → cancelled.
+// После release приоритет у отмены: если ctx уже отменён, работа не
+// может вернуть успех (иначе select с двумя готовыми каналами выбирает
+// кейс случайно — гонка CI, Go CI #49561099604 windows-latest).
 func TestJobs_CancelWhileRunning(t *testing.T) {
 	q := newTestQueue()
 	started := make(chan struct{})
@@ -35,7 +38,12 @@ func TestJobs_CancelWhileRunning(t *testing.T) {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-release:
-			return nil
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			default:
+				return nil
+			}
 		}
 	})
 	if err != nil {
