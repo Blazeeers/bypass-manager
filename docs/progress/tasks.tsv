@@ -43,7 +43,7 @@ Q4-U04	VERIFIED	379a55250238146ee68a2834837780ffbc2da7b3	windows	internal/daemon
 Q4-U05	BLOCKED	379a55250238146ee68a2834837780ffbc2da7b3	windows	cmd/bypass-updater	updater.install; восстановление A	-	реальная подмена бинарников — адаптер фазы H и VM; симуляция покрыта (install/rollback -simulate, журнал, блокировка)	Q4-U06
 Q4-U06	BLOCKED	379a55250238146ee68a2834837780ffbc2da7b3	windows	cmd/bypass-updater	updater.rollback; A→B→A	-	реальная подмена бинарников — адаптер фазы H и VM; симуляция покрыта	Q4-U07
 Q4-U07	BLOCKED	379a55250238146ee68a2834837780ffbc2da7b3	windows	cmd/bypass-updater	прерывание фаз; cleanup_pending	-	реальная подмена бинарников — адаптер фазы H и VM; журнал/компенсация покрыты (install journal tests)	Q4-U08
-Q4-U08	VERIFIED	379a55250238146ee68a2834837780ffbc2da7b3	windows	internal/update/policy; internal/update/recovery	расписание; тестовые часы; исторические U05/U09	TestSchedulerAuto/NoCatchUpStorm/OfflineDefer/ManualAndSession; recovery TestDecideCommittedNotInterrupted; install replay	Q4-T01
+Q4-U08	VERIFIED	379a55250238146ee68a2834837780ffbc2da7b3	windows	internal/update/policy; internal/update/recovery	расписание; тестовые часы; исторические U05/U09	TestSchedulerAuto/NoCatchUpStorm/OfflineDefer/ManualAndSession; recovery TestDecideCommittedNotInterrupted; install replay		Q4-T01
 Q4-T01	VERIFIED	28b757655d31b8518fa4abc3c7de1624d76b46d2	windows	cmd/devcheck/main.go	arch/parity/contracts/smoke/recovery/bench/package/acceptance	подкоманды тест-групп через go test; все pass локально	-	Q4-T02
 Q4-T02	VERIFIED	28b757655d31b8518fa4abc3c7de1624d76b46d2	windows	internal/daemon/quality_test.go	race; горутины; дескрипторы	TestDaemonNoGoroutineLeak; CI race (Linux)	race локально без cgo — CI	Q4-T03
 Q4-T03	VERIFIED	28b757655d31b8518fa4abc3c7de1624d76b46d2	windows	internal/daemon/quality_test.go; internal/storage/growth_bench_test.go	измерения задержек и ресурсов	BenchmarkDispatchLatency; BenchmarkFindOperation	-	Q4-T04
@@ -53,3 +53,48 @@ Q4-K01	VERIFIED	28b757655d31b8518fa4abc3c7de1624d76b46d2	windows	docs/progress/R
 Q4-K02	BLOCKED	28b757655d31b8518fa4abc3c7de1624d76b46d2	windows	packaging	установленный комплект в VM	-	нет VM	Q4-K03
 Q4-K03	VERIFIED	28b757655d31b8518fa4abc3c7de1624d76b46d2	windows	README.md; docs/api.md; docs/architecture.md	документация и ссылки	обновлены под 27 обработчиков; ссылки на READINESS/CORE-ACCEPTANCE	-	Q4-K04
 Q4-K04	VERIFIED	28b757655d31b8518fa4abc3c7de1624d76b46d2	windows	docs/progress/CORE-ACCEPTANCE.md	решение о передаче	готово к интеграции Omarchy/Tray; ограничения (VM) зафиксированы	-	-
+F0-01	VERIFIED	8d5e41468161d25775648728820688f1df53995c	windows	git; docs/progress	git fetch; rev-list --left-right --count; merge-base --is-ancestor	HEAD=8d5e414=origin/Go-migration; ff-only 0/3; ancestry ok; untracked preserved	-	F0-02
+F0-02	VERIFIED	8d5e41468161d25775648728820688f1df53995c	windows	go.mod; .github/workflows	set A: gofmt index; go vet; devcheck; go test ./...; integration	go1.27.4 win/amd64 CGO=0; set A green; CI 49554270001+49554270006 success; autocrlf=true index LF	-	F0-03
+F0-03	ACTIVE	8d5e41468161d25775648728820688f1df53995c	windows	docs/progress/QWEN4-FINISH.md; docs/progress/tasks.tsv; docs/progress/NEXT.md	field count; duplicate IDs; commit+push; both workflows	-	-	F0-04
+F0-04	TODO	8d5e41468161d25775648728820688f1df53995c	linux;windows	contracts/ipc/v1; internal/daemon; docs/progress/READINESS.md	method trace schema->handler->effect; parity recount; READINESS update	-	-	F1-01
+F1-01	TODO	8d5e41468161d25775648728820688f1df53995c	linux;windows	internal/daemon; internal/storage	two writers same revision; STALE_REVISION; second daemon instance	-	-	F1-02
+F1-02	TODO	8d5e41468161d25775648728820688f1df53995c	linux;windows	internal/kernel/recovery; internal/storage	JSONL truncation; Sync/Rename failure; crash after effect	-	-	F1-03
+F1-03	TODO	8d5e41468161d25775648728820688f1df53995c	linux;windows	internal/kernel/jobs; internal/storage	8th/9th request; BUSY retry; daemon restart mid-job; journal cleanup	-	-	F1-04
+F1-04	TODO	8d5e41468161d25775648728820688f1df53995c	linux;windows	internal/daemon/settings.go; internal/domain/secrets	mixed patch; nested maps; synthetic secret markers absent from responses	-	-	F1-05
+F1-05	TODO	8d5e41468161d25775648728820688f1df53995c	linux;windows	internal/daemon/connection.go; internal/protocol	both endpoints; slow reader; channel overflow; stale cursor; resync	-	-	F1-06
+F1-06	TODO	8d5e41468161d25775648728820688f1df53995c	linux;windows	internal/storage; docs/adr/ADR-020-storage-format.md	search at 1/5/10/30/100k records; compaction; startup cost	-	-	F2-01
+F2-01	TODO	8d5e41468161d25775648728820688f1df53995c	linux;windows	internal/migration; testdata	fixtures empty/full/mixed/corrupt/newer-format	-	-	F2-02
+F2-02	TODO	8d5e41468161d25775648728820688f1df53995c	linux;windows	internal/migration; cmd/bypass-ctl	analyze writes nothing; stale plan rejected before first write	-	-	F2-03
+F2-03	TODO	8d5e41468161d25775648728820688f1df53995c	linux;windows	internal/kernel/transfer; internal/daemon/data.go	backup+manifest; atomic activation under lock; second import no duplicates	-	-	F2-04
+F2-04	TODO	8d5e41468161d25775648728820688f1df53995c	linux;windows	internal/kernel/transfer; internal/migration	failure points; restore old version readable by compatible reader	-	-	F2-05
+F2-05	TODO	8d5e41468161d25775648728820688f1df53995c	linux;windows	internal/kernel/transfer; internal/daemon	export->clean profile->import->apply->restart; failure before commit	-	-	F2-06
+F2-06	TODO	8d5e41468161d25775648728820688f1df53995c	linux;windows	internal/kernel/subscriptions; internal/domain/links	catalog limits; catalog_rev/expected_config_rev; group rules N09	-	-	F2-07
+F2-07	TODO	8d5e41468161d25775648728820688f1df53995c	linux;windows	contracts/parity.tsv; docs/progress/parity-evidence.tsv	recount matrix; map each row to test or reason	-	-	F3-01
+F3-01	TODO	8d5e41468161d25775648728820688f1df53995c	linux;windows	tests/system; tests/integration	VM stand inventory; snapshot restore check	-	-	F3-02
+F3-02	TODO	8d5e41468161d25775648728820688f1df53995c	linux;windows	internal/platform/contract.go; internal/platform/simulator.go	RunContractSuite failures before/during/after action	-	-	F3-03
+F3-03	TODO	8d5e41468161d25775648728820688f1df53995c	linux;windows	internal/platform; internal/daemon	user vs privileged actions; session identity; typed ops only	-	-	F3-04
+F3-04	TODO	8d5e41468161d25775648728820688f1df53995c	linux;windows	internal/platform/linux	Omarchy VM: proxy/autostart/service apply+revert; outside daemon process	-	-	F3-05
+F3-05	TODO	8d5e41468161d25775648728820688f1df53995c	linux;windows	internal/platform/windows	Tray: user/service sessions; foreign settings preserved; reboot	-	-	F3-06
+F3-06	TODO	8d5e41468161d25775648728820688f1df53995c	linux;windows	internal/kernel/leases; internal/kernel/reconcile	PID reuse; stale marker; second instance; external change conflict	-	-	F4-01
+F4-01	TODO	8d5e41468161d25775648728820688f1df53995c	linux;windows	internal/daemon; internal/supervisor	state machine transitions; capability before start; idle has no worker	-	-	F4-02
+F4-02	TODO	8d5e41468161d25775648728820688f1df53995c	linux;windows	internal/daemon/connection.go	start to observed result; double start; cancel; rollback on failure	-	-	F4-03
+F4-03	TODO	8d5e41468161d25775648728820688f1df53995c	linux;windows	internal/daemon/connection.go; internal/supervisor	stop/restart; TestHosted/Lifecycle kept; PID/health/events consistent	-	-	F4-04
+F4-04	TODO	8d5e41468161d25775648728820688f1df53995c	linux;windows	internal/daemon/connection.go; internal/kernel/reconcile	profile/node switch during session; stale selection rejected	-	-	F4-05
+F4-05	TODO	8d5e41468161d25775648728820688f1df53995c	linux;windows	internal/daemon/checks.go; internal/domain/policy/panic.go	panic.disable_all partial failure; repeat same ID; OS confirms stop	-	-	F4-06
+F4-06	TODO	8d5e41468161d25775648728820688f1df53995c	linux;windows	internal/daemon/connection.go; internal/kernel/recovery	client loss per phase; kernel restart with pending intents	-	-	F5-01
+F5-01	TODO	8d5e41468161d25775648728820688f1df53995c	linux;windows	cmd/bypass-updater; internal/daemon/updater.go	two clients two instances; updater alive with core down; policy consistent	-	-	F5-02
+F5-02	TODO	8d5e41468161d25775648728820688f1df53995c	linux;windows	packaging/manifest.go; cmd/bypass-updater	builds A/B/C with build IDs; install A outside checkout	-	-	F5-03
+F5-03	TODO	8d5e41468161d25775648728820688f1df53995c	linux;windows	internal/update/verify; internal/update/install	signature chain; archive checks; tamper between check and activate	-	-	F5-04
+F5-04	TODO	8d5e41468161d25775648728820688f1df53995c	linux;windows	internal/update/maintenance; internal/daemon/updater.go	prepare agreement; two clients; abort before switch; interrupted prepare	-	-	F5-05
+F5-05	TODO	8d5e41468161d25775648728820688f1df53995c	linux;windows	internal/update/install; cmd/bypass-updater	real B over A on VM; fallback to verified A	-	-	F5-06
+F5-06	TODO	8d5e41468161d25775648728820688f1df53995c	linux;windows	internal/update/recovery; internal/update/install	A->B->A; repeat command; data compatibility with old reader	-	-	F5-07
+F5-07	TODO	8d5e41468161d25775648728820688f1df53995c	linux;windows	internal/update/install/journal.go; internal/update/recovery	U03 U05 U09 U07 N10; kill at each irreversible boundary	-	-	F5-08
+F5-08	TODO	8d5e41468161d25775648728820688f1df53995c	linux;windows	internal/update/policy; cmd/bypass-updater	manual/auto; fake clock; 20 concurrent checks; single scheduler	-	-	F6-01
+F6-01	TODO	8d5e41468161d25775648728820688f1df53995c	linux;windows	tests/system/process_test.go; .github/workflows/process-tests.yml	keep four TestHosted; add worker-failure/race/stale-client scenarios	-	-	F6-02
+F6-02	TODO	8d5e41468161d25775648728820688f1df53995c	linux;windows	tests/system; internal/testkit	VM snapshot controller; guest agent; explicit VM mode only	-	-	F6-03
+F6-03	TODO	8d5e41468161d25775648728820688f1df53995c	linux;windows	tests/system	100 start/stop cycles; 20 concurrent; 1000 status; 8h soak	-	-	F6-04
+F6-04	TODO	8d5e41468161d25775648728820688f1df53995c	linux;windows	tests/system; docs/progress	cold/warm start; PSS/private bytes; CPU IPC percentiles	-	-	F7-01
+F7-01	TODO	8d5e41468161d25775648728820688f1df53995c	linux;windows	tests/integration; internal/client; cmd/bypass-ctl	two external consumers; old/new client combos; no internal imports	-	-	F7-02
+F7-02	TODO	8d5e41468161d25775648728820688f1df53995c	linux;windows	docs/api.md; docs/architecture.md; README.md	GUI function path table; docs vs actual installed responses	-	-	F8-01
+F8-01	TODO	8d5e41468161d25775648728820688f1df53995c	linux;windows	docs/progress; contracts/parity.tsv	clean checkout rerun; no secrets/binaries/logs in index	-	-	F8-02
+F8-02	TODO	8d5e41468161d25775648728820688f1df53995c	linux;windows	docs/progress/READINESS.md; docs/progress/NEXT.md; docs/progress/CORE-ACCEPTANCE.md	three decisions: prototypes/integration/release	-	-	-
