@@ -1,9 +1,57 @@
 package policy
 
 import (
+	"sync"
 	"testing"
 	"time"
 )
+
+// TestSchedulerConcurrentChecks — F5-08: 20 одновременных запросов —
+// один полёт проверки (объединение совпадающих).
+func TestSchedulerConcurrentChecks(t *testing.T) {
+	s := NewScheduler(Policy{Mode: ModeAuto, Interval: time.Hour})
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	started := 0
+	for range 20 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if s.BeginCheck() {
+				mu.Lock()
+				started++
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	if started != 1 {
+		t.Errorf("запущено проверок = %d, хотим 1", started)
+	}
+	if !s.InFlight() {
+		t.Error("проверка не в полёте")
+	}
+}
+
+// TestSchedulerPolicyChangeDuringCheck — F5-08: смена политики во время
+// проверки; изменение часов назад не запускает проверку.
+func TestSchedulerPolicyChangeDuringCheck(t *testing.T) {
+	s := NewScheduler(Policy{Mode: ModeAuto, Interval: time.Hour})
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	s.BeginCheck()
+	s.SetPolicy(Policy{Mode: ModeManual, Interval: 2 * time.Hour})
+	if s.Due(now.Add(time.Hour), true) {
+		t.Error("manual-режим: Due сработала")
+	}
+	s.EndCheck(now, true)
+	if s.Due(now.Add(-time.Hour), true) {
+		t.Error("часы назад: Due сработала")
+	}
+	s.SetPolicy(Policy{Mode: ModeAuto, Interval: time.Hour})
+	if !s.Due(now.Add(time.Hour), true) {
+		t.Error("auto после интервала: Due не сработала")
+	}
+}
 
 func TestSchedulerAuto(t *testing.T) {
 	s := NewScheduler(Policy{Mode: ModeAuto, Interval: time.Hour})

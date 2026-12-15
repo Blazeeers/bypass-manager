@@ -146,3 +146,35 @@ func TestUpdateTransaction(t *testing.T) {
 		t.Errorf("после отмены транзакция в состоянии: %v", data["update_transaction"])
 	}
 }
+
+// TestUpdateTransactionInterruptParams — F5-04: повтор prepare с изменённым
+// разрешением на прерывание отклоняется (согласование сеанса); завершённая
+// транзакция не блокирует следующую.
+func TestUpdateTransactionInterruptParams(t *testing.T) {
+	s, err := NewServer(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, e := s.dispatch("core.prepare_update", map[string]any{"transaction_id": "tx-i", "allow_interrupt": true}); e != nil {
+		t.Fatal(e)
+	}
+	// Повтор с изменёнными параметрами — конфликт (согласование не пройдено).
+	if _, e := s.dispatch("core.prepare_update", map[string]any{"transaction_id": "tx-i", "allow_interrupt": false}); e == nil || e.Kind != protocol.KindOperationConflict {
+		t.Errorf("prepare с изменённым allow_interrupt = %v, хотим OPERATION_CONFLICT", e)
+	}
+	// Тот же запрос — already (согласование совпадает).
+	out, e := s.dispatch("core.prepare_update", map[string]any{"transaction_id": "tx-i", "allow_interrupt": true})
+	if e != nil {
+		t.Fatal(e)
+	}
+	if out["already"] != true {
+		t.Errorf("повтор с теми же параметрами = %v, хотим already", out)
+	}
+	// Завершённая транзакция не блокирует следующую.
+	if _, e := s.dispatch("core.commit_update", map[string]any{"transaction_id": "tx-i"}); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := s.dispatch("core.prepare_update", map[string]any{"transaction_id": "tx-next"}); e != nil {
+		t.Errorf("следующая prepare после commit: %v", e)
+	}
+}
