@@ -95,6 +95,41 @@ JSON. Источник истины — [contracts/ipc/v1/](../contracts/ipc/v1/
 правам/конфликту отличим от транспортного сбоя (G01).
 
 
+## GUI-пути (карта действий, F7-02)
+
+Действие пользователя → метод API → возможность → ожидание → событие → ошибка → восстановление.
+Передача интерфейсного контракта и готовность реальных GUI — отдельные статусы: таблица описывает
+путь, который GUI будет использовать; реализация GUI и платформенные адаптеры ОС — будущие этапы (F3/F7).
+
+| Действие GUI | Метод API | Возможность | Ожидание | Событие | Ошибка | Восстановление |
+|---|---|---|---|---|---|---|
+| Подключить VPN | connection.start | connection.control | status=running | сессия/задание | BUSY, STALE_REVISION | повтор со свежей ревизией |
+| Отключить VPN | connection.stop | connection.control | status=stopped | сессия | STALE_REVISION | повтор |
+| Перезапустить VPN | connection.restart | connection.control | status=running (новый worker) | сессия | BUSY, STALE_REVISION | повтор |
+| Выбор сервера | connection.select | connection.select | active_node | выбор | INVALID_REQUEST, STALE_REVISION | свежий catalog_rev |
+| Лучший сервер пробой | checks.run → connection.select | checks, connection.select | probe → узел → выбор | задание | BUSY, OUTCOME_UNKNOWN | operations.get / jobs.cancel |
+| Применение профиля | profiles.apply | profiles | active_profile | профиль | INVALID_PARAMS, STALE_REVISION | повтор |
+| Создание/правка/удаление профиля | settings.patch (profiles) | settings | список профилей | профиль | OPERATION_CONFLICT, STALE_REVISION | повтор |
+| Экспорт/импорт настроек | transfer/fs (библиотека) | — | файл переноса | — | — | будущий API-путь |
+| Health-проверка / проверка цели | checks.run | checks | job_id | задание | BUSY, OUTCOME_UNKNOWN | operations.get, jobs.cancel |
+| Аварийная остановка | panic.disable_all | panic | надзор остановлен | сессия | — | повтор безопасен |
+| Проверка обновлений | updater.check | update | checked/version | — | VERIFY_FAILED | перенос по расписанию |
+| Обновление приложения | updater.install | update | — | — | FEATURE_UNAVAILABLE | будущий backend (фаза H/VM) |
+| Системный прокси / автозапуск / TUN / zapret / Telegram | settings.patch (ключи конфигурации) / платформенный адаптер | settings / platform | изменение конфигурации | конфигурация | STALE_REVISION | повтор |
+| Мастер онбординга | transfer wizard FSM (библиотека) | — | шаг мастера | — | — | будущий API-путь |
+
+Различия ОС: системный прокси, автозапуск, TUN и управление службой — платформенные адаптеры
+(Linux: пользовательская сессия/systemd; Windows: пользовательская и служебная сессии, реестр).
+Порты и контракт — `internal/platform` (Table H01); продакшн-бэкенды ОС подключаются на VM (F3-04/F3-05).
+Демон не содержит правил конкретной ОС (depguard): платформенные действия идут через порты, а не через API-методы ядра.
+
+Владение запуском: ядро (`bypass-manager serve`) и обновлятор (`bypass-updater serve`) — отдельные
+процессы с отдельными endpoint'ами (`<профиль>/endpoint.json` и `<профиль>/updater/endpoint.json`).
+Обнаружение endpoint: чтение файла из каталога профиля; токен — из endpoint.json (локальный транспорт).
+Диапазон версий: клиент передаёт `api_versions`, демон выбирает общую в `[1..supportedAPI]`.
+Переподключение: потеря события → `RESYNC_REQUIRED` → повторный снимок (`state.get`) → подписка с `after_seq`;
+SDK `ResumeEvents` поддерживает сохранённый `instance_id`.
+
 ## Ограничения и проверка после аудита 8f90865
 
 - `settings.patch` принимает непустое подмножество полей `mode` и `api_key` (строки), `profiles` (список объектов с уникальным непустым строковым id и необязательным строковым name), `catalog` (объект с неотрицательной целой rev и списком nodes того же формата). Неизвестное поле отклоняет весь запрос. Служебные поля недоступны для записи через настройки. Снимок отдаёт разрешённые поля с рекурсивным маскированием.
