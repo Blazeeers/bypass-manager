@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"sort"
 	"sync"
 	"syscall"
 	"time"
@@ -351,13 +352,23 @@ func (s *Server) handleHello(params map[string]any) (map[string]any, *protocol.E
 			apiVersion = v
 		}
 	}
+	// Возможности: реестр ядра (подключённые модули) + реестр методов
+	// (семейства, связанные с готовыми компонентами: state.read, jobs,
+	// events). Системные возможности (connection.control/checks/panic/
+	// update) не объявляются до подключения адаптеров (Python-эталон,
+	// аудит D05): CapabilitiesFor их исключает.
 	available := map[string]bool{}
 	for _, cap := range s.kernel.Capabilities() {
 		available[cap] = true
 	}
-	// Без подключённых исполнителей capabilities реестра ядра достаточно;
-	// системные возможности (connection.control/checks/panic/update) не
-	// объявляются до подключения адаптеров (Python-эталон, аудит D05).
+	for _, cap := range CapabilitiesFor("core") {
+		available[cap] = true
+	}
+	caps := make([]string, 0, len(available))
+	for cap := range available {
+		caps = append(caps, cap)
+	}
+	sort.Strings(caps)
 	required, _ := params["required"].([]any)
 	var missing []string
 	for _, r := range required {
@@ -380,7 +391,7 @@ func (s *Server) handleHello(params map[string]any) (map[string]any, *protocol.E
 		"instance_id":     s.instanceID,
 		"data_schema":     protocol.DataSchema,
 		"snapshot_schema": protocol.SnapshotSchema,
-		"capabilities":    s.kernel.Capabilities(),
+		"capabilities":    caps,
 		"mode":            "ready",
 	}, nil
 }

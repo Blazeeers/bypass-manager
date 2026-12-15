@@ -68,7 +68,11 @@ func runWorkerHelper(mode string) {
 	case "hang":
 		send(map[string]any{"type": TypeReady, "v": ProtocolVersion})
 		_ = readRun()
-		select {} // висим навсегда — Runner обязан убить по пределу
+		// Висим навсегда — Runner обязан убить по пределу. НЕ select{}:
+		// select{} во всех гортинах сна ловится deadlock-детектором
+		// рантайма (exit 2), и помощник умирал бы сам, не дождавшись
+		// предела; таймер держит рантайм бодрствующим.
+		time.Sleep(100 * 365 * 24 * time.Hour)
 	case "crash":
 		send(map[string]any{"type": TypeReady, "v": ProtocolVersion})
 		_ = readRun()
@@ -85,8 +89,11 @@ func helperRunner(mode string, runTimeout time.Duration) *Runner {
 		Env:          []string{"WORKER_TEST_MODE=" + mode},
 		ReadyTimeout: time.Second,
 		RunTimeout:   runTimeout,
-		StderrLimit:  4096,
-		Generation:   7,
+		// Зависший помощник не завершается сам: shutdown убивает его по
+		// пределу; короткий предел, чтобы Run вернулся быстро.
+		ShutdownTimeout: 500 * time.Millisecond,
+		StderrLimit:     4096,
+		Generation:      7,
 	})
 }
 

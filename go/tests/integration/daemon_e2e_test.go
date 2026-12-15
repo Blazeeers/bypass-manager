@@ -1,0 +1,170 @@
+package integration
+
+import (
+	"context"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/Blazeeers/bypass-manager/go/internal/client"
+	"github.com/Blazeeers/bypass-manager/go/internal/daemon"
+	"github.com/Blazeeers/bypass-manager/go/internal/protocol"
+	"github.com/Blazeeers/bypass-manager/go/internal/storage"
+)
+
+func startServer(t *testing.T) (*daemon.Server, string) {
+	t.Helper()
+	dir := t.TempDir()
+	srv, err := daemon.NewServer(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(srv.Stop)
+	return srv, dir
+}
+
+func dial(t *testing.T, dir string) *client.Client {
+	t.Helper()
+	c, err := client.Dial(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close() })
+	return c
+}
+
+// TestDaemonEndToEnd — полная композиция: демон+транспорт+протокол+клиент.
+// Жизненный цикл: запуск → hello (токен) → health → state → jobs →
+// operations → events → остановка.
+func TestDaemonEndToEnd(t *testing.T) {
+	srv, dir := startServer(t)
+	c := dial(t, dir)
+	token := c.Token(dir)
+
+	hello, perr := c.Hello("integration", "1.0", protocol.ChannelCommands, token)
+	if perr != nil {
+		t.Fatalf("hello: %v", perr)
+	}
+	if hello["api_version"] == nil || hello["instance_id"] != srv.InstanceID() {
+		t.Errorf("hello: %v", hello)
+	}
+	caps, _ := hello["capabilities"].([]any)
+	if len(caps) == 0 {
+		t.Errorf("capabilities пусты: %v", hello["capabilities"])
+	}
+
+	health, perr := c.Call("core.health", nil)
+	if perr != nil {
+		t.Fatalf("health: %v", perr)
+	}
+	if health["status"] != "ok" {
+		t.Errorf("health status = %v", health["status"])
+	}
+	readiness, _ := health["readiness"].(map[string]any)
+	if readiness["storage"] != true {
+		t.Errorf("readiness.storage = %v", readiness["storage"])
+	}
+
+	if _, perr := c.Call("state.get", nil); perr != nil {
+		t.Errorf("state.get: %v", perr)
+	}
+	jobsList, perr := c.Call("jobs.list", nil)
+	if perr != nil {
+		t.Errorf("jobs.list: %v", perr)
+	} else if fmt.Sprint(jobsList["count"]) != "0" {
+		t.Errorf("jobs.list count = %v", jobsList["count"])
+	}
+	if _, perr := c.Call("operations.get", nil); perr != nil {
+		t.Errorf("operations.get: %v", perr)
+	}
+	sub, perr := c.Call("events.subscribe", map[string]any{"after_seq": 0})
+	if perr != nil {
+		t.Errorf("events.subscribe: %v", perr)
+	} else if sub["subscribed"] != true {
+		t.Errorf("events.subscribe: %v", sub)
+	}
+
+	// Неизвестный метод — METHOD_NOT_FOUND.
+	_, perr = c.Call("nope.nope", nil)
+	if perr == nil || perr.Kind != protocol.KindMethodNotFound {
+		t.Errorf("неизвестный метод: %v", perr)
+	}
+	// Метод без системного адаптера — FEATURE_UNAVAILABLE (фаза H).
+	_, perr = c.Call("connection.start", nil)
+	if perr == nil || perr.Kind != protocol.KindFeatureUnavailable {
+		t.Errorf("connection.start: %v", perr)
+	}
+	// Битые параметры — INVALID_PARAMS (обязательное поле hello).
+	_, perr = c.Call("core.hello", map[string]any{"client": "x"})
+	if perr == nil || perr.Kind != protocol.KindInvalidParams {
+		t.Errorf("битый hello: %v", perr)
+	}
+}
+
+// TestDaemonProfileLock — второй демон на том же профиле не стартует.
+func TestDaemonProfileLock(t *testing.T) {
+	_, dir := startServer(t)
+	second, err := daemon.NewServer(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := second.Start(); err == nil {
+		second.Stop()
+		t.Error("второй демон на занятом профиле должен отказывать")
+	}
+}
+
+// TestDaemonTokenAuth — неверный токен локального сеанса отклоняется.
+func TestDaemonTokenAuth(t *testing.T) {
+	_, dir := startServer(t)
+	c := dial(t, dir)
+	token := c.Token(dir)
+	if token == "" {
+		t.Skip("транспорт без токена (unix)")
+	}
+	_, perr := c.Hello("integration", "1.0", protocol.ChannelCommands, "чужой-токен")
+	if perr == nil || perr.Kind != protocol.KindPermissionDenied {
+		t.Errorf("чужой токен: %v", perr)
+	}
+}
+
+// TestDaemonStorageComposition — запись в хранилище отражается в state.get.
+func TestDaemonStorageComposition(t *testing.T) {
+	srv, dir := startServer(t)
+	st, err := srv.Store().Save(func(st *storage.State) {
+		st.Data["integration_key"] = "integration_value"
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := dial(t, dir)
+	got, perr := c.Call("state.get", nil)
+	if perr != nil {
+		t.Fatalf("state.get: %v", perr)
+	}
+	data, _ := got["data"].(map[string]any)
+	if data["integration_key"] != "integration_value" {
+		t.Errorf("state.get data = %v", got["data"])
+	}
+	if got["revision"] == nil {
+		t.Errorf("revision пуст: %v", got)
+	}
+	_ = st
+}
+
+// TestSDKDaemonDown — клиент при недоступном демоне: связная ошибка,
+// без висящих запросов (SDK повторяет идемпотентные и сдаётся).
+func TestSDKDaemonDown(t *testing.T) {
+	dir := t.TempDir() //endpoint.json не создан — демон не запущен
+	sdk := client.NewSDK(dir)
+	defer sdk.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_, perr := sdk.Call(ctx, "core.health", nil)
+	if perr == nil {
+		t.Error("клиент при мёртвом демоне должен возвращать ошибку")
+	}
+}

@@ -40,6 +40,21 @@ const (
 	StatusReconciling // результат неизвестен — требует сверки, не повторять вслепую
 )
 
+// String — имя статуса (совпадает со строками журнала recovery.OpRecord).
+func (s Status) String() string {
+	switch s {
+	case StatusPending:
+		return "pending"
+	case StatusApplied:
+		return "applied"
+	case StatusConflict:
+		return "conflict"
+	case StatusReconciling:
+		return "reconciling"
+	}
+	return "unknown"
+}
+
 // Record — запись журнала операций.
 type Record struct {
 	Key          Key

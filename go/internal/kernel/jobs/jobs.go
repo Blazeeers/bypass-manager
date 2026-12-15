@@ -89,6 +89,17 @@ func (j *Job) MarkIrreversible() {
 	j.mu.Unlock()
 }
 
+// SetResult — результат работы (например, отчёт worker'а); читается
+// терминальным владельцем при завершении. После терминального состояния
+// игнорируется: терминальный результат пишет один владелец.
+func (j *Job) SetResult(result map[string]any) {
+	j.mu.Lock()
+	if !j.terminalSet {
+		j.result = result
+	}
+	j.mu.Unlock()
+}
+
 // State — текущее состояние.
 func (j *Job) State() State {
 	j.mu.Lock()
@@ -169,22 +180,26 @@ func (q *Queue) Submit(class string, work func(ctx context.Context, j *Job) erro
 		j.state = StateRunning
 		j.mu.Unlock()
 		err := work(ctx, j)
-		// Терминальный результат — один владелец (горутина работы).
+		// Терминальный результат — один владелец (горутина работы); результат
+		// работы забирается здесь (SetResult до терминального состояния).
+		j.mu.Lock()
+		result := j.result
+		j.mu.Unlock()
 		switch {
 		case err == nil:
-			j.setTerminal(StateSucceeded, nil, nil)
+			j.setTerminal(StateSucceeded, result, nil)
 		case errors.Is(err, context.Canceled) && !j.isIrreversible():
-			j.setTerminal(StateCancelled, nil, err)
+			j.setTerminal(StateCancelled, result, err)
 		case j.isIrreversible():
 			// После точки необратимости — фактический итог (нужна сверка при
 			// неопределённости).
 			if err != nil {
-				j.setTerminal(StateNeedsReconciliation, nil, err)
+				j.setTerminal(StateNeedsReconciliation, result, err)
 			} else {
-				j.setTerminal(StateSucceeded, nil, nil)
+				j.setTerminal(StateSucceeded, result, nil)
 			}
 		default:
-			j.setTerminal(StateFailed, nil, err)
+			j.setTerminal(StateFailed, result, err)
 		}
 		q.mu.Lock()
 		q.byClass[class]--

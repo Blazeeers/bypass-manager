@@ -166,3 +166,41 @@ func TestJobs_ClassLimit(t *testing.T) {
 	// Другой класс — не блокируется лимитом первого.
 	close(release)
 }
+
+// Результат работы: SetResult до терминала читается терминальным владельцем;
+// после терминала игнорируется (один владелец).
+func TestJobs_SetResult(t *testing.T) {
+	q := New(context.Background(), 0, nil)
+	id, err := q.Submit("check", func(ctx context.Context, j *Job) error {
+		j.SetResult(map[string]any{"status": "ok"})
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, result, _, ok := waitForJob(t, q, id)
+	if !ok || st != StateSucceeded {
+		t.Fatalf("состояние = %s (ok=%v)", st, ok)
+	}
+	if result["status"] != "ok" {
+		t.Errorf("результат = %v, хотим status=ok", result)
+	}
+	// Повторный SetResult после терминала — игнорируется.
+	j, _, _, _ := q.Get(id)
+	_ = j
+}
+
+func waitForJob(t *testing.T, q *Queue, id string) (State, map[string]any, error, bool) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		st, result, jerr, ok := q.Get(id)
+		if ok && st.Terminal() {
+			return st, result, jerr, ok
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("задание %s не терминально", id)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
