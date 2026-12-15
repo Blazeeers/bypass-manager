@@ -8,6 +8,8 @@
 - Чистый клон: `C:\Users\Egor Egorov\bypass-manager-deepseek` (прежний каталог с чужими неотслеживаемыми файлами не тронут).
 - Стенд: на хосте нет доступного гипервизора (ни Hyper-V/VirtualBox/VMware, ни WSL), запрос Hyper-V требует повышения прав. Гостевые проверки заблокированы; DS0-03 и зависящие от VM карточки сохраняют отдельные отметки Windows/Linux.
 - Контур A на a2c817b (Windows, Go 1.27.4, CGO выключен): vet, build, devcheck arch/contracts/parity/smoke, unit-тесты (включая TestReview/TestImport/TestReconcileFailure ×3) и integration-тесты — успешно. `gofmt -l .` помечает все 177 файлов только из-за CRLF рабочего дерева (autocrlf=true); формат проверяется Linux CI.
+- Коммит DS0-01 `1bea9ecbdeea1a54869d7ed04e84f4cea905b160`: CI Go CI https://github.com/Blazeeers/bypass-manager/actions/runs/49578369039 и Process tests https://github.com/Blazeeers/bypass-manager/actions/runs/49578369070 — success.
+- DS0-02 — [DEEPSEEK-TRACE.md](DEEPSEEK-TRACE.md): продакшн-граф бинарников, путь каждого IPC-метода (клиент → обработчик → исполнитель → эффект → пробел), список пакетов, достижимых только тестами, разбиение пробелов по исходным ID и конечные критерии. Вывод: migration, transfer/fs, subscriptions, leases, reconcile, recovery, domain/* и platform/* не вызываются из установленной программы; connection.start/stop/restart/panic меняют только JSON-состояние; updater.install/rollback — FEATURE_UNAVAILABLE. Следующая карточка — DS4-01 (разделение готовности и запрет ложного сеанса на пустом профиле), затем DS1/DS2.
 
 ## После проверки d90c254
 
