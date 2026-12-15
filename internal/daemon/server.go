@@ -98,7 +98,9 @@ type Server struct {
 	// sessionExecutor — DI-точка исполнительного процесса сеанса (QR07):
 	// подключается cmd до Start; nil — исполнитель не подключён.
 	sessionExecutor SessionExecutor
-	executorMu      sync.Mutex
+	// executorReaper — порт возврата owned-ресурса после аварии (QR08).
+	executorReaper ExecutorReaper
+	executorMu     sync.Mutex
 }
 
 // SetLogger устанавливает журнал событий (B04.1: зависимости передаются
@@ -347,6 +349,15 @@ func (s *Server) Start() error {
 		if err := s.reconcileConnectionStatus(); err != nil {
 			lock.Release()
 			return fmt.Errorf("сверка состояния сеанса: %w", err)
+		}
+		// QR08: возврат owned-ресурса исполнителя после аварии (чужой процесс
+		// не затрагивается; без порта возврата ресурс не трогаем).
+		if reclaimed, conflict := s.reconcileOwnedExecutor(); reclaimed > 0 || conflict {
+			code := observability.CodeOK
+			if conflict {
+				code = observability.CodeConflict
+			}
+			s.emit(observability.Event{OperationID: "executor-reconcile", ModuleID: "daemon", Generation: 1, ResultCode: code}, "executor.owned_reconciled")
 		}
 	}
 	// Очистка журнала при старте (Q4-D05): сбой очистки не мешает запуску —
@@ -988,23 +999,23 @@ func join(items []string) string {
 // Журнал (observability.Logger) строится в main и передаётся явно (B04.1);
 // nil допустим — событийная запись тогда отключена.
 func Run(dataDir string, log *observability.Logger) error {
-	return runService(dataDir, log, false, nil, nil)
+	return runService(dataDir, log, false, nil, nil, nil)
 }
 
 // RunWithProbe запускает демон с подключённым ОС-адаптером (DI из cmd).
 func RunWithProbe(dataDir string, log *observability.Logger, probe PlatformProbe) error {
-	return runService(dataDir, log, false, probe, nil)
+	return runService(dataDir, log, false, probe, nil, nil)
 }
 
-// RunWithExecutor запускает демон с ОС-адаптером и исполнительным процессом
-// сеанса (DI из cmd, QR07).
-func RunWithExecutor(dataDir string, log *observability.Logger, probe PlatformProbe, executor SessionExecutor) error {
-	return runService(dataDir, log, false, probe, executor)
+// RunWithExecutor запускает демон с ОС-адаптером, исполнительным процессом
+// сеанса и портом возврата owned-ресурса (DI из cmd, QR07/QR08).
+func RunWithExecutor(dataDir string, log *observability.Logger, probe PlatformProbe, executor SessionExecutor, reaper ExecutorReaper) error {
+	return runService(dataDir, log, false, probe, executor, reaper)
 }
 
-func RunUpdater(dir string) error { return runService(dir, nil, true, nil, nil) }
+func RunUpdater(dir string) error { return runService(dir, nil, true, nil, nil, nil) }
 
-func runService(dataDir string, log *observability.Logger, updaterOnly bool, probe PlatformProbe, executor SessionExecutor) error {
+func runService(dataDir string, log *observability.Logger, updaterOnly bool, probe PlatformProbe, executor SessionExecutor, reaper ExecutorReaper) error {
 	server, err := NewServer(dataDir)
 	if err != nil {
 		return err
@@ -1021,6 +1032,9 @@ func runService(dataDir string, log *observability.Logger, updaterOnly bool, pro
 	}
 	if executor != nil {
 		server.SetSessionExecutor(executor)
+	}
+	if reaper != nil {
+		server.SetExecutorReaper(reaper)
 	}
 	if err := server.Start(); err != nil {
 		return fmt.Errorf("демон не запущен: %w", err)

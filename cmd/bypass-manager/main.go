@@ -49,9 +49,9 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	log := observability.New(stderr)
-	// QR07: исполнитель сеанса подключается из комплекта (доверенный
-	// бинарник, фиксированная роль engine).
-	if err := daemon.RunWithExecutor(*dataDir, log, platformProbe(), newProcessExecutor()); err != nil {
+	// QR07/QR08: исполнитель сеанса и возврат owned-ресурса после аварии
+	// подключаются из комплекта (доверенный бинарник, фиксированная роль).
+	if err := daemon.RunWithExecutor(*dataDir, log, platformProbe(), newProcessExecutor(), executorReaper(*dataDir)); err != nil {
 		fmt.Fprintln(stderr, "bypass-manager serve:", err)
 		return 1
 	}

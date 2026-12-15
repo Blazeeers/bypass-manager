@@ -4,7 +4,10 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 
 	"github.com/Blazeeers/bypass-manager/internal/protocol"
 )
@@ -16,22 +19,32 @@ import (
 // локальный порт и перенаправляет запросы к адресу узла.
 
 // ExecutorCandidate — проверенный кандидат запуска исполнителя: поколение
-// сеанса, адрес прослушивания, адрес узла и токен цепочки.
+// сеанса, адрес прослушивания, адрес узла, токен цепочки и путь маркера
+// владельца (QR08).
 type ExecutorCandidate struct {
 	Generation   int64
 	ListenAddr   string
 	UpstreamAddr string
 	Token        string
+	OwnedFile    string
 }
 
 // ExecutorStatus — наблюдаемый статус исполнителя: запуск, поколение,
-// выбранный адрес и причина отказа/деградации.
+// выбранный адрес, PID процесса и причина отказа/деградации.
 type ExecutorStatus struct {
 	Running    bool
 	Generation int64
 	ListenAddr string
+	PID        int
 	Reason     string
 }
+
+// ExecutorReaper — порт возврата owned-ресурса после аварии (QR08): демон
+// вызывает его при согласовании старта с сохранённым реестром владельца.
+// Реализация (cmd, ОС-зависимая) проверяет владение (pid + generation по
+// маркеру) и завершает только собственный процесс; чужой не затрагивает.
+// Возвращает nil при возврате/отсутствии процесса, ошибку — при конфликте.
+type ExecutorReaper func(pid int, generation int64) error
 
 // SessionExecutor — жизненный цикл исполнительного процесса:
 // Start запускает и подтверждает готовность, Stop ждёт выхода процесса
@@ -49,6 +62,51 @@ func (s *Server) SetSessionExecutor(e SessionExecutor) {
 	s.executorMu.Lock()
 	defer s.executorMu.Unlock()
 	s.sessionExecutor = e
+}
+
+// SetExecutorReaper задаёт порт возврата owned-ресурса после аварии (QR08).
+func (s *Server) SetExecutorReaper(r ExecutorReaper) {
+	s.executorMu.Lock()
+	defer s.executorMu.Unlock()
+	s.executorReaper = r
+}
+
+// ownedMarkerFile — путь маркера владельца исполнителя (пишет движок).
+func (s *Server) ownedMarkerFile() string {
+	return filepath.Join(s.dataDir, "executor-owned.json")
+}
+
+// reconcileOwnedExecutor — согласование после аварии (QR08): источник
+// истины — маркер владельца, записанный движком (эффект запуска). Если он
+// есть, процесс прежнего поколения должен быть возвращён: reaper сверяет
+// владение (pid + generation) и завершает только собственный процесс.
+// Чужой процесс не затрагивается (конфликт). Без порта возврата ресурс не
+// трогаем (непроверенная очистка запрещена). Возвращает число возвращённых
+// ресурсов и признак конфликта.
+func (s *Server) reconcileOwnedExecutor() (reclaimed int, conflict bool) {
+	raw, err := os.ReadFile(s.ownedMarkerFile())
+	if err != nil {
+		return 0, false // маркера нет — возвращать нечего
+	}
+	var marker struct {
+		Generation int64  `json:"generation"`
+		PID        int    `json:"pid"`
+		Listen     string `json:"listen"`
+	}
+	if json.Unmarshal(raw, &marker) != nil || marker.PID <= 0 {
+		return 0, false // битый маркер — не трогаем
+	}
+	s.executorMu.Lock()
+	reaper := s.executorReaper
+	s.executorMu.Unlock()
+	if reaper == nil {
+		return 0, false
+	}
+	if rerr := reaper(marker.PID, marker.Generation); rerr != nil {
+		return 0, true
+	}
+	_ = os.Remove(s.ownedMarkerFile())
+	return 1, false
 }
 
 func (s *Server) currentExecutor() SessionExecutor {
@@ -111,6 +169,7 @@ func (s *Server) confirmSessionExecutor() *protocol.Error {
 	defer cancel()
 	est, serr := ex.Start(ctx, ExecutorCandidate{
 		Generation: int64(gen), ListenAddr: "127.0.0.1:0", UpstreamAddr: upstream, Token: token,
+		OwnedFile: s.ownedMarkerFile(),
 	})
 	if serr != nil {
 		return protocol.NewError(protocol.KindBusy, "сеанс не подтверждён: исполнитель: "+serr.Error())
@@ -118,12 +177,15 @@ func (s *Server) confirmSessionExecutor() *protocol.Error {
 	if !est.Running || est.Generation != int64(gen) {
 		return protocol.NewError(protocol.KindBusy, "сеанс не подтверждён: исполнитель не готов")
 	}
+	// QR08: эффект запуска зафиксирован маркером владельца (пишет движок до
+	// кадра Ready); при аварии демон вернёт ресурс по маркеру и порту reaper.
 	return nil
 }
 
 // stopSessionExecutor — остановка исполнительного процесса (stop/restart/
 // panic): ждёт выхода процесса в пределах бюджета подтверждения. Без
 // запущенного процесса остановка не вызывается (повтор идемпотентен).
+// После выхода ресурса реестр владельца удаляется (QR08).
 func (s *Server) stopSessionExecutor() {
 	ex := s.currentExecutor()
 	if ex == nil || !ex.Status().Running {
@@ -132,6 +194,7 @@ func (s *Server) stopSessionExecutor() {
 	ctx, cancel := context.WithTimeout(context.Background(), sessionConfirmTimeout)
 	defer cancel()
 	_, _ = ex.Stop(ctx)
+	_ = os.Remove(s.ownedMarkerFile())
 }
 
 // executorHealth — наблюдаемое состояние исполнителя для health (QR07:

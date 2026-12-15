@@ -15,6 +15,7 @@ import (
 	"net/http/httputil"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 )
@@ -41,6 +42,19 @@ type Options struct {
 	Token string
 	// Version версия бинарника (сверяется родителем).
 	Version string
+	// OwnedFile путь маркера владельца (QR08): {generation, pid, listen};
+	// пишется после прослушивания до кадра Ready, демон сверяет его при
+	// согласовании после аварии. Пустой путь — маркер не пишется.
+	OwnedFile string
+}
+
+// OwnedMarker — маркер владельца исполнителя (QR08): позволяет демону
+// после аварии проверить, что процесс на порту — его собственный, и только
+// тогда вернуть ресурс. Чужой процесс (другой generation/pid) не затрагивается.
+type OwnedMarker struct {
+	Generation int64  `json:"generation"`
+	PID        int    `json:"pid"`
+	Listen     string `json:"listen"`
 }
 
 // Ready — кадр готовности исполнителя.
@@ -61,6 +75,19 @@ func Run(ctx context.Context, opts Options, stdout io.Writer) (string, error) {
 		return "", err
 	}
 	addr := ln.Addr().String()
+	// QR08: маркер владельца — до кадра Ready, атомарно (временный файл +
+	// rename). Демон сверяет его при согласовании после аварии.
+	if opts.OwnedFile != "" {
+		marker, merr := json.Marshal(OwnedMarker{Generation: opts.Generation, PID: os.Getpid(), Listen: addr})
+		if merr != nil {
+			ln.Close()
+			return "", merr
+		}
+		if merr := writeAtomic(opts.OwnedFile, marker); merr != nil {
+			ln.Close()
+			return "", merr
+		}
+	}
 	frame, err := json.Marshal(Ready{
 		Type: TypeReady, V: ProtocolVersion, Gen: opts.Generation,
 		Listen: addr, Version: opts.Version,
@@ -101,4 +128,30 @@ func RunSignal(opts Options, stdout io.Writer) (string, error) {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	return Run(ctx, opts, stdout)
+}
+
+// writeAtomic атомарно пишет данные: временный файл + rename (QR08 маркер
+// владельца не должен оставаться частичным при аварии).
+func writeAtomic(path string, data []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpName, path)
 }

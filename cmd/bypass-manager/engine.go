@@ -19,6 +19,7 @@ func runEngine(args []string, stdout, stderr io.Writer) int {
 	upstream := fs.String("upstream", "", "адрес узла (обязательно)")
 	gen := fs.Int64("gen", 0, "поколение сеанса")
 	token := fs.String("token", "", "токен цепочки (обязательно)")
+	ownedFile := fs.String("owned-file", "", "путь маркера владельца (QR08)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -32,6 +33,7 @@ func runEngine(args []string, stdout, stderr io.Writer) int {
 		Generation:   *gen,
 		Token:        *token,
 		Version:      buildinfo.Version(),
+		OwnedFile:    *ownedFile,
 	}, stdout); err != nil {
 		fmt.Fprintln(stderr, "bypass-manager engine:", err)
 		return 1

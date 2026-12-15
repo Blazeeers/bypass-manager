@@ -45,12 +45,16 @@ func (e *processExecutor) Start(ctx context.Context, cand daemon.ExecutorCandida
 	if err != nil {
 		return e.status, fmt.Errorf("доверенный бинарник: %w", err)
 	}
-	cmd := exec.Command(bin, "engine",
+	args := []string{"engine",
 		"-listen", cand.ListenAddr,
 		"-upstream", cand.UpstreamAddr,
 		"-gen", strconv.FormatInt(cand.Generation, 10),
 		"-token", cand.Token,
-	)
+	}
+	if cand.OwnedFile != "" {
+		args = append(args, "-owned-file", cand.OwnedFile)
+	}
+	cmd := exec.Command(bin, args...)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return e.status, err
@@ -98,6 +102,7 @@ func (e *processExecutor) Start(ctx context.Context, cand daemon.ExecutorCandida
 	}
 	e.status = daemon.ExecutorStatus{
 		Running: true, Generation: cand.Generation, ListenAddr: ready.Listen,
+		PID: cmd.Process.Pid,
 	}
 	return e.status, nil
 }
