@@ -263,18 +263,31 @@ func load(l lab) {
 	cmd, c := l.launch("manager")
 	pid := cmd.Process.Pid
 	_, before, h := observe(t, pid)
-	samples := make([]time.Duration, 500)
-	for i := range samples {
-		start := time.Now()
-		if l.call(c, "core.health", nil)["status"] != "ok" {
-			t.Fatal("degraded")
+	t.Logf("baseline RSS_bytes=%d handles_or_fds=%d", before, h)
+	var warm int
+	for batch := 1; batch <= 6; batch++ {
+		samples := make([]time.Duration, 500)
+		begin := time.Now()
+		for i := range samples {
+			start := time.Now()
+			if l.call(c, "core.health", nil)["status"] != "ok" {
+				t.Fatal("degraded")
+			}
+			samples[i] = time.Since(start)
 		}
-		samples[i] = time.Since(start)
-	}
-	sort.Slice(samples, func(i, j int) bool { return samples[i] < samples[j] })
-	_, after, k := observe(t, pid)
-	t.Logf("health n=500 p50=%v p95=%v p99=%v RSS_bytes=%d->%d handles_or_fds=%d->%d", samples[249], samples[474], samples[494], before, after, h, k)
-	if k > h+32 {
-		t.Fatal("unexpected handle growth")
+		mean := time.Since(begin) / time.Duration(len(samples))
+		sort.Slice(samples, func(i, j int) bool { return samples[i] < samples[j] })
+		_, after, k := observe(t, pid)
+		median := samples[249].String()
+		if samples[249] == 0 {
+			median = "below-timer-resolution"
+		}
+		t.Logf("batch=%d n=500 mean=%v p50=%s p95=%v p99=%v RSS_bytes=%d handles_or_fds=%d", batch, mean, median, samples[474], samples[494], after, k)
+		if batch == 1 {
+			warm = k
+		}
+		if k > h+32 || k > warm+16 {
+			t.Fatal("unexpected handle growth")
+		}
 	}
 }
