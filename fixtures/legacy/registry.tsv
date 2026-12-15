@@ -1,5 +1,0 @@
-# Реестр расхождений эталона (карточка A05). Формат: TSV (разделитель — табуляция).
-# id	requirement	scenario	расхождение	причина	решение
-id	requirement	scenario	divergence	cause	decision
-D-005	FMT-VLESS	vless-reality	домен не логирует: _warn_once эталона tray/xray.py отсутствует; flow без tcp отбрасывается молча	решение D-005 (docs/decisions.md): предупреждение поднимает слой сервисов	принято; Go-реализация повторяет поведение домена (молчаливый сброс flow), слой сервисов эмитирует событие
-SHARE-LINKS	FMT-VLESS	share-unsupported	неподдерживаемые схемы (hysteria2, tuic и др.) дают явную ошибку SHARE_LINK_UNSUPPORTED	надмножество схем монолита omavpn принято в ядро (D-025)	принято; Go повторяет

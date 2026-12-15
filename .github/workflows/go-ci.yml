@@ -1,10 +1,3 @@
-# Go CI — новая реализация ядра (ветка Go-migration).
-# Python-CI (.github/workflows/ci.yml) не трогается; релизы из Go-migration
-# не публикуются. Расширение (differential/fuzz/benchmarks/packaging) —
-# отдельными задачами, см. docs/go/TESTING.md.
-# Карточка B02: независимые задания (fmt/test/race/build/deps), закреплённые
-# версии компилятора и анализаторов (go-version-file из go/go.mod), штатные
-# комбинации тегов сборки, проверки зависимостей, лицензий и секретов.
 name: Go CI
 
 on:
@@ -20,175 +13,101 @@ concurrency:
   group: go-ci-${{ github.ref }}
   cancel-in-progress: true
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
-  fmt:
-    name: Форматирование
+  checks:
+    name: Форматирование и зависимости
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: go
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version-file: go/go.mod
-          cache-dependency-path: go/go.mod
-      - name: Версии компилятора и анализаторов
+          go-version-file: go.mod
+          cache-dependency-path: go.mod
+      - name: Проверка исходников
         run: |
-          go version
-          go env GOVERSION GOOS GOARCH CGO_ENABLED
-          gofmt --help > /dev/null 2>&1 || true
-      - name: gofmt
-        shell: bash
+          files=$(gofmt -l .)
+          if [[ -n "$files" ]]; then echo "$files"; exit 1; fi
+          go mod verify
+          go mod tidy -diff
+          go run ./cmd/devcheck arch
+          go run ./cmd/devcheck parity
+          go test -count=1 ./internal/depguard
+      - name: Проверка состава модуля
         run: |
-          out=$(gofmt -l .)
-          if [ -n "$out" ]; then
-            echo "gofmt: не отформатированы файлы:"
-            echo "$out"
+          modules=$(go list -m all)
+          if [[ "$modules" != 'github.com/Blazeeers/bypass-manager' ]]; then
+            echo "Проверьте лицензии внешних зависимостей и обновите README и CI."
+            echo "$modules"
             exit 1
           fi
-
+      - name: Проверка на секреты
+        run: |
+          if git grep -lE 'BEGIN [A-Z ]*PRIVATE KEY|AKIA[0-9A-Z]{16}|(api_key|apikey|secret|password|token)[[:space:]]*[:=][[:space:]]*"[^"]{8,}"' -- '*.go'; then
+            echo "Проверьте возможные секреты в перечисленных файлах."
+            exit 1
+          else
+            test "$?" -eq 1
+          fi
   test:
     name: Тесты (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-    defaults:
-      run:
-        working-directory: go
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version-file: go/go.mod
-          cache-dependency-path: go/go.mod
-      - name: go mod verify
-        run: go mod verify
-      - name: go vet
-        run: go vet -tags integration ./...
-      - name: go test (unit)
-        run: go test -count=1 ./...
-      - name: go test (тег integration)
-        run: go test -tags integration -count=1 ./tests/integration/
-      - name: Архитектура и структура матрицы совместимости
-        shell: bash
+          go-version-file: go.mod
+          cache-dependency-path: go.mod
+      - run: go vet -tags integration ./...
+      - name: Тесты ядра и интеграции
         run: |
-          go run ./cmd/devcheck arch
-          go run ./cmd/devcheck parity
-      - name: go build
-        run: go build ./...
-      - name: go mod tidy (go.mod/go.sum не должны измениться)
-        shell: bash
-        run: |
-          go mod tidy
-          if ! git diff --exit-code -- go.mod go.sum; then
-            echo "go mod tidy изменил go.mod/go.sum — запустите tidy локально и закоммитьте"
-            exit 1
-          fi
-      - name: Отчёт о тестах
-        if: always()
-        shell: bash
-        run: |
-          go test -count=1 ./... > test-report.txt 2>&1 || true
-          echo "report generated"
+          go test -count=1 -timeout 180s ./... 2>&1 | tee unit.log
+          go test -tags integration -count=1 -timeout 180s ./tests/integration 2>&1 | tee integration.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: go-test-report-${{ matrix.os }}
-          path: go/test-report.txt
+          name: tests-${{ matrix.os }}
+          path: |
+            unit.log
+            integration.log
           if-no-files-found: ignore
-
   race:
     name: Гонки (Linux)
     runs-on: ubuntu-latest
-    # Race доступен только с cgo: на Linux-раннере — да, на Windows без
-    # gcc — нет. Гонки проверяем на ubuntu.
-    defaults:
-      run:
-        working-directory: go
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version-file: go/go.mod
-          cache-dependency-path: go/go.mod
-      - name: go test -race
-        run: go test -race -tags integration -count=1 -timeout 180s ./...
-
+          go-version-file: go.mod
+          cache-dependency-path: go.mod
+      - run: go test -race -tags integration -count=1 -timeout 180s ./...
   build:
-    name: Сборка пакетов (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    name: Сборка (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-    defaults:
-      run:
-        working-directory: go
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version-file: go/go.mod
-          cache-dependency-path: go/go.mod
-      - name: Бинарники в каталог артефактов
-        shell: bash
-        run: |
-          mkdir -p ../artifacts/ci/${{ matrix.os }}
-          go build -o ../artifacts/ci/${{ matrix.os }}/bypass-manager ./cmd/bypass-manager
-          for name in bypass-ctl bypass-updater; do
-            go build -o "../artifacts/ci/${{ matrix.os }}/$name" "./cmd/$name"
+          go-version-file: go.mod
+          cache-dependency-path: go.mod
+      - run: |
+          go build ./...
+          mkdir -p bin
+          go build -trimpath -o bin/ ./cmd/...
+          for name in bypass-manager bypass-ctl bypass-updater; do
+            "./bin/$name$(go env GOEXE)" version
           done
-          if [ "${{ runner.os }}" = "Windows" ]; then
-            for name in bypass-manager bypass-ctl bypass-updater; do
-              mv "../artifacts/ci/${{ matrix.os }}/$name" "../artifacts/ci/${{ matrix.os }}/$name.exe"
-            done
-          fi
-      - name: Cross-компиляция целевых ОС (Linux-раннер)
+      - name: Кросс-компиляция
         if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          GOOS=linux GOARCH=amd64 go build ./...
-          GOOS=windows GOARCH=amd64 go build ./...
-
-  deps:
-    name: Зависимости, лицензии, секреты
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: go
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go/go.mod
-          cache-dependency-path: go/go.mod
-      - name: Правила импортов (depguard)
-        run: go test -count=1 ./internal/depguard/
-      - name: Внешние зависимости (лицензии)
-        shell: bash
-        run: |
-          ext=$(go list -m all | grep -v '^github.com/Blazeeers/bypass-manager/go' || true)
-          if [ -n "$ext" ]; then
-            echo "Появились внешние зависимости — требуется запись лицензии:"
-            echo "$ext"
-            echo "Обновите go/README.md (раздел «Зависимости») и LICENSES."
-            exit 1
-          fi
-          echo "Внешних зависимостей нет (только stdlib и модуль проекта)."
-      - name: Сканирование на секреты
-        shell: bash
-        run: |
-          # Консервативные паттерны: приватные ключи, access-ключи, явные
-          # присваивания секретов. Слова secret/token в комментариях допустимы.
-          if grep -rnE --include='*.go' \
-            -e 'BEGIN [A-Z ]*PRIVATE KEY' \
-            -e 'AKIA[0-9A-Z]{16}' \
-            -e '(api_key|apikey|secret|password|token)[[:space:]]*[:=][[:space:]]*"[^"]{8,}"' \
-            . ; then
-            echo "Найдены возможные секреты — уберите из исходников."
-            exit 1
-          fi
-          echo "Секреты не найдены."
+        run: GOOS=windows GOARCH=amd64 go build ./...

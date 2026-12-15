@@ -3,7 +3,7 @@
 Карточка G04. Протокол — JSON-RPC 2.0 поверх локального транспорта
 (unix-сокет на Linux, TCP-loopback на Windows), кадры — LF-terminated
 JSON. Источник истины — [contracts/ipc/v1/](../contracts/ipc/v1/) (registry.json,
-схемы request/response/event/snapshot/error) и [docs/IPC.md](IPC.md).
+схемы request/response/event/snapshot/error).
 
 ## Версионирование
 
@@ -32,7 +32,7 @@ JSON. Источник истины — [contracts/ipc/v1/](../contracts/ipc/v1/
 
 ## Доступность в Go
 
-Демон встраивает схемы 29 методов из contracts/ipc/v1/registry.json. После изменения контракта выполните `go generate ./internal/daemon` из каталога go/ и закоммитьте обновлённый registry.v1.json. TestContractV1 проверяет совпадение файлов. Исполняются восемь методов. Остальные возвращают FEATURE_UNAVAILABLE до подключения нужной службы или адаптера.
+Демон встраивает схемы 29 методов из contracts/ipc/v1/registry.json. Go встраивает этот файл при сборке через `go:embed`. Для проверки выполните `go test ./internal/daemon -run TestContractV1`. Исполняются восемь методов. Остальные возвращают FEATURE_UNAVAILABLE до подключения нужной службы или адаптера.
 
 - core.hello открывает канал. core.health сообщает состояние хранилища и готовность worker.
 - state.get возвращает revision, data, instance_id и event_seq. Курсор считывается перед снимком. При совпадении чтения и изменения возможна повторная доставка события.
@@ -52,7 +52,7 @@ JSON. Источник истины — [contracts/ipc/v1/](../contracts/ipc/v1/
 | state | state.get | снимок состояния профиля |
 | events | events.subscribe | подписка на события (after_seq, RESYNC_REQUIRED) |
 | jobs | jobs.list, jobs.get, jobs.cancel | фоновые задания |
-| operations | operations.get | результат последней подтверждённой операции |
+| operations | operations.get | результат операции по operation_id |
 | settings | settings.get, settings.patch | чтение/точечное изменение настроек |
 | profiles | profiles.list, profiles.apply | профили маршрутов/настроек |
 | connection | connection.nodes, connection.select, connection.start, connection.stop, connection.restart | управление соединением |
@@ -67,7 +67,7 @@ JSON. Источник истины — [contracts/ipc/v1/](../contracts/ipc/v1/
 
 ## Коды ошибок
 
-Зеркало Python-эталопа (`protocol.ErrorCodes`):
+Клиент получает числовой код и стабильную причину в `error.data.kind`.
 
 | Код | Имя | Смысл |
 |---|---|---|
@@ -86,20 +86,3 @@ JSON. Источник истины — [contracts/ipc/v1/](../contracts/ipc/v1/
 
 Внутренние ошибки диспетчер переводит в код без стек-трейса; отказ по
 правам/конфликту отличим от транспортного сбоя (G01).
-
-## Идемпотентность и конкурентность
-
-- Мутации требуют `expected_config_rev` / `expected_catalog_rev`; гонка —
-  `STALE_REVISION` (не тихая перезапись чужого).
-- Ключ операции (область владельца, вид команды, отпечаток параметров, целевое
-  поколение) — повтор завершённой операции возвращает историю без эффекта
-  (D03).
-- События: очередь 256 на подписчика; пропуск → `RESYNC_REQUIRED`; одно событие
-  не доставляется дважды (D07).
-
-## Миграция с Python
-
-Python-демон — эталон поведения (не правил продукта). Отличия Go-реализации
-фиксируются в [go/contracts/parity.tsv](../go/contracts/parity.tsv). Клиенты
-Python-приложений импортируют ядро напрямую (известное ограничение Q04);
-переход на публичный API — фаза J.

@@ -1,231 +1,113 @@
-> Ветка Go-migration · [Сборка Go](go/README.md) · [Аудит и ограничения](docs/go/AUDIT-3f0709f.md). Описание Python ниже сохранено для сравнения.
-
-<div align="center">
-
 # bypass-manager
 
-**Общее кроссплатформенное ядро для приложений обхода DPI и блокировок**
+[![Go CI](https://github.com/Blazeeers/bypass-manager/actions/workflows/go-ci.yml/badge.svg?branch=Go-migration)](https://github.com/Blazeeers/bypass-manager/actions/workflows/go-ci.yml?query=branch%3AGo-migration)
+[![Go 1.27](https://img.shields.io/badge/Go-1.27-007D9C?logo=go&logoColor=white)](go.mod)
+[![MIT](https://img.shields.io/badge/license-MIT-356849)](LICENSE)
 
-[![CI](https://github.com/Blazeeers/bypass-manager/actions/workflows/ci.yml/badge.svg)](https://github.com/Blazeeers/bypass-manager/actions/workflows/ci.yml)
-[![Python 3.10–3.13](https://img.shields.io/badge/python-3.10%E2%80%933.13-3776AB?logo.python&logoColor=white)](https://www.python.org/downloads/)
-[![deps: stdlib only](https://img.shields.io/badge/dependencies-stdlib%20only-success)](#сборка-и-тесты)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![version 0.2.0](https://img.shields.io/badge/version-0.2.0-informational)](CHANGELOG.md)
+**Локальное ядро на Go для управления сетевыми профилями в Linux и Windows.** Оно запускается отдельным процессом. CLI и будущие интеграции Tray и Omarchy обращаются к нему через JSON-RPC 2.0. Версия API согласуется при подключении, поэтому клиент может проверить совместимость с запущенной сборкой.
 
-Чистое ядро · Платформенные адаптеры · Манифест компонентов
+**Статус — разработка в `Go-migration`.** Уже можно собрать демон, проверить его готовность, прочитать состояние и получать события. Управление реальным подключением, применение системных настроек и смена версии ядра через updater пока недоступны. Этот репозиторий содержит один Go-модуль без внешних зависимостей.
 
-</div>
+[Быстрый старт](#start) · [Архитектура](#architecture) · [API v1](docs/api.md) · [Очередь работ](docs/progress/NEXT.md) · [План разработки](docs/GO-PLAN.md)
 
----
-
-## Ветка Go-migration: миграция ядра на Go
-
-Проект находится в процессе миграции ядра с Python на Go (ветка
-[`Go-migration`](../../tree/Go-migration), разработка идёт в ней):
-
-- Существующая Python-реализация сохранена без изменений и служит эталоном
-  поведения ([BASELINE](docs/go/BASELINE.md));
-- Новая реализация — в каталоге [`go/`](go/README.md); стабильная основная
-  ветка — `main`;
-- Новое ядро (гибридная микроядерная архитектура) находится в разработке:
-  [план](docs/GO-PLAN.md) · [статус](docs/go/STATUS.md) ·
-  [архитектура](docs/go/ARCHITECTURE.md) ·
-  [инструкции разработчика](docs/go/DEVELOPMENT.md).
-
-Текущая версия 0.2.0 (Python) стабильным релизом не объявлена: тег и
-публикация — после явного решения владельца (см. раздел «Статус» ниже и
-[docs/RELEASE.md](docs/RELEASE.md)).
-
----
-
-## Что это
-
-**bypass-manager** — это прежде всего **ядро (библиотека)** с общим «мозгом»
-обхода DPI и блокировок. Помимо ядра, в дереве есть самостоятельные части —
-на разных этапах готовности:
-
-| Часть | Статус | Назначение |
-|-------|--------|------------|
-| `src/bypass_manager/` | ядро + демон | чистое ядро; `daemon/` — локальный IPC-сервис (JSON-RPC 2.0) |
-| `packages/ipc-client/` | **0.1.0** | самостоятельный IPC-клиент v1 (`bypass-manager-ipc-client`) |
-| `packages/updater/` | **0.1.0** | самостоятельный транзакционный обновлятор с откатом (`bypass-manager-updater`) |
-| `apps/bypass-tray` | приложение | Windows: значок в трее «Обходы» + web-панель |
-| `apps/bypass-omarchy` | приложение | Linux/Omarchy: CLI `omavpn` + агент + плагин панели |
-
-**Ограничение симуляции (этап P7).** Системные адаптеры демона (службы, TUN,
-системный прокси) ещё не подключены: рабочий запуск до интеграции не
-симулирует управление соединением — `connection.control`/`checks`/`panic`
-не объявляются в `hello` и отвечают `FEATURE_UNAVAILABLE` (аудит c2dbaa8,
-D05). Симуляция без системных эффектов — явный тестовый режим
-(`bypass-managerd --simulate`).
-
-**Ограничение интеграции приложений.** Оба приложения пока импортируют ядро
-напрямую (вендорены в [`apps/`](apps)) и не используют самостоятельный
-IPC-клиент — независимое обновление ядра требует перевода приложений на IPC
-(аудит c2dbaa8, Q04).
-
-To actually bypass censorship, you install the **application** (tray or
-omarchy) — it uses the core for generating configs, subscriptions, checks, and
-updates.
-
-**Зачем ядро.** Раньше логика жила в двух приложениях отдельно и дублировалась
-(сборка конфигов Xray, разбор ссылок, health-проверки, установка компонентов).
-Вынесение общего в одно ядро даёт **одну реализацию, протестированную один раз
-на двух платформах**: ядро на чистом Python (только stdlib), платформенная
-специфика — в адаптерах.
-
-## Архитектура
-
-Ядро построено по гексагональному принципу («порты и адаптеры»):
-
-```mermaid
-flowchart TB
-    tray["bypass-tray<br/>Windows · pywebview"]
-    omarchy["bypass-omarchy<br/>Linux · CLI + агент"]
-
-    subgraph core["bypass-manager — ядро (Python stdlib)"]
-        direction TB
-        services["core/services<br/>оркестрация I/O через порты"]
-        domain["core/domain<br/>чистая логика: без I/O"]
-        platforms["platforms<br/>адаптеры Windows / Linux"]
-        services --> domain
-    end
-
-    manifest["manifest/components.json<br/>закреплённые версии + sha256"]
-    externals["Xray · sing-box · tun2socks<br/>wintun · tgws · zapret · zapret2"]
-
-    tray -->|"внедряет реализации портов"| core
-    omarchy -->|"внедряет реализации портов"| core
-    platforms --> manifest --> externals
-```
-
-- **`src/bypass_manager/core/domain/`** — чистая логика, ноль I/O: функции
-  «данные → данные» (сборка конфига Xray, разбор ссылок, политика guard, FSM
-  мастера). Всё тестируется офлайн.
-- **`src/bypass_manager/core/services/`** — оркестрация ввода-вывода **только
-  через порты** ([`Clock`, `Fs`, `Http`, `Net`, `Process`, `Paths`,
-  `SecretsStore`, `Notify`, `Locks`](src/bypass_manager/core/services/ports.py)).
-  Ядро никогда не зовёт `time`/`winreg`/`netsh` напрямую — только через
-  внедрённый порт. **Исключение (аудит c2dbaa8, Q08):** доменный мастер
-  (`core/domain/wizard.py`) при отсутствии переданного времени
-  (`now=None`) зовёт `time.time()` — шов `Clock` там необязательный, поэтому
-  домен не на 100% свободен от системных часов; вызывающий сторона может
-  передать время извне.
-- **`src/bypass_manager/platforms/`** — адаптеры Windows (элевация, процессы,
-  системный прокси, службы, TUN) и Linux (установщик, службы, система) плюс
-  примитивы распаковки и атомарной замены комплекта
-  ([`archives`](src/bypass_manager/platforms/archives.py),
-  [`setpublish`](src/bypass_manager/platforms/setpublish.py),
-  [`archive_install`](src/bypass_manager/platforms/archive_install.py)).
-
-Приложения **вендорены** в [`apps/`](apps) (исходные репозитории заморожены),
-импортируют ядро и внедряют свои реализации портов; UI строится по контракту
-[`docs/CONTRACT.md`](docs/CONTRACT.md).
-
-## Как это работает
-
-Полный путь — от нажатия «Подключиться» в приложении до туннеля:
-
-1. **Компоненты.** Ядро читает [`manifest/components.json`](src/bypass_manager/manifest/components.json)
-   — единственный источник правды о версиях и хешах (часть поставки ядра:
-   включается в wheel через package-data, резолвер —
-   `core/services/manifest.default_manifest_path`). Загрузка из закреплённых
-   релизов, **сверка sha256 до распаковки**, атомарная замена комплекта.
-2. **Серверы.** Подписка или ссылки (vless/vmess/trojan/ss/socks) разбираются
-   доменным парсером; в кэше узлов — только имя/протокол/адрес/порт (ни ссылок
-   с ключами, ни URL с токенами).
-3. **Конфиг Xray.** [`xraygeneration`](src/bypass_manager/core/domain/xraygeneration.py)
-   из серверов, режимов (YouTube/Discord/игры/TUN) и правил маршрутизации строит
-   полный конфиг (inbounds/outbounds/routing/DNS). **Сам Xray ядро не запускает**
-   — только генерирует конфиг.
-4. **Запуск.** Приложение стартует бинарник Xray с конфигом и настраивает системный
-   прокси / TUN через **свой** платформенный адаптер.
-5. **Надзиратели.** health-пробы дашборда, guard (эскалация переключения серверов
-   с бэкоффами), panic («кнопка тревоги» — отключить всё) — логика ядра,
-   исполнение приложением.
-
-## Компоненты
-
-Манифест закрепляет версии и sha256 (сверено 09.12.2026):
-
-| Компонент | Назначение | Платформы |
-|-----------|------------|-----------|
-| [Xray](https://github.com/XTLS/Xray-core) | ядро туннеля (VLESS/VMess/Trojan…) | win · linux (amd64/arm) |
-| [sing-box](https://github.com/SagerNet/sing-box) | альтернативный бэкенд | linux |
-| [tun2socks](https://github.com/xjasonlyu/tun2socks) + [wintun](https://www.wintun.net) | TUN-режим | windows |
-| [tg-ws-proxy](https://github.com/Flowseal/tg-ws-proxy) | прокси для Telegram (WebSocket) | win · linux |
-| [zapret](https://github.com/Flowseal/zapret-discord-youtube) / [zapret2](https://github.com/bol-van/zapret2) | обход DPI (подмена TCP-пакетов) | windows / linux |
-| [Re-filter](https://github.com/1andrevich/Re-filter-lists) | списки доменов `geosite.dat` | кросс-платформенно |
-
+<a id="start"></a>
 ## Быстрый старт
 
-Ядро — библиотека; для разработки и тестов нужен Python ≥ 3.10:
+Нужен Go 1.27. Все команды выполняются из корня репозитория. Для проверки используйте отдельный каталог профиля.
 
-```bash
-python -m venv .venv
-# Windows: .venv\Scripts\activate · Linux/Mac: source .venv/bin/activate
-pip install -e ".[dev]"          # ядро + pytest/ruff
+```sh
+git clone --branch Go-migration --single-branch https://github.com/Blazeeers/bypass-manager.git
+cd bypass-manager
+go build -trimpath -o bin/ ./cmd/...
 ```
 
-Готовые приложения устанавливаются из своих репозиториев
-([bypass-tray](https://github.com/Blazeeers/bypass-tray),
-[bypass-omarchy](https://github.com/Blazeeers/bypass-omarchy)).
+### Linux · Bash
 
-## Сборка и тесты
-
-Зависимости только для разработки (pytest, ruff); рантайм — чистый stdlib:
+В первом терминале запустите демон.
 
 ```bash
-python -m pytest                          # офлайн-тесты ядра
-ruff check src tests tools                # линт
-python tools/validate_manifest.py          # манифест — путь из резолвера ядра
-python tools/ci_xray_goldens.py install   # Xray из манифеста (sha256 до распаковки)
-python tools/ci_xray_goldens.py test      # xray -test по golden-конфигам
+./bin/bypass-manager serve -data-dir "$PWD/.run/demo"
 ```
 
-**CI** гоняет все сьюты на матрице: ядро — `ubuntu` + `windows` × Python
-3.10–3.13; omarchy — `ubuntu`; tray — `windows`; плюс `xray -test` по
-golden-конфигам на обеих ОС. Актуальные числа тестов — в
-[STATUS.md](STATUS.md) и в [CI](https://github.com/Blazeeers/bypass-manager/actions).
-
-## Документация
-
-| Документ | О чём |
-|----------|-------|
-| [PLAN.md](PLAN.md) | план подготовки (фазы 0–6) |
-| [STATUS.md](STATUS.md) | реестр готовности и актуальные числа — источник правды о состоянии |
-| [docs/CONTRACT.md](docs/CONTRACT.md) | контракт API ядра (действия/аргументы/ответы для обеих ОС) |
-| [docs/IPC.md](docs/IPC.md) | протокол IPC v1: демон, клиент, обновлятор, события |
-| [docs/decisions.md](docs/decisions.md) | журнал решений (D-001…D-060) |
-| [docs/RELEASE.md](docs/RELEASE.md) | процедура релиза |
-| [CHANGELOG.md](CHANGELOG.md) | изменения |
-| [docs/support/](docs/support) | контракт для ИИ-агентов поддержки |
-
-### Самостоятельные пакеты и установка
-
-Ядро, демон, IPC-клиент и обновлятор — отдельные пакеты. Клиент и
-обновлятор самостоятельны (ядро не импортируют):
+Во втором терминале из того же каталога проверьте состояние.
 
 ```bash
-pip install -e .                          # ядро + демон (bypass-managerd)
-pip install -e ./packages/ipc-client      # IPC-клиент v1 (0.1.0)
-pip install -e ./packages/updater         # обновлятор (0.1.0)
-# обновлятор + координация с демоном через IPC:
-pip install -e "./packages/updater[ipc]"
+./bin/bypass-ctl status -data-dir "$PWD/.run/demo" -timeout 5s
 ```
 
-Демон запускается командой `bypass-managerd` (или
-`python -m bypass_manager.daemon`); рабочий запуск до интеграции системных
-адаптеров не симулирует управление соединением, тестовый режим — флаг
-`--simulate` (аудит c2dbaa8, D05).
+### Windows · PowerShell
 
-## Статус
+В первом окне запустите демон.
 
-**Версия 0.2.0 — не в релизе.** Фазы 0–6 [PLAN.md](PLAN.md) завершены, ядро
-готово и покрыт тестами; тег и публикация — после явного решения владельца
-(процедура в [docs/RELEASE.md](docs/RELEASE.md)). Открытые пункты — в
-[STATUS.md](STATUS.md).
+```powershell
+.\bin\bypass-manager.exe serve -data-dir "$PWD\.run\demo"
+```
 
-## Лицензия
+Во втором окне откройте тот же каталог репозитория и выполните команду.
 
-[MIT](LICENSE) © 2026 Blazeeers
+```powershell
+.\bin\bypass-ctl.exe status -data-dir "$PWD\.run\demo" -timeout 5s
+```
+
+Команда возвращает JSON с объектами `hello` и `health`. Значение `health.status = "ok"` означает, что доступны хранилище и дочерний процесс. При `degraded` проверьте `health.readiness.storage` и `health.readiness.worker`. Для остановки нажмите **Ctrl+C** в окне демона. Второй экземпляр с тем же профилем получит отказ.
+
+<a id="architecture"></a>
+## Архитектура
+
+```mermaid
+flowchart TD
+    CLI["bypass-ctl"] --> IPC["Локальный API v1"]
+    Apps["Tray и Omarchy"] -.-> IPC
+    IPC --> Daemon["bypass-manager serve"]
+    Daemon --> State["Состояние профиля и журнал"]
+    Daemon --> Jobs["Задания и события"]
+    Daemon --> Supervisor["Надзор за процессом"]
+    Supervisor --> Worker["bypass-manager worker"]
+    Updater["bypass-updater"] -.-> Daemon
+```
+
+Пунктир показывает планируемые интеграции. В Linux клиент подключается через Unix-сокет, в Windows — через TCP на `127.0.0.1` с токеном сеанса. Параметры подключения хранятся в `endpoint.json` внутри каталога профиля. Не публикуйте этот файл.
+
+| Программа | Назначение |
+|---|---|
+| `bypass-manager` | Запускает демон и управляет жизненным циклом диагностического worker. Роль `worker` предназначена для внутреннего запуска. |
+| `bypass-ctl` | Показывает версию клиента командой `version` и сведения о работающем демоне командой `status`. |
+| `bypass-updater` | Читает журнал обновлений. Для проверки логики установки и возврата предусмотрен отдельный режим `-simulate`. Бинарники он не заменяет. |
+| `devcheck` | Проверяет границы импортов командой `arch` и структуру матрицы совместимости командой `parity`. |
+
+## Что доступно через API
+
+В [контракте v1](contracts/ipc/v1/registry.json) описано 29 методов. В текущей сборке есть восемь обработчиков. Неподключённые методы возвращают `FEATURE_UNAVAILABLE`. При согласовании версий клиенту следует проверять `hello.capabilities`.
+
+| Задача | Методы | Поведение |
+|---|---|---|
+| Подключение и диагностика | `core.hello`, `core.health` | Согласование версии, возможности сервиса, готовность хранилища и worker |
+| Снимок и подписка | `state.get`, `events.subscribe` | Снимок содержит `instance_id` и `event_seq`. События приходят по отдельному соединению. При смене экземпляра клиент обновляет снимок. |
+| Фоновые задания | `jobs.list`, `jobs.get`, `jobs.cancel` | Фильтрация, чтение и отмена существующих заданий. API запуска системных заданий ещё в разработке. |
+| Результат операции | `operations.get` | Поиск по `operation_id`. Результат отмены можно повторно получить после перезапуска. |
+
+## Устройство репозитория
+
+| Каталог | Содержимое |
+|---|---|
+| [cmd](cmd) | Точки входа программ |
+| [contracts](contracts) | Схемы IPC, примеры сообщений и матрица совместимости |
+| [internal/domain](internal/domain) | Разбор ссылок и подписок, маршрутизация, генерация конфигураций, политики и маскирование секретов |
+| [internal/kernel](internal/kernel) | Очереди, события, операции, согласование состояния и перенос настроек |
+| [internal/daemon](internal/daemon), [client](internal/client), [transport](internal/transport) | Сервер, клиентская библиотека и локальные соединения |
+| [internal/storage](internal/storage), [migration](internal/migration) | Состояние профиля, журнал и преобразования данных |
+| [internal/platform](internal/platform), [update](internal/update), [packaging](packaging) | Адаптеры ОС, проверка пакетов и логика обновления на разных стадиях интеграции |
+| [tests](tests), [testdata](testdata) | Интеграционные сценарии, тестовые профили и эталонные JSON |
+
+## Проверка изменений
+
+```sh
+go vet -tags integration ./...
+go test -tags integration -count=1 -timeout 180s ./...
+go run ./cmd/devcheck arch
+go run ./cmd/devcheck parity
+```
+
+В Linux с включённым cgo и C-компилятором дополнительно выполните `go test -race -tags integration ./...`. Тесты с изменением системных настроек предназначены для одноразовых виртуальных машин. Подробности есть в [руководстве по разработке](CONTRIBUTING.md).
+
+[Как сообщить об уязвимости](SECURITY.md) · [Лицензия MIT](LICENSE)

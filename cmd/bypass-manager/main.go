@@ -1,0 +1,94 @@
+// Command bypass-manager запускает локальный демон и дочерний worker.
+package main
+
+import (
+	"flag"
+	"fmt"
+	"io"
+	"os"
+
+	"github.com/Blazeeers/bypass-manager/internal/buildinfo"
+	"github.com/Blazeeers/bypass-manager/internal/daemon"
+	"github.com/Blazeeers/bypass-manager/internal/observability"
+	"github.com/Blazeeers/bypass-manager/internal/worker"
+)
+
+const usageText = `bypass-manager — ядро на Go (сборка разработки).
+
+Использование:
+  bypass-manager <команда>
+
+Команды:
+  version                     версия и сведения о сборке
+  help                        эта справка
+  serve -data-dir <каталог>   запустить демон (JSON-RPC API v1)
+  worker                      внутренняя роль: дочерний процесс диагностики
+                              (запускается демоном, не для ручного вызова)
+
+Коды выхода:
+  0  успех
+  2  неверные аргументы
+`
+
+func main() {
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+// runServe запускает демон до сигнала остановки.
+func runServe(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dataDir := fs.String("data-dir", "", "каталог данных профиля (обязательно)")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if *dataDir == "" {
+		fmt.Fprintln(stderr, "bypass-manager serve: укажите -data-dir")
+		return 2
+	}
+	log := observability.New(stderr)
+	if err := daemon.Run(*dataDir, log); err != nil {
+		fmt.Fprintln(stderr, "bypass-manager serve:", err)
+		return 1
+	}
+	return 0
+}
+
+// run исполняет команду и возвращает код выхода; потоки передаются
+// параметрами, чтобы поведение тестировалось без перехвата os.Stdout.
+func run(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		fmt.Fprint(stderr, usageText)
+		return 2
+	}
+	switch args[0] {
+	case "version":
+		fmt.Fprintln(stdout, buildinfo.String())
+		return 0
+	case "help", "-h", "--help":
+		fmt.Fprint(stdout, usageText)
+		return 0
+	case "serve":
+		return runServe(args[1:], stdout, stderr)
+	case "worker":
+		return runWorker(stdout)
+	default:
+		fmt.Fprintf(stderr, "bypass-manager: неизвестная команда %q\n\n", args[0])
+		fmt.Fprint(stderr, usageText)
+		return 2
+	}
+}
+
+// runWorker — worker-роль (карточка C05): diagnostics over stdin/stdout.
+// Реальная логика диагностики появится в отдельных карточках; здесь —
+// каркас, возвращающий отчёт по заданию.
+func runWorker(stdout io.Writer) int {
+	handler := func(task map[string]any) (map[string]any, error) {
+		return map[string]any{"status": "ok", "echo": task}, nil
+	}
+	if err := worker.ServeWorker(os.Stdin, stdout, 1, handler); err != nil {
+		fmt.Fprintln(os.Stderr, "bypass-manager worker:", err)
+		return 1
+	}
+	return 0
+}
