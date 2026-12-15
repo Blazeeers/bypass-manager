@@ -4,11 +4,11 @@
 
 ## Журнал Qwen4 (рабочее состояние)
 
-- Текущая задача: Q4-D01 (гарантии хранилища, ADR).
-- Последний проверенный SHA: dc9df83b84c56cdad834106035ef0f9ce784ed02 (R05).
-- Сделано: Q4-S01–S06, Q4-R01–Q4-R06 VERIFIED. R06: события жизненного цикла заданий (job.started/progress/finished с job_id) через наблюдателей очереди; CLI bypass-ctl: check/jobs/job/cancel/operation, коды выхода 0–5 документированы; интеграционные тесты двух клиентов, медленного читателя и сохранения работы после закрытия клиента.
+- Текущая задача: Q4-D02 (сохранность профиля).
+- Последний проверенный SHA: 361ba07079150f7214ac1b9af69322458bcc733a (R06).
+- Сделано: Q4-S01–S06, Q4-R01–Q4-R06, Q4-D01 VERIFIED. D01: измерения роста журнала (поиск 3–76 мс при 1k–30k записей, чтения сериализованы, запуск 72 мс при 10k); ADR-020 — формат остаётся JSONL, индекс отложен до D05 с порогом пересмотра, SQLite отклонён.
 - Примечание: локальный gofmt -l задевает все файлы из-за core.autocrlf=true (в индексе LF); форматирование новых файлов контролируется CI.
-- Состояние отправки: R06 → commit/push; CI для R05 ожидается/проверен.
+- Состояние отправки: D01 → commit/push; CI для R06 ожидается.
 - Открытые блокеры: нет.
 - Команда продолжения: `pwsh -NoProfile -Command "Set-Location 'C:\Users\Egor Egorov\bypass-manager'; git fetch origin refs/heads/Go-migration:refs/remotes/origin/Go-migration"` затем первая строка TODO в [tasks.tsv](tasks.tsv).
 - Читать: QWEN4-PLAN.md, docs/architecture.md, docs/api.md, ADR-016…019.
