@@ -1,6 +1,8 @@
 package config
 
 import (
+	"bytes"
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -321,6 +323,36 @@ func TestBuildConfig_StreamFallback(t *testing.T) {
 	// droute в fallback — в прокси (discordProxied).
 	if rules[1]["inboundTag"].([]string)[0] != "droute" || outboundTag(rules[1]) != "proxy" {
 		t.Errorf("droute в fallback: %v", rules[1])
+	}
+}
+
+// TestBuildConfig_Deterministic — повторные сборки одного входа
+// семантически совпадают: порядок списков детерминирован, ключи
+// сортируются (Q4-P04, детерминизм нормализации).
+func TestBuildConfig_Deterministic(t *testing.T) {
+	input := Input{
+		Server: testServer(), Port: 10810, RoutingMode: "all",
+		DirectDomains: []string{"b.example", "a.example"},
+		UserRoutes:    map[string]any{"z.example": "direct", "y.example": "proxy"},
+	}
+	a, err := BuildConfig(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := BuildConfig(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ja, err := json.Marshal(a.Config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jb, err := json.Marshal(b.Config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(ja, jb) {
+		t.Errorf("повторные сборки расходятся:\n%s\n%s", ja, jb)
 	}
 }
 
