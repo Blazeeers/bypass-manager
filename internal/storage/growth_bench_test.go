@@ -51,12 +51,13 @@ func BenchmarkFindOperation(b *testing.B) {
 }
 
 // TestFindOperationGrowthLatency — задержка поиска по ID при росте
-// журнала (измерение для ADR, Q4-D01). Печатает таблицу в лог теста.
+// журнала (измерение для ADR, Q4-D01; повтор F1-06: 1/5/10/30 тыс. и
+// размер файла). Печатает таблицу в лог теста.
 func TestFindOperationGrowthLatency(t *testing.T) {
 	if testing.Short() {
 		t.Skip("измерение роста журнала")
 	}
-	for _, n := range []int{1000, 10000, 30000} {
+	for _, n := range []int{1000, 5000, 10000, 30000} {
 		j := rawJournal(t, n)
 		start := time.Now()
 		const rounds = 10
@@ -67,8 +68,54 @@ func TestFindOperationGrowthLatency(t *testing.T) {
 			}
 		}
 		avg := time.Since(start) / rounds
-		t.Logf("n=%d: средний поиск по ID %v", n, avg)
+		info, err := os.Stat(filepath.Join(filepath.Dir(j.path), "operations.jsonl"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("n=%d: средний поиск по ID %v; размер файла %d байт", n, avg, info.Size())
 	}
+}
+
+// TestRareWritesUnderReads — редкая запись при конкурентных чтениях
+// (профиль нагрузки: мутации редки, чтения часты; повтор F1-06).
+func TestRareWritesUnderReads(t *testing.T) {
+	if testing.Short() {
+		t.Skip("измерение редкой записи")
+	}
+	j := rawJournal(t, 5000)
+	var wg sync.WaitGroup
+	stop := make(chan struct{})
+	var readErr error
+	for range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				if _, err := j.FindOperation("op-1"); err != nil {
+					readErr = err
+					return
+				}
+			}
+		}()
+	}
+	start := time.Now()
+	for i := range 50 {
+		if err := j.Append(map[string]any{"operation_id": "op-write-" + strconv.Itoa(i), "status": "completed"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeAvg := time.Since(start) / 50
+	close(stop)
+	wg.Wait()
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	t.Logf("50 записей при 2 читателях на 5000 записей: %v на запись", writeAvg)
 }
 
 // TestConcurrentReads — одновременные чтения журнала (Q4-D01): блокировка
