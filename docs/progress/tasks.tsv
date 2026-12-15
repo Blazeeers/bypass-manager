@@ -1,0 +1,55 @@
+id	status	base_sha	platform	paths	checks	evidence	blocker	next
+Q4-S01	VERIFIED	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows		git rev-parse; git status; git branch; git remote	get-url origin=https://github.com/Blazeeers/bypass-manager.git; author Blazeeers; gh auth ok	-	Q4-S02
+Q4-S02	VERIFIED	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows		git status; git diff --stat; git stash list	дерево чистое до fetch; stash пуст; сохранение не потребовалось	-	Q4-S03
+Q4-S03	VERIFIED	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows		git fetch; rev-list --left-right --count HEAD...origin/Go-migration	0/4 до ff; merge --ff-only до 28fc136; после 0/0	-	Q4-S04
+Q4-S04	VERIFIED	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows		git ls-tree; git ls-files *.py; go env GOMOD; go list -m	HEAD=28fc136=origin; go.mod в корне; модуль github.com/Blazeeers/bypass-manager; go1.27.4 windows/amd64; *.py не отслеживаются	-	Q4-S05
+Q4-S05	VERIFIED	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	docs/progress/QWEN4-PLAN.md; docs/progress/tasks.tsv; docs/progress/NEXT.md	план перенесён; журнал создан; ссылка в NEXT.md	-	-	Q4-S06
+Q4-S06	IMPLEMENTED	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows		раздел 6 плана; первая выборочная проверка	gofmt-индексы LF; mod verify ok; tidy -diff пусто; vet 0; build 0; все тесты ok; integration ok; devcheck arch/parity pass; выборочные RUN+PASS; CLI-демон+ctl ok	VERIFIED после первого push	Q4-R01
+Q4-R01	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows		схема в docs/architecture.md; тест разрыва	-	-	Q4-R02
+Q4-R02	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	cmd/bypass-manager/main.go	проба; недоступная цель; формат; тайм-аут различимы	-	-	Q4-R03
+Q4-R03	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	internal/kernel/jobs; internal/daemon	checks.run сквозной; повтор ключа без дубля	-	-	Q4-R04
+Q4-R04	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	internal/worker; internal/supervisor	ADR-017; crash; зависание; бюджет перезапусков	-	-	Q4-R05
+Q4-R05	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	internal/kernel/jobs	отмена до/во время/после; пределы; BUSY	-	-	Q4-R06
+Q4-R06	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	internal/daemon; cmd/bypass-ctl	события запуска/прогресс/завершение/отмена; CLI	-	-	Q4-D01
+Q4-D01	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	internal/storage	измерения; ADR выбора хранилища	-	-	Q4-D02
+Q4-D02	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	internal/storage	повреждённый state.json не перезаписывается	-	-	Q4-D03
+Q4-D03	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	internal/kernel	идемпотентность изменяющих методов	-	-	Q4-D04
+Q4-D04	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	internal/storage; internal/daemon	OUTCOME_UNKNOWN; прерывание на границах	-	-	Q4-D05
+Q4-D05	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	internal/storage	очистка без потери активных операций	-	-	Q4-D06
+Q4-D06	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	internal/domain/secrets; internal/observability	маркеры секретов не попадают в диагностику	-	-	Q4-P01
+Q4-P01	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	contracts/parity.tsv	ID→тест→ОС→результат без фиктивных DONE	-	-	Q4-P02
+Q4-P02	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	internal/domain	форматы импорта; лимиты; номера строк	-	-	Q4-P03
+Q4-P03	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	internal/domain	загрузка подписок на локальном сервере	-	-	Q4-P04
+Q4-P04	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	internal/domain	детерминизм нормализации; N09	-	-	Q4-P05
+Q4-P05	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	internal/kernel	мастер; тестовые часы; экспорт/импорт	-	-	Q4-P06
+Q4-P06	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	internal/migration	режим анализа без записи	-	-	Q4-P07
+Q4-P07	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	internal/migration	применение и возврат; резерв	-	-	Q4-G01
+Q4-G01	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	internal/rpc; internal/daemon	единая диспетчеризация; 29 методов в CI	-	-	Q4-G02
+Q4-G02	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	internal/daemon	settings.get/patch; конфликт ревизии	-	-	Q4-G03
+Q4-G03	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	internal/daemon	profiles.list/apply	-	-	Q4-G04
+Q4-G04	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	internal/daemon	connection.nodes/select; catalog_rev	-	-	Q4-G05
+Q4-G05	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	internal/client; cmd/bypass-ctl	тайм-ауты; повтор; коды выхода	-	-	Q4-G06
+Q4-G06	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	internal/daemon	capabilities по готовности исполнителя	-	-	Q4-H01
+Q4-H01	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	internal/platform	владение ресурсами; F07 PID reuse	-	-	Q4-H02
+Q4-H02	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	linux	internal/platform/linux	Linux VM; блокировка: нет VM	-	-	Q4-H03
+Q4-H03	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	internal/platform/windows	Windows VM; блокировка: нет VM	-	-	Q4-H04
+Q4-H04	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	internal/daemon	connection.start/stop/restart	-	-	Q4-H05
+Q4-H05	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	internal/daemon	panic.disable_all	-	-	Q4-H06
+Q4-H06	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	tests/system	сквозные сценарии; VM-часть BLOCKED без VM	-	-	Q4-U01
+Q4-U01	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	packaging; internal/update	сборки A и B; манифесты	-	-	Q4-U02
+Q4-U02	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	internal/update/verify	подпись; повреждение; пути архива	-	-	Q4-U03
+Q4-U03	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	cmd/bypass-updater; internal/update	updater.* API	-	-	Q4-U04
+Q4-U04	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	internal/daemon; internal/update	core.prepare/abort/commit_update	-	-	Q4-U05
+Q4-U05	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	cmd/bypass-updater	updater.install; восстановление A	-	-	Q4-U06
+Q4-U06	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	cmd/bypass-updater	updater.rollback; A→B→A	-	-	Q4-U07
+Q4-U07	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	cmd/bypass-updater	прерывание фаз; cleanup_pending	-	-	Q4-U08
+Q4-U08	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	internal/update	расписание; тестовые часы	-	-	Q4-T01
+Q4-T01	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	cmd/devcheck	arch/parity/contracts/smoke/recovery/bench/package/acceptance	-	-	Q4-T02
+Q4-T02	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	internal/daemon	race; горутины; дескрипторы	-	-	Q4-T03
+Q4-T03	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows		измерения задержек и ресурсов	-	-	Q4-T04
+Q4-T04	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	internal/protocol; internal/daemon	fuzz; обрезанные сообщения; дубли ключей	-	-	Q4-T05
+Q4-T05	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	tests/system	длительный прогон; стенд	-	-	Q4-K01
+Q4-K01	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	contracts/ipc/v1/registry.json	матрица готовности 29 методов	-	-	Q4-K02
+Q4-K02	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	packaging	установленный комплект в VM	-	-	Q4-K03
+Q4-K03	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	README.md; docs/api.md; docs/architecture.md	документация и ссылки	-	-	Q4-K04
+Q4-K04	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	docs/progress/CORE-ACCEPTANCE.md	решение о передаче	-	-	-

@@ -1,6 +1,16 @@
 # Очередь работ для Go-migration
 
-[План по фазам](../GO-PLAN.md) · [Контракт API](../api.md) · [Матрица сценариев](../../contracts/parity.tsv)
+[План по фазам](../GO-PLAN.md) · [Контракт API](../api.md) · [Матрица сценариев](../../contracts/parity.tsv) · [Журнал Qwen4](QWEN4-PLAN.md) · [Задачи](tasks.tsv)
+
+## Журнал Qwen4 (рабочее состояние)
+
+- Текущая задача: Q4-R01 (карта исполнения).
+- Последний проверенный SHA: 28fc13699f14048cf783e772810dbdbd1bd2c50d (origin/Go-migration, fast-forward выполнен 15.12.2026).
+- Сделано: Q4-S01–Q4-S05 VERIFIED. Q4-S06 IMPLEMENTED: базовые проверки зелёные (vet/build/test/integration/devcheck arch+parity/выборочные RUN+PASS; демон+ctl на временном профиле работают). Примечание: локальный gofmt -l задевает все файлы из-за core.autocrlf=true (в индексе LF); форматирование новых файлов контролируется CI.
+- Состояние отправки: local → push первого коммита журнала.
+- Открытые блокеры: нет.
+- Команда продолжения: `pwsh -NoProfile -Command "Set-Location 'C:\Users\Egor Egorov\bypass-manager'; git fetch origin refs/heads/Go-migration:refs/remotes/origin/Go-migration"` затем первая строка TODO в [tasks.tsv](tasks.tsv).
+- Читать: QWEN4-PLAN.md, docs/architecture.md, docs/api.md, ADR-016…019.
 
 Ядро собирается из корня. Демон, CLI, локальное хранение состояния и подписки доступны для разработки. Текущая версия не готова к развёртыванию на рабочих профилях.
 
