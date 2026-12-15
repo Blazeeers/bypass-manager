@@ -26,7 +26,8 @@
     "checks",
     "panic",
     "update",
-    "transfer"
+    "transfer",
+    "catalog"
   ],
   "error_codes": {
     "PARSE_ERROR": -32700,
@@ -1007,6 +1008,44 @@
       ],
       "masking": [
         "content"
+      ]
+    },
+    "catalog.update": {
+      "service": "core",
+      "family": "data",
+      "min_api": 1,
+      "capability": "catalog",
+      "op_type": "long",
+      "channels": [
+        "commands"
+      ],
+      "resources": [
+        "config"
+      ],
+      "params": {
+        "operation_id": {
+          "type": "string",
+          "required": true
+        },
+        "expected_config_rev": {
+          "type": "integer",
+          "required": true
+        },
+        "source": {
+          "type": "string",
+          "required": true
+        }
+      },
+      "errors": [
+        "STALE_REVISION",
+        "OPERATION_CONFLICT",
+        "BUSY",
+        "INVALID_PARAMS",
+        "VERIFY_FAILED",
+        "UPDATE_IN_PROGRESS"
+      ],
+      "masking": [
+        "source"
       ]
     }
   }

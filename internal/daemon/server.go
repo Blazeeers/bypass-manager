@@ -85,6 +85,10 @@ type Server struct {
 	nowFunc         func() time.Time
 	// panicTimeout — бюджет подтверждения остановки надзора при аварийной остановке.
 	panicTimeout time.Duration
+	// catalogRead/catalogTimeout — источник и тайм-аут обновления каталога (DS2-01);
+	// catalogRead инъектируется тестами для отмены/тайм-аута.
+	catalogRead    func(ctx context.Context, path string) ([]byte, error)
+	catalogTimeout time.Duration
 
 	log *observability.Logger
 
@@ -278,6 +282,8 @@ func (s *Server) handlerFor(name string) func(params map[string]any) (map[string
 		return s.handleTransferImport
 	case "transfer.restore":
 		return s.handleTransferRestore
+	case "catalog.update":
+		return s.handleCatalogUpdate
 	case "updater.hello":
 		return s.handleUpdaterHello
 	case "updater.status":

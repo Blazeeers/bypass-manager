@@ -1,4 +1,4 @@
-# Матрица готовности ядра (33 метода IPC v1)
+# Матрица готовности ядра (34 метода IPC v1)
 
 База — `8d5e41468161d25775648728820688f1df53995c` (Go-migration), пересчёт 2026-12-15 в цикле [QWEN4-FINISH](QWEN4-FINISH.md). Таблица описывает фактические пути методов: схема (contracts/ipc/v1/registry.json) → реестр (internal/daemon/registry.go) → валидатор схемы → обработчик (internal/daemon) → исполнитель (очередь/журнал/worker/надзор) → наблюдаемый эффект. Перенос рабочих профилей заблокирован до [повторной приёмки](CORE-ACCEPTANCE.md).
 
@@ -32,6 +32,7 @@
 | transfer.export | Исполняется | linux;windows (CI) | fs.Export (atomicWrite) + журнал | TestTransferIPCRoundTrip | атомарный файл переноса; api_key/секреты не попадают в безопасный экспорт | секреты маршрутов только include_secrets=true | DS1-01 |
 | transfer.import | Исполняется | linux;windows (CI) | fs.Import (Store.Update под operationMu) + журнал | TestTransferIPCRoundTrip; fs: TestReview, TestImportIntegrity, TestImportTwoWriters | backup+manifest до активации; STALE_REVISION/VERIFY_FAILED до записи; повтор того же ID — исторический ответ | повторный импорт тем же файлом под новым ID создаёт новую ревизию (идемпотентность по operation_id) | DS1-03 |
 | transfer.restore | Исполняется | linux;windows (CI) | fs.Restore + журнал | TestTransferIPCRoundTrip | возврат к резерву новой ревизией; конфликт изменённых данных — отказ | чужие файлы вне каталога операции не читаются | DS1-05 |
+| catalog.update | Исполняется | linux;windows (CI) | jobs.Queue + строгий разбор источника + Store.Update | TestCatalogUpdateSuccessAndPersistence; TestCatalogUpdateValidationKeepsOld; TestCatalogUpdateStaleAndConcurrency; TestCatalogUpdateClearsRemovedActiveNode; TestCatalogUpdateCancelAndTimeout | job_id, результат задания catalog_rev/config_rev/nodes_count/active_node_cleared; прежний каталог сохраняется при ошибке/отмене/тайм-ауте | отдельного subcommand в bypass-ctl нет (через SDK/общий вызов); источник — локальный файл; чувствительные адреса в тексте ошибок не отражаются | DS2-01 |
 | updater.hello | Исполняется | linux;windows (CI) | токен, CapabilitiesFor(updater) | TestUpdaterHandshake; TestUpdaterAPI | версии и возможности обновлятора | отдельный endpoint <профиль>/updater/endpoint.json | F5-01 |
 | updater.status | Исполняется | linux;windows (CI) | install.Journal + scheduler | TestUpdaterAPI | phase/install_id/version, last_check | статусы относятся к текущему процессу | F5-01 |
 | updater.check | Локальные метаданные | linux;windows (CI) | verify.LocalMetadata (updates/metadata.json, root.json) | TestLocalUpdateCheck | checked + version либо перенос без фиксации времени | источник только локальный; сетевой адаптер — фаза H | F5-08 |

@@ -32,7 +32,7 @@ JSON. Источник истины — [contracts/ipc/v1/](../contracts/ipc/v1/
 
 ## Доступность в Go
 
-Демон встраивает схемы 33 методов из contracts/ipc/v1/registry.json. Go встраивает этот файл при сборке через `go:embed`. Для проверки выполните `go test ./internal/daemon -run TestContractV1`. Исполняются тридцать один метод. `updater.install`/`updater.rollback` (реальная подмена бинарников) возвращают FEATURE_UNAVAILABLE до адаптера фазы H и VM.
+Демон встраивает схемы 34 методов из contracts/ipc/v1/registry.json. Go встраивает этот файл при сборке через `go:embed`. Для проверки выполните `go test ./internal/daemon -run TestContractV1`. Исполняются тридцать два метода. `updater.install`/`updater.rollback` (реальная подмена бинарников) возвращают FEATURE_UNAVAILABLE до адаптера фазы H и VM.
 
 - core.health содержит platform {available, resources:[{resource, enabled, owner?, error?}], reason?}: в Linux-сборке через DI из cmd подключён реальный ExecBackend/linux.Adapter (чтение system_proxy, autostart, tun, service), в сборках без продакшн-адаптера platform.available=false с причиной (DS3-02).
 - core.hello открывает канал. core.health разделяет виды готовности (DS4-01): readiness.api (демон отвечает), readiness.storage, readiness.worker и readiness.diagnostics_worker (надзор worker в состоянии running), readiness.config (профиль настроен: mode, активный профиль из списка, непустой каталог и выбранный узел) и readiness.session (сеанс подтверждён живым worker). status=ok означает готовность диагностики и не требует настроенного профиля; top-level session {state, generation, observation, reason?} и config_missing показывают состояние сеанса и чего не хватает.
@@ -51,10 +51,12 @@ JSON. Источник истины — [contracts/ipc/v1/](../contracts/ipc/v1/
 
 - transfer.analyze/export/import/restore (DS1, api v1, capability transfer): публичный IPC-путь переноса поверх internal/kernel/transfer/fs. `transfer.analyze {path}` читает файл без записи состояния и файла: проверяет формат/размер (лимит transfer.MaxBytes), возвращает format, settings_keys, routes, bytes, sha256. `transfer.export {operation_id, expected_config_rev, path, include_secrets?}` атомарно пишет переносимые поля (mode, profiles, catalog, маршруты без секретов; api_key и секреты в безопасный экспорт не попадают, секреты маршрутов — только include_secrets=true), ревизию не меняет. `transfer.import {operation_id, expected_config_rev, path}` выполняется единственным писателем через Store.Update под operationMu: устаревшая ревизия — STALE_REVISION до записи, битый файл/секреты в маршрутах — VERIFY_FAILED без изменения состояния, резерв transfer-backup.json и манифест transfer-manifest.json пишутся до активации в приватный каталог dataDir/transfers/<hash(operation_id)>, повтор того же operation_id возвращает исторический ответ и не дублирует импорт. `transfer.restore {operation_id, expected_config_rev, import_id}` возвращает резерв импорта новой ревизией (номер не откатывается); конфликт с более новыми правками — OPERATION_CONFLICT/VERIFY_FAILED; повтор идемпотентен. Неизвестные/неразрешённые ключи и секреты при импорте попадают в skipped.
 
+- catalog.update (DS2-01, api v1, capability catalog): {operation_id, expected_config_rev, source} — контролируемый локальный JSON-источник {rev, nodes:[{id,name}]} читается фоновым заданием очереди jobs (лимит источника 1 МиБ, 1..500 узлов, 2 попытки чтения, тайм-аут 10 s); кандидат целиком проверяется до атомарной замены в Store.Update (дубликаты/пустой каталог/неизвестные поля/типы отклоняются, прежний каталог сохраняется); ошибки не содержат значений источника. Удаление из каталога active/applied/pending-узла очищает их (active_node_cleared=true в результате задания). Ответ постановки: {operation_id, job_id, state:queued}; итог — jobs.get (catalog_rev, config_rev, nodes_count, active_node_cleared) или error; отмена — jobs.cancel; устаревший expected_config_rev на постановке — STALE_REVISION, гонка двух заданий — одно обновление, второе failed «устаревший план». Повтор operation_id идемпотентен, каталог переживает перезапуск демона.
+
 ## Целевые семейства методов
 
 Реестр — [contracts/ipc/v1/registry.json](../contracts/ipc/v1/registry.json)
-(33 метода: 26 core + 7 updater). Демон вызывает обработчики через `internal/rpc`.
+(34 метода: 27 core + 7 updater). Демон вызывает обработчики через `internal/rpc`.
 
 | Семейство | Методы | Назначение |
 |---|---|---|
