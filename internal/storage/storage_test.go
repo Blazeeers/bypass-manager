@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestStoreLoadMissing(t *testing.T) {
@@ -95,6 +96,72 @@ func TestJournalAppendRead(t *testing.T) {
 	got, err := empty.ReadLast(5)
 	if err != nil || got != nil {
 		t.Errorf("пустой журнал = %v, %v", got, err)
+	}
+}
+
+// TestJournalCompact — очистка по сроку хранения (Q4-D05): старые
+// завершённые записи удаляются; намерения без итога, свежие записи и
+// легаси без метки времени сохраняются.
+func TestJournalCompact(t *testing.T) {
+	dir := t.TempDir()
+	j := NewJournal(dir)
+	now := time.Now()
+	old := now.Add(-8 * 24 * time.Hour).UnixNano()
+	fresh := now.Add(-time.Hour).UnixNano()
+	for _, e := range []map[string]any{
+		{"operation_id": "old-done", "status": "completed", "ts": old},
+		{"operation_id": "old-pending", "status": "pending", "ts": old},
+		{"operation_id": "fresh-done", "status": "completed", "ts": fresh},
+		{"operation_id": "legacy"},
+	} {
+		if err := j.Append(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	removed, err := j.Compact(7 * 24 * time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if removed != 1 {
+		t.Errorf("удалено = %d, хотим 1 (old-done)", removed)
+	}
+	entries, err := j.ReadLast(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept := map[string]bool{}
+	for _, e := range entries {
+		id, _ := e["operation_id"].(string)
+		kept[id] = true
+	}
+	for _, want := range []string{"old-pending", "fresh-done", "legacy"} {
+		if !kept[want] {
+			t.Errorf("%s должна остаться: %v", want, kept)
+		}
+	}
+	if kept["old-done"] {
+		t.Error("старая завершённая запись должна быть удалена")
+	}
+	if rec, err := j.FindOperation("old-done"); err != nil || rec != nil {
+		t.Errorf("old-done после очистки: %v, %v", rec, err)
+	}
+}
+
+// TestJournalCompactCorrupt — битая запись: ошибка без перезаписи.
+func TestJournalCompactCorrupt(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "operations.jsonl")
+	original := "{\"operation_id\":\"a\",\"status\":\"completed\"}\nбитая\n"
+	if err := os.WriteFile(path, []byte(original), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	j := NewJournal(dir)
+	if _, err := j.Compact(7 * 24 * time.Hour); err == nil {
+		t.Error("битая запись должна давать ошибку")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || string(data) != original {
+		t.Errorf("журнал изменён при сбое: %q, %v", data, err)
 	}
 }
 

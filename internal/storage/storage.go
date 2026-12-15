@@ -4,12 +4,14 @@ package storage
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"math"
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 )
 
 // State — состояние профиля: ревизия + данные.
@@ -124,10 +126,15 @@ func NewJournal(dir string) *Journal {
 	return &Journal{path: filepath.Join(dir, "operations.jsonl")}
 }
 
-// Append добавляет запись журнала (JSONL, одна строка).
+// Append добавляет запись журнала (JSONL, одна строка). Записям без
+// метки времени добавляется ts (unix-наносекунды) — для очистки по сроку
+// хранения (Compact).
 func (j *Journal) Append(entry map[string]any) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	if _, ok := entry["ts"]; !ok {
+		entry["ts"] = time.Now().UnixNano()
+	}
 	data, err := json.Marshal(entry)
 	if err != nil {
 		return err
@@ -175,6 +182,84 @@ func (j *Journal) FindOperation(id string) (map[string]any, error) {
 	})
 	return found, err
 }
+
+// Compact переписывает журнал, оставляя записи в пределах срока хранения
+// (retention), намерения без итога (status=pending — активные операции не
+// удаляются) и записи без метки времени (легаси — срок не оценить).
+// Замена атомарна (временный файл, синхронизация, rename): при сбое журнал
+// остаётся прежним. Битая запись — ошибка без перезаписи. Возвращает число
+// удалённых записей. Вызывается под блокировкой журнала.
+func (j *Journal) Compact(retention time.Duration) (int, error) {
+	data, err := os.ReadFile(j.path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	now := time.Now().UnixNano()
+	var buf []byte
+	removed := 0
+	sc := bufio.NewScanner(bytes.NewReader(data))
+	sc.Buffer(make([]byte, 64*1024), 1024*1024)
+	for sc.Scan() {
+		line := sc.Bytes()
+		if len(line) == 0 {
+			continue
+		}
+		var entry map[string]any
+		if err := json.Unmarshal(line, &entry); err != nil {
+			return 0, fmt.Errorf("битая запись журнала: %w", err)
+		}
+		// Метка времени: json.Unmarshal без UseNumber даёт float64;
+		// точность до наносекунд не критична для срока в сутки.
+		if entry["status"] != "pending" {
+			var n int64
+			switch v := entry["ts"].(type) {
+			case float64:
+				n = int64(v)
+			case json.Number:
+				n, _ = v.Int64()
+			default:
+				n = 0 // нет метки — легаси, не удаляем
+			}
+			if entry["ts"] != nil && now-n > int64(retention) {
+				removed++
+				continue
+			}
+		}
+		buf = append(buf, line...)
+		buf = append(buf, '\n')
+	}
+	if err := sc.Err(); err != nil {
+		return 0, err
+	}
+	if removed == 0 {
+		return 0, nil
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(j.path), "operations.jsonl.tmp-*")
+	if err != nil {
+		return 0, err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if _, err := tmp.Write(buf); err != nil {
+		tmp.Close()
+		return 0, err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return 0, err
+	}
+	if err := tmp.Close(); err != nil {
+		return 0, err
+	}
+	if err := os.Rename(tmpName, j.path); err != nil {
+		return 0, err
+	}
+	return removed, nil
+}
+
 func (j *Journal) scan(visit func(map[string]any)) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()

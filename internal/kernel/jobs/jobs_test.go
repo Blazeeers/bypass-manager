@@ -321,6 +321,27 @@ func TestJobs_HistoryPrune(t *testing.T) {
 	}
 }
 
+// TestJobs_BoundedMemory — предсказуемый объём на серии заданий
+// (Q4-D05): терминальная история не растёт сверх предела.
+func TestJobs_BoundedMemory(t *testing.T) {
+	q := NewLimited(context.Background(), 0, nil, 0, 128, "")
+	for range 200 {
+		id, err := q.Submit("fast", func(ctx context.Context, j *Job) error { return nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		deadline := time.Now().Add(2 * time.Second)
+		for !q.state(id).Terminal() && time.Now().Before(deadline) {
+			time.Sleep(time.Millisecond)
+		}
+	}
+	// Даём последнему finish отработать (очистка после терминала).
+	time.Sleep(50 * time.Millisecond)
+	if n := q.Len(); n > 128 {
+		t.Errorf("очередь = %d заданий, предел истории 128", n)
+	}
+}
+
 func waitForJob(t *testing.T, q *Queue, id string) (State, map[string]any, error, bool) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)

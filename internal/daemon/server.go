@@ -25,6 +25,11 @@ import (
 // CoreVersion — версия ядра Go-реализации (dev до первого релиза).
 const CoreVersion = "dev"
 
+// journalRetention — срок хранения записей журнала операций (Q4-D05):
+// согласован с гарантией повтора мутаций (ADR-019); намерения без итога
+// и легаси-записи без метки времени не удаляются.
+const journalRetention = 7 * 24 * time.Hour
+
 // Server — JSON-RPC сервер ядра: транспорт, состояние, реестр модулей,
 // шина событий.
 type Server struct {
@@ -143,6 +148,14 @@ func (s *Server) Start() error {
 	}
 	if err := os.MkdirAll(s.dataDir, 0700); err != nil {
 		return err
+	}
+	// Очистка журнала при старте (Q4-D05): сбой очистки не мешает запуску —
+	// журнал остаётся прежним, запись об ошибке в наблюдаемости.
+	if _, cerr := s.journal.Compact(journalRetention); cerr != nil {
+		s.emit(observability.Event{
+			OperationID: "journal-compact", ModuleID: "storage", Generation: 1,
+			ResultCode: observability.CodeInternal,
+		}, "journal.compact_failed")
 	}
 	lock := transport.NewProfileLock(s.dataDir)
 	if err := lock.Acquire(); err != nil {
