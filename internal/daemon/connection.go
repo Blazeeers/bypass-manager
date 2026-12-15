@@ -103,7 +103,7 @@ func (s *Server) handleConnectionStart(params map[string]any) (map[string]any, *
 		return s.recordUnchanged(id, "connection.start", digest, SessionRunning, st.Revision)
 	}
 	// DS4-01: неполный профиль не создаёт ложный сеанс — отказ до записи.
-	if missing := missingSessionConfig(st); len(missing) > 0 {
+	if missing := missingSessionConfigAfterPending(st); len(missing) > 0 {
 		return nil, missingConfigError(missing)
 	}
 	entry := map[string]any{"operation_id": id, "method": "connection.start", "digest": digest, "status": "pending"}
@@ -225,7 +225,7 @@ func (s *Server) handleConnectionRestart(params map[string]any) (map[string]any,
 	if !s.supervisorReady() {
 		return nil, protocol.NewError(protocol.KindBusy, "исполнитель не готов")
 	}
-	if missing := missingSessionConfig(st); len(missing) > 0 {
+	if missing := missingSessionConfigAfterPending(st); len(missing) > 0 {
 		return nil, missingConfigError(missing)
 	}
 	entry := map[string]any{"operation_id": id, "method": "connection.restart", "digest": digest, "status": "pending"}

@@ -151,8 +151,13 @@ func (s *Server) handleConnectionNodes(params map[string]any) (map[string]any, *
 	return map[string]any{"nodes": observability.MaskDTO(nodes), "catalog_rev": rev, "config_rev": st.Revision, "active_node": st.Data["active_node"]}, nil
 }
 
-// handleConnectionSelect — выбор узла: ревизии настроек и каталога,
-// существование узла, идемпотентность по operation_id (Q4-G04).
+// handleConnectionSelect — выбор узла (Q4-G04, DS2-03): проверяются три
+// условия одновременно (node_id существует, catalog_rev, expected_config_rev).
+// Rename узла с тем же id — не переключение. Различаются active_node (выбор
+// клиента), applied_node (применённый сеансом узел) и pending_node
+// (отложенный выбор при активном сеансе, виден в state.get; применяется при
+// старте/перезапуске нового поколения; исчезнувший узел не применяется и
+// откатывает выбор к applied_node).
 func (s *Server) handleConnectionSelect(params map[string]any) (map[string]any, *protocol.Error) {
 	id, _ := params["operation_id"].(string)
 	nodeID, _ := params["node_id"].(string)
@@ -193,20 +198,15 @@ func (s *Server) handleConnectionSelect(params map[string]any) (map[string]any, 
 		return nil, protocol.NewError(protocol.KindStaleRevision,
 			fmt.Sprintf("ревизия каталога: ожидается %d, фактическая %d", expectedCatalog, catalogRev))
 	}
-	found := false
-	for _, item := range nodes {
-		obj, ok := item.(map[string]any)
-		if !ok {
-			continue
-		}
-		if name, _ := obj["id"].(string); name == nodeID {
-			found = true
-			break
-		}
-	}
-	if !found {
+	if !catalogHasNode(nodes, nodeID) {
 		return nil, protocol.NewError(protocol.KindInvalidRequest, "неизвестный узел: "+nodeID)
 	}
+	previous, _ := st.Data["active_node"].(string)
+	appliedBefore, _ := st.Data["applied_node"].(string)
+	if appliedBefore == "" {
+		appliedBefore = previous
+	}
+	deferred := normalizeSessionState(connStatus(st)) == SessionRunning && s.supervisorReady()
 	entry := map[string]any{"operation_id": id, "method": "connection.select", "digest": digest, "status": "pending"}
 	if err := s.journal.Append(entry); err != nil {
 		return nil, protocol.InternalError("фиксация намерения выбора узла")
@@ -216,11 +216,26 @@ func (s *Server) handleConnectionSelect(params map[string]any) (map[string]any, 
 		if mode, ok := params["mode"].(string); ok {
 			st2.Data["selection_mode"] = mode
 		}
+		if deferred {
+			st2.Data["pending_node"] = nodeID
+			st2.Data["applied_node"] = appliedBefore
+		} else {
+			st2.Data["applied_node"] = nodeID
+			delete(st2.Data, "pending_node")
+		}
 	})
 	if err != nil {
 		return nil, protocol.InternalError("запись выбора узла")
 	}
-	result := map[string]any{"operation_id": id, "node_id": nodeID, "config_rev": saved.Revision, "catalog_rev": catalogRev}
+	result := map[string]any{
+		"operation_id": id, "node_id": nodeID, "config_rev": saved.Revision, "catalog_rev": catalogRev,
+		"deferred": deferred, "previous_node": previous, "applied_node": appliedBefore,
+	}
+	if deferred {
+		result["pending_node"] = nodeID
+	} else {
+		result["applied_node"] = nodeID
+	}
 	entry["status"] = "completed"
 	entry["result"] = result
 	if err := s.journal.Append(entry); err != nil {

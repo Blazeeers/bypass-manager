@@ -86,6 +86,7 @@ func (s *Server) saveSessionStart() (*storage.State, error) {
 		terr = transitionSession(st2, SessionStarting, ObsPending)
 		if terr == nil {
 			promotePendingProfile(st2)
+			promotePendingNode(st2)
 		}
 	})
 	if terr != nil {
@@ -95,4 +96,45 @@ func (s *Server) saveSessionStart() (*storage.State, error) {
 		return nil, err
 	}
 	return saved, nil
+}
+
+// promotePendingNode применяет выбранный узел к новому поколению сеанса
+// (DS2-03): active_node — выбор клиента, applied_node — реально применённый
+// сеансом узел. Если отложенный узел исчез из каталога до старта, он не
+// применяется: выбор откатывается к applied_node, расхождения не остаётся.
+func promotePendingNode(st *storage.State) {
+	catalog, _ := st.Data["catalog"].(map[string]any)
+	var nodes []any
+	if catalog != nil {
+		nodes, _ = catalog["nodes"].([]any)
+	}
+	applied, _ := st.Data["applied_node"].(string)
+	pending, _ := st.Data["pending_node"].(string)
+	if pending != "" {
+		if catalogHasNode(nodes, pending) {
+			st.Data["applied_node"] = pending
+		} else if applied != "" && catalogHasNode(nodes, applied) {
+			st.Data["active_node"] = applied
+		}
+		delete(st.Data, "pending_node")
+		return
+	}
+	if applied == "" {
+		if active, _ := st.Data["active_node"].(string); active != "" && catalogHasNode(nodes, active) {
+			st.Data["applied_node"] = active
+		}
+	}
+}
+
+// missingSessionConfigAfterPending проверяет полноту конфигурации с учётом
+// применения отложенного узла при старте/перезапуске (DS2-03): если
+// выбранный узел исчез из каталога, кандидат откатывается к applied_node,
+// а не блокирует запуск навсегда.
+func missingSessionConfigAfterPending(st *storage.State) []string {
+	clone := &storage.State{Revision: st.Revision, Data: make(map[string]any, len(st.Data))}
+	for k, v := range st.Data {
+		clone.Data[k] = v
+	}
+	promotePendingNode(clone)
+	return missingSessionConfig(clone)
 }
