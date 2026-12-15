@@ -2,10 +2,15 @@ package daemon
 
 import (
 	"context"
+	"fmt"
+	"math"
+	"os"
+	"strings"
 	"testing"
 
 	"github.com/Blazeeers/bypass-manager/internal/storage"
 	"github.com/Blazeeers/bypass-manager/internal/supervisor"
+	"github.com/Blazeeers/bypass-manager/internal/transport"
 )
 
 // TestConnectionStatusReconcileOnRestart — F4-06: сохранённый running не
@@ -69,5 +74,31 @@ func TestConnectionStatusReconcileKeepsStopped(t *testing.T) {
 	}
 	if st.Revision != 0 {
 		t.Errorf("ревизия = %d, хотим 0 (сброс не срабатывает без running)", st.Revision)
+	}
+}
+
+func TestReconcileFailureStopsStartup(t *testing.T) {
+	for _, raw := range []string{"{", fmt.Sprintf(`{"revision":%d,"data":{"connection":{"status":"running"}}}`, math.MaxInt)} {
+		dir := t.TempDir()
+		s, err := NewServer(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = os.WriteFile(s.store.Path(), []byte(raw), 0600); err != nil {
+			t.Fatal(err)
+		}
+		err = s.Start()
+		if err == nil {
+			s.Stop()
+			t.Fatal("unexpected startup")
+		}
+		if !strings.Contains(err.Error(), "сверка состояния") || s.supervisor != nil || transport.ReadEndpointFile(dir) != nil {
+			t.Fatalf("startup was not stopped before IPC: %v", err)
+		}
+		lock := transport.NewProfileLock(dir)
+		if err := lock.Acquire(); err != nil {
+			t.Fatal(err)
+		}
+		lock.Release()
 	}
 }

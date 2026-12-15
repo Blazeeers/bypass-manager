@@ -4,7 +4,7 @@
 // файловые операции поверх них.
 //
 // Границы: резерв и манифест записываются до первой замены состояния;
-// активация — атомарная (Store.Save: временный файл, Sync, Rename);
+// активация — атомарная (Store.Update: временный файл, Sync, Rename);
 // повтор импорта того же файла не создаёт дублей (манифест по хешу);
 // устаревший план (ревизия) отклоняется до первой записи.
 package fs
@@ -14,6 +14,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"time"
@@ -63,7 +65,12 @@ func Export(store *storage.Store, path string, knownKeys []string, includeSecret
 // до первой замены, активация атомарна. Ключи не из knownKeys и секреты
 // пропускаются с заметкой в Skipped; тихой подмены нет.
 func Import(store *storage.Store, dir string, path string, expectedRev int, knownKeys []string) (*Report, error) {
-	raw, err := os.ReadFile(path)
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, transfer.MaxBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("чтение файла переноса: %w", err)
 	}
@@ -86,38 +93,9 @@ func Import(store *storage.Store, dir string, path string, expectedRev int, know
 			return nil, fmt.Errorf("файл переноса: routes не объект и не строка")
 		}
 	}
-	st, err := store.Load()
-	if err != nil {
-		return nil, err
+	if hasRoutes && !transfer.PublicSetting(transfer.RoutesKey, routes) {
+		return nil, fmt.Errorf("секреты в маршрутах")
 	}
-	// Устаревший план — отказ до первой записи (ни резерва, ни манифеста).
-	if st.Revision != expectedRev {
-		return nil, fmt.Errorf("устаревший план: ревизия %d, ожидаемая %d", st.Revision, expectedRev)
-	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, err
-	}
-	hash := sha256.Sum256(raw)
-	hashStr := hex.EncodeToString(hash[:])
-	manifestPath := filepath.Join(dir, ManifestName)
-	// Идемпотентность: тот же файл уже импортирован — без дублей.
-	if prev, err := os.ReadFile(manifestPath); err == nil {
-		var man struct {
-			Hash string `json:"hash"`
-		}
-		if json.Unmarshal(prev, &man) == nil && man.Hash == hashStr {
-			return &Report{Already: true, Manifest: manifestPath, Backup: BackupPath(dir), Revision: st.Revision}, nil
-		}
-	}
-	// Резерв до первой замены: копия текущего состояния (отсутствующий
-	// state.json — пустой профиль, резерв не создаётся).
-	backup := BackupPath(dir)
-	if _, err := os.Stat(store.Path()); err == nil {
-		if err := atomicCopy(store.Path(), backup); err != nil {
-			return nil, fmt.Errorf("резерв: %w", err)
-		}
-	}
-	// Сборка слияния: известные ключи; секреты и незнакомые — в пропуск.
 	applied := []string{}
 	skipped := []string{}
 	merged := map[string]any{}
@@ -126,7 +104,7 @@ func Import(store *storage.Store, dir string, path string, expectedRev int, know
 		if !ok {
 			continue
 		}
-		if isSecretKey(key) {
+		if !transfer.PublicSetting(key, value) || key == transfer.RoutesKey {
 			skipped = append(skipped, key)
 			continue
 		}
@@ -142,52 +120,141 @@ func Import(store *storage.Store, dir string, path string, expectedRev int, know
 		merged[transfer.RoutesKey] = routes
 		applied = append(applied, transfer.RoutesKey)
 	}
-	// Манифест до активации.
-	manifest := map[string]any{
-		"hash":      hashStr,
-		"format":    transfer.FormatVersion,
-		"applied":   applied,
-		"skipped":   skipped,
-		"timestamp": time.Now().Unix(),
-	}
-	manData, err := json.Marshal(manifest)
+	profile, err := filepath.Abs(store.Path())
 	if err != nil {
 		return nil, err
 	}
-	if err := atomicWrite(manifestPath, manData); err != nil {
-		return nil, fmt.Errorf("манифест: %w", err)
-	}
-	// Активация: атомарная запись под блокировкой хранилища.
-	saved, err := store.Save(func(next *storage.State) {
-		for key, value := range merged {
-			next.Data[key] = value
+	report := &Report{Backup: BackupPath(dir), Manifest: filepath.Join(dir, ManifestName), Applied: applied, Skipped: skipped}
+	saved, err := store.Update(func(st *storage.State) (bool, error) {
+		if st.Revision != expectedRev {
+			return false, fmt.Errorf("устаревший план: ревизия %d, ожидаемая %d", st.Revision, expectedRev)
 		}
+		before, err := json.Marshal(st)
+		if err != nil {
+			return false, err
+		}
+		input := digest(raw)
+		old, err := readManifest(dir, profile)
+		if err != nil && !os.IsNotExist(err) {
+			return false, err
+		}
+		if err == nil && old.Input == input {
+			current := digest(before)
+			if current == old.After {
+				if _, err := old.backup(dir); err != nil {
+					return false, err
+				}
+				report.Already = true
+				return false, nil
+			}
+			if current != old.Before && current != old.Restored {
+				return false, fmt.Errorf("после импорта профиль изменился")
+			}
+		}
+		// The intent alone never confirms success. Only the matching atomic state
+		// image (including its revision) proves activation or rollback.
+		m := manifest{Profile: profile, Input: input, Before: digest(before), Timestamp: time.Now().Unix()}
+		if st.Revision < math.MaxInt {
+			if st.Revision < math.MaxInt-1 {
+				restored, err := json.Marshal(storage.State{Revision: st.Revision + 2, Data: st.Data})
+				if err != nil {
+					return false, err
+				}
+				m.Restored = digest(restored)
+			}
+			for k, v := range merged {
+				st.Data[k] = v
+			}
+			after, err := json.Marshal(storage.State{Revision: st.Revision + 1, Data: st.Data})
+			if err != nil {
+				return false, err
+			}
+			m.After = digest(after)
+		}
+		encoded, err := json.Marshal(m)
+		if err != nil {
+			return false, err
+		}
+		if err := atomicWrite(report.Backup, before); err != nil {
+			return false, fmt.Errorf("резерв: %w", err)
+		}
+		if err := atomicWrite(report.Manifest, encoded); err != nil {
+			return false, fmt.Errorf("манифест: %w", err)
+		}
+		return true, nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("активация: %w", err)
+		return nil, err
 	}
-	return &Report{Applied: applied, Skipped: skipped, Backup: backup, Manifest: manifestPath, Revision: saved.Revision}, nil
+	report.Revision = saved.Revision
+	return report, nil
 }
 
-// Restore возвращает состояние из резервной копии (атомарная замена);
-// копия должна разбираться совместимым читателем.
-func Restore(store *storage.Store, dir string) error {
-	backup := BackupPath(dir)
-	data, err := os.ReadFile(backup)
+type manifest struct {
+	Profile   string `json:"profile"`
+	Input     string `json:"hash"`
+	Before    string `json:"before"`
+	After     string `json:"after"`
+	Restored  string `json:"restored"`
+	Timestamp int64  `json:"timestamp"`
+}
+
+func digest(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
+
+func readManifest(dir, profile string) (manifest, error) {
+	var m manifest
+	b, err := os.ReadFile(filepath.Join(dir, ManifestName))
 	if err != nil {
-		return fmt.Errorf("резерв: %w", err)
+		return m, err
 	}
-	var st struct {
-		Revision *int           `json:"revision"`
-		Data     map[string]any `json:"data"`
+	if json.Unmarshal(b, &m) != nil || m.Profile != profile || m.Before == "" || m.Input == "" {
+		return m, fmt.Errorf("несовместимый манифест или другой профиль")
 	}
-	if err := json.Unmarshal(data, &st); err != nil {
-		return fmt.Errorf("резерв не разбирается: %w", err)
+	return m, nil
+}
+
+func (m manifest) backup(dir string) (*storage.State, error) {
+	b, err := os.ReadFile(BackupPath(dir))
+	if err != nil {
+		return nil, err
 	}
-	if st.Revision == nil || *st.Revision < 0 || st.Data == nil {
-		return fmt.Errorf("резерв: повреждены revision или data")
+	var st storage.State
+	if digest(b) != m.Before || json.Unmarshal(b, &st) != nil || st.Data == nil || st.Revision < 0 {
+		return nil, fmt.Errorf("повреждён резерв")
 	}
-	return atomicWrite(store.Path(), data)
+	return &st, nil
+}
+
+// Restore never rewinds the revision or overwrites later edits.
+func Restore(store *storage.Store, dir string) error {
+	profile, err := filepath.Abs(store.Path())
+	if err != nil {
+		return err
+	}
+	_, err = store.Update(func(st *storage.State) (bool, error) {
+		m, err := readManifest(dir, profile)
+		if err != nil {
+			return false, err
+		}
+		backup, err := m.backup(dir)
+		if err != nil {
+			return false, err
+		}
+		b, err := json.Marshal(st)
+		if err != nil {
+			return false, err
+		}
+		switch digest(b) {
+		case m.Before, m.Restored:
+			return false, nil
+		case m.After:
+			st.Data = backup.Data
+			return true, nil
+		default:
+			return false, fmt.Errorf("конфликт восстановления: профиль изменён")
+		}
+	})
+	return err
 }
 
 // BackupPath — путь резервной копии в каталоге переноса.
@@ -208,15 +275,6 @@ func checkFormat(data map[string]any) error {
 		return fmt.Errorf("формат переноса %v не поддерживается (ожидался %d)", num, transfer.FormatVersion)
 	}
 	return nil
-}
-
-func isSecretKey(key string) bool {
-	for _, secret := range transfer.SecretKeys {
-		if key == secret {
-			return true
-		}
-	}
-	return false
 }
 
 func containsKey(list []string, key string) bool {
@@ -251,12 +309,4 @@ func atomicWrite(path string, data []byte) error {
 		return err
 	}
 	return os.Rename(tmpName, path)
-}
-
-func atomicCopy(src, dst string) error {
-	data, err := os.ReadFile(src)
-	if err != nil {
-		return err
-	}
-	return atomicWrite(dst, data)
 }

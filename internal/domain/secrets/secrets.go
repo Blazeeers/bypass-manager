@@ -354,3 +354,9 @@ func redact(obj any, seen map[uintptr]any) any {
 		return obj
 	}
 }
+
+// SensitiveKey also covers containers whose children would otherwise look public.
+func SensitiveKey(k string) bool {
+	name := normKey(k)
+	return secretKeys[name] || secretQuery[name] || name == "authorization" || name == "accesskey" || name == "credential" || name == "credentials" || strings.HasSuffix(name, "token") || strings.HasSuffix(name, "secret") || strings.HasSuffix(name, "password") || strings.HasSuffix(name, "apikey")
+}

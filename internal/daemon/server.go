@@ -279,6 +279,12 @@ func (s *Server) Start() error {
 	if err := lock.Acquire(); err != nil {
 		return err
 	}
+	if !s.updaterOnly {
+		if err := s.reconcileConnectionStatus(); err != nil {
+			lock.Release()
+			return fmt.Errorf("сверка состояния сеанса: %w", err)
+		}
+	}
 	// Очистка журнала при старте (Q4-D05): сбой очистки не мешает запуску —
 	// журнал остаётся прежним, запись об ошибке в наблюдаемости.
 	if _, cerr := s.journal.Compact(journalRetention); cerr != nil {
@@ -314,7 +320,6 @@ func (s *Server) Start() error {
 			lock.Release()
 			return err
 		}
-		s.reconcileConnectionStatus()
 	}
 	s.acceptDone = make(chan struct{})
 	go s.acceptLoop(tr, lock)
@@ -326,21 +331,23 @@ func (s *Server) Start() error {
 // прежнего экземпляра), сохранённый running устарел. Сбрасываем в stopped;
 // новый worker поднимает надзор. Сироты прежнего поколения автоматически не
 // удаляются (требуют проверки на ОС — VM): непроверенная очистка запрещена.
-func (s *Server) reconcileConnectionStatus() {
-	st, err := s.store.Load()
+func (s *Server) reconcileConnectionStatus() error {
+	changed := false
+	_, err := s.store.Update(func(st *storage.State) (bool, error) {
+		if connStatus(st) != "running" {
+			return false, nil
+		}
+		setConnStatus(st, "stopped")
+		changed = true
+		return true, nil
+	})
 	if err != nil {
-		return
+		return err
 	}
-	if connStatus(st) != "running" {
-		return
+	if changed {
+		s.emit(observability.Event{OperationID: "connection-reconcile", ModuleID: "daemon", Generation: 1, ResultCode: observability.CodeOK}, "connection.status_reset_after_restart")
 	}
-	if _, err := s.store.Save(func(st2 *storage.State) { setConnStatus(st2, "stopped") }); err != nil {
-		return
-	}
-	s.emit(observability.Event{
-		OperationID: "connection-reconcile", ModuleID: "daemon", Generation: 1,
-		ResultCode: observability.CodeOK,
-	}, "connection.status_reset_after_restart")
+	return nil
 }
 
 // startSupervisor запускает надзор worker'а: по умолчанию — worker-роль

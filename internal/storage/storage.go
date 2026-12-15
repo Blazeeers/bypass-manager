@@ -67,19 +67,38 @@ func (s *Store) loadLocked() (*State, error) {
 // (временный файл, синхронизация и замена).
 // Возвращает новое состояние.
 func (s *Store) Save(mutate func(st *State)) (*State, error) {
+	return s.Update(func(st *State) (bool, error) {
+		if st.Revision == math.MaxInt {
+			return false, fmt.Errorf("исчерпаны ревизии состояния")
+		}
+		if mutate != nil {
+			mutate(st)
+		}
+		return true, nil
+	})
+}
+
+// Update keeps validation, preparation and publication under the same store lock.
+// Returning false leaves the file unchanged. The callback must not re-enter Store.
+func (s *Store) Update(prepare func(*State) (bool, error)) (*State, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	st, err := s.loadLocked()
 	if err != nil {
 		return nil, err
 	}
-	if st.Revision == math.MaxInt {
+	revision := st.Revision
+	write, err := prepare(st)
+	if err != nil {
+		return nil, err
+	}
+	if !write {
+		return st, nil
+	}
+	if revision == math.MaxInt {
 		return nil, fmt.Errorf("исчерпаны ревизии состояния")
 	}
-	next := st.Revision + 1
-	if mutate != nil {
-		mutate(st)
-	}
+	next := revision + 1
 	if st.Data == nil {
 		return nil, fmt.Errorf("пустой объект данных состояния")
 	}

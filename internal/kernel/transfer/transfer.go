@@ -9,6 +9,7 @@ import (
 
 	"github.com/Blazeeers/bypass-manager/internal/domain/config"
 	"github.com/Blazeeers/bypass-manager/internal/domain/routes"
+	"github.com/Blazeeers/bypass-manager/internal/domain/secrets"
 )
 
 const (
@@ -31,19 +32,7 @@ func SettingsFrom(cfg map[string]any, includeSecrets bool, knownKeys []string) m
 		if key == RoutesKey {
 			continue
 		}
-		if !includeSecrets {
-			isSecret := false
-			for _, secret := range SecretKeys {
-				if key == secret {
-					isSecret = true
-					break
-				}
-			}
-			if isSecret {
-				continue
-			}
-		}
-		if value, ok := cfg[key]; ok {
+		if value, ok := cfg[key]; ok && (includeSecrets || PublicSetting(key, value)) {
 			settings[key] = value
 		}
 	}
@@ -73,9 +62,13 @@ func RoutesForExport(cfg map[string]any, includeSecrets bool) map[string]any {
 	result := map[string]any{}
 	for name, info := range payload {
 		if obj, ok := info.(map[string]any); ok {
-			result[name] = obj["route"]
+			if PublicSetting(name, obj["route"]) {
+				result[name] = obj["route"]
+			}
 		} else {
-			result[name] = info
+			if PublicSetting(name, info) {
+				result[name] = info
+			}
 		}
 	}
 	return result
@@ -395,4 +388,35 @@ func FailReport(error string, extra map[string]any) map[string]any {
 		report[key] = value
 	}
 	return report
+}
+
+// PublicSetting rejects the entire field rather than importing a partial object.
+func PublicSetting(key string, value any) bool {
+	for _, keys := range [][]string{SecretKeys, OmarchySecretKeys} {
+		for _, sensitive := range keys {
+			if strings.EqualFold(key, sensitive) {
+				return false
+			}
+		}
+	}
+	if secrets.SensitiveKey(key) {
+		return false
+	}
+	switch v := value.(type) {
+	case map[string]any:
+		for k, item := range v {
+			if !PublicSetting(k, item) {
+				return false
+			}
+		}
+	case []any:
+		for _, item := range v {
+			if !PublicSetting("", item) {
+				return false
+			}
+		}
+	case string:
+		return !linkRe.MatchString(v) && secrets.RedactURL(v) == v
+	}
+	return true
 }

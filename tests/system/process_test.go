@@ -203,14 +203,16 @@ func resilience(l lab) {
 	// Надзор заменяет worker: новый PID и готовность ядра.
 	deadline := time.Now().Add(10 * time.Second)
 	second := 0
+	ready := false
 	for time.Now().Before(deadline) {
 		time.Sleep(100 * time.Millisecond)
 		second, _, _ = observe(t, cmd.Process.Pid)
 		if second > 0 && second != first && l.call(c, "core.health", nil)["status"] == "ok" {
+			ready = true
 			break
 		}
 	}
-	if second <= 0 || second == first {
+	if !ready {
 		t.Fatalf("отказ worker не привёл к замене: %d -> %d", first, second)
 	}
 	t.Logf("worker failure: PID %d -> %d (supervisor restart)", first, second)
