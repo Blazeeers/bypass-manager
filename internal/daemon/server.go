@@ -190,6 +190,14 @@ func (s *Server) handlerFor(name string) func(params map[string]any) (map[string
 		return s.handleSettingsGet
 	case "settings.patch":
 		return s.handleSettingsPatch
+	case "profiles.list":
+		return s.handleProfilesList
+	case "profiles.apply":
+		return s.handleProfilesApply
+	case "connection.nodes":
+		return s.handleConnectionNodes
+	case "connection.select":
+		return s.handleConnectionSelect
 	}
 	return func(params map[string]any) (map[string]any, *protocol.Error) {
 		return nil, protocol.InternalError("обработчик не реализован: " + name)
