@@ -91,12 +91,43 @@ type Supervisor struct {
 	attempts    int
 	windowStart time.Time
 	lastReady   time.Time
+	halt        chan struct{} // ручная остановка (Halt): автоперезапуск исключён
+	halted      bool
+}
+
+// errHalt — внутренняя причина выхода: ручная остановка (штатный итог).
+var errHalt = errors.New("supervisor: ручная остановка")
+
+// Halt — ручная остановка надзора: автоматический перезапуск исключён
+// (конфликт ручной остановки и автоперезапуска снят; Q4-H05). Повтор
+// безопасен. Штатная остановка по ctx имеет приоритет над рестартом так же,
+// как ручная.
+func (s *Supervisor) Halt() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.halted {
+		return
+	}
+	s.halted = true
+	close(s.halt)
+}
+
+func (s *Supervisor) haltCh() <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.halt
+}
+
+func (s *Supervisor) isHalted() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.halted
 }
 
 // New создаёт надзор с инъекцией spawn (тесты — помощник) и конфигом.
 func New(cfg Config, spawn func(context.Context) (Handle, error)) *Supervisor {
 	cfg.withDefaults()
-	return &Supervisor{cfg: cfg, spawn: spawn, state: StateStopped}
+	return &Supervisor{cfg: cfg, spawn: spawn, state: StateStopped, halt: make(chan struct{})}
 }
 
 // State — текущее состояние (для health).
@@ -143,8 +174,8 @@ func (s *Supervisor) withinBudget(now time.Time) bool {
 // ErrBudget); отмена ctx → штатная остановка (без перезапуска).
 func (s *Supervisor) Run(ctx context.Context) error {
 	for {
-		// Штатная остановка по ctx — без перезапуска.
-		if ctx.Err() != nil {
+		// Штатная остановка по ctx или ручная (Halt) — без перезапуска.
+		if ctx.Err() != nil || s.isHalted() {
 			s.setState(StateStopped)
 			return nil
 		}
@@ -158,6 +189,9 @@ func (s *Supervisor) Run(ctx context.Context) error {
 			}
 			if err := s.sleepBackoff(ctx); err != nil {
 				s.setState(StateStopped)
+				if errors.Is(err, errHalt) {
+					return nil
+				}
 				return err
 			}
 			continue
@@ -167,6 +201,10 @@ func (s *Supervisor) Run(ctx context.Context) error {
 		go func() { waitCh <- h.Wait() }()
 		select {
 		case <-ctx.Done():
+			stopWorker(h, waitCh)
+			s.setState(StateStopped)
+			return nil
+		case <-s.haltCh():
 			stopWorker(h, waitCh)
 			s.setState(StateStopped)
 			return nil
@@ -180,9 +218,11 @@ func (s *Supervisor) Run(ctx context.Context) error {
 			case <-waitCh:
 			case <-ctx.Done():
 				stopWorker(h, waitCh)
+			case <-s.haltCh():
+				stopWorker(h, waitCh)
 			}
 		}
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || s.isHalted() {
 			s.setState(StateStopped)
 			return nil
 		}
@@ -192,6 +232,9 @@ func (s *Supervisor) Run(ctx context.Context) error {
 		}
 		if err := s.sleepBackoff(ctx); err != nil {
 			s.setState(StateStopped)
+			if errors.Is(err, errHalt) {
+				return nil
+			}
 			return err
 		}
 	}
@@ -242,6 +285,8 @@ func (s *Supervisor) sleepBackoff(ctx context.Context) error {
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
+	case <-s.haltCh():
+		return errHalt
 	}
 }
 

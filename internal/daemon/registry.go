@@ -51,7 +51,7 @@ func loadRegistry() map[string]MethodSpec {
 
 func IsFeatureUnavailable(name string) bool {
 	switch name {
-	case "core.hello", "core.health", "state.get", "jobs.list", "jobs.get", "jobs.cancel", "operations.get", "events.subscribe", "checks.run", "settings.get", "settings.patch", "profiles.list", "profiles.apply", "connection.nodes", "connection.select":
+	case "core.hello", "core.health", "state.get", "jobs.list", "jobs.get", "jobs.cancel", "operations.get", "events.subscribe", "checks.run", "settings.get", "settings.patch", "profiles.list", "profiles.apply", "connection.nodes", "connection.select", "connection.start", "connection.stop", "connection.restart", "panic.disable_all":
 		return false
 	}
 	_, known := REGISTRY[name]

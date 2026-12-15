@@ -198,6 +198,14 @@ func (s *Server) handlerFor(name string) func(params map[string]any) (map[string
 		return s.handleConnectionNodes
 	case "connection.select":
 		return s.handleConnectionSelect
+	case "connection.start":
+		return s.handleConnectionStart
+	case "connection.stop":
+		return s.handleConnectionStop
+	case "connection.restart":
+		return s.handleConnectionRestart
+	case "panic.disable_all":
+		return s.handlePanicDisableAll
 	}
 	return func(params map[string]any) (map[string]any, *protocol.Error) {
 		return nil, protocol.InternalError("обработчик не реализован: " + name)

@@ -118,9 +118,14 @@ func TestDaemonEndToEnd(t *testing.T) {
 	if perr == nil || perr.Kind != protocol.KindMethodNotFound {
 		t.Errorf("неизвестный метод: %v", perr)
 	}
-	// Метод без системного адаптера — FEATURE_UNAVAILABLE (фаза H).
-	_, perr = c.Call("connection.start", nil)
+	// Метод без системного адаптера (фаза обновления) — FEATURE_UNAVAILABLE.
+	_, perr = c.Call("core.prepare_update", nil)
 	if perr == nil || perr.Kind != protocol.KindFeatureUnavailable {
+		t.Errorf("core.prepare_update: %v", perr)
+	}
+	// Управление сеансом подключено (Q4-H04): без параметров — INVALID_PARAMS.
+	_, perr = c.Call("connection.start", nil)
+	if perr == nil || perr.Kind != protocol.KindInvalidParams {
 		t.Errorf("connection.start: %v", perr)
 	}
 	// Битые параметры — INVALID_PARAMS (обязательное поле hello).

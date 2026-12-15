@@ -4,11 +4,11 @@
 
 ## Журнал Qwen4 (рабочее состояние)
 
-- Текущая задача: Q4-H01 (владение ресурсами, F07 PID reuse).
-- Последний проверенный SHA: d8c5454490bc3c4fb1af612e1300bbd75a3de326 (G03+G04).
-- Сделано: Q4-S01–S06, Q4-R01–Q4-R06, Q4-D01–Q4-D06, Q4-P01–Q4-P07, Q4-G01–Q4-G06 VERIFIED. G05: тайм-аут отличим от отказа (IsTimeout, коды 4/5); G06: capabilities в hello сверяются с готовностью исполнителей (TestHelloCapabilitiesReadiness). Этап G закрыт.
+- Текущая задача: Q4-U01 (сборки A и B, манифесты).
+- Последний проверенный SHA: cecf5b2a87ceb058d9150c5df951da3e328f8712 (G05+G06).
+- Сделано: Q4-S01–S06, Q4-R01–Q4-R06, Q4-D01–Q4-D06, Q4-P01–Q4-P07, Q4-G01–G06, Q4-H01/H04/H05 VERIFIED. H01: F07 DecideProcessStop (чужой/неопределённый/свой процесс); H04: connection.start/stop/restart с готовностью исполнителя; H05: panic.disable_all + supervisor.Halt. H02/H03/H06 BLOCKED (нет VM). 19 обработчиков.
 - Примечание: локальный gofmt -l задевает все файлы из-за core.autocrlf=true (в индексе LF); форматирование новых файлов контролируется CI.
-- Состояние отправки: G05+G06 → commit/push; CI для G03+G04 прошёл.
+- Состояние отправки: H01+H04+H05 → commit/push; CI для G05+G06 ожидается.
 - Открытые блокеры: нет.
 - Команда продолжения: `pwsh -NoProfile -Command "Set-Location 'C:\Users\Egor Egorov\bypass-manager'; git fetch origin refs/heads/Go-migration:refs/remotes/origin/Go-migration"` затем первая строка TODO в [tasks.tsv](tasks.tsv).
 - Читать: QWEN4-PLAN.md, docs/architecture.md, docs/api.md, ADR-016…019.

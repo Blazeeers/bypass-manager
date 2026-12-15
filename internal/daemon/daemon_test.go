@@ -71,7 +71,7 @@ func TestValidateParams(t *testing.T) {
 func TestCapabilitiesFor(t *testing.T) {
 	// Доступные возможности (FEATURE_UNAVAILABLE не объявляются — фаза H).
 	caps := CapabilitiesFor("core")
-	want := []string{"checks", "connection.read", "connection.select", "events", "jobs", "profiles", "settings", "state.read"}
+	want := []string{"checks", "connection.control", "connection.read", "connection.select", "events", "jobs", "panic", "profiles", "settings", "state.read"}
 	if len(caps) != len(want) {
 		t.Fatalf("capabilities = %v, хотим %v", caps, want)
 	}
@@ -85,13 +85,14 @@ func TestCapabilitiesFor(t *testing.T) {
 	}
 }
 
-// Методы, требующие системных адаптеров, отвечают FEATURE_UNAVAILABLE.
+// Методы, требующие системных адаптеров (фаза обновления), отвечают
+// FEATURE_UNAVAILABLE. Управление сеансом подключено в Q4-H04/H05.
 func TestFeatureUnavailable(t *testing.T) {
 	s, err := NewServer(t.TempDir())
 	if err != nil {
 		t.Fatalf("server: %v", err)
 	}
-	for _, m := range []string{"connection.start", "connection.stop", "panic.disable_all"} {
+	for _, m := range []string{"core.prepare_update", "core.commit_update", "updater.check"} {
 		_, perr := s.dispatch(m, map[string]any{})
 		if perr == nil || perr.Kind != protocol.KindFeatureUnavailable {
 			t.Errorf("%s = %v, хотим FEATURE_UNAVAILABLE", m, perr)
@@ -157,8 +158,8 @@ func TestHelloCapabilitiesReadiness(t *testing.T) {
 	if _, perr := s.handleHello(params); perr != nil {
 		t.Errorf("required=[checks]: %v", perr)
 	}
-	// Требуемая неподключённая — API_INCOMPATIBLE с перечнем недостающих.
-	params["required"] = []any{"connection.control", "panic.control"}
+	// Требуемая неподключённая (фаза обновления) — API_INCOMPATIBLE.
+	params["required"] = []any{"connection.control", "update"}
 	_, perr = s.handleHello(params)
 	if perr == nil || perr.Kind != protocol.KindAPIIncompatible {
 		t.Errorf("required без исполнителя = %v, хотим API_INCOMPATIBLE", perr)
@@ -176,9 +177,9 @@ func TestHandleHelloApiIncompatible(t *testing.T) {
 	if perr == nil || perr.Kind != protocol.KindAPIIncompatible {
 		t.Errorf("api_versions=[2] = %v, хотим API_INCOMPATIBLE", perr)
 	}
-	// Недостающая возможность.
+	// Недостающая возможность (фаза обновления не подключена).
 	params["api_versions"] = []any{json.Number("1")}
-	params["required"] = []any{"connection.control"}
+	params["required"] = []any{"update"}
 	_, perr = s.handleHello(params)
 	if perr == nil || perr.Kind != protocol.KindAPIIncompatible {
 		t.Errorf("required без исполнителя = %v, хотим API_INCOMPATIBLE", perr)

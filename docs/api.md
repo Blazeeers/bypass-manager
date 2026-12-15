@@ -32,7 +32,7 @@ JSON. Источник истины — [contracts/ipc/v1/](../contracts/ipc/v1/
 
 ## Доступность в Go
 
-Демон встраивает схемы 29 методов из contracts/ipc/v1/registry.json. Go встраивает этот файл при сборке через `go:embed`. Для проверки выполните `go test ./internal/daemon -run TestContractV1`. Исполняются пятнадцать методов. Остальные возвращают FEATURE_UNAVAILABLE до подключения нужной службы или адаптера.
+Демон встраивает схемы 29 методов из contracts/ipc/v1/registry.json. Go встраивает этот файл при сборке через `go:embed`. Для проверки выполните `go test ./internal/daemon -run TestContractV1`. Исполняются девятнадцать методов. Остальные (фаза обновления) возвращают FEATURE_UNAVAILABLE до подключения нужной службы или адаптера.
 
 - core.hello открывает канал. core.health сообщает состояние хранилища и готовность worker.
 - state.get возвращает revision, data, instance_id и event_seq. Курсор считывается перед снимком. При совпадении чтения и изменения возможна повторная доставка события.
@@ -42,6 +42,7 @@ JSON. Источник истины — [contracts/ipc/v1/](../contracts/ipc/v1/
 - settings.get принимает keys (список строк, необязательно); чувствительные ключи маскируются. settings.patch принимает operation_id, patch (объект) и expected_config_rev (целое); несовпадение ревизии — STALE_REVISION; повтор с тем же operation_id и отпечатком возвращает сохранённый результат; иной отпечаток — OPERATION_CONFLICT.
 - profiles.list возвращает профили и ревизию настроек. profiles.apply принимает operation_id, profile_id и expected_config_rev; неизвестный профиль — INVALID_PARAMS, устаревшая ревизия — STALE_REVISION.
 - connection.nodes возвращает узлы каталога, catalog_rev и config_rev. connection.select принимает operation_id, node_id, expected_config_rev и catalog_rev; неизвестный узел — INVALID_REQUEST, устаревшая ревизия — STALE_REVISION; повтор с тем же ключом идемпотентен.
+- connection.start/stop/restart принимают operation_id и expected_config_rev; исполнитель не готов — BUSY, устаревшая ревизия — STALE_REVISION; повтор не порождает второй сеанс (already). panic.disable_all принимает operation_id; остановляет надзор и сеанс; повтор безопасен (журнал).
 - jobs.cancel требует job_id и operation_id. Повтор идентичного запроса возвращает сохранённый ответ, включая повтор после перезапуска. Иной job_id для того же ключа даёт OPERATION_CONFLICT. Если сохранилось только намерение, повтор вернёт OUTCOME_UNKNOWN. Не отправляйте новую отмену вслепую.
 - operations.get принимает operation_id. Возвращает status и result. При отсутствии записи status равен unknown. Для известной операции также возвращается method. Сейчас журнал пополняется только при отменах.
 

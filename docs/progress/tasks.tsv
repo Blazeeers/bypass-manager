@@ -30,12 +30,12 @@ Q4-G03	VERIFIED	fe8c517dac0e642a0bf1d2ebeda27e142afdbb55	windows	internal/daemon
 Q4-G04	VERIFIED	fe8c517dac0e642a0bf1d2ebeda27e142afdbb55	windows	internal/daemon/data.go; internal/daemon/data_test.go	connection.nodes/select; catalog_rev; INVALID_REQUEST; STALE_REVISION; повтор	TestConnectionNodesSelect; capabilities connection.read/connection.select	-	Q4-G05
 Q4-G05	VERIFIED	d8c5454490bc3c4fb1af612e1300bbd75a3de326	windows	internal/client/client.go; internal/client/timeout_test.go; cmd/bypass-ctl/main.go	тайм-аут отличим от отказа (IsTimeout); повтор идемпотентных через SDK; коды выхода 4/5 документированы	TestClientTimeoutDistinct; SDK-повтор существующими тестами	-	Q4-G06
 Q4-G06	VERIFIED	d8c5454490bc3c4fb1af612e1300bbd75a3de326	windows	internal/daemon/daemon_test.go	capabilities по готовности исполнителя; сверка required	TestHelloCapabilitiesReadiness; гейт IsFeatureUnavailable	-	Q4-H01
-Q4-H01	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	internal/platform	владение ресурсами; F07 PID reuse	-	-	Q4-H02
-Q4-H02	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	linux	internal/platform/linux	Linux VM; блокировка: нет VM	-	-	Q4-H03
-Q4-H03	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	internal/platform/windows	Windows VM; блокировка: нет VM	-	-	Q4-H04
-Q4-H04	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	internal/daemon	connection.start/stop/restart	-	-	Q4-H05
-Q4-H05	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	internal/daemon	panic.disable_all	-	-	Q4-H06
-Q4-H06	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	tests/system	сквозные сценарии; VM-часть BLOCKED без VM	-	-	Q4-U01
+Q4-H01	VERIFIED	cecf5b2a87ceb058d9150c5df951da3e328f8712	windows	internal/platform/platform.go; internal/platform/f07_test.go	владение ресурсами; F07 PID reuse	DecideProcessStop: чужой/неопределённый/свой; TestF07_ProcessStopDecision; таблица H01	-	Q4-H02
+Q4-H02	BLOCKED	cecf5b2a87ceb058d9150c5df951da3e328f8712	linux	internal/platform/linux	Linux VM	-	нет Linux VM; контракт с симулятором проверен (contract_test)	Q4-H03
+Q4-H03	BLOCKED	cecf5b2a87ceb058d9150c5df951da3e328f8712	windows	internal/platform/windows	Windows VM	-	нет Windows VM; контракт с симулятором проверен (contract_test)	Q4-H04
+Q4-H04	VERIFIED	cecf5b2a87ceb058d9150c5df951da3e328f8712	windows	internal/daemon/connection.go; internal/daemon/connection_test.go	connection.start/stop/restart; готовность исполнителя; двойной старт; STALE_REVISION; BUSY	TestConnectionLifecycle; TestConnectionStartExecutorNotReady; e2e обновлён	-	Q4-H05
+Q4-H05	VERIFIED	cecf5b2a87ceb058d9150c5df951da3e328f8712	windows	internal/daemon/connection.go; internal/supervisor/supervisor.go	panic.disable_all; Halt; повтор безопасен	TestPanicDisableAll; TestSupervisor_HaltStopsRestarts	-	Q4-H06
+Q4-H06	BLOCKED	cecf5b2a87ceb058d9150c5df951da3e328f8712	windows	tests/system	сквозные сценарии; VM-часть BLOCKED без VM	-	нет VM; каркас tests/system сохранён	Q4-U01
 Q4-U01	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	packaging; internal/update	сборки A и B; манифесты	-	-	Q4-U02
 Q4-U02	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	internal/update/verify	подпись; повреждение; пути архива	-	-	Q4-U03
 Q4-U03	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	cmd/bypass-updater; internal/update	updater.* API	-	-	Q4-U04

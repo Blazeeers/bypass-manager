@@ -185,6 +185,39 @@ func TestSupervisor_SpawnErrorExhausts(t *testing.T) {
 	}
 }
 
+// Ручная остановка (Halt, Q4-H05): автоперезапуск исключён, итог штатный.
+func TestSupervisor_HaltStopsRestarts(t *testing.T) {
+	s := New(fastConfig(), func(context.Context) (Handle, error) { return crashHandle(), nil })
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- s.Run(ctx) }()
+	// Дождаться перезапусков (crash после Ready).
+	deadline := time.Now().Add(2 * time.Second)
+	for s.Attempts() < 2 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	s.Halt()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Errorf("Halt вернул %v, хотим nil (штатная остановка)", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Run не завершился после Halt")
+	}
+	if s.State() != StateStopped {
+		t.Errorf("состояние = %s, хотим stopped", s.State())
+	}
+	before := s.Attempts()
+	time.Sleep(100 * time.Millisecond)
+	if s.Attempts() != before {
+		t.Error("после Halt перезапуски продолжаются")
+	}
+	// Повтор Halt безопасен.
+	s.Halt()
+}
+
 func TestStablePeriodResetsBudget(t *testing.T) {
 	s := New(fastConfig(), nil)
 	s.attempts = 2

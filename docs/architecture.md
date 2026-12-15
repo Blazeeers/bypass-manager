@@ -53,8 +53,9 @@ cmd/bypass-ctl (runStatus)
 
 1. ~~`Queue.Submit` не вызывается из публичного API~~ — закрыто в Q4-R03:
    `checks.run` принимает задание в ту же очередь с фиксацией намерения в
-   журнале; `connection.start/stop/restart` пока FEATURE_UNAVAILABLE
-   (тест `TestExecutionMapGap`).
+   журнале. Управление сеансом `connection.start/stop/restart` и
+   `panic.disable_all` подключено в Q4-H04/H05; без исполнителя остаются
+   методы обновления (фаза U, тест `TestExecutionMapGap`).
 2. ~~Обработчик worker'а — echo~~ — закрыто в Q4-R02: типизированная
    диагностика (probe с проверкой версии, вида, цели и лимитов).
    `internal/worker.Runner` подключён к заданиям `checks.run` (одноразовый

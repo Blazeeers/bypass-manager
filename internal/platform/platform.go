@@ -12,6 +12,7 @@ package platform
 import (
 	"errors"
 	"fmt"
+	"time"
 )
 
 // Ресурсы системы (таблица H01): системный прокси, TUN, автозапуск,
@@ -124,4 +125,44 @@ func CheckParams(allowed map[string]bool, key, value string) error {
 		return fmt.Errorf("параметр %q пуст", key)
 	}
 	return nil
+}
+
+// F07: остановка процесса по PID. Время создания процесса может быть
+// неизвестно, а PID — потенциально переиспользован; чужой процесс не
+// останавливается, неопределённость видна оператору.
+
+// StopDecision — решение об остановке процесса по PID (F07).
+type StopDecision int
+
+const (
+	StopAllowed   StopDecision = iota // владелец совпал, личность подтверждена
+	StopForeign                       // процесс принадлежит другой программе
+	StopUncertain                     // личность не подтверждена (PID переиспользован / время неизвестно)
+)
+
+// ProcessRef — ссылка на процесс: PID, время создания (если известно) и
+// метка владельца.
+type ProcessRef struct {
+	PID       int
+	CreatedAt time.Time
+	OwnerTag  string
+}
+
+// DecideProcessStop — сверка ожидаемого и фактического процесса перед
+// остановкой по PID: чужой владелец — StopForeign; неизвестное время
+// создания или несовпадение (PID переиспользован) — StopUncertain.
+func DecideProcessStop(want, have ProcessRef) StopDecision {
+	if want.OwnerTag == "" || have.OwnerTag == "" {
+		return StopUncertain
+	}
+	if have.OwnerTag != want.OwnerTag {
+		return StopForeign
+	}
+	if want.CreatedAt.IsZero() || have.CreatedAt.IsZero() {
+		return StopUncertain
+	}
+	if !have.CreatedAt.Equal(want.CreatedAt) {
+		return StopUncertain
+	}
+	return StopAllowed
 }
