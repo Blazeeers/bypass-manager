@@ -14,11 +14,13 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/Blazeeers/bypass-manager/internal/client"
 	"github.com/Blazeeers/bypass-manager/internal/migration"
+	"github.com/Blazeeers/bypass-manager/internal/protocol"
 )
 
 type object = map[string]any
@@ -175,8 +177,93 @@ func TestHosted(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		run  func(lab)
-	}{{"Lifecycle", lifecycle}, {"Recovery", recovery}, {"Updater", updater}, {"Load", load}} {
+	}{{"Lifecycle", lifecycle}, {"Recovery", recovery}, {"Updater", updater}, {"Load", load}, {"Resilience", resilience}} {
 		t.Run(tc.name, func(t *testing.T) { tc.run(lab{t, bin, t.TempDir()}) })
+	}
+}
+
+// resilience — F6-01: отказ worker (надзор заменяет), гонка команд
+// (сериализация, одна ревизия), устаревший клиент (API_INCOMPATIBLE).
+// Наблюдение независимое: PID worker'а — через ОС, не из ответов сервера.
+func resilience(l lab) {
+	t := l.t
+	cmd, c := l.launch("manager")
+	first, _, _ := observe(t, cmd.Process.Pid)
+	if first <= 0 {
+		t.Fatal("missing worker")
+	}
+	// Отказ worker: убиваем процесс worker'а напрямую (через ОС).
+	p, err := os.FindProcess(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	// Надзор заменяет worker: новый PID и готовность ядра.
+	deadline := time.Now().Add(10 * time.Second)
+	second := 0
+	for time.Now().Before(deadline) {
+		time.Sleep(100 * time.Millisecond)
+		second, _, _ = observe(t, cmd.Process.Pid)
+		if second > 0 && second != first && l.call(c, "core.health", nil)["status"] == "ok" {
+			break
+		}
+	}
+	if second <= 0 || second == first {
+		t.Fatalf("отказ worker не привёл к замене: %d -> %d", first, second)
+	}
+	t.Logf("worker failure: PID %d -> %d (supervisor restart)", first, second)
+	// Гонка команд: два клиента, конкурентные патчи одной ревизии.
+	c2, err := client.Dial(l.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c2.Close()
+	c2.SetDeadline(time.Now().Add(12 * time.Second))
+	if _, e := c2.Hello("system-race", "1", "commands", c2.Token(l.dir)); e != nil {
+		t.Fatal(e)
+	}
+	var wg sync.WaitGroup
+	errs := make([]*protocol.Error, 2)
+	patches := []object{
+		{"operation_id": "race-1", "expected_config_rev": 0, "patch": object{"mode": "all"}},
+		{"operation_id": "race-2", "expected_config_rev": 0, "patch": object{"mode": "blocked"}},
+	}
+	clients := []*client.Client{c, c2}
+	for i := range 2 {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			clients[i].SetDeadline(time.Now().Add(12 * time.Second))
+			_, errs[i] = clients[i].Call("settings.patch", patches[i])
+		}(i)
+	}
+	wg.Wait()
+	wins, stale := 0, 0
+	for i := range 2 {
+		if errs[i] == nil {
+			wins++
+		} else if errs[i].Kind == protocol.KindStaleRevision {
+			stale++
+		}
+	}
+	if wins != 1 || stale != 1 {
+		t.Fatalf("гонка команд: wins=%d stale=%d errs=%v", wins, stale, errs)
+	}
+	// Устаревший клиент: несовместимая версия API — API_INCOMPATIBLE.
+	c3, err := client.Dial(l.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c3.Close()
+	c3.SetDeadline(time.Now().Add(5 * time.Second))
+	if _, e := c3.Call("core.hello", object{
+		"client": "old", "client_version": "0.1",
+		"api_versions": []any{json.Number("999")},
+		"required":     []any{}, "channel": "commands", "token": c3.Token(l.dir),
+	}); e == nil || e.Kind != protocol.KindAPIIncompatible {
+		t.Fatalf("устаревший клиент = %v, хотим API_INCOMPATIBLE", e)
 	}
 }
 
