@@ -8,6 +8,32 @@ import (
 	"github.com/Blazeeers/bypass-manager/internal/protocol"
 )
 
+// checkPriorOperation — проверка журнала по operation_id (Q4-D03):
+// nil — записи нет (можно выполнять); result — повтор завершённой
+// операции (тот же результат); иначе ошибка: иной отпечаток —
+// OPERATION_CONFLICT, намерение без итога — OUTCOME_UNKNOWN.
+// Вызывается под operationMu.
+func (s *Server) checkPriorOperation(id, method, digest string) (map[string]any, *protocol.Error) {
+	prior, err := s.journal.FindOperation(id)
+	if err != nil {
+		return nil, protocol.InternalError("чтение журнала операций")
+	}
+	if prior == nil {
+		return nil, nil
+	}
+	if prior["method"] != method || prior["digest"] != digest {
+		return nil, protocol.NewError(protocol.KindOperationConflict, "operation_id уже занят")
+	}
+	if result, ok := prior["result"].(map[string]any); ok && prior["status"] == "completed" {
+		return result, nil
+	}
+	if prior["status"] == "conflict" {
+		return nil, protocol.NewError(protocol.KindOperationConflict, "операция завершилась конфликтом")
+	}
+	// Намерение зафиксировано, итог неизвестен (авария между записями).
+	return nil, protocol.NewError(protocol.KindOutcomeUnknown, "итог операции требует сверки")
+}
+
 // Операция отмены и её результат принадлежат профилю. Удерживаем блокировку
 // от проверки ключа до фиксации результата, включая одновременные повторы.
 func (s *Server) handleJobsCancel(params map[string]any) (map[string]any, *protocol.Error) {
@@ -19,22 +45,10 @@ func (s *Server) handleJobsCancel(params map[string]any) (map[string]any, *proto
 	s.operationMu.Lock()
 	defer s.operationMu.Unlock()
 	digest := operations.Fingerprint(params)
-	prior, err := s.journal.FindOperation(id)
-	if err != nil {
-		return nil, protocol.InternalError("чтение журнала операций")
-	}
-	if prior != nil {
-		if prior["method"] != "jobs.cancel" || prior["digest"] != digest {
-			return nil, protocol.NewError(protocol.KindOperationConflict, "operation_id уже занят")
-		}
-		if result, ok := prior["result"].(map[string]any); ok && prior["status"] == "completed" {
-			return result, nil
-		}
-		if prior["status"] == "conflict" {
-			return nil, protocol.NewError(protocol.KindOperationConflict, "задание нельзя отменить")
-		}
-		// После перезапуска номер задания может быть выдан повторно.
-		return nil, protocol.NewError(protocol.KindOutcomeUnknown, "итог отмены требует сверки")
+	if result, perr := s.checkPriorOperation(id, "jobs.cancel", digest); perr != nil {
+		return nil, perr
+	} else if result != nil {
+		return result, nil
 	}
 	if _, _, _, ok := s.jobsQueue.Get(jobID); !ok {
 		return nil, protocol.InvalidParams("неизвестное задание")

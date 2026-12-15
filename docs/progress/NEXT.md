@@ -4,11 +4,11 @@
 
 ## Журнал Qwen4 (рабочее состояние)
 
-- Текущая задача: Q4-D03 (идемпотентность изменяющих методов).
-- Последний проверенный SHA: d558bee87076f14a4909bf8ae839dd46bab2bad8 (D01).
-- Сделано: Q4-S01–S06, Q4-R01–Q4-R06, Q4-D01, Q4-D02 VERIFIED. D02: тесты пустого/обрезанного файла, отказов записи (каталог-файл, цель-каталог), temp-файлы не принимаются за профиль; повреждённое состояние не перезаписывается.
+- Текущая задача: Q4-D04 (перезапуск: завершённые/незавершённые/неопределённые операции).
+- Последний проверенный SHA: 286c6dce7269155bab3e00171e5d0df3047328a8 (D02).
+- Сделано: Q4-S01–S06, Q4-R01–Q4-R06, Q4-D01–Q4-D03 VERIFIED. D03: журнальная идемпотентность обобщена (checkPriorOperation для cancel и checks.run); конкурентные клиенты с одним ключом — один job_id; STALE_REVISION покрыт на уровне kernel/operations.
 - Примечание: локальный gofmt -l задевает все файлы из-за core.autocrlf=true (в индексе LF); форматирование новых файлов контролируется CI.
-- Состояние отправки: D02 → commit/push; CI для R06-fix/D01 ожидается.
+- Состояние отправки: D03 → commit/push; CI для D02 ожидается.
 - Открытые блокеры: нет.
 - Команда продолжения: `pwsh -NoProfile -Command "Set-Location 'C:\Users\Egor Egorov\bypass-manager'; git fetch origin refs/heads/Go-migration:refs/remotes/origin/Go-migration"` затем первая строка TODO в [tasks.tsv](tasks.tsv).
 - Читать: QWEN4-PLAN.md, docs/architecture.md, docs/api.md, ADR-016…019.

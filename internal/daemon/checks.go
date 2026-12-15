@@ -57,19 +57,10 @@ func (s *Server) handleChecksRun(params map[string]any) (map[string]any, *protoc
 	s.operationMu.Lock()
 	defer s.operationMu.Unlock()
 	digest := operations.Fingerprint(params)
-	prior, err := s.journal.FindOperation(id)
-	if err != nil {
-		return nil, protocol.InternalError("чтение журнала операций")
-	}
-	if prior != nil {
-		if prior["method"] != "checks.run" || prior["digest"] != digest {
-			return nil, protocol.NewError(protocol.KindOperationConflict, "operation_id уже занят")
-		}
-		if result, ok := prior["result"].(map[string]any); ok && prior["status"] == "completed" {
-			return result, nil
-		}
-		// Намерение зафиксировано, итог неизвестен (авария между записями).
-		return nil, protocol.NewError(protocol.KindOutcomeUnknown, "итог задания требует сверки")
+	if result, perr := s.checkPriorOperation(id, "checks.run", digest); perr != nil {
+		return nil, perr
+	} else if result != nil {
+		return result, nil
 	}
 	if s.checksRun == nil {
 		s.checksRun = s.defaultChecksRun

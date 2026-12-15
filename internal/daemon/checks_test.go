@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -157,6 +158,41 @@ func TestChecksRunOutcomeUnknown(t *testing.T) {
 	}
 	if _, e := s.dispatch("checks.run", params); e == nil || e.Kind != protocol.KindOutcomeUnknown {
 		t.Errorf("ожидался OUTCOME_UNKNOWN: %v", e)
+	}
+}
+
+// TestChecksRunConcurrentSameKey — одновременные клиенты с одним ключом
+// (Q4-D03): один job_id, одна работа в очереди.
+func TestChecksRunConcurrentSameKey(t *testing.T) {
+	s, err := NewServer(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.SetChecksRun(fakeChecksRun(t))
+	params := map[string]any{"operation_id": "op-concurrent", "targets": []any{"http://127.0.0.1:1"}}
+	results := make([]map[string]any, 4)
+	errs := make([]*protocol.Error, 4)
+	var wg sync.WaitGroup
+	for i := range 4 {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			out, e := s.dispatch("checks.run", params)
+			results[i] = out
+			errs[i] = e
+		}(i)
+	}
+	wg.Wait()
+	for i := range 4 {
+		if errs[i] != nil {
+			t.Fatalf("клиент %d: %v", i, errs[i])
+		}
+		if results[i]["job_id"] != results[0]["job_id"] {
+			t.Errorf("клиент %d: job_id %v, хотим %v", i, results[i]["job_id"], results[0]["job_id"])
+		}
+	}
+	if n := s.jobsQueue.Len(); n != 1 {
+		t.Errorf("очередь = %d заданий, хотим 1", n)
 	}
 }
 
