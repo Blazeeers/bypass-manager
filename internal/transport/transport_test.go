@@ -4,6 +4,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"testing"
 )
@@ -33,6 +34,28 @@ func TestEndpointFileRoundTrip(t *testing.T) {
 	os.WriteFile(filepath.Join(dir, "endpoint.json"), []byte("{"), 0o600)
 	if ReadEndpointFile(dir) != nil {
 		t.Error("битый JSON должен давать nil")
+	}
+}
+
+// TestEndpointFilePermissionsPOSIX — токен endpoint.json доступен только
+// владельцу (модель прав POSIX; Q4-D06). На Windows права ACL не
+// эмулируются chmod'ом — проверка пропускается.
+func TestEndpointFilePermissionsPOSIX(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("модель прав POSIX не применима к Windows")
+	}
+	dir := t.TempDir()
+	if _, err := WriteEndpointFile(dir, map[string]any{
+		"transport": "tcp", "host": "127.0.0.1", "port": 1, "token": "t",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(filepath.Join(dir, "endpoint.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0o600 {
+		t.Errorf("права endpoint.json = %v, хотим 0600", fi.Mode().Perm())
 	}
 }
 
