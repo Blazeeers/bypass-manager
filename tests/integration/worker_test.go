@@ -4,6 +4,8 @@ package integration
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -27,9 +29,19 @@ func buildManager(t *testing.T) string {
 	return bin
 }
 
+// probeTask — типизированное задание диагностики (Q4-R02) для контролируемого
+// стенда с известным ответом.
+func probeTask(url string) map[string]any {
+	return map[string]any{"v": 1, "kind": "probe", "target": url, "timeout_ms": 5000}
+}
+
 // TestWorkerRealBinary — приёмка C05: закреплённый доверенный бинарник
 // (роль worker) проходит рукопожатие, задание и возврат отчёта.
 func TestWorkerRealBinary(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("hello"))
+	}))
+	defer srv.Close()
 	bin := buildManager(t)
 	r := worker.NewRunner(worker.Options{
 		BinPath: bin,
@@ -38,14 +50,14 @@ func TestWorkerRealBinary(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	rep, err := r.Run(ctx, "launch-int", map[string]any{"ping": 1})
+	rep, err := r.Run(ctx, "launch-int", probeTask(srv.URL))
 	if err != nil {
 		t.Fatalf("worker (реальный бинарник): %v", err)
 	}
 	if rep.LaunchID != "launch-int" {
 		t.Errorf("launch_id = %s", rep.LaunchID)
 	}
-	if rep.Data["status"] != "ok" {
+	if rep.Data["outcome"] != "ok" || rep.Data["status_code"] != float64(200) {
 		t.Errorf("report = %v", rep.Data)
 	}
 }
@@ -57,12 +69,14 @@ func TestWorkerRealBinaryNoProcessAfter(t *testing.T) {
 	r := worker.NewRunner(worker.Options{
 		BinPath: bin, BinArgs: []string{"worker"}, Env: []string{},
 	})
-	if _, err := r.Run(context.Background(), "l", nil); err != nil {
+	// Недоступная цель: отчёт возвращается без ошибки, процесс завершается.
+	task := probeTask("http://127.0.0.1:1")
+	if _, err := r.Run(context.Background(), "l", task); err != nil {
 		t.Fatalf("worker: %v", err)
 	}
 	// Run вернулся => shutdown дождался завершения процесса (или убил его).
 	// Повторный запуск без утечки:
-	if _, err := r.Run(context.Background(), "l2", nil); err != nil {
+	if _, err := r.Run(context.Background(), "l2", task); err != nil {
 		t.Fatalf("повторный worker: %v", err)
 	}
 }

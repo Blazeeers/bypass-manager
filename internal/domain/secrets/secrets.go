@@ -14,6 +14,7 @@ package secrets
 import (
 	"encoding/base64"
 	"encoding/json"
+	"net/url"
 	"reflect"
 	"regexp"
 	"strconv"
@@ -239,6 +240,27 @@ func RedactLink(link string) string {
 	default:
 		return redactGeneric(scheme, body, fragment)
 	}
+}
+
+// RedactURL маскирует секреты http/https-ссылки: scheme, хост, путь и
+// нечувствительные параметры сохраняются; маскируются userinfo и секретные
+// параметры запроса. Непарсящая строка — целиком Mask. Прочие схемы —
+// RedactText.
+func RedactURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return Mask
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return RedactText(raw)
+	}
+	if u.User != nil {
+		u.User = url.User(Mask)
+	}
+	if u.RawQuery != "" {
+		u.RawQuery = maskQuery(u.RawQuery)
+	}
+	return u.String()
 }
 
 // RedactText — маскирует секреты в произвольной строке: ссылки (RedactLink)

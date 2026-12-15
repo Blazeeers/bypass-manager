@@ -47,6 +47,26 @@ func TestRedactLink_SS(t *testing.T) {
 	}
 }
 
+func TestRedactURL(t *testing.T) {
+	got := RedactURL("https://example.com/path?token=abc123secret&safe=1")
+	if strings.Contains(got, "abc123secret") {
+		t.Errorf("секретный параметр не замаскирован: %s", got)
+	}
+	if !strings.Contains(got, "example.com/path") || !strings.Contains(got, "safe=1") {
+		t.Errorf("схема/путь/безопасный параметр потеряны: %s", got)
+	}
+	got = RedactURL("http://user:pass@example.com/x")
+	if strings.Contains(got, "pass") {
+		t.Errorf("userinfo не замаскирован: %s", got)
+	}
+	if got = RedactURL("не-ссылка"); got == "" {
+		t.Error("пустой результат")
+	}
+	if got = RedactURL("vless://11111111-2222-3333-4444-555555555555@example.invalid"); strings.Contains(got, "11111111") {
+		t.Errorf("прочая схема не передана в RedactText: %s", got)
+	}
+}
+
 func TestRedactText(t *testing.T) {
 	text := "see vless://11111111-2222-3333-4444-555555555555@example.invalid:443?pbk=ABCDEF1234567890#srv and uuid 22222222-3333-4444-5555-666666666666 here"
 	got := RedactText(text)

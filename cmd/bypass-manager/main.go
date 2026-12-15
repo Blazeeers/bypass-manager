@@ -79,14 +79,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 }
 
-// runWorker — worker-роль (карточка C05): diagnostics over stdin/stdout.
-// Реальная логика диагностики появится в отдельных карточках; здесь —
-// каркас, возвращающий отчёт по заданию.
+// runWorker — worker-роль (карточка C05): типизированная диагностика
+// (Q4-R02) over stdin/stdout.
 func runWorker(stdout io.Writer) int {
-	handler := func(task map[string]any) (map[string]any, error) {
-		return map[string]any{"status": "ok", "echo": task}, nil
-	}
-	if err := worker.ServeWorker(os.Stdin, stdout, 1, handler); err != nil {
+	if err := worker.ServeWorker(os.Stdin, stdout, 1, diagHandler); err != nil {
 		fmt.Fprintln(os.Stderr, "bypass-manager worker:", err)
 		return 1
 	}
