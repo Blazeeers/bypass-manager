@@ -36,19 +36,39 @@ type Backend interface {
 	ServiceControl(name, cmd string) error
 }
 
+// DefaultServiceName — пользовательская служба ядра (systemd --user).
+const DefaultServiceName = "bypass-manager.service"
+
 // Adapter — ресурсы Linux как platform.Port.
 type Adapter struct {
-	backend Backend
+	backend     Backend
+	serviceName string
 }
 
-// NewAdapter — адаптер с бэкендом (продакшн-реализация подключается на VM).
-func NewAdapter(backend Backend) *Adapter { return &Adapter{backend: backend} }
+// NewAdapter — адаптер с бэкендом (продакшн — ExecBackend).
+func NewAdapter(backend Backend) *Adapter {
+	return &Adapter{backend: backend, serviceName: DefaultServiceName}
+}
+
+// NewAdapterWithService — адаптер с явным именем пользовательской службы.
+func NewAdapterWithService(backend Backend, serviceName string) *Adapter {
+	if strings.TrimSpace(serviceName) == "" {
+		serviceName = DefaultServiceName
+	}
+	return &Adapter{backend: backend, serviceName: serviceName}
+}
 
 // SystemProxy/Autostart/TUN/Service — порты адаптера.
 func (a *Adapter) SystemProxy() platform.Port { return proxyPort{a: a} }
 func (a *Adapter) Autostart() platform.Port   { return autostartPort{a: a} }
 func (a *Adapter) TUN() platform.Port         { return tunPort{a: a} }
-func (a *Adapter) Service() platform.Port     { return servicePort{a: a} }
+func (a *Adapter) Service() platform.Port {
+	name := a.serviceName
+	if name == "" {
+		name = DefaultServiceName
+	}
+	return servicePort{a: a, name: name}
+}
 
 // ---- системный прокси (gsettings, непривилегированный, с проверкой владельца) ----
 

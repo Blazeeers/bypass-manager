@@ -54,3 +54,7 @@
 | `go test -tags system -count=1 -timeout 1500s -v -run '^TestHosted$' ./tests/system` | PASS 22.18s: Lifecycle (worker PID 18498 → 18516 → stopped), Recovery, Updater, Load (RSS ~8.4→13.5 MiB, fds 13), Resilience; лог `results/omarchy-hosted-live-4.6.1.log` |
 
 Ограничения: образ live (не установленная система на диске), без реальных системных изменений сети/прокси; Windows-гость не запускался по указанию владельца (образ `D:\Torrent\ru_windows_11_25h2_Pro_x64_2026_26200.7840.iso` скачан, SHA-256 `4CA08E4FA3181DDB1AC8EDFBCCE681B07ADD2BA2D064B7538B37E261F7A913B5`; попытка загрузки под TCG UEFI упёрлась в таймаут DVD в OVMF).
+
+### Linux Backend (DS3-03, 15 декабря 2026)
+
+Добавлен продакшн `internal/platform/linux/exec_backend.go` (`ExecBackend`, `ExecRunner`) и исправлен `Adapter.Service()` (имя пользовательской службы по умолчанию `bypass-manager.service`; ранее было пустым). В живой Omarchy-сессии подтверждено наличие `gsettings`, `ip`, `systemctl`, `hyprctl`; `gsettings get org.gnome.system.proxy mode` → `'none'`; `XDG_RUNTIME_DIR=/run/user/1000 systemctl --user is-active dbus-broker.service` → `active`; `go test ./internal/platform/...` в госте — все пакеты ok. Реальное применение/откат прокси/автозапуска/TUN/службы в живой сессии, отказ прав, конец сеанса/логин/reboot и подключение Backend к daemon (DS3-02) ещё не выполнялись.
