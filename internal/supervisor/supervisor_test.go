@@ -36,6 +36,13 @@ func crashHandle() *fakeHandle {
 	return h
 }
 
+// crashBeforeReadyHandle — процесс умирает до рукопожатия Ready.
+func crashBeforeReadyHandle() *fakeHandle {
+	h := &fakeHandle{ready: make(chan struct{}), done: make(chan error, 1)}
+	h.done <- errors.New("авария до Ready")
+	return h
+}
+
 func fastConfig() Config {
 	return Config{
 		ModuleID: "m", ReadyTimeout: 20 * time.Millisecond,
@@ -107,6 +114,26 @@ func TestSupervisor_CrashRestarts(t *testing.T) {
 	<-done
 	if s.Attempts() < 2 {
 		t.Errorf("перезапусков = %d, хотим >=2 (падение после Ready)", s.Attempts())
+	}
+}
+
+// Crash до Ready (Q4-R04): сбой запуска до рукопожатия — перезапуск с
+// backoff, бюджет расходуется; не бесконечно.
+func TestSupervisor_CrashBeforeReady(t *testing.T) {
+	cfg := fastConfig()
+	cfg.MaxRestarts = 5
+	s := New(cfg, func(context.Context) (Handle, error) { return crashBeforeReadyHandle(), nil })
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- s.Run(ctx) }()
+	deadline := time.Now().Add(2 * time.Second)
+	for s.Attempts() < 2 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	cancel()
+	<-done
+	if s.Attempts() < 2 {
+		t.Errorf("перезапусков = %d, хотим >=2 (crash до Ready)", s.Attempts())
 	}
 }
 
