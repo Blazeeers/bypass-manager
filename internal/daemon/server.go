@@ -87,11 +87,49 @@ type Server struct {
 	panicTimeout time.Duration
 
 	log *observability.Logger
+
+	// platformProbe — DI-точка подключения реальных ОС-адаптеров (cmd).
+	platformProbe PlatformProbe
 }
 
 // SetLogger устанавливает журнал событий (B04.1: зависимости передаются
 // явно из main).
 func (s *Server) SetLogger(log *observability.Logger) { s.log = log }
+
+// PlatformResource — наблюдаемое состояние ресурса ОС (без импорта platform в daemon).
+type PlatformResource struct {
+	Resource string `json:"resource"`
+	Enabled  bool   `json:"enabled"`
+	Owner    string `json:"owner,omitempty"`
+	Error    string `json:"error,omitempty"`
+}
+
+// PlatformProbe читает реальные ресурсы ОС через подключённый адаптер.
+type PlatformProbe func() []PlatformResource
+
+// SetPlatformProbe задаёт источник чтения ресурсов ОС (вызывается cmd до Start).
+func (s *Server) SetPlatformProbe(fn PlatformProbe) { s.platformProbe = fn }
+
+func platformHealth(probe PlatformProbe) map[string]any {
+	out := map[string]any{"available": probe != nil, "resources": []any{}}
+	if probe == nil {
+		out["reason"] = "платформенный адаптер не подключён для этой ОС"
+		return out
+	}
+	items := []any{}
+	for _, r := range probe() {
+		m := map[string]any{"resource": r.Resource, "enabled": r.Enabled}
+		if r.Owner != "" {
+			m["owner"] = r.Owner
+		}
+		if r.Error != "" {
+			m["error"] = r.Error
+		}
+		items = append(items, m)
+	}
+	out["resources"] = items
+	return out
+}
 
 // SetWorkerSpawn инъектирует запуск worker'а (тесты: фиктивный помощник).
 // До Start; по умолчанию — worker-роль этого же бинарника.
@@ -898,6 +936,7 @@ func (s *Server) handleHealth() (map[string]any, *protocol.Error) {
 		},
 		"session":        session,
 		"config_missing": missing,
+		"platform":       platformHealth(s.platformProbe),
 	}
 	return out, nil
 }
@@ -954,12 +993,17 @@ func join(items []string) string {
 // Журнал (observability.Logger) строится в main и передаётся явно (B04.1);
 // nil допустим — событийная запись тогда отключена.
 func Run(dataDir string, log *observability.Logger) error {
-	return runService(dataDir, log, false)
+	return runService(dataDir, log, false, nil)
 }
 
-func RunUpdater(dir string) error { return runService(dir, nil, true) }
+// RunWithProbe запускает демон с подключённым ОС-адаптером (DI из cmd).
+func RunWithProbe(dataDir string, log *observability.Logger, probe PlatformProbe) error {
+	return runService(dataDir, log, false, probe)
+}
 
-func runService(dataDir string, log *observability.Logger, updaterOnly bool) error {
+func RunUpdater(dir string) error { return runService(dir, nil, true, nil) }
+
+func runService(dataDir string, log *observability.Logger, updaterOnly bool, probe PlatformProbe) error {
 	server, err := NewServer(dataDir)
 	if err != nil {
 		return err
@@ -971,6 +1015,9 @@ func runService(dataDir string, log *observability.Logger, updaterOnly bool) err
 		server.rpcRegistry = server.buildRPCRegistry()
 	}
 	server.SetLogger(log)
+	if probe != nil {
+		server.SetPlatformProbe(probe)
+	}
 	if err := server.Start(); err != nil {
 		return fmt.Errorf("демон не запущен: %w", err)
 	}

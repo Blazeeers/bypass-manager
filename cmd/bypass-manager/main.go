@@ -47,7 +47,7 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	log := observability.New(stderr)
-	if err := daemon.Run(*dataDir, log); err != nil {
+	if err := daemon.RunWithProbe(*dataDir, log, platformProbe()); err != nil {
 		fmt.Fprintln(stderr, "bypass-manager serve:", err)
 		return 1
 	}
