@@ -534,6 +534,12 @@ func (s *Server) serveEvents(conn transport.Connection, reader *protocol.Message
 	}
 	id := msg["id"]
 	method, _ := msg["method"].(string)
+	// Endpoint обновления не рекламирует события ядра: метод core-семейства
+	// отклоняется до подписки (F1-05).
+	if s.updaterOnly {
+		s.sendRaw(conn, errorResponse(id, protocol.MethodNotFound(method)))
+		return
+	}
 	if method != "events.subscribe" {
 		s.sendRaw(conn, errorResponse(id, protocol.MethodNotFound(method)))
 		return
