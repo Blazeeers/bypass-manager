@@ -4,11 +4,11 @@
 
 ## Журнал Qwen4 (рабочее состояние)
 
-- Текущая задача: Q4-T01 (devcheck: arch/parity/contracts/smoke/recovery/bench/package/acceptance).
-- Последний проверенный SHA: 379a55250238146ee68a2834837780ffbc2da7b3 (H01+H04+H05).
-- Сделано: Q4-S01–S06, Q4-R01–Q4-R06, Q4-D01–Q4-D06, Q4-P01–Q4-P07, Q4-G01–G06, Q4-H01/H04/H05, Q4-U01–U04/U08 VERIFIED. U01: пакет A/B + манифесты; U02: verify до изменений установщика; U03: updater.* API; U04: транзакции core.*_update; U08: расписание/тестовые часы/исторические регрессии. U05–U07 BLOCKED (реальная подмена бинарников — адаптер фазы H и VM). 27 обработчиков.
+- Текущая задача: нет — план Qwen4 выполнен (VERIFIED/BLOCKED зафиксированы).
+- Последний проверенный SHA: 28b757655d31b8518fa4abc3c7de1624d76b46d2 (U01–U04/U08).
+- Сделано: все этапы S/R/D/P/G/H/U завершены; T01–T04, K01/K03/K04 VERIFIED; T05/K02 BLOCKED (нет VM), H02/H03/H06 BLOCKED (нет VM), U05–U07 BLOCKED (адаптер фазы H + VM). Матрица готовности: READINESS.md; решение о передаче: CORE-ACCEPTANCE.md. 27 из 29 методов исполняются.
 - Примечание: локальный gofmt -l задевает все файлы из-за core.autocrlf=true (в индексе LF); форматирование новых файлов контролируется CI.
-- Состояние отправки: U01–U04/U08 → commit/push; CI для H ожидается.
+- Состояние отправки: T+K → commit/push; CI для U ожидается.
 - Открытые блокеры: нет.
 - Команда продолжения: `pwsh -NoProfile -Command "Set-Location 'C:\Users\Egor Egorov\bypass-manager'; git fetch origin refs/heads/Go-migration:refs/remotes/origin/Go-migration"` затем первая строка TODO в [tasks.tsv](tasks.tsv).
 - Читать: QWEN4-PLAN.md, docs/architecture.md, docs/api.md, ADR-016…019.

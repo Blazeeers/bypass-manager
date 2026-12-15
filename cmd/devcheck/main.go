@@ -4,9 +4,9 @@
 // результат, путь к очищенному логу. Нулевое число выбранных тестов и пропуск
 // обязательного сценария считаются незавершённой проверкой.
 //
-// Реализовано: arch (B03), parity (E08). Остальные подкоманды появляются по
-// карточкам плана (contracts — C01, smoke — C05, bench — C06, recovery — D08,
-// package — I01, acceptance — K01) и до этого возвращают ненулевой код.
+// Реализовано: arch (B03), parity (E08), contracts (C01), smoke (C05),
+// bench (C06), recovery (D08), package (I01), acceptance (K01) — группы
+// тестов через go test (Q4-T01).
 package main
 
 import (
@@ -24,15 +24,50 @@ import (
 	"github.com/Blazeeers/bypass-manager/internal/depguard"
 )
 
-// planned — карточка плана, в которой подкоманда будет реализована.
-var planned = map[string]string{
-	"contracts":  "C01",
-	"smoke":      "C05",
-	"bench":      "C06",
-	"recovery":   "D08",
-	"parity":     "E08",
-	"package":    "I01",
-	"acceptance": "K01",
+// testGroups — аргументы go test для подкоманд (Q4-T01).
+var testGroups = map[string][]string{
+	"contracts":  {"./internal/daemon", "-run", "TestContractV1|TestAllMethodsReachable|TestUnavailableContractMethods"},
+	"smoke":      {"./cmd/bypass-manager", "./cmd/bypass-ctl", "./cmd/bypass-updater", "./internal/protocol"},
+	"bench":      {"-run", "^$", "-bench", ".", "-benchtime", "10x", "./internal/kernel/jobs", "./internal/worker"},
+	"recovery":   {"./internal/kernel/recovery", "./internal/update/recovery", "./internal/update/install"},
+	"package":    {"./packaging", "./internal/update/verify"},
+	"acceptance": {"./..."},
+}
+
+// cmdGoTest выполняет группу тестов и формирует отчёт; полный вывод —
+// в очищенном логе (путь в отчёте).
+func cmdGoTest(id string, args []string, stdout io.Writer) (report, error) {
+	rep := newReport(id)
+	fs := flag.NewFlagSet(id, flag.ContinueOnError)
+	fs.SetOutput(stdout)
+	dir := fs.String("C", ".", "каталог Go-модуля")
+	if err := fs.Parse(args); err != nil {
+		return rep, err
+	}
+	cmd := exec.Command(goBinary(), append([]string{"test", "-count=1"}, testGroups[id]...)...)
+	cmd.Dir = *dir
+	out, err := cmd.CombinedOutput()
+	text := strings.TrimSpace(string(out))
+	logPath := filepath.Join(os.TempDir(), fmt.Sprintf("devcheck-%s-%d.log", id, time.Now().UnixNano()))
+	_ = os.WriteFile(logPath, out, 0o600)
+	rep.Log = logPath
+	rep.Expected = "группа тестов " + id + " пройдена"
+	if err != nil {
+		rep.Actual = "провал: " + firstLines(text, 5)
+		rep.Result = "fail"
+		return rep, nil
+	}
+	rep.Actual = firstLines(text, 2)
+	rep.Result = "pass"
+	return rep, nil
+}
+
+func firstLines(text string, n int) string {
+	lines := strings.Split(text, "\n")
+	if len(lines) > n {
+		lines = lines[:n]
+	}
+	return strings.Join(lines, " | ")
 }
 
 type report struct {
@@ -127,10 +162,18 @@ func run(args []string, stdout io.Writer, stderr io.Writer) int {
 			return 1
 		}
 		return 0
-	}
-	if card, ok := planned[name]; ok {
-		fmt.Fprintf(stderr, "devcheck %s: не реализовано (появится в карточке %s)\n", name, card)
-		return 2
+	case "contracts", "smoke", "bench", "recovery", "package", "acceptance":
+		rep, err := cmdGoTest(name, rest, stdout)
+		if err != nil {
+			fmt.Fprintln(stderr, "devcheck", name+":", err)
+			return 2
+		}
+		rep.Duration = time.Since(start).Round(time.Millisecond).String()
+		fmt.Fprintln(stdout, rep.String())
+		if rep.Result != "pass" {
+			return 1
+		}
+		return 0
 	}
 	fmt.Fprintf(stderr, "devcheck: неизвестная команда %q\n", name)
 	return 2

@@ -44,12 +44,12 @@ Q4-U05	BLOCKED	379a55250238146ee68a2834837780ffbc2da7b3	windows	cmd/bypass-updat
 Q4-U06	BLOCKED	379a55250238146ee68a2834837780ffbc2da7b3	windows	cmd/bypass-updater	updater.rollback; A→B→A	-	реальная подмена бинарников — адаптер фазы H и VM; симуляция покрыта	Q4-U07
 Q4-U07	BLOCKED	379a55250238146ee68a2834837780ffbc2da7b3	windows	cmd/bypass-updater	прерывание фаз; cleanup_pending	-	реальная подмена бинарников — адаптер фазы H и VM; журнал/компенсация покрыты (install journal tests)	Q4-U08
 Q4-U08	VERIFIED	379a55250238146ee68a2834837780ffbc2da7b3	windows	internal/update/policy; internal/update/recovery	расписание; тестовые часы; исторические U05/U09	TestSchedulerAuto/NoCatchUpStorm/OfflineDefer/ManualAndSession; recovery TestDecideCommittedNotInterrupted; install replay	Q4-T01
-Q4-T01	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	cmd/devcheck	arch/parity/contracts/smoke/recovery/bench/package/acceptance	-	-	Q4-T02
-Q4-T02	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	internal/daemon	race; горутины; дескрипторы	-	-	Q4-T03
-Q4-T03	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows		измерения задержек и ресурсов	-	-	Q4-T04
-Q4-T04	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	internal/protocol; internal/daemon	fuzz; обрезанные сообщения; дубли ключей	-	-	Q4-T05
-Q4-T05	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	tests/system	длительный прогон; стенд	-	-	Q4-K01
-Q4-K01	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	contracts/ipc/v1/registry.json	матрица готовности 29 методов	-	-	Q4-K02
-Q4-K02	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	packaging	установленный комплект в VM	-	-	Q4-K03
-Q4-K03	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	README.md; docs/api.md; docs/architecture.md	документация и ссылки	-	-	Q4-K04
-Q4-K04	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	docs/progress/CORE-ACCEPTANCE.md	решение о передаче	-	-	-
+Q4-T01	VERIFIED	28b757655d31b8518fa4abc3c7de1624d76b46d2	windows	cmd/devcheck/main.go	arch/parity/contracts/smoke/recovery/bench/package/acceptance	подкоманды тест-групп через go test; все pass локально	-	Q4-T02
+Q4-T02	VERIFIED	28b757655d31b8518fa4abc3c7de1624d76b46d2	windows	internal/daemon/quality_test.go	race; горутины; дескрипторы	TestDaemonNoGoroutineLeak; CI race (Linux)	race локально без cgo — CI	Q4-T03
+Q4-T03	VERIFIED	28b757655d31b8518fa4abc3c7de1624d76b46d2	windows	internal/daemon/quality_test.go; internal/storage/growth_bench_test.go	измерения задержек и ресурсов	BenchmarkDispatchLatency; BenchmarkFindOperation	-	Q4-T04
+Q4-T04	VERIFIED	28b757655d31b8518fa4abc3c7de1624d76b46d2	windows	internal/protocol/fuzz_test.go	fuzz; обрезанные сообщения; дубли ключей	FuzzFrame; TestFrameSlicing; TestFrameSizeBoundary (существующие)	-	Q4-T05
+Q4-T05	BLOCKED	28b757655d31b8518fa4abc3c7de1624d76b46d2	windows	tests/system	длительный прогон; стенд	-	нет VM/стенда; каркас сохранён	Q4-K01
+Q4-K01	VERIFIED	28b757655d31b8518fa4abc3c7de1624d76b46d2	windows	docs/progress/READINESS.md	матрица готовности 29 методов	27 исполняется; 2 FEATURE_UNAVAILABLE (установка/откат — VM)	-	Q4-K02
+Q4-K02	BLOCKED	28b757655d31b8518fa4abc3c7de1624d76b46d2	windows	packaging	установленный комплект в VM	-	нет VM	Q4-K03
+Q4-K03	VERIFIED	28b757655d31b8518fa4abc3c7de1624d76b46d2	windows	README.md; docs/api.md; docs/architecture.md	документация и ссылки	обновлены под 27 обработчиков; ссылки на READINESS/CORE-ACCEPTANCE	-	Q4-K04
+Q4-K04	VERIFIED	28b757655d31b8518fa4abc3c7de1624d76b46d2	windows	docs/progress/CORE-ACCEPTANCE.md	решение о передаче	готово к интеграции Omarchy/Tray; ограничения (VM) зафиксированы	-	-

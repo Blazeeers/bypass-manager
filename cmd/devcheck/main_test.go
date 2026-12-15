@@ -25,13 +25,18 @@ func TestRun_UnknownCommand(t *testing.T) {
 	}
 }
 
-func TestRun_PlannedNotImplemented(t *testing.T) {
+// TestRun_TestGroupsImplemented — подкоманды тест-групп реализованы
+// (Q4-T01): диспетчеризация идёт в go test, а не в «не реализовано».
+// Пустой каталог без модуля — провал группы (код 1), не заглушка (код 2).
+func TestRun_TestGroupsImplemented(t *testing.T) {
+	dir := t.TempDir()
 	var out, errb bytes.Buffer
-	if code := run([]string{"contracts"}, &out, &errb); code != 2 {
-		t.Fatalf("ожидался код 2 для нереализованной подкоманды, получен %d", code)
+	code := run([]string{"contracts", "-C", dir}, &out, &errb)
+	if code == 2 && strings.Contains(errb.String(), "не реализовано") {
+		t.Errorf("подкоманда всё ещё нереализована: %q", errb.String())
 	}
-	if !strings.Contains(errb.String(), "C01") {
-		t.Errorf("сообщение не ссылается на карточку: %q", errb.String())
+	if strings.Contains(errb.String(), "C01") {
+		t.Errorf("старое сообщение о карточке: %q", errb.String())
 	}
 }
 
