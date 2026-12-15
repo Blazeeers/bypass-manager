@@ -144,7 +144,12 @@ func TestHelloCapabilitiesReadiness(t *testing.T) {
 		t.Fatal(perr)
 	}
 	caps, _ := res["capabilities"].([]string)
-	want := CapabilitiesFor("core")
+	want := []string{}
+	for _, c := range CapabilitiesFor("core") {
+		if c != "connection.control" && c != "panic" {
+			want = append(want, c)
+		}
+	}
 	if len(caps) != len(want) {
 		t.Fatalf("capabilities = %v, хотим %v", caps, want)
 	}

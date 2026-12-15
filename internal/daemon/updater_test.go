@@ -122,13 +122,9 @@ func TestUpdateTransaction(t *testing.T) {
 	if out["status"] != "committed" {
 		t.Errorf("повтор commit = %v", out)
 	}
-	// abort после commit: рабочий режим восстановлен (транзакция снята).
-	out, e = s.dispatch("core.abort_update", map[string]any{"transaction_id": "tx-1"})
-	if e != nil {
-		t.Fatal(e)
-	}
-	if out["status"] != "aborted" {
-		t.Errorf("abort после commit = %v", out)
+	// Терминальный результат нельзя заменить отменой.
+	if _, e = s.dispatch("core.abort_update", map[string]any{"transaction_id": "tx-1"}); e == nil || e.Kind != protocol.KindOperationConflict {
+		t.Fatalf("abort after commit: %v", e)
 	}
 	// prepare → abort: рабочий режим восстановлен.
 	if _, e := s.dispatch("core.prepare_update", map[string]any{"transaction_id": "tx-3"}); e != nil {

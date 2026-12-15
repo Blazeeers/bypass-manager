@@ -14,7 +14,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path"
+	"path/filepath"
 	"strings"
 )
 
@@ -91,7 +93,7 @@ func Verify(roots RootSet, raw []byte, now int64, lastNonce string, maxPayloadSi
 	if err != nil {
 		return Metadata{}, fmt.Errorf("метаданные: канонизация: %w", err)
 	}
-	if !ed25519.Verify(pub, body, sig) {
+	if len(pub) != ed25519.PublicKeySize || !ed25519.Verify(pub, body, sig) {
 		return Metadata{}, fmt.Errorf("метаданные: подпись не верна")
 	}
 	skew := now - md.Timestamp
@@ -139,4 +141,28 @@ func VerifyPayload(expectedHash string, data []byte) error {
 		return fmt.Errorf("полезная нагрузка: контрольная сумма не совпадает")
 	}
 	return nil
+}
+
+func LocalMetadata(dataDir, metaPath string, now, maxPackageBytes int64) (Metadata, error) {
+	rootRaw, err := os.ReadFile(filepath.Join(dataDir, "updates", "root.json"))
+	if err != nil {
+		return Metadata{}, fmt.Errorf("доверенный корень: %w", err)
+	}
+	var rootMap map[string]string
+	if err := json.Unmarshal(rootRaw, &rootMap); err != nil {
+		return Metadata{}, fmt.Errorf("доверенный корень: %w", err)
+	}
+	roots := RootSet{}
+	for keyID, encoded := range rootMap {
+		pub, err := base64.StdEncoding.DecodeString(encoded)
+		if err != nil {
+			return Metadata{}, fmt.Errorf("корень: ключ %q: %w", keyID, err)
+		}
+		roots[keyID] = ed25519.PublicKey(pub)
+	}
+	raw, err := os.ReadFile(metaPath)
+	if err != nil {
+		return Metadata{}, err
+	}
+	return Verify(roots, raw, now, "", maxPackageBytes)
 }

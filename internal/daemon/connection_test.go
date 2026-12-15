@@ -130,6 +130,9 @@ func TestConnectionLifecycle(t *testing.T) {
 	if out["status"] != "running" {
 		t.Fatalf("перезапуск: %v", out)
 	}
+	if !s.supervisorReady() {
+		t.Fatal("restart returned before worker ready")
+	}
 }
 
 // TestConnectionStartExecutorNotReady — исполнитель не готов: BUSY

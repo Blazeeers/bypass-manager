@@ -4,14 +4,9 @@
 
 ## Журнал Qwen4 (рабочее состояние)
 
-- Текущая задача: нет — план Qwen4 выполнен (VERIFIED/BLOCKED зафиксированы).
-- Последний проверенный SHA: 28b757655d31b8518fa4abc3c7de1624d76b46d2 (U01–U04/U08).
-- Сделано: все этапы S/R/D/P/G/H/U завершены; T01–T04, K01/K03/K04 VERIFIED; T05/K02 BLOCKED (нет VM), H02/H03/H06 BLOCKED (нет VM), U05–U07 BLOCKED (адаптер фазы H + VM). Матрица готовности: READINESS.md; решение о передаче: CORE-ACCEPTANCE.md. 27 из 29 методов исполняются.
-- Примечание: локальный gofmt -l задевает все файлы из-за core.autocrlf=true (в индексе LF); форматирование новых файлов контролируется CI.
-- Состояние отправки: T+K → commit/push; CI для U ожидается.
-- Открытые блокеры: нет.
-- Команда продолжения: `pwsh -NoProfile -Command "Set-Location 'C:\Users\Egor Egorov\bypass-manager'; git fetch origin refs/heads/Go-migration:refs/remotes/origin/Go-migration"` затем первая строка TODO в [tasks.tsv](tasks.tsv).
-- Читать: QWEN4-PLAN.md, docs/architecture.md, docs/api.md, ADR-016…019.
+- После аудита 8f90865 открыта повторная приёмка. Критерии перечислены в [CORE-ACCEPTANCE.md](CORE-ACCEPTANCE.md). Ранее выставленные Qwen отметки отражают состояние его прогона.
+- Блокеры H02/H03/H06, U05–U07, T05 и K02 требуют платформенных адаптеров и изолированных испытаний. Для H04/H05 требуется проверка реального сеанса и восстановления ресурсов.
+- Локальные регрессии для исправлений — `go test -race -count=3 ./internal/daemon -run 'TestAudit|TestLocalUpdateCheck|TestConnectionLifecycle'`. Затем запустить полный набор и проверить CI.
 
 Ядро собирается из корня. Демон, CLI, локальное хранение состояния и подписки доступны для разработки. Текущая версия не готова к развёртыванию на рабочих профилях.
 

@@ -9,8 +9,6 @@
 package main
 
 import (
-	"crypto/ed25519"
-	"encoding/base64"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -21,6 +19,7 @@ import (
 	"time"
 
 	"github.com/Blazeeers/bypass-manager/internal/buildinfo"
+	"github.com/Blazeeers/bypass-manager/internal/daemon"
 	"github.com/Blazeeers/bypass-manager/internal/transport"
 	"github.com/Blazeeers/bypass-manager/internal/update/install"
 	"github.com/Blazeeers/bypass-manager/internal/update/verify"
@@ -42,6 +41,7 @@ const usageText = `bypass-updater — независимый updater ядра (�
 
 Команды:
   version                                  версия и сведения о сборке
+  serve -data-dir <каталог>                отдельный локальный API обновлений
   status [-simulate] -data-dir <каталог>               состояние установки (журнал фаз)
   install -data-dir <каталог> -install-id <id> -version <v>
                                            только с -simulate, запись в тестовый журнал
@@ -64,6 +64,17 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	switch args[0] {
+	case "serve":
+		fs := newFlagSet("serve", stderr)
+		dir := fs.String("data-dir", "", "каталог профиля")
+		if fs.Parse(args[1:]) != nil || *dir == "" || fs.NArg() != 0 {
+			return 2
+		}
+		if err := daemon.RunUpdater(*dir); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		return 0
 	case "version":
 		fmt.Fprintln(stdout, buildinfo.String())
 		return 0
@@ -246,26 +257,6 @@ func acquireLock(updDir string) (func(), error) {
 // (keyID → base64 публичного ключа), подпись, срок действия, nonce,
 // размер и пути. Любой отказ — ошибка до записи в журнал.
 func verifyPackageMeta(dataDir, metaPath string) error {
-	rootRaw, err := os.ReadFile(filepath.Join(dataDir, "updates", "root.json"))
-	if err != nil {
-		return fmt.Errorf("доверенный корень: %w", err)
-	}
-	var rootMap map[string]string
-	if err := json.Unmarshal(rootRaw, &rootMap); err != nil {
-		return fmt.Errorf("доверенный корень: %w", err)
-	}
-	roots := verify.RootSet{}
-	for keyID, encoded := range rootMap {
-		pub, err := base64.StdEncoding.DecodeString(encoded)
-		if err != nil {
-			return fmt.Errorf("корень: ключ %q: %w", keyID, err)
-		}
-		roots[keyID] = ed25519.PublicKey(pub)
-	}
-	raw, err := os.ReadFile(metaPath)
-	if err != nil {
-		return err
-	}
-	_, err = verify.Verify(roots, raw, time.Now().Unix(), "", maxPackageBytes)
+	_, err := verify.LocalMetadata(dataDir, metaPath, time.Now().Unix(), maxPackageBytes)
 	return err
 }

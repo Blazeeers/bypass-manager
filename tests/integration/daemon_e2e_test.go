@@ -166,7 +166,7 @@ func TestDaemonTokenAuth(t *testing.T) {
 func TestDaemonStorageComposition(t *testing.T) {
 	srv, dir := startServer(t)
 	st, err := srv.Store().Save(func(st *storage.State) {
-		st.Data["integration_key"] = "integration_value"
+		st.Data["mode"] = "integration_value"
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -180,7 +180,7 @@ func TestDaemonStorageComposition(t *testing.T) {
 		t.Fatalf("state.get: %v", perr)
 	}
 	data, _ := got["data"].(map[string]any)
-	if data["integration_key"] != "integration_value" {
+	if data["mode"] != "integration_value" {
 		t.Errorf("state.get data = %v", got["data"])
 	}
 	if got["revision"] == nil {
@@ -202,7 +202,7 @@ func TestDaemonRestartPersistence(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := srv1.Store().Save(func(st *storage.State) {
-		st.Data["persisted"] = "after-first-run"
+		st.Data["active_profile"] = "after-first-run"
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -230,7 +230,7 @@ func TestDaemonRestartPersistence(t *testing.T) {
 		t.Fatalf("state.get после перезапуска: %v", perr)
 	}
 	data, _ := got["data"].(map[string]any)
-	if data["persisted"] != "after-first-run" {
+	if data["active_profile"] != "after-first-run" {
 		t.Errorf("состояние не пережило перезапуск: %v", got["data"])
 	}
 }
@@ -260,5 +260,17 @@ func TestSDKLiveDaemon(t *testing.T) {
 		if e != nil || res["revision"] == nil {
 			t.Fatalf("state.get: %v %v", res, e)
 		}
+	}
+}
+
+func TestUpdaterHandshake(t *testing.T) {
+	_, dir := startServer(t)
+	c := dial(t, dir)
+	_, e := c.Call("updater.hello", map[string]any{"client": "test", "client_version": "1", "api_versions": []int{1}, "channel": "commands", "required": []string{}, "token": c.Token(dir)})
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e := c.Call("updater.policy.get", map[string]any{}); e != nil {
+		t.Fatal(e)
 	}
 }

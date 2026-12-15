@@ -1,6 +1,6 @@
 # Матрица готовности ядра (29 методов IPC v1)
 
-Обновлено: 15.12.2026, SHA 28b7576 (ветка Go-migration).
+После аудита 8f90865. Таблица описывает обработчики. Перенос рабочих профилей заблокирован до [повторной приёмки](CORE-ACCEPTANCE.md).
 
 Легенда: **Исполняется** — обработчик подключён и протестирован;
 **FEATURE_UNAVAILABLE** — метод возвращается отказом до адаптера (фаза H/VM).
@@ -26,9 +26,9 @@
 | connection.stop | Исполняется | TestConnectionLifecycle | linux;windows (CI) |
 | connection.restart | Исполняется | TestConnectionLifecycle | linux;windows (CI) |
 | panic.disable_all | Исполняется | TestPanicDisableAll | linux;windows (CI) |
-| updater.hello | Исполняется | TestUpdaterAPI | linux;windows (CI) |
+| updater.hello | Исполняется | TestUpdaterHandshake, TestUpdaterAPI | linux;windows (CI) |
 | updater.status | Исполняется | TestUpdaterAPI | linux;windows (CI) |
-| updater.check | Исполняется | TestUpdaterAPI | linux;windows (CI) |
+| updater.check | Локальные метаданные | TestLocalUpdateCheck | linux;windows (CI) |
 | updater.policy.get | Исполняется | TestUpdaterAPI | linux;windows (CI) |
 | updater.policy.set | Исполняется | TestUpdaterAPI | linux;windows (CI) |
 | core.prepare_update | Исполняется | TestUpdateTransaction | linux;windows (CI) |

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"sort"
 	"sync"
 	"syscall"
@@ -73,6 +74,9 @@ type Server struct {
 	// Обновление (Q4-U03/U04): журнал установок, политика/расписание
 	// (шов часов nowFunc — тестовые часы).
 	updateJournal   *install.Journal
+	policyMu        sync.Mutex
+	updaterOnly     bool
+	profileDir      string
 	updateScheduler *policy.Scheduler
 	nowFunc         func() time.Time
 
@@ -97,11 +101,12 @@ func NewServer(dataDir string) (*Server, error) {
 	}
 	instanceID := hex.EncodeToString(idBytes)
 	srv := &Server{
-		dataDir: dataDir,
-		store:   storage.NewStore(dataDir),
-		journal: storage.NewJournal(dataDir),
-		bus:     kernel.NewBus(),
-		kernel:  kernel.NewRegistry(),
+		dataDir:    dataDir,
+		profileDir: dataDir,
+		store:      storage.NewStore(dataDir),
+		journal:    storage.NewJournal(dataDir),
+		bus:        kernel.NewBus(),
+		kernel:     kernel.NewRegistry(),
 		// Лимиты очереди (Q4-R05): GO-PLAN §C04 — первая версия обрабатывает
 		// задания последовательно одним worker в пределах профиля с
 		// ограниченной очередью. История терминальных заданий ограничена;
@@ -134,7 +139,7 @@ func NewServer(dataDir string) (*Server, error) {
 	})
 	srv.rpcRegistry = srv.buildRPCRegistry()
 	srv.updateJournal = newUpdateJournal(dataDir)
-	srv.updateScheduler = policy.NewScheduler(policy.Policy{Mode: policy.ModeManual})
+	srv.updateScheduler = policy.NewScheduler(policy.Policy{})
 	srv.nowFunc = time.Now
 	return srv, nil
 }
@@ -148,6 +153,9 @@ func (s *Server) buildRPCRegistry() *rpc.Registry {
 	reg := rpc.NewRegistry(protocol.MaxPendingRequests)
 	for name, spec := range REGISTRY {
 		name, spec := name, spec
+		if s.updaterOnly && spec.Service != "updater" {
+			continue
+		}
 		if IsFeatureUnavailable(name) {
 			reg.Register(spec.Service, name, unavailableHandler(name), nil)
 			continue
@@ -267,6 +275,10 @@ func (s *Server) Start() error {
 	if err := os.MkdirAll(s.dataDir, 0700); err != nil {
 		return err
 	}
+	lock := transport.NewProfileLock(s.dataDir)
+	if err := lock.Acquire(); err != nil {
+		return err
+	}
 	// Очистка журнала при старте (Q4-D05): сбой очистки не мешает запуску —
 	// журнал остаётся прежним, запись об ошибке в наблюдаемости.
 	if _, cerr := s.journal.Compact(journalRetention); cerr != nil {
@@ -274,10 +286,6 @@ func (s *Server) Start() error {
 			OperationID: "journal-compact", ModuleID: "storage", Generation: 1,
 			ResultCode: observability.CodeInternal,
 		}, "journal.compact_failed")
-	}
-	lock := transport.NewProfileLock(s.dataDir)
-	if err := lock.Acquire(); err != nil {
-		return err
 	}
 	tr, err := transport.CreateTransport(s.dataDir)
 	if err != nil {
@@ -297,7 +305,9 @@ func (s *Server) Start() error {
 		return err
 	}
 	s.tr = tr
-	if err := s.startSupervisor(); err != nil {
+	if s.updaterOnly {
+		go s.runSchedule()
+	} else if err := s.startSupervisor(); err != nil {
 		s.tr = nil
 		tr.Stop()
 		lock.Release()
@@ -389,7 +399,7 @@ func (s *Server) acceptLoop(tr transport.Transport, lock *transport.ProfileLock)
 }
 
 // serve обслуживает соединение от hello до закрытия.
-// Первое сообщение — core.hello, затем
+// Первое сообщение — core.hello или updater.hello, затем
 // канал команд (запрос/ответ) или канал событий (догонка + стрим).
 // Переполнение лимита сообщения разрывает соединение.
 func (s *Server) serve(conn transport.Connection) {
@@ -425,7 +435,7 @@ func (s *Server) nextMessage(conn transport.Connection, reader *protocol.Message
 	return reader.Next(conn.Recv)
 }
 
-// handshake — первое сообщение соединения: core.hello. Возвращает канал
+// handshake — первое сообщение соединения: core.hello или updater.hello. Возвращает канал
 // из параметров; ok=false — ответ отправлен или соединение разорвано.
 func (s *Server) handshake(conn transport.Connection, raw []byte) (string, bool) {
 	msg, perr := protocol.ParseMessage(raw)
@@ -439,7 +449,7 @@ func (s *Server) handshake(conn transport.Connection, raw []byte) (string, bool)
 	}
 	id := msg["id"]
 	method, _ := msg["method"].(string)
-	if method != "core.hello" {
+	if method != "updater.hello" && (s.updaterOnly || method != "core.hello") {
 		s.sendRaw(conn, errorResponse(id, protocol.MethodNotFound(method)))
 		return "", false
 	}
@@ -451,11 +461,15 @@ func (s *Server) handshake(conn transport.Connection, raw []byte) (string, bool)
 	if params == nil {
 		params = map[string]any{}
 	}
-	if perr := ValidateParams("core.hello", params); perr != nil {
+	if perr := ValidateParams(method, params); perr != nil {
 		s.sendRaw(conn, errorResponse(id, perr))
 		return "", false
 	}
-	result, derr := s.handleHello(params)
+	hello := s.handleHello
+	if method == "updater.hello" {
+		hello = s.handleUpdaterHello
+	}
+	result, derr := hello(params)
 	if derr != nil {
 		s.sendRaw(conn, errorResponse(id, derr))
 		return "", false
@@ -721,6 +735,10 @@ func (s *Server) handleHello(params map[string]any) (map[string]any, *protocol.E
 	for _, cap := range CapabilitiesFor("core") {
 		available[cap] = true
 	}
+	if !s.supervisorReady() {
+		delete(available, "connection.control")
+		delete(available, "panic")
+	}
 	caps := make([]string, 0, len(available))
 	for cap := range available {
 		caps = append(caps, cap)
@@ -783,7 +801,7 @@ func (s *Server) handleStateGet() (map[string]any, *protocol.Error) {
 	if err != nil {
 		return nil, protocol.InternalError("чтение состояния: " + err.Error())
 	}
-	return map[string]any{"revision": st.Revision, "data": st.Data, "instance_id": s.instanceID, "event_seq": seq}, nil
+	return map[string]any{"revision": st.Revision, "data": publicSnapshot(st.Data), "instance_id": s.instanceID, "event_seq": seq}, nil
 }
 
 func successResponse(id any, result map[string]any) ([]byte, bool) {
@@ -828,9 +846,21 @@ func join(items []string) string {
 // Журнал (observability.Logger) строится в main и передаётся явно (B04.1);
 // nil допустим — событийная запись тогда отключена.
 func Run(dataDir string, log *observability.Logger) error {
+	return runService(dataDir, log, false)
+}
+
+func RunUpdater(dir string) error { return runService(dir, nil, true) }
+
+func runService(dataDir string, log *observability.Logger, updaterOnly bool) error {
 	server, err := NewServer(dataDir)
 	if err != nil {
 		return err
+	}
+	if updaterOnly {
+		server.updaterOnly = true
+		server.dataDir = filepath.Join(dataDir, "updater")
+		server.journal = storage.NewJournal(server.dataDir)
+		server.rpcRegistry = server.buildRPCRegistry()
 	}
 	server.SetLogger(log)
 	if err := server.Start(); err != nil {

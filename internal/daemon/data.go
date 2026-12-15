@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/Blazeeers/bypass-manager/internal/kernel/operations"
+	"github.com/Blazeeers/bypass-manager/internal/observability"
 	"github.com/Blazeeers/bypass-manager/internal/protocol"
 	"github.com/Blazeeers/bypass-manager/internal/storage"
 )
@@ -48,7 +49,7 @@ func (s *Server) handleProfilesList(params map[string]any) (map[string]any, *pro
 	if list, ok := st.Data["profiles"].([]any); ok {
 		profiles = list
 	}
-	return map[string]any{"profiles": profiles, "config_rev": st.Revision, "active_profile": st.Data["active_profile"]}, nil
+	return map[string]any{"profiles": observability.MaskDTO(profiles), "config_rev": st.Revision, "active_profile": st.Data["active_profile"]}, nil
 }
 
 // handleProfilesApply — выбор профиля: ревизия, существование профиля,
@@ -71,6 +72,9 @@ func (s *Server) handleProfilesApply(params map[string]any) (map[string]any, *pr
 	st, err := s.store.Load()
 	if err != nil {
 		return nil, protocol.InternalError("чтение профилей")
+	}
+	if activeUpdateTransaction(st) != nil {
+		return nil, protocol.NewError(protocol.KindUpdateInProgress, "подготовлено обновление")
 	}
 	if int64(st.Revision) != expected {
 		return nil, protocol.NewError(protocol.KindStaleRevision,
@@ -125,7 +129,7 @@ func (s *Server) handleConnectionNodes(params map[string]any) (map[string]any, *
 		}
 		rev = intFromValue(catalog["rev"])
 	}
-	return map[string]any{"nodes": nodes, "catalog_rev": rev, "config_rev": st.Revision, "active_node": st.Data["active_node"]}, nil
+	return map[string]any{"nodes": observability.MaskDTO(nodes), "catalog_rev": rev, "config_rev": st.Revision, "active_node": st.Data["active_node"]}, nil
 }
 
 // handleConnectionSelect — выбор узла: ревизии настроек и каталога,
@@ -149,6 +153,9 @@ func (s *Server) handleConnectionSelect(params map[string]any) (map[string]any, 
 	st, err := s.store.Load()
 	if err != nil {
 		return nil, protocol.InternalError("чтение каталога")
+	}
+	if activeUpdateTransaction(st) != nil {
+		return nil, protocol.NewError(protocol.KindUpdateInProgress, "подготовлено обновление")
 	}
 	if int64(st.Revision) != expectedConfig {
 		return nil, protocol.NewError(protocol.KindStaleRevision,
@@ -187,6 +194,9 @@ func (s *Server) handleConnectionSelect(params map[string]any) (map[string]any, 
 	}
 	saved, err := s.store.Save(func(st2 *storage.State) {
 		st2.Data["active_node"] = nodeID
+		if mode, ok := params["mode"].(string); ok {
+			st2.Data["selection_mode"] = mode
+		}
 	})
 	if err != nil {
 		return nil, protocol.InternalError("запись выбора узла")

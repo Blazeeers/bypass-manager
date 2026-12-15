@@ -113,17 +113,17 @@ func TestSettingsGetKeys(t *testing.T) {
 	}
 	if _, e := s.dispatch("settings.patch", map[string]any{
 		"operation_id":        "op-keys",
-		"patch":               map[string]any{"a": 1, "b": 2},
+		"patch":               map[string]any{"mode": "all", "api_key": "test"},
 		"expected_config_rev": json.Number("0"),
 	}); e != nil {
 		t.Fatal(e)
 	}
-	out, e := s.dispatch("settings.get", map[string]any{"keys": []any{"a"}})
+	out, e := s.dispatch("settings.get", map[string]any{"keys": []any{"mode"}})
 	if e != nil {
 		t.Fatal(e)
 	}
 	settings, _ := out["settings"].(map[string]any)
-	if len(settings) != 1 || settings["a"] != float64(1) && settings["a"] != int(1) {
+	if len(settings) != 1 || settings["mode"] != "all" {
 		t.Errorf("keys-фильтр: %v", settings)
 	}
 }

@@ -93,6 +93,7 @@ type Supervisor struct {
 	lastReady   time.Time
 	halt        chan struct{} // ручная остановка (Halt): автоперезапуск исключён
 	halted      bool
+	restart     chan chan error
 }
 
 // errHalt — внутренняя причина выхода: ручная остановка (штатный итог).
@@ -127,7 +128,7 @@ func (s *Supervisor) isHalted() bool {
 // New создаёт надзор с инъекцией spawn (тесты — помощник) и конфигом.
 func New(cfg Config, spawn func(context.Context) (Handle, error)) *Supervisor {
 	cfg.withDefaults()
-	return &Supervisor{cfg: cfg, spawn: spawn, state: StateStopped, halt: make(chan struct{})}
+	return &Supervisor{cfg: cfg, spawn: spawn, state: StateStopped, halt: make(chan struct{}), restart: make(chan chan error)}
 }
 
 // State — текущее состояние (для health).
@@ -173,6 +174,12 @@ func (s *Supervisor) withinBudget(now time.Time) bool {
 // backoff при падении; исчерпание бюджета → degraded (штатный выход с
 // ErrBudget); отмена ctx → штатная остановка (без перезапуска).
 func (s *Supervisor) Run(ctx context.Context) error {
+	var restarting chan error
+	defer func() {
+		if restarting != nil {
+			restarting <- errors.New("worker не запущен")
+		}
+	}()
 	for {
 		// Штатная остановка по ctx или ручная (Halt) — без перезапуска.
 		if ctx.Err() != nil || s.isHalted() {
@@ -214,7 +221,21 @@ func (s *Supervisor) Run(ctx context.Context) error {
 		case <-h.Ready():
 			s.markReady()
 			s.setState(StateRunning)
+			if restarting != nil {
+				restarting <- nil
+				restarting = nil
+			}
 			select {
+			case restarting = <-s.restart:
+				s.setState(StateStarting)
+				_ = h.Kill()
+				select {
+				case <-waitCh:
+					continue
+				case <-time.After(2 * time.Second):
+					s.setState(StateDegraded)
+					return errors.New("не подтверждена остановка worker")
+				}
 			case <-waitCh:
 			case <-ctx.Done():
 				stopWorker(h, waitCh)
@@ -301,4 +322,26 @@ func (s *Supervisor) Reset() {
 	s.windowStart = time.Now()
 	s.state = StateStopped
 	s.mu.Unlock()
+}
+
+// Restart waits for the old worker to exit and its replacement to signal Ready.
+func (s *Supervisor) Restart() error {
+	done := make(chan error, 1)
+	timer := time.NewTimer(s.cfg.ReadyTimeout + 3*time.Second)
+	defer timer.Stop()
+	select {
+	case s.restart <- done:
+	case <-s.haltCh():
+		return errHalt
+	case <-timer.C:
+		return errors.New("worker не принимает перезапуск")
+	}
+	select {
+	case err := <-done:
+		return err
+	case <-s.haltCh():
+		return errHalt
+	case <-timer.C:
+		return errors.New("нет подтверждения готовности worker")
+	}
 }

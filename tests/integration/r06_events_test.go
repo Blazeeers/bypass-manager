@@ -182,7 +182,7 @@ func TestSlowReaderDisconnected(t *testing.T) {
 	// медленный без чтения переполняется и отключается. Темп задаётся
 	// потреблением быстрого подписчика (отставание не более 100 событий),
 	// чтобы его очередь не переполнялась на любой ОС.
-	payload := strings.Repeat("x", 512)
+	payload := strings.Repeat("x", 8192)
 	for i := range 2000 {
 		srv.Bus().Publish("flood", map[string]any{"i": i, "payload": payload})
 		fastDeadline := time.Now().Add(2 * time.Second)

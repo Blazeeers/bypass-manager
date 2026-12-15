@@ -67,10 +67,7 @@ func (s *Server) handleChecksRun(params map[string]any) (map[string]any, *protoc
 	}
 	run := s.checksRun
 	entry := map[string]any{"operation_id": id, "method": "checks.run", "digest": digest, "status": "pending"}
-	if err := s.journal.Append(entry); err != nil {
-		return nil, protocol.InternalError("фиксация намерения задания")
-	}
-	jobID, serr := s.jobsQueue.Submit("checks", func(ctx context.Context, j *jobs.Job) error {
+	jobID, serr := s.jobsQueue.SubmitPrepared("checks", func() error { return s.journal.Append(entry) }, func(ctx context.Context, j *jobs.Job) error {
 		results := make([]any, 0, len(targets))
 		for i, target := range targets {
 			task := map[string]any{"v": 1, "kind": "probe", "target": target, "timeout_ms": checksTimeoutMs}

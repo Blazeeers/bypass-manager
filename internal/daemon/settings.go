@@ -34,6 +34,9 @@ func (s *Server) handleSettingsGet(params map[string]any) (map[string]any, *prot
 	}
 	out := map[string]any{}
 	for _, name := range wanted {
+		if !settingKey(name) {
+			continue
+		}
 		value, ok := st.Data[name]
 		if !ok {
 			continue
@@ -42,7 +45,7 @@ func (s *Server) handleSettingsGet(params map[string]any) (map[string]any, *prot
 			out[name] = maskedSettings
 			continue
 		}
-		out[name] = value
+		out[name] = observability.MaskDTO(value)
 	}
 	return map[string]any{"settings": out, "config_rev": st.Revision}, nil
 }
@@ -56,6 +59,9 @@ func (s *Server) handleSettingsPatch(params map[string]any) (map[string]any, *pr
 	patch, _ := params["patch"].(map[string]any)
 	revNumber, _ := params["expected_config_rev"].(json.Number)
 	expected, convErr := revNumber.Int64()
+	if !validPatch(patch) {
+		return nil, protocol.InvalidParams("недопустимые поля или типы настроек")
+	}
 	if id == "" || convErr != nil {
 		return nil, protocol.InvalidParams("нужны operation_id и expected_config_rev")
 	}
@@ -70,6 +76,9 @@ func (s *Server) handleSettingsPatch(params map[string]any) (map[string]any, *pr
 	st, err := s.store.Load()
 	if err != nil {
 		return nil, protocol.InternalError("чтение настроек")
+	}
+	if activeUpdateTransaction(st) != nil {
+		return nil, protocol.NewError(protocol.KindUpdateInProgress, "подготовлено обновление")
 	}
 	if int64(st.Revision) != expected {
 		return nil, protocol.NewError(protocol.KindStaleRevision,
@@ -97,4 +106,76 @@ func (s *Server) handleSettingsPatch(params map[string]any) (map[string]any, *pr
 		return nil, protocol.NewError(protocol.KindOutcomeUnknown, "итог патча требует сверки")
 	}
 	return result, nil
+}
+
+func settingKey(k string) bool {
+	switch k {
+	case "mode", "api_key", "profiles", "catalog":
+		return true
+	}
+	return false
+}
+
+func validItems(raw any) bool {
+	items, ok := raw.([]any)
+	if !ok {
+		return false
+	}
+	seen := map[string]bool{}
+	for _, item := range items {
+		obj, _ := item.(map[string]any)
+		id, _ := obj["id"].(string)
+		if id == "" || seen[id] {
+			return false
+		}
+		seen[id] = true
+		for k, v := range obj {
+			if k != "id" && k != "name" {
+				return false
+			}
+			if _, ok := v.(string); !ok {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func validPatch(p map[string]any) bool {
+	for k, v := range p {
+		switch k {
+		case "mode", "api_key":
+			if _, ok := v.(string); !ok {
+				return false
+			}
+		case "profiles":
+			if !validItems(v) {
+				return false
+			}
+		case "catalog":
+			obj, _ := v.(map[string]any)
+			rev, ok := intParam(obj, "rev")
+			if len(obj) != 2 || !ok || rev < 0 || rev > 1<<53-1 || !validItems(obj["nodes"]) {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return len(p) > 0
+}
+
+func publicSnapshot(data map[string]any) map[string]any {
+	out := map[string]any{}
+	for k, v := range data {
+		switch k {
+		case "profile", "active_profile", "active_node", "selection_mode", "connection", "panic_disabled", "update_transaction":
+		default:
+			if !settingKey(k) {
+				continue
+			}
+		}
+		out[k] = v
+	}
+	return observability.MaskDTO(out).(map[string]any)
 }

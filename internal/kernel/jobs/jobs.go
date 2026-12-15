@@ -219,6 +219,12 @@ func (q *Queue) jobID(n int) string {
 // службы. Переполнение (очередь или класс) — ErrBusy (без неограниченной
 // очереди ожидающих).
 func (q *Queue) Submit(class string, work func(ctx context.Context, j *Job) error) (string, error) {
+	return q.SubmitPrepared(class, nil, work)
+}
+
+// SubmitPrepared runs prepare only after checking capacity and before exposing
+// the job. prepare must not call back into the queue.
+func (q *Queue) SubmitPrepared(class string, prepare func() error, work func(context.Context, *Job) error) (string, error) {
 	q.mu.Lock()
 	queued := 0
 	for _, j := range q.jobs {
@@ -233,6 +239,12 @@ func (q *Queue) Submit(class string, work func(ctx context.Context, j *Job) erro
 	if lim, ok := q.classLimit[class]; ok && q.byClass[class] >= lim {
 		q.mu.Unlock()
 		return "", ErrBusy
+	}
+	if prepare != nil {
+		if err := prepare(); err != nil {
+			q.mu.Unlock()
+			return "", err
+		}
 	}
 	q.nextID++
 	id := q.jobID(q.nextID)

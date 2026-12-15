@@ -2,7 +2,9 @@ package daemon
 
 import (
 	"encoding/json"
+	"fmt"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/Blazeeers/bypass-manager/internal/buildinfo"
@@ -10,6 +12,7 @@ import (
 	"github.com/Blazeeers/bypass-manager/internal/storage"
 	"github.com/Blazeeers/bypass-manager/internal/update/install"
 	"github.com/Blazeeers/bypass-manager/internal/update/policy"
+	"github.com/Blazeeers/bypass-manager/internal/update/verify"
 )
 
 // API обновления (Q4-U03/U04): жизненный цикл updater не смешивается с
@@ -23,6 +26,14 @@ func (s *Server) handleUpdaterHello(params map[string]any) (map[string]any, *pro
 		tok, _ := params["token"].(string)
 		if tok != s.token {
 			return nil, protocol.NewError(protocol.KindPermissionDenied, "неверный токен сеанса")
+		}
+	}
+	caps := CapabilitiesFor("updater")
+	required, _ := params["required"].([]any)
+	for _, c := range required {
+		name, _ := c.(string)
+		if !slices.Contains(caps, name) {
+			return nil, protocol.NewError(protocol.KindAPIIncompatible, "нет запрошенной возможности updater")
 		}
 	}
 	versions, _ := params["api_versions"].([]any)
@@ -56,7 +67,7 @@ func (s *Server) handleUpdaterHello(params map[string]any) (map[string]any, *pro
 		"core_version": buildinfo.Version(),
 		"profile_id":   s.profileID,
 		"instance_id":  s.instanceID,
-		"capabilities": []string{},
+		"capabilities": caps,
 		"mode":         "ready",
 	}, nil
 }
@@ -65,9 +76,19 @@ func (s *Server) handleUpdaterStatus(params map[string]any) (map[string]any, *pr
 	out := map[string]any{
 		"journal_empty": true,
 		"in_flight":     s.updateScheduler.InFlight(),
-		"last_check":    s.updateScheduler.LastCheck().IsZero(),
+		"last_check":    nil,
 	}
-	if records, err := s.updateJournal.Read(); err == nil && len(records) > 0 {
+	if last := s.updateScheduler.LastCheck(); !last.IsZero() {
+		out["last_check"] = last.UTC().Format(time.RFC3339Nano)
+	}
+	if s.updateJournal == nil {
+		return nil, protocol.InternalError("журнал недоступен")
+	}
+	records, err := s.updateJournal.Read()
+	if err != nil {
+		return nil, protocol.InternalError("чтение журнала")
+	}
+	if len(records) > 0 {
 		last := records[len(records)-1]
 		out["journal_empty"] = false
 		out["phase"] = last.Phase.String()
@@ -84,19 +105,66 @@ func (s *Server) handleUpdaterCheck(params map[string]any) (map[string]any, *pro
 	if !s.updateScheduler.BeginCheck() {
 		return map[string]any{"in_progress": true}, nil
 	}
-	// Локальный источник не подключён (фаза H): проверка не выполняется,
-	// время не фиксируется — перенос по расписанию.
-	s.updateScheduler.EndCheck(s.nowFunc(), false)
-	return map[string]any{"checked": false, "reason": "локальный источник не подключён"}, nil
+	now := s.nowFunc()
+	md, err := verify.LocalMetadata(s.profileDir, filepath.Join(s.profileDir, "updates", "metadata.json"), now.Unix(), 64<<20)
+	s.updateScheduler.EndCheck(now, err == nil)
+	if err != nil {
+		return map[string]any{"checked": false, "reason": "локальные метаданные отсутствуют или не прошли проверку"}, nil
+	}
+	return map[string]any{"checked": true, "version": md.Version}, nil
+}
+
+func (s *Server) runSchedule() {
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+	for {
+		if _, e := s.handleUpdaterPolicyGet(nil); e == nil {
+			st, err := s.store.Load()
+			if err == nil && s.updateScheduler.Due(s.nowFunc(), connStatus(st) == "running") {
+				s.handleUpdaterCheck(nil)
+			}
+		}
+		select {
+		case <-s.stopCh:
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func (s *Server) readPolicy() (policy.Policy, error) {
+	saved, err := s.policyStore().Load()
+	if err != nil {
+		return policy.Policy{}, err
+	}
+	if saved.Revision == 0 {
+		return policy.Policy{Mode: policy.ModeManual}, nil
+	}
+	mode, _ := saved.Data["mode"].(string)
+	hours, _ := saved.Data["interval_hours"].(float64)
+	active, ok := saved.Data["active_session_only"].(bool)
+	if !ok || (mode != "manual" && mode != "auto") || hours < 1 || hours > float64((1<<63-1)/time.Hour) || hours != float64(int64(hours)) {
+		return policy.Policy{}, fmt.Errorf("повреждена политика")
+	}
+	return policy.Policy{Mode: policy.Mode(mode), Interval: time.Duration(hours) * time.Hour, ActiveSessionOnly: active}, nil
 }
 
 func (s *Server) handleUpdaterPolicyGet(params map[string]any) (map[string]any, *protocol.Error) {
-	p := s.updateScheduler.Policy()
+	s.policyMu.Lock()
+	defer s.policyMu.Unlock()
+	saved, err := s.readPolicy()
+	if err != nil {
+		return nil, protocol.InternalError("чтение политики")
+	}
+	s.updateScheduler.SetPolicy(saved)
+	return policyResult(s.updateScheduler.Policy()), nil
+}
+func policyResult(p policy.Policy) map[string]any {
 	return map[string]any{
 		"mode":                string(p.Mode),
 		"interval_hours":      int(p.Interval.Hours()),
 		"active_session_only": p.ActiveSessionOnly,
-	}, nil
+	}
 }
 
 func (s *Server) handleUpdaterPolicySet(params map[string]any) (map[string]any, *protocol.Error) {
@@ -108,60 +176,68 @@ func (s *Server) handleUpdaterPolicySet(params map[string]any) (map[string]any, 
 	if mode != string(policy.ModeManual) && mode != string(policy.ModeAuto) {
 		return nil, protocol.InvalidParams("policy.mode: manual|auto")
 	}
-	p := policy.Policy{Mode: policy.Mode(mode)}
-	if h, ok := obj["interval_hours"].(json.Number); ok {
-		hours, _ := h.Float64()
-		if hours > 0 {
-			p.Interval = time.Duration(hours * float64(time.Hour))
+	p := policy.Policy{Mode: policy.Mode(mode), Interval: 24 * time.Hour}
+	if value, present := obj["interval_hours"]; present {
+		n, ok := value.(json.Number)
+		hours, err := n.Int64()
+		if !ok || err != nil || hours < 1 || hours > int64((1<<63-1)/time.Hour) {
+			return nil, protocol.InvalidParams("interval_hours: положительное целое")
 		}
+		p.Interval = time.Duration(hours) * time.Hour
 	}
-	if b, ok := obj["active_session_only"].(bool); ok {
-		p.ActiveSessionOnly = b
+	if value, present := obj["active_session_only"]; present {
+		flag, ok := value.(bool)
+		if !ok {
+			return nil, protocol.InvalidParams("active_session_only: bool")
+		}
+		p.ActiveSessionOnly = flag
 	}
-	s.updateScheduler = policy.NewScheduler(p)
-	return s.handleUpdaterPolicyGet(nil)
+	s.policyMu.Lock()
+	defer s.policyMu.Unlock()
+	if _, err := s.policyStore().Save(func(st *storage.State) {
+		st.Data = policyResult(p)
+	}); err != nil {
+		return nil, protocol.InternalError("запись политики обновлений")
+	}
+	s.updateScheduler.SetPolicy(p)
+	return policyResult(p), nil
 }
 
-// activeUpdateTransaction — активная транзакция обновления из состояния.
+func (s *Server) policyStore() *storage.Store {
+	return storage.NewStore(filepath.Join(s.profileDir, "updater", "policy"))
+}
+
 func activeUpdateTransaction(st *storage.State) map[string]any {
 	tx, _ := st.Data["update_transaction"].(map[string]any)
-	return tx
+	if tx["status"] == "pending" {
+		return tx
+	}
+	return nil
 }
 
-func (s *Server) handlePrepareUpdate(params map[string]any) (map[string]any, *protocol.Error) {
-	txID, _ := params["transaction_id"].(string)
-	if txID == "" {
-		return nil, protocol.InvalidParams("нужен transaction_id")
+// Keep terminal results separate from the exclusive pending transaction.
+// Old builds left their last committed transaction in the active slot.
+func updateHistory(st *storage.State) []any {
+	history, _ := st.Data["update_history"].([]any)
+	if tx, ok := st.Data["update_transaction"].(map[string]any); ok && tx["status"] == "committed" {
+		history = append(history, tx)
 	}
-	allowInterrupt, _ := params["allow_interrupt"].(bool)
-	s.operationMu.Lock()
-	defer s.operationMu.Unlock()
-	st, err := s.store.Load()
-	if err != nil {
-		return nil, protocol.InternalError("чтение состояния")
-	}
-	if active := activeUpdateTransaction(st); active != nil {
-		activeID, _ := active["transaction_id"].(string)
-		if activeID != txID {
-			// Чужая транзакция отклоняется.
-			return nil, protocol.NewError(protocol.KindUpdateInProgress, "чужая транзакция обновления активна")
-		}
-		return map[string]any{"transaction_id": txID, "status": active["status"], "already": true}, nil
-	}
-	// Действующий сеанс не прерывается: prepare не трогает сеанс.
-	if _, err := s.store.Save(func(st2 *storage.State) {
-		st2.Data["update_transaction"] = map[string]any{
-			"transaction_id": txID, "status": "pending", "allow_interrupt": allowInterrupt,
-		}
-	}); err != nil {
-		return nil, protocol.InternalError("запись транзакции")
-	}
-	return map[string]any{"transaction_id": txID, "status": "pending"}, nil
+	return history
 }
 
-func (s *Server) handleAbortUpdate(params map[string]any) (map[string]any, *protocol.Error) {
-	txID, _ := params["transaction_id"].(string)
-	if txID == "" {
+func (s *Server) handlePrepareUpdate(p map[string]any) (map[string]any, *protocol.Error) {
+	return s.transitionUpdate(p, "pending")
+}
+func (s *Server) handleAbortUpdate(p map[string]any) (map[string]any, *protocol.Error) {
+	return s.transitionUpdate(p, "aborted")
+}
+func (s *Server) handleCommitUpdate(p map[string]any) (map[string]any, *protocol.Error) {
+	return s.transitionUpdate(p, "committed")
+}
+
+func (s *Server) transitionUpdate(p map[string]any, status string) (map[string]any, *protocol.Error) {
+	id, _ := p["transaction_id"].(string)
+	if id == "" {
 		return nil, protocol.InvalidParams("нужен transaction_id")
 	}
 	s.operationMu.Lock()
@@ -169,56 +245,54 @@ func (s *Server) handleAbortUpdate(params map[string]any) (map[string]any, *prot
 	st, err := s.store.Load()
 	if err != nil {
 		return nil, protocol.InternalError("чтение состояния")
+	}
+	result := map[string]any{"transaction_id": id, "status": status}
+	history := updateHistory(st)
+	for _, raw := range history {
+		tx, _ := raw.(map[string]any)
+		if tx["transaction_id"] != id {
+			continue
+		}
+		if tx["status"] != status {
+			return nil, protocol.NewError(protocol.KindOperationConflict, "транзакция уже завершена")
+		}
+		result["already"] = true
+		return result, nil
 	}
 	active := activeUpdateTransaction(st)
-	if active == nil {
-		// Отмена без активной транзакции: повтор безопасен.
-		return map[string]any{"transaction_id": txID, "status": "aborted", "already": true}, nil
-	}
-	activeID, _ := active["transaction_id"].(string)
-	if activeID != txID {
-		return nil, protocol.NewError(protocol.KindUpdateInProgress, "чужая транзакция обновления активна")
-	}
-	// Отмена восстанавливает рабочий режим: транзакция снимается
-	// (включая зафиксированную — цикл обновления завершается отменой).
-	if _, err := s.store.Save(func(st2 *storage.State) {
-		delete(st2.Data, "update_transaction")
-	}); err != nil {
-		return nil, protocol.InternalError("запись отмены")
-	}
-	return map[string]any{"transaction_id": txID, "status": "aborted"}, nil
-}
-
-func (s *Server) handleCommitUpdate(params map[string]any) (map[string]any, *protocol.Error) {
-	txID, _ := params["transaction_id"].(string)
-	if txID == "" {
-		return nil, protocol.InvalidParams("нужен transaction_id")
-	}
-	s.operationMu.Lock()
-	defer s.operationMu.Unlock()
-	st, err := s.store.Load()
-	if err != nil {
-		return nil, protocol.InternalError("чтение состояния")
-	}
-	active := activeUpdateTransaction(st)
-	if active == nil {
+	allow, _ := p["allow_interrupt"].(bool)
+	if active != nil {
+		if active["transaction_id"] != id {
+			return nil, protocol.NewError(protocol.KindUpdateInProgress, "активна другая транзакция")
+		}
+		if status == "pending" {
+			if active["allow_interrupt"] != allow {
+				return nil, protocol.NewError(protocol.KindOperationConflict, "изменены параметры транзакции")
+			}
+			result["already"] = true
+			return result, nil
+		}
+	} else if status != "pending" {
 		return nil, protocol.NewError(protocol.KindUpdateInProgress, "нет подготовленной транзакции")
 	}
-	activeID, _ := active["transaction_id"].(string)
-	if activeID != txID {
-		return nil, protocol.NewError(protocol.KindUpdateInProgress, "чужая транзакция обновления активна")
+	_, err = s.store.Save(func(next *storage.State) {
+		if status == "pending" {
+			next.Data["update_transaction"] = map[string]any{"transaction_id": id, "status": status, "allow_interrupt": allow}
+		} else {
+			delete(next.Data, "update_transaction")
+			history = append(history, result)
+		}
+		if len(history) > 128 {
+			history = history[len(history)-128:]
+		}
+		next.Data["update_history"] = history
+	})
+	if err != nil {
+		return nil, protocol.InternalError("сохранение транзакции")
 	}
-	// Фиксация: статус committed; сеанс не прерывается (переключение —
-	// адаптер фазы H).
-	if _, err := s.store.Save(func(st2 *storage.State) {
-		st2.Data["update_transaction"] = map[string]any{"transaction_id": txID, "status": "committed"}
-	}); err != nil {
-		return nil, protocol.InternalError("запись фиксации")
-	}
-	return map[string]any{"transaction_id": txID, "status": "committed"}, nil
+	return result, nil
 }
 
-// newUpdateJournal — журнал установок профиля (каталог updates).
 func newUpdateJournal(dataDir string) *install.Journal {
 	j, err := install.NewJournal(filepath.Join(dataDir, "updates"))
 	if err != nil {

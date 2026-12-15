@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"strconv"
+	"time"
 
 	"github.com/Blazeeers/bypass-manager/internal/kernel/operations"
 	"github.com/Blazeeers/bypass-manager/internal/protocol"
@@ -52,6 +53,9 @@ func (s *Server) handleConnectionStart(params map[string]any) (map[string]any, *
 	if err != nil {
 		return nil, protocol.InternalError("чтение состояния")
 	}
+	if activeUpdateTransaction(st) != nil {
+		return nil, protocol.NewError(protocol.KindUpdateInProgress, "подготовлено обновление")
+	}
 	if int64(st.Revision) != expected {
 		return nil, protocol.NewError(protocol.KindStaleRevision,
 			staleRevisionMsg(expected, st.Revision))
@@ -62,7 +66,7 @@ func (s *Server) handleConnectionStart(params map[string]any) (map[string]any, *
 	}
 	// Двойной старт: сеанс уже запущен — второй сеанс не создаётся.
 	if connStatus(st) == "running" {
-		return map[string]any{"operation_id": id, "status": "running", "already": true, "config_rev": st.Revision}, nil
+		return s.recordUnchanged(id, "connection.start", digest, "running", st.Revision)
 	}
 	entry := map[string]any{"operation_id": id, "method": "connection.start", "digest": digest, "status": "pending"}
 	if err := s.journal.Append(entry); err != nil {
@@ -99,12 +103,15 @@ func (s *Server) handleConnectionStop(params map[string]any) (map[string]any, *p
 	if err != nil {
 		return nil, protocol.InternalError("чтение состояния")
 	}
+	if activeUpdateTransaction(st) != nil {
+		return nil, protocol.NewError(protocol.KindUpdateInProgress, "подготовлено обновление")
+	}
 	if int64(st.Revision) != expected {
 		return nil, protocol.NewError(protocol.KindStaleRevision, staleRevisionMsg(expected, st.Revision))
 	}
 	if connStatus(st) != "running" {
 		// Остановка уже выполненная: повтор безопасен, второй остановки нет.
-		return map[string]any{"operation_id": id, "status": "stopped", "already": true, "config_rev": st.Revision}, nil
+		return s.recordUnchanged(id, "connection.stop", digest, "stopped", st.Revision)
 	}
 	entry := map[string]any{"operation_id": id, "method": "connection.stop", "digest": digest, "status": "pending"}
 	if err := s.journal.Append(entry); err != nil {
@@ -141,6 +148,9 @@ func (s *Server) handleConnectionRestart(params map[string]any) (map[string]any,
 	if err != nil {
 		return nil, protocol.InternalError("чтение состояния")
 	}
+	if activeUpdateTransaction(st) != nil {
+		return nil, protocol.NewError(protocol.KindUpdateInProgress, "подготовлено обновление")
+	}
 	if int64(st.Revision) != expected {
 		return nil, protocol.NewError(protocol.KindStaleRevision, staleRevisionMsg(expected, st.Revision))
 	}
@@ -151,9 +161,9 @@ func (s *Server) handleConnectionRestart(params map[string]any) (map[string]any,
 	if err := s.journal.Append(entry); err != nil {
 		return nil, protocol.InternalError("фиксация намерения перезапуска")
 	}
-	// Перезапуск сеанса: сброс бюджета надзора (явный повтор после
-	// исчерпания) и перевод сеанса в running одной записью.
-	s.supervisor.Reset()
+	if err := s.supervisor.Restart(); err != nil {
+		return nil, protocol.NewError(protocol.KindOutcomeUnknown, "нет подтверждения перезапуска worker")
+	}
 	saved, err := s.store.Save(func(st2 *storage.State) { setConnStatus(st2, "running") })
 	if err != nil {
 		return nil, protocol.InternalError("запись перезапуска")
@@ -192,6 +202,14 @@ func (s *Server) handlePanicDisableAll(params map[string]any) (map[string]any, *
 	supervisorState := "absent"
 	if s.supervisor != nil {
 		s.supervisor.Halt()
+		select {
+		case <-s.supDone:
+		case <-time.After(8 * time.Second):
+			return nil, protocol.NewError(protocol.KindOutcomeUnknown, "остановка worker не подтверждена")
+		}
+		if s.supervisor.State() != supervisor.StateStopped {
+			return nil, protocol.NewError(protocol.KindOutcomeUnknown, "остановка worker не подтверждена")
+		}
 		supervisorState = "halted"
 	}
 	saved, err := s.store.Save(func(st2 *storage.State) {
@@ -219,4 +237,12 @@ func (s *Server) handlePanicDisableAll(params map[string]any) (map[string]any, *
 func staleRevisionMsg(expected int64, actual int) string {
 	return "ревизия настроек: ожидается " + strconv.FormatInt(expected, 10) +
 		", фактическая " + strconv.Itoa(actual)
+}
+
+func (s *Server) recordUnchanged(id, method, digest, status string, rev int) (map[string]any, *protocol.Error) {
+	result := map[string]any{"operation_id": id, "status": status, "already": true, "config_rev": rev}
+	if err := s.journal.Append(map[string]any{"operation_id": id, "method": method, "digest": digest, "status": "completed", "result": result}); err != nil {
+		return nil, protocol.InternalError("запись результата операции")
+	}
+	return result, nil
 }
