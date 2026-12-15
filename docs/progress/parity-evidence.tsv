@@ -17,3 +17,24 @@ FMT-SUBSCRIPTION	TestDecodeSubscription	linux;windows	pass	разбор подп
 FMT-TRANSFER-IMPORT	TestSettingsFrom;TestDecode	linux;windows	pass	перенос настроек
 FMT-TRANSFER-EXPORT	TestRoutesForExport	linux;windows	pass	экспорт маршрутов
 FMT-XRAY-CONFIG	TestGoldenXrayConfigs	linux;windows	pass	золотые конфиги
+IPC-SETTINGS-GET	TestSettingsGetPatch;TestSettingsGetKeys;TestAuditPublicData	linux;windows	pass	чтение, маскирование, ключи
+IPC-SETTINGS-PATCH	TestSettingsGetPatch;TestAuditPolicy;TestAuditBusy	linux;windows	pass	ревизия, идемпотентность, BUSY
+IPC-PROFILES-LIST	TestProfilesListApply	linux;windows	pass	список профилей, маскирование
+IPC-PROFILES-APPLY	TestProfilesListApply	linux;windows	pass	применение, ревизия, повтор
+IPC-CONNECTION-NODES	TestConnectionNodesSelect;TestCatalogParserLimits;TestCatalogGroupLikeNodeNames	linux;windows	pass	каталог, ограничения парсера, имена групп
+IPC-CONNECTION-SELECT	TestConnectionNodesSelect;TestConnectionSelectStaleRevisionsSeparate	linux;windows	pass	выбор, ревизии раздельно, неизвестный узел
+IPC-CONNECTION-START	TestConnectionLifecycle;TestConnectionStartExecutorNotReady	linux;windows	pass	старт, готовность исполнителя, повтор
+IPC-CONNECTION-STOP	TestConnectionLifecycle	linux;windows	pass	остановка, повтор безопасен
+IPC-CONNECTION-RESTART	TestConnectionLifecycle	linux;windows	pass	перезапуск, готовность
+IPC-CHECKS-RUN	TestChecksRunEndToEnd;TestChecksRunReplay;TestChecksRunConcurrentSameKey;TestChecksRunEvents;TestChecksRunSeparateClientProcess;TestChecksRunBusyRetryAfterQueueFrees	linux;windows	pass	очередь, лимит класса, события, приватность
+IPC-PANIC-DISABLE-ALL	TestPanicDisableAll	linux;windows	pass	аварийная остановка, повтор, наблюдение
+IPC-UPDATER-HELLO	TestUpdaterHandshake;TestUpdaterAPI;TestUpdaterEndpointRejectsEvents	linux;windows	pass	рукопожатие, изоляция endpoint
+IPC-UPDATER-STATUS	TestUpdaterAPI;TestUpdaterStatusEmpty	linux;windows	pass	статус журнала, планировщик
+IPC-UPDATER-CHECK	TestLocalUpdateCheck	linux;windows	pass	локальный источник, срок действия
+IPC-UPDATER-INSTALL	TestUpdaterInstallAndReplay;TestFeatureUnavailable;TestDaemonEndToEnd	linux;windows	pass	симуляция CLI; FEATURE_UNAVAILABLE API
+IPC-UPDATER-ROLLBACK	TestUpdaterRollback;TestFeatureUnavailable	linux;windows	pass	симуляция CLI; FEATURE_UNAVAILABLE API
+IPC-UPDATER-POLICY-GET	TestUpdaterAPI	linux;windows	pass	чтение политики
+IPC-UPDATER-POLICY-SET	TestUpdaterAPI	linux;windows	pass	запись политики, режимы
+IPC-CORE-PREPARE-UPDATE	TestUpdateTransaction	linux;windows	pass	транзакция обновления: pending/aborted/committed, чужая отклонена
+IPC-CORE-ABORT-UPDATE	TestUpdateTransaction	linux;windows	pass	транзакция обновления: pending/aborted/committed, чужая отклонена
+IPC-CORE-COMMIT-UPDATE	TestUpdateTransaction	linux;windows	pass	транзакция обновления: pending/aborted/committed, чужая отклонена

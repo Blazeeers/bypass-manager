@@ -7,27 +7,27 @@ IPC-JOBS-LIST	ipc-method	jobs.list	список заданий	core (daemon)	lin
 IPC-JOBS-GET	ipc-method	jobs.get	задание по ID	core (daemon)	linux;windows	статус и результат задания	internal/daemon	G01.jobs.get	IN_PROGRESS	TESTED	-
 IPC-JOBS-CANCEL	ipc-method	jobs.cancel	отмена задания	core (daemon)	linux;windows	BUSY/OPERATION_CONFLICT при гонках	internal/daemon	G01.jobs.cancel	IN_PROGRESS	TESTED	-
 IPC-OPERATIONS-GET	ipc-method	operations.get	результат операции	core (daemon)	linux;windows	последний подтверждённый результат; маскирование params	internal/daemon	G01.operations.get	IN_PROGRESS	TESTED	-
-IPC-SETTINGS-GET	ipc-method	settings.get	чтение настроек	core (daemon)	linux;windows	выборка keys; маскирование secret	internal/rpc	G01.settings.get	NOT_STARTED	NOT_TESTED	-
-IPC-SETTINGS-PATCH	ipc-method	settings.patch	точечное изменение настроек	core (daemon)	linux;windows	требует expected_config_rev; STALE_REVISION при гонке	internal/rpc	G01.settings.patch	NOT_STARTED	NOT_TESTED	-
-IPC-PROFILES-LIST	ipc-method	profiles.list	список профилей	core (daemon)	linux;windows	профили маршрутов/настроек	internal/rpc	G01.profiles.list	NOT_STARTED	NOT_TESTED	-
-IPC-PROFILES-APPLY	ipc-method	profiles.apply	применение профиля	core (daemon)	linux;windows	требует expected_config_rev	internal/rpc	G01.profiles.apply	NOT_STARTED	NOT_TESTED	-
-IPC-CONNECTION-NODES	ipc-method	connection.nodes	каталог узлов	core (daemon)	linux;windows	ноды профиля; catalog_rev	internal/rpc	G01.connection.nodes	NOT_STARTED	NOT_TESTED	-
-IPC-CONNECTION-SELECT	ipc-method	connection.select	выбор узла	core (daemon)	linux;windows	требует expected_config_rev и catalog_rev; mode manual/auto	internal/rpc	G01.connection.select	NOT_STARTED	NOT_TESTED	-
-IPC-CONNECTION-START	ipc-method	connection.start	подключение	core (daemon)	linux;windows	требует expected_config_rev; FEATURE_UNAVAILABLE без системных адаптеров	internal/rpc	G01.connection.start	NOT_STARTED	NOT_TESTED	-
-IPC-CONNECTION-STOP	ipc-method	connection.stop	отключение	core (daemon)	linux;windows	требует expected_config_rev	internal/rpc	G01.connection.stop	NOT_STARTED	NOT_TESTED	-
-IPC-CONNECTION-RESTART	ipc-method	connection.restart	перезапуск соединения	core (daemon)	linux;windows	требует expected_config_rev	internal/rpc	G01.connection.restart	NOT_STARTED	NOT_TESTED	-
-IPC-CHECKS-RUN	ipc-method	checks.run	проверки	core (daemon)	linux;windows	долгая задача с итогом каждого шага; targets	internal/rpc	G01.checks.run	NOT_STARTED	NOT_TESTED	-
-IPC-PANIC-DISABLE-ALL	ipc-method	panic.disable_all	аварийная остановка	core (daemon)	linux;windows	приоритет над очередью; отключить всё	internal/rpc	G01.panic.disable_all	NOT_STARTED	NOT_TESTED	-
-IPC-CORE-PREPARE-UPDATE	ipc-method	core.prepare_update	подготовка обновления	core (daemon)	linux;windows	транзакция обновления; одна активна одновременно	internal/rpc	G01.core.prepare_update	NOT_STARTED	NOT_TESTED	-
-IPC-CORE-ABORT-UPDATE	ipc-method	core.abort_update	откат транзакции обновления	core (daemon)	linux;windows	восстановление намерения, снятие паузы	internal/rpc	G01.core.abort_update	NOT_STARTED	NOT_TESTED	-
-IPC-CORE-COMMIT-UPDATE	ipc-method	core.commit_update	фиксация обновления	core (daemon)	linux;windows	завершение транзакции	internal/rpc	G01.core.commit_update	NOT_STARTED	NOT_TESTED	-
-IPC-UPDATER-HELLO	ipc-method	updater.hello	рукопожатие обновлятора	core (daemon)	linux;windows	отдельный процесс, свой канал	internal/rpc	G01.updater.hello	NOT_STARTED	NOT_TESTED	-
-IPC-UPDATER-STATUS	ipc-method	updater.status	статус обновлятора	core (daemon)	linux;windows	состояние установки даже при отказе daemon	internal/rpc	G01.updater.status	NOT_STARTED	NOT_TESTED	-
-IPC-UPDATER-CHECK	ipc-method	updater.check	проверка кандидатов	core (daemon)	linux;windows	долгая задача; operation_id опционален	internal/rpc	G01.updater.check	NOT_STARTED	NOT_TESTED	-
-IPC-UPDATER-INSTALL	ipc-method	updater.install	установка	core (daemon)	linux;windows	release_id + expected_active_version; VERIFY_FAILED/DATA_INCOMPATIBLE	internal/rpc	G01.updater.install	NOT_STARTED	NOT_TESTED	-
-IPC-UPDATER-ROLLBACK	ipc-method	updater.rollback	откат установки	core (daemon)	linux;windows	transaction_id опционален	internal/rpc	G01.updater.rollback	NOT_STARTED	NOT_TESTED	-
-IPC-UPDATER-POLICY-GET	ipc-method	updater.policy.get	политика обновлений	core (daemon)	linux;windows	чтение	internal/rpc	G01.updater.policy.get	NOT_STARTED	NOT_TESTED	-
-IPC-UPDATER-POLICY-SET	ipc-method	updater.policy.set	политика обновлений	core (daemon)	linux;windows	запись; PERMISSION_DENIED	internal/rpc	G01.updater.policy.set	NOT_STARTED	NOT_TESTED	-
+IPC-SETTINGS-GET	ipc-method	settings.get	чтение настроек	core (daemon)	linux;windows	выборка keys; маскирование secret	internal/daemon	G01.settings.get	DONE	TESTED	-
+IPC-SETTINGS-PATCH	ipc-method	settings.patch	точечное изменение настроек	core (daemon)	linux;windows	требует expected_config_rev; STALE_REVISION при гонке	internal/daemon	G01.settings.patch	DONE	TESTED	-
+IPC-PROFILES-LIST	ipc-method	profiles.list	список профилей	core (daemon)	linux;windows	профили маршрутов/настроек	internal/daemon	G01.profiles.list	DONE	TESTED	-
+IPC-PROFILES-APPLY	ipc-method	profiles.apply	применение профиля	core (daemon)	linux;windows	требует expected_config_rev	internal/daemon	G01.profiles.apply	DONE	TESTED	-
+IPC-CONNECTION-NODES	ipc-method	connection.nodes	каталог узлов	core (daemon)	linux;windows	ноды профиля; catalog_rev	internal/daemon	G01.connection.nodes	DONE	TESTED	-
+IPC-CONNECTION-SELECT	ipc-method	connection.select	выбор узла	core (daemon)	linux;windows	требует expected_config_rev и catalog_rev; mode manual/auto	internal/daemon	G01.connection.select	DONE	TESTED	-
+IPC-CONNECTION-START	ipc-method	connection.start	подключение	core (daemon)	linux;windows	требует expected_config_rev; FEATURE_UNAVAILABLE без системных адаптеров	internal/daemon	G01.connection.start	DONE	TESTED	-
+IPC-CONNECTION-STOP	ipc-method	connection.stop	отключение	core (daemon)	linux;windows	требует expected_config_rev	internal/daemon	G01.connection.stop	DONE	TESTED	-
+IPC-CONNECTION-RESTART	ipc-method	connection.restart	перезапуск соединения	core (daemon)	linux;windows	требует expected_config_rev	internal/daemon	G01.connection.restart	DONE	TESTED	-
+IPC-CHECKS-RUN	ipc-method	checks.run	проверки	core (daemon)	linux;windows	долгая задача с итогом каждого шага; targets	internal/daemon	G01.checks.run	DONE	TESTED	-
+IPC-PANIC-DISABLE-ALL	ipc-method	panic.disable_all	аварийная остановка	core (daemon)	linux;windows	приоритет над очередью; отключить всё	internal/daemon	G01.panic.disable_all	DONE	TESTED	-
+IPC-CORE-PREPARE-UPDATE	ipc-method	core.prepare_update	подготовка обновления	core (daemon)	linux;windows	транзакция обновления; одна активна одновременно	internal/daemon	G01.core.prepare_update	DONE	TESTED	-
+IPC-CORE-ABORT-UPDATE	ipc-method	core.abort_update	откат транзакции обновления	core (daemon)	linux;windows	восстановление намерения, снятие паузы	internal/daemon	G01.core.abort_update	DONE	TESTED	-
+IPC-CORE-COMMIT-UPDATE	ipc-method	core.commit_update	фиксация обновления	core (daemon)	linux;windows	завершение транзакции	internal/daemon	G01.core.commit_update	DONE	TESTED	-
+IPC-UPDATER-HELLO	ipc-method	updater.hello	рукопожатие обновлятора	core (daemon)	linux;windows	отдельный процесс, свой канал	internal/daemon	G01.updater.hello	DONE	TESTED	-
+IPC-UPDATER-STATUS	ipc-method	updater.status	статус обновлятора	core (daemon)	linux;windows	состояние установки даже при отказе daemon	internal/daemon	G01.updater.status	DONE	TESTED	-
+IPC-UPDATER-CHECK	ipc-method	updater.check	проверка кандидатов	core (daemon)	linux;windows	долгая задача; operation_id опционален	internal/daemon	G01.updater.check	DONE	TESTED	-
+IPC-UPDATER-INSTALL	ipc-method	updater.install	установка	core (daemon)	linux;windows	release_id + expected_active_version; VERIFY_FAILED/DATA_INCOMPATIBLE	internal/daemon	G01.updater.install	DIVERGENCE_OK	TESTED	FEATURE_UNAVAILABLE: реальные адаптеры установки/отката — фаза H/VM (карточки F5-05/F5-06); контрактный отказ протестирован (TestFeatureUnavailable)
+IPC-UPDATER-ROLLBACK	ipc-method	updater.rollback	откат установки	core (daemon)	linux;windows	transaction_id опционален	internal/daemon	G01.updater.rollback	DIVERGENCE_OK	TESTED	FEATURE_UNAVAILABLE: реальные адаптеры установки/отката — фаза H/VM (карточки F5-05/F5-06); контрактный отказ протестирован (TestFeatureUnavailable)
+IPC-UPDATER-POLICY-GET	ipc-method	updater.policy.get	политика обновлений	core (daemon)	linux;windows	чтение	internal/daemon	G01.updater.policy.get	DONE	TESTED	-
+IPC-UPDATER-POLICY-SET	ipc-method	updater.policy.set	политика обновлений	core (daemon)	linux;windows	запись; PERMISSION_DENIED	internal/daemon	G01.updater.policy.set	DONE	TESTED	-
 CLI-OMAVPN-UPDATE	cli-command	omavpn update	обновить подписку	omarchy	linux	обновление кэша подписки; при изменении — перезапуск туннеля	internal/kernel	J01	NOT_STARTED	NOT_TESTED	-
 CLI-OMAVPN-PROFILES	cli-command	omavpn profiles	список профилей	omarchy	linux	индекс, имя, число нод	internal/kernel	J01	NOT_STARTED	NOT_TESTED	-
 CLI-OMAVPN-NODES	cli-command	omavpn nodes	ноды профиля	omarchy	linux	--profile-index; проверка индекса до чтения	internal/kernel	J01	NOT_STARTED	NOT_TESTED	-
