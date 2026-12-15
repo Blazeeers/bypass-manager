@@ -10,60 +10,6 @@ var (
 	serviceInit = Initiator{Owner: OwnerService, Name: "helper"}
 )
 
-// RunContractSuite — общий набор контрактных тестов порта (H01, шаг 3):
-// прогоняется на имитаторе; на настоящей реализации — после приёмки на ОС.
-func RunContractSuite(t *testing.T, newPort func() Port, resource string, priv Privilege) {
-	t.Helper()
-	p := newPort()
-	if p.Resource() != resource {
-		t.Fatalf("ресурс = %s", p.Resource())
-	}
-	// Чтение: начальное состояние.
-	st, err := p.Read()
-	if err != nil || !st.Enabled {
-		t.Fatalf("Read = %+v, %v", st, err)
-	}
-	// Применение непривилегированное — сессией разрешено.
-	if priv == PrivilegeNone {
-		res, err := p.Apply(State{Enabled: false, OwnerTag: "x"}, sessionInit)
-		if err != nil || !res.OK {
-			t.Fatalf("Apply (session): %+v, %v", res, err)
-		}
-		if res.Previous.Enabled != true {
-			t.Errorf("Previous не сохранён: %+v", res.Previous)
-		}
-		// Наблюдение отражает применение.
-		v, _ := p.Verify()
-		if v.Enabled {
-			t.Errorf("Verify после Apply: %+v", v)
-		}
-		// Отмена и восстановление.
-		if res2, err := p.Cancel(sessionInit); err != nil || !res2.OK {
-			t.Fatalf("Cancel: %+v, %v", res2, err)
-		}
-		if res3, err := p.Restore(State{Enabled: true}, sessionInit); err != nil || !res3.OK {
-			t.Fatalf("Restore: %+v, %v", res3, err)
-		}
-		v, _ = p.Verify()
-		if !v.Enabled {
-			t.Errorf("Verify после Restore: %+v", v)
-		}
-	} else {
-		// Привилегированное: сессия — типизированный отказ; служба — можно.
-		res, err := p.Apply(State{Enabled: false}, sessionInit)
-		if err != nil {
-			t.Fatalf("Apply (session, elevated): %v", err)
-		}
-		if !res.Denied {
-			t.Errorf("сессия на привилегированном порту: %+v", res)
-		}
-		res, err = p.Apply(State{Enabled: false}, serviceInit)
-		if err != nil || !res.OK {
-			t.Errorf("служба на привилегированном порту: %+v, %v", res, err)
-		}
-	}
-}
-
 func TestContractSimSessionPort(t *testing.T) {
 	RunContractSuite(t, func() Port {
 		return NewSimPort(ResourceSystemProxy, PrivilegeNone, State{Enabled: true, OwnerTag: "bypass-tray"}, false)
