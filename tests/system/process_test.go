@@ -287,8 +287,22 @@ func lifecycle(l lab) {
 	if err := duplicate.Run(); err == nil || ctx.Err() != nil || duplicate.ProcessState == nil || duplicate.ProcessState.ExitCode() != 1 {
 		t.Fatal("duplicate profile lock", err)
 	}
-	l.call(c, "connection.start", object{"operation_id": "start", "expected_config_rev": 0})
-	l.call(c, "connection.restart", object{"operation_id": "restart", "expected_config_rev": 1})
+	// DS4-01: запуск сеанса требует настроенного профиля (режим, активный
+	// профиль, каталог и выбранный узел). Ревизии: patch -> 1, apply -> 2,
+	// select -> 3, start -> starting(4) -> running(5), restart -> running(7).
+	l.call(c, "settings.patch", object{
+		"operation_id": "seed-settings",
+		"patch": object{
+			"mode":     "all",
+			"profiles": []any{object{"id": "default", "name": "Default"}},
+			"catalog":  object{"rev": 1, "nodes": []any{object{"id": "node-a", "name": "Node A"}}},
+		},
+		"expected_config_rev": 0,
+	})
+	l.call(c, "profiles.apply", object{"operation_id": "seed-profile", "profile_id": "default", "expected_config_rev": 1})
+	l.call(c, "connection.select", object{"operation_id": "seed-node", "node_id": "node-a", "expected_config_rev": 2, "catalog_rev": 1})
+	l.call(c, "connection.start", object{"operation_id": "start", "expected_config_rev": 3})
+	l.call(c, "connection.restart", object{"operation_id": "restart", "expected_config_rev": 5})
 	next, _, _ := observe(t, cmd.Process.Pid)
 	if next <= 0 || old == next || l.call(c, "core.health", nil)["status"] != "ok" {
 		t.Fatal("worker replacement not confirmed")

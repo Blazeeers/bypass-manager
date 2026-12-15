@@ -94,6 +94,14 @@ func TestDaemonEndToEnd(t *testing.T) {
 	if readiness["worker"] != true {
 		t.Errorf("readiness.worker = %v", readiness["worker"])
 	}
+	// DS4-01: виды готовности разделены. Пустой профиль на старте: API и
+	// диагностика готовы, конфигурации нет, сеанс не работает.
+	if readiness["api"] != true || readiness["diagnostics_worker"] != true || readiness["config"] != false || readiness["session"] != false {
+		t.Errorf("readiness (пустой профиль) = %v", readiness)
+	}
+	if sess, _ := health["session"].(map[string]any); sess["state"] != "stopped" {
+		t.Errorf("session (пустой профиль) = %v", health["session"])
+	}
 
 	if _, perr := c.Call("state.get", nil); perr != nil {
 		t.Errorf("state.get: %v", perr)

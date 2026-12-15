@@ -30,6 +30,11 @@ func (s *Server) checkPriorOperation(id, method, digest string) (map[string]any,
 	if prior["status"] == "conflict" {
 		return nil, protocol.NewError(protocol.KindOperationConflict, "операция завершилась конфликтом")
 	}
+	if prior["status"] == "failed" {
+		// Детерминированный отказ с записанным итогом (DS4-01): повтор того же
+		// operation_id не переигрывает операцию и не выглядит неизвестным итогом.
+		return nil, protocol.NewError(protocol.KindBusy, "операция завершилась неуспешно; нужен новый operation_id")
+	}
 	// Намерение зафиксировано, итог неизвестен (авария между записями).
 	return nil, protocol.NewError(protocol.KindOutcomeUnknown, "итог операции требует сверки")
 }

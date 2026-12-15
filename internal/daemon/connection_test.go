@@ -28,11 +28,10 @@ func (h *readyHandle) Kill() error {
 	return nil
 }
 
-// startDaemonWithFakeWorker — демон с фиктивным готовым worker'ом (надзор
-// running) для тестов сеанса (Q4-H04/H05).
-func startDaemonWithFakeWorker(t *testing.T) (*Server, string) {
+// newServerWithFakeWorker — демон в указанном каталоге с фиктивным готовым
+// worker'ом (надзор running); регистрирует остановку в t.Cleanup.
+func newServerWithFakeWorker(t *testing.T, dir string) *Server {
 	t.Helper()
-	dir := t.TempDir()
 	s, err := NewServer(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -53,7 +52,15 @@ func startDaemonWithFakeWorker(t *testing.T) (*Server, string) {
 	if s.supervisor.State() != supervisor.StateRunning {
 		t.Fatalf("надзор = %s, хотим running", s.supervisor.State())
 	}
-	return s, dir
+	return s
+}
+
+// startDaemonWithFakeWorker — демон с фиктивным готовым worker'ом (надзор
+// running) для тестов сеанса (Q4-H04/H05).
+func startDaemonWithFakeWorker(t *testing.T) (*Server, string) {
+	t.Helper()
+	dir := t.TempDir()
+	return newServerWithFakeWorker(t, dir), dir
 }
 
 // TestConnectionLifecycle — сеанс соединения (Q4-H04): старт с готовностью
@@ -61,11 +68,13 @@ func startDaemonWithFakeWorker(t *testing.T) (*Server, string) {
 // устаревшая ревизия, исполнитель не готов.
 func TestConnectionLifecycle(t *testing.T) {
 	s, _ := startDaemonWithFakeWorker(t)
+	// DS4-01: положительный старт требует валидного профиля.
+	seedRev := seedValidProfile(t, s)
 
 	// Старт с верной ревизией.
 	out, e := s.dispatch("connection.start", map[string]any{
 		"operation_id":        "conn-start-1",
-		"expected_config_rev": json.Number("0"),
+		"expected_config_rev": json.Number(fmtRev(seedRev)),
 	})
 	if e != nil {
 		t.Fatal(e)
@@ -73,12 +82,25 @@ func TestConnectionLifecycle(t *testing.T) {
 	if out["status"] != "running" {
 		t.Fatalf("статус = %v", out)
 	}
+	if intFromValue(out["generation"]) != 1 || out["observation"] != "supervisor_worker" {
+		t.Errorf("старт: generation=%v observation=%v, хотим 1/supervisor_worker", out["generation"], out["observation"])
+	}
 	revAfterStart := revOf(t, out)
+	// Независимое наблюдение: state.get подтверждает состояние сеанса.
+	snap, perr := s.dispatch("state.get", nil)
+	if perr != nil {
+		t.Fatal(perr)
+	}
+	data, _ := snap["data"].(map[string]any)
+	conn, _ := data["connection"].(map[string]any)
+	if conn["status"] != "running" || intFromValue(conn["generation"]) != 1 || conn["observation"] != "supervisor_worker" {
+		t.Errorf("state.get connection = %v", conn)
+	}
 
 	// Двойной старт (тот же ключ): повтор, второй сеанс не создан.
 	out2, e := s.dispatch("connection.start", map[string]any{
 		"operation_id":        "conn-start-1",
-		"expected_config_rev": json.Number("0"),
+		"expected_config_rev": json.Number(fmtRev(seedRev)),
 	})
 	if e != nil {
 		t.Fatal(e)
@@ -130,6 +152,9 @@ func TestConnectionLifecycle(t *testing.T) {
 	if out["status"] != "running" {
 		t.Fatalf("перезапуск: %v", out)
 	}
+	if intFromValue(out["generation"]) != 2 {
+		t.Errorf("перезапуск: generation=%v, хотим 2", out["generation"])
+	}
 	if !s.supervisorReady() {
 		t.Fatal("restart returned before worker ready")
 	}
@@ -155,9 +180,10 @@ func TestConnectionStartExecutorNotReady(t *testing.T) {
 // подтверждается независимым наблюдением (state.get).
 func TestPanicDisableAll(t *testing.T) {
 	s, _ := startDaemonWithFakeWorker(t)
+	seedRev := seedValidProfile(t, s)
 	if _, e := s.dispatch("connection.start", map[string]any{
 		"operation_id":        "panic-prep",
-		"expected_config_rev": json.Number("0"),
+		"expected_config_rev": json.Number(fmtRev(seedRev)),
 	}); e != nil {
 		t.Fatal(e)
 	}

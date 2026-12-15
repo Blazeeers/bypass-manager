@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -61,6 +62,9 @@ type Server struct {
 	supCancel   context.CancelFunc
 	supDone     chan struct{}
 	spawnWorker func(context.Context) (supervisor.Handle, error)
+	// workerGen — счётчик наблюдённых Ready от запущенных надзором worker'ов
+	// (DS4-01: поколение готовности для подтверждения сеанса).
+	workerGen atomic.Int64
 
 	// Исполнитель проверок (Q4-R03): инъектируется в тестах (SetChecksRun),
 	// по умолчанию — одноразовый worker-процесс (ADR-017).
@@ -327,19 +331,30 @@ func (s *Server) Start() error {
 }
 
 // reconcileConnectionStatus — безопасное продолжение после перезапуска
-// (F4-06): сеанс не пережил перезапуск демона (worker — дочерний процесс
-// прежнего экземпляра), сохранённый running устарел. Сбрасываем в stopped;
-// новый worker поднимает надзор. Сироты прежнего поколения автоматически не
-// удаляются (требуют проверки на ОС — VM): непроверенная очистка запрещена.
+// (F4-06, DS4-01): сеанс не пережил перезапуск демона (worker — дочерний
+// процесс прежнего экземпляра), сохранённый running устарел — сбрасываем в
+// stopped; незавершённый переход (starting/stopping) переводится в recovery
+// и остаётся видимым клиенту до разрешения. Сироты прежнего поколения
+// автоматически не удаляются (требуют проверки на ОС — VM): непроверенная
+// очистка запрещена.
 func (s *Server) reconcileConnectionStatus() error {
 	changed := false
 	_, err := s.store.Update(func(st *storage.State) (bool, error) {
-		if connStatus(st) != "running" {
-			return false, nil
+		switch connStatus(st) {
+		case SessionRunning, SessionRecovery:
+			if terr := transitionSession(st, SessionStopped, ObsStartupReconcile); terr != nil {
+				return false, terr
+			}
+			changed = true
+			return true, nil
+		case SessionStarting, SessionStopping:
+			if terr := transitionSession(st, SessionRecovery, ObsStartupReconcile); terr != nil {
+				return false, terr
+			}
+			changed = true
+			return true, nil
 		}
-		setConnStatus(st, "stopped")
-		changed = true
-		return true, nil
+		return false, nil
 	})
 	if err != nil {
 		return err
@@ -365,7 +380,16 @@ func (s *Server) startSupervisor() error {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s.supCancel = cancel
-	s.supervisor = supervisor.New(supervisor.Config{ModuleID: "worker"}, spawn)
+	// Каждый запуск надзора оборачивается наблюдателем готовности: счётчик
+	// workerGen растёт, когда конкретный handle сообщил Ready.
+	tracked := func(spawnCtx context.Context) (supervisor.Handle, error) {
+		h, err := spawn(spawnCtx)
+		if err != nil {
+			return nil, err
+		}
+		return &observedHandle{Handle: h, onReady: func() { s.workerGen.Add(1) }}, nil
+	}
+	s.supervisor = supervisor.New(supervisor.Config{ModuleID: "worker"}, tracked)
 	s.supDone = make(chan struct{})
 	go func() {
 		defer close(s.supDone)
@@ -809,27 +833,62 @@ func (s *Server) handleHello(params map[string]any) (map[string]any, *protocol.E
 	}, nil
 }
 
+// observedHandle — обёртка handle надзора, отмечающая наблюдённый Ready.
+type observedHandle struct {
+	supervisor.Handle
+	once    sync.Once
+	onReady func()
+}
+
+func (o *observedHandle) Ready() <-chan struct{} {
+	ch := o.Handle.Ready()
+	go func() {
+		<-ch
+		o.once.Do(o.onReady)
+	}()
+	return ch
+}
+
 func (s *Server) handleHealth() (map[string]any, *protocol.Error) {
-	// Готовность хранилища и worker'а — фактическая: worker под надзором
-	// (D05), ready = состояние надзора running.
-	_, err := s.store.Load()
+	// DS4-01: виды готовности разделены — API отвечает; хранилище читаемо;
+	// диагностический worker под надзором running; конфигурация профиля
+	// полна; сеанс подтверждён живым worker'ом. Диагностическая готовность
+	// (status=ok) не требует настроенного профиля и запущенного сеанса.
+	st, err := s.store.Load()
 	storageReady := err == nil
+	apiReady := true
 	workerReady := s.supervisor != nil && s.supervisor.State() == supervisor.StateRunning
+	configReady := false
+	missing := []string{"state"}
+	session := map[string]any{"state": SessionStopped, "generation": 0, "observation": ObsStateOnly}
+	if storageReady && st != nil {
+		missing = missingSessionConfig(st)
+		configReady = len(missing) == 0
+		session = effectiveSession(st, workerReady)
+	}
+	sessionRunning := session["state"] == SessionRunning
 	status := "ok"
 	if !storageReady || !workerReady {
 		status = "degraded"
 	}
-	return map[string]any{
+	out := map[string]any{
 		"status":      status,
 		"version":     CoreVersion,
 		"api_version": protocol.APIVersion,
 		"instance_id": s.instanceID,
 		"profile_id":  s.profileID,
 		"readiness": map[string]any{
-			"storage": storageReady,
-			"worker":  workerReady,
+			"api":                apiReady,
+			"storage":            storageReady,
+			"worker":             workerReady,
+			"diagnostics_worker": workerReady,
+			"config":             configReady,
+			"session":            sessionRunning,
 		},
-	}, nil
+		"session":        session,
+		"config_missing": missing,
+	}
+	return out, nil
 }
 
 func (s *Server) handleStateGet() (map[string]any, *protocol.Error) {
