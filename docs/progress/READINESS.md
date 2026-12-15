@@ -1,41 +1,66 @@
 # Матрица готовности ядра (29 методов IPC v1)
 
-После аудита 8f90865. Таблица описывает обработчики. Перенос рабочих профилей заблокирован до [повторной приёмки](CORE-ACCEPTANCE.md).
+База — `8d5e41468161d25775648728820688f1df53995c` (Go-migration), пересчёт 2026-12-15 в цикле [QWEN4-FINISH](QWEN4-FINISH.md). Таблица описывает фактические пути методов: схема (contracts/ipc/v1/registry.json) → реестр (internal/daemon/registry.go) → валидатор схемы → обработчик (internal/daemon) → исполнитель (очередь/журнал/worker/надзор) → наблюдаемый эффект. Перенос рабочих профилей заблокирован до [повторной приёмки](CORE-ACCEPTANCE.md).
 
 Легенда: **Исполняется** — обработчик подключён и протестирован;
 **FEATURE_UNAVAILABLE** — метод возвращается отказом до адаптера (фаза H/VM).
 
-| Метод | Статус | Тесты | ОС |
-|---|---|---|---|
-| core.hello | Исполняется | TestDaemonEndToEnd; TestHandleHelloToken; TestHandleHelloApiIncompatible; TestHelloCapabilitiesReadiness | linux;windows (CI) |
-| core.health | Исполняется | TestDaemonEndToEnd; TestHandleHealthAndState | linux;windows (CI) |
-| state.get | Исполняется | TestDaemonEndToEnd; TestDaemonStorageComposition; TestResumeFromSnapshot | linux;windows (CI) |
-| jobs.list | Исполняется | TestDaemonEndToEnd; TestExecutionMapGap | linux;windows (CI) |
-| jobs.get | Исполняется | TestChecksRunSeparateClientProcess; TestJobSurvivesClientClose | linux;windows (CI) |
-| jobs.cancel | Исполняется | TestCancelOperationReplay; TestIncompleteCancellationDoesNotRepeat | linux;windows (CI) |
-| operations.get | Исполняется | TestCancelOperationReplay; TestDaemonEndToEnd | linux;windows (CI) |
-| events.subscribe | Исполняется | TestDaemonEventChannel; TestDaemonEventResync; TestJobEventsTwoClients; TestSlowReaderDisconnected | linux;windows (CI) |
-| checks.run | Исполняется | TestChecksRunEndToEnd; TestChecksRunReplay; TestChecksRunConcurrentSameKey; TestChecksRunEvents; TestChecksRunSeparateClientProcess | linux;windows (CI) |
-| settings.get | Исполняется | TestSettingsGetPatch; TestSettingsGetKeys | linux;windows (CI) |
-| settings.patch | Исполняется | TestSettingsGetPatch | linux;windows (CI) |
-| profiles.list | Исполняется | TestProfilesListApply | linux;windows (CI) |
-| profiles.apply | Исполняется | TestProfilesListApply | linux;windows (CI) |
-| connection.nodes | Исполняется | TestConnectionNodesSelect | linux;windows (CI) |
-| connection.select | Исполняется | TestConnectionNodesSelect | linux;windows (CI) |
-| connection.start | Исполняется | TestConnectionLifecycle; TestConnectionStartExecutorNotReady | linux;windows (CI) |
-| connection.stop | Исполняется | TestConnectionLifecycle | linux;windows (CI) |
-| connection.restart | Исполняется | TestConnectionLifecycle | linux;windows (CI) |
-| panic.disable_all | Исполняется | TestPanicDisableAll | linux;windows (CI) |
-| updater.hello | Исполняется | TestUpdaterHandshake, TestUpdaterAPI | linux;windows (CI) |
-| updater.status | Исполняется | TestUpdaterAPI | linux;windows (CI) |
-| updater.check | Локальные метаданные | TestLocalUpdateCheck | linux;windows (CI) |
-| updater.policy.get | Исполняется | TestUpdaterAPI | linux;windows (CI) |
-| updater.policy.set | Исполняется | TestUpdaterAPI | linux;windows (CI) |
-| core.prepare_update | Исполняется | TestUpdateTransaction | linux;windows (CI) |
-| core.abort_update | Исполняется | TestUpdateTransaction | linux;windows (CI) |
-| core.commit_update | Исполняется | TestUpdateTransaction | linux;windows (CI) |
-| updater.install | FEATURE_UNAVAILABLE | симуляция: TestUpdaterInstallAndReplay; реальная подмена — адаптер фазы H и VM | BLOCKED (нет VM) |
-| updater.rollback | FEATURE_UNAVAILABLE | симуляция: TestUpdaterRollback; реальная подмена — адаптер фазы H и VM | BLOCKED (нет VM) |
+## Методы
 
-Платформенные адаптеры (H02/H03) и системный набор (H06): BLOCKED — нет VM;
-контракт с симулятором проверен (internal/platform/contract_test.go).
+| Метод | Статус | ОС | Зависимости | Тесты | Наблюдение | Ограничение | ID работы |
+|---|---|---|---|---|---|---|---|
+| core.hello | Исполняется | linux;windows (CI) | токен TCP, реестр методов | TestDaemonEndToEnd; TestHandleHelloToken; TestHandleHelloApiIncompatible; TestHelloCapabilitiesReadiness | ответ hello: версии, capabilities, instance_id | capabilities connection.control/panic снимаются при готовности надзора | F1-05 |
+| core.health | Исполняется | linux;windows (CI) | storage.Store, supervisor | TestDaemonEndToEnd; TestHandleHealthAndState | readiness.storage/worker — фактическая проверка | готовность worker не доказывает сетевое подключение | F4-01 |
+| state.get | Исполняется | linux;windows (CI) | bus.LatestSeq до store.Load | TestDaemonEndToEnd; TestDaemonStorageComposition; TestResumeFromSnapshot | снимок: revision, data (маскирование), event_seq | повторная доставка события возможна при совпадении чтения и изменения | F1-05 |
+| jobs.list | Исполняется | linux;windows (CI) | jobs.Queue (лимит 32, класс checks 8) | TestDaemonEndToEnd; TestExecutionMapGap | список заданий с фильтрами state/limit | история терминальных заданий 128 | F1-03 |
+| jobs.get | Исполняется | linux;windows (CI) | jobs.Queue.Get | TestChecksRunSeparateClientProcess; TestJobSurvivesClientClose | состояние и результат задания | job_id привязан к instance_id | F1-03 |
+| jobs.cancel | Исполняется | linux;windows (CI) | журнал намерения → Queue.Cancel | TestCancelOperationReplay; TestIncompleteCancellationDoesNotRepeat | журнал: pending → completed/conflict | намерение без итога → OUTCOME_UNKNOWN при повторе | F1-03 |
+| operations.get | Исполняется | linux;windows (CI) | storage.Journal.FindOperation | TestCancelOperationReplay; TestDaemonEndToEnd | status/result/method по operation_id | журнал пополняется отменами и запусками checks.run | F1-02 |
+| events.subscribe | Исполняется | linux;windows (CI) | kernel.Bus, канал events | TestDaemonEventChannel; TestDaemonEventResync; TestJobEventsTwoClients; TestSlowReaderDisconnected | accepted → догонка → стрим | переполнение очереди 256 → разрыв; чужой instance_id → RESYNC_REQUIRED | F1-05 |
+| checks.run | Исполняется | linux;windows (CI) | SubmitPrepared → worker.Runner (одноразовый процесс) | TestChecksRunEndToEnd; TestChecksRunReplay; TestChecksRunConcurrentSameKey; TestChecksRunEvents; TestChecksRunSeparateClientProcess | job_id в очереди; probe с лимитом 5 s на цель | исполнитель — одноразовый Runner (ADR-017), не долгоживущий worker | F4-01 |
+| settings.get | Исполняется | linux;windows (CI) | store.Load, маскирование | TestSettingsGetPatch; TestSettingsGetKeys; TestAuditPublicData | ключи mode/api_key/profiles/catalog | служебные поля не отдаются | F1-04 |
+| settings.patch | Исполняется | linux;windows (CI) | ревизия + журнал + Store.Save | TestSettingsGetPatch; TestAuditPolicy; TestAuditBusy | новая ревизия, идемпотентность по operation_id | patch не логируется; блокируется при активной транзакции обновления | F1-01 |
+| profiles.list | Исполняется | linux;windows (CI) | store.Load | TestProfilesListApply | профили + config_rev + active_profile | маскирование DTO | F2-05 |
+| profiles.apply | Исполняется | linux;windows (CI) | ревизия + журнал + Store.Save | TestProfilesListApply | active_profile, новая ревизия | не валидирует целый кандидат и зависимости (F2-05) | F2-05 |
+| connection.nodes | Исполняется | linux;windows (CI) | store.Load (catalog) | TestConnectionNodesSelect | узлы + catalog_rev + config_rev | каталог задаётся патчем настроек, сборщик не подключён | F2-06 |
+| connection.select | Исполняется | linux;windows (CI) | две ревизии + журнал + Store.Save | TestConnectionNodesSelect | active_node, selection_mode | неизвестный узел → INVALID_REQUEST | F2-06 |
+| connection.start | Исполняется | linux;windows (CI) | supervisorReady + журнал + Store.Save | TestConnectionLifecycle; TestConnectionStartExecutorNotReady | connection.status=running | запись состояния; реального сетевого подключения нет (F4-02) | F4-02 |
+| connection.stop | Исполняется | linux;windows (CI) | журнал + Store.Save | TestConnectionLifecycle | connection.status=stopped | повтор безопасен (already) | F4-03 |
+| connection.restart | Исполняется | linux;windows (CI) | supervisor.Restart + Store.Save | TestConnectionLifecycle | новый worker + status=running | готовность исполнителя — надзор running | F4-03 |
+| panic.disable_all | Исполняется | linux;windows (CI) | supervisor.Halt + Store.Save | TestPanicDisableAll | panic_disabled=true, supervisor halted | остановка собственных действий; чужие ресурсы не трогаются | F4-05 |
+| updater.hello | Исполняется | linux;windows (CI) | токен, CapabilitiesFor(updater) | TestUpdaterHandshake; TestUpdaterAPI | версии и возможности обновлятора | отдельный endpoint <профиль>/updater/endpoint.json | F5-01 |
+| updater.status | Исполняется | linux;windows (CI) | install.Journal + scheduler | TestUpdaterAPI | phase/install_id/version, last_check | статусы относятся к текущему процессу | F5-01 |
+| updater.check | Локальные метаданные | linux;windows (CI) | verify.LocalMetadata (updates/metadata.json, root.json) | TestLocalUpdateCheck | checked + version либо перенос без фиксации времени | источник только локальный; сетевой адаптер — фаза H | F5-08 |
+| updater.policy.get | Исполняется | linux;windows (CI) | updater/policy/state.json | TestUpdaterAPI | mode/interval_hours/active_session_only | повреждённая политика → InternalError | F5-08 |
+| updater.policy.set | Исполняется | linux;windows (CI) | policyStore.Save | TestUpdaterAPI | новая политика + scheduler | mode manual/auto, интервал целые часы | F5-08 |
+| core.prepare_update | Исполняется | linux;windows (CI) | update_transaction в state.Data | TestUpdateTransaction | status=pending блокирует мутации | сеанс не прерывается без allow_interrupt-согласования | F5-04 |
+| core.abort_update | Исполняется | linux;windows (CI) | update_transaction | TestUpdateTransaction | status=aborted, транзакция снята | повтор завершившейся → already | F5-04 |
+| core.commit_update | Исполняется | linux;windows (CI) | update_transaction → update_history (128) | TestUpdateTransaction | status=committed | чужая транзакция → UPDATE_IN_PROGRESS | F5-04 |
+| updater.install | FEATURE_UNAVAILABLE | — | реальный backend установки (фаза H/VM) | симуляция: TestUpdaterInstallAndReplay | FEATURE_UNAVAILABLE на обоих endpoint | реальная подмена бинарников не реализована | F5-05 |
+| updater.rollback | FEATURE_UNAVAILABLE | — | реальный backend возврата (фаза H/VM) | симуляция: TestUpdaterRollback | FEATURE_UNAVAILABLE на обоих endpoint | реальная подмена бинарников не реализована | F5-06 |
+
+Платформенные адаптеры (F3-02…F3-06): BLOCKED — нет VM; контракт с симулятором проверен (internal/platform/contract_test.go).
+
+## Функции, доступные только пакетным тестам (нет входа из CLI/API)
+
+| Пакет | Что делает | Почему не видно снаружи | ID работы |
+|---|---|---|---|
+| internal/kernel/transfer | экспорт/импорт настроек, мастер переноса | импортируется только своими тестами | F2-03, F2-05 |
+| internal/kernel/subscriptions | разбор ссылок подписок, сборка каталога | импортируется только своими тестами | F2-06 |
+| internal/migration | преобразование старых ключей | вход только в tests/system (TestHosted/Recovery, синтетические ключи в памяти) | F2-01…F2-04 |
+| internal/domain/policy | правила health/panic/updates/versions | импортируется только своими тестами | F4-05 |
+| internal/kernel/leases | lease владения ресурсом | импортируется только своими тестами | F3-06 |
+| internal/kernel/reconcile | согласование фактического состояния | импортируется только своими тестами | F3-06, F4-04 |
+| internal/kernel/recovery | план восстановления после перезапуска | вход только в tests/integration и devcheck; демон при старте не использует | F1-02, F4-06 |
+| internal/platform/{linux,windows} | порты ОС через инъектируемый Backend | демон не импортирует (depguard); продакшн-бэкенды ОС не подключены | F3-04, F3-05 |
+| internal/update/install | фазы установки, журнал, блокировка | CLI только -simulate; реальные действия — адаптеры фазы H | F5-05 |
+
+## Точки входа CLI (cmd/bypass-ctl)
+
+Покрыты: `status` (core.hello+core.health), `check` (checks.run), `jobs`/`job`/`cancel` (jobs.*), `operation` (operations.get), `version`. Без CLI-входа (доступны через SDK/internal/client и будущие GUI): state.get, events.subscribe, settings.*, profiles.*, connection.*, panic.disable_all, updater.*, core.prepare/abort/commit_update. Это согласовано с контрактом: GUI-клиенты работают через публичный API, а не через CLI.
+
+## Расхождения с матрицей parity (зафиксированы, пересборка — F2-07)
+
+- 21 строка ipc-method со статусом NOT_STARTED/NOT_TESTED (settings, profiles, connection, checks, panic, updater, транзакции) против фактической реализации и тестов из таблицы выше. Матрица отражает состояние на момент Q4-G01 и не пересобиралась после 2de4190.
+- devcheck parity на базе 8d5e414: 355 строк — DONE 9, IN_PROGRESS 9, NOT_STARTED 337. Совпадение структуры таблицы не подтверждает совместимость.
+- Прежние отметки Q4-* в tasks.tsv сохранены как история; перепроверка идёт карточками F без изменения смысла Q4-ID.
