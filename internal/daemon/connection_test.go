@@ -121,6 +121,20 @@ func TestConnectionLifecycle(t *testing.T) {
 		t.Errorf("двойной старт: %v", out3)
 	}
 
+	// Перезапуск из running: running -> starting -> running, новое поколение
+	// worker'а (регрессия: переход running -> starting должен быть разрешён).
+	outRestartRunning, e := s.dispatch("connection.restart", map[string]any{
+		"operation_id":        "conn-restart-running",
+		"expected_config_rev": json.Number(fmtRev(revAfterStart)),
+	})
+	if e != nil {
+		t.Fatalf("перезапуск из running: %v", e)
+	}
+	if outRestartRunning["status"] != "running" || intFromValue(outRestartRunning["generation"]) != 2 {
+		t.Fatalf("перезапуск из running: %v", outRestartRunning)
+	}
+	revAfterStart = revOf(t, outRestartRunning)
+
 	// Устаревшая ревизия.
 	if _, e := s.dispatch("connection.stop", map[string]any{
 		"operation_id":        "conn-stop-1",
@@ -132,7 +146,7 @@ func TestConnectionLifecycle(t *testing.T) {
 	// Остановка.
 	out, e = s.dispatch("connection.stop", map[string]any{
 		"operation_id":        "conn-stop-2",
-		"expected_config_rev": json.Number(fmtRev(revOf(t, out3))),
+		"expected_config_rev": json.Number(fmtRev(revAfterStart)),
 	})
 	if e != nil {
 		t.Fatal(e)
@@ -152,8 +166,8 @@ func TestConnectionLifecycle(t *testing.T) {
 	if out["status"] != "running" {
 		t.Fatalf("перезапуск: %v", out)
 	}
-	if intFromValue(out["generation"]) != 2 {
-		t.Errorf("перезапуск: generation=%v, хотим 2", out["generation"])
+	if intFromValue(out["generation"]) != 3 {
+		t.Errorf("перезапуск: generation=%v, хотим 3", out["generation"])
 	}
 	if !s.supervisorReady() {
 		t.Fatal("restart returned before worker ready")

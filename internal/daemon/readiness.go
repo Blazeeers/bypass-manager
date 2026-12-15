@@ -49,6 +49,7 @@ var sessionTransitions = map[[2]string]bool{
 	{SessionStarting, SessionRunning}:  true,
 	{SessionStarting, SessionDegraded}: true,
 	{SessionStarting, SessionStopping}: true,
+	{SessionRunning, SessionStarting}:  true, // перезапуск: running -> starting -> running
 	{SessionRunning, SessionStopping}:  true,
 	{SessionRunning, SessionDegraded}:  true,
 	{SessionRunning, SessionStopped}:   true, // сверка старта: сеанс не пережил перезапуск

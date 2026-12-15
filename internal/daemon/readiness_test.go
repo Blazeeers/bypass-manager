@@ -263,6 +263,7 @@ func TestSessionTransitionTable(t *testing.T) {
 		{"starting", "running"}:  true,
 		{"starting", "degraded"}: true,
 		{"starting", "stopping"}: true,
+		{"running", "starting"}:  true,
 		{"running", "stopping"}:  true,
 		{"running", "degraded"}:  true,
 		{"running", "stopped"}:   true,
