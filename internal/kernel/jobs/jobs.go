@@ -9,8 +9,9 @@ package jobs
 import (
 	"context"
 	"errors"
-	"fmt"
 	"sort"
+	"strconv"
+	"strings"
 	"sync"
 )
 
@@ -156,6 +157,7 @@ type Queue struct {
 	maxHistory int
 	observer   JobObserver
 	progressFn JobProgress
+	idPrefix   string
 }
 
 // SetObserver устанавливает наблюдатель состояний (до Submit).
@@ -181,26 +183,36 @@ func (q *Queue) SetProgress(fn JobProgress) {
 // New создаёт очередь: контекст службы (родительский для заданий), лимит
 // очереди и лимиты по классам. Параллелизм и история — без ограничений.
 func New(serviceCtx context.Context, maxQueued int, classLimit map[string]int) *Queue {
-	return NewLimited(serviceCtx, maxQueued, classLimit, 0, 0)
+	return NewLimited(serviceCtx, maxQueued, classLimit, 0, 0, "")
 }
 
 // NewLimited создаёт очередь с пределом параллелизма (maxParallel одновременных
 // заданий; 0 — без ограничения) и хранимой терминальной истории (maxHistory
 // последних терминальных заданий; 0 — без очистки). Активные задания и
-// намерения отмены очистке не подлежат.
-func NewLimited(serviceCtx context.Context, maxQueued int, classLimit map[string]int, maxParallel, maxHistory int) *Queue {
+// намерения отмены очистке не подлежат. idPrefix — префикс job_id:
+// идентификаторы разных экземпляров службы не совпадают даже после
+// перезапуска (нумерация начинается заново).
+func NewLimited(serviceCtx context.Context, maxQueued int, classLimit map[string]int, maxParallel, maxHistory int, idPrefix string) *Queue {
 	if serviceCtx == nil {
 		serviceCtx = context.Background()
 	}
 	q := &Queue{
 		jobs: map[string]*Job{}, serviceCtx: serviceCtx,
 		maxQueued: maxQueued, byClass: map[string]int{}, classLimit: classLimit,
-		maxHistory: maxHistory,
+		maxHistory: maxHistory, idPrefix: idPrefix,
 	}
 	if maxParallel > 0 {
 		q.slots = make(chan struct{}, maxParallel)
 	}
 	return q
+}
+
+// jobID — идентификатор задания с префиксом экземпляра.
+func (q *Queue) jobID(n int) string {
+	if q.idPrefix != "" {
+		return q.idPrefix + "-job-" + strconv.Itoa(n)
+	}
+	return "job-" + strconv.Itoa(n)
 }
 
 // Submit принимает длительную работу: устойчивый ID, собственный контекст от
@@ -223,7 +235,7 @@ func (q *Queue) Submit(class string, work func(ctx context.Context, j *Job) erro
 		return "", ErrBusy
 	}
 	q.nextID++
-	id := fmt.Sprintf("job-%d", q.nextID)
+	id := q.jobID(q.nextID)
 	ctx, cancel := context.WithCancel(q.serviceCtx)
 	j := &Job{ID: id, Class: class, state: StateQueued, ctx: ctx, cancel: cancel,
 		done: make(chan struct{}), progress: q.progressFn}
@@ -337,14 +349,23 @@ func (q *Queue) pruneLocked() {
 	}
 	sort.Ints(terminal)
 	for _, n := range terminal[:len(terminal)-q.maxHistory] {
-		delete(q.jobs, fmt.Sprintf("job-%d", n))
+		delete(q.jobs, q.jobID(n))
 	}
 }
 
-// idNum — номер задания из ID "job-N".
+// idNum — номер задания из ID "<prefix->job-N" или "job-N" (число после
+// последнего "-job-" либо префикса "job-"; цифры префикса не участвуют).
 func idNum(id string) int {
+	rest := ""
+	if i := strings.LastIndex(id, "-job-"); i >= 0 {
+		rest = id[i+len("-job-"):]
+	} else if strings.HasPrefix(id, "job-") {
+		rest = id[len("job-"):]
+	} else {
+		return 0
+	}
 	n := 0
-	for _, r := range id {
+	for _, r := range rest {
 		if r < '0' || r > '9' {
 			continue
 		}
@@ -405,7 +426,7 @@ func (q *Queue) List(state string, limit int64) []any {
 	defer q.mu.Unlock()
 	out := []any{}
 	for n := q.nextID; n > 0; n-- {
-		id := fmt.Sprintf("job-%d", n)
+		id := q.jobID(n)
 		if q.jobs[id] == nil {
 			continue
 		}

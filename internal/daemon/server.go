@@ -76,6 +76,7 @@ func NewServer(dataDir string) (*Server, error) {
 	if _, err := rand.Read(idBytes); err != nil {
 		return nil, err
 	}
+	instanceID := hex.EncodeToString(idBytes)
 	srv := &Server{
 		dataDir: dataDir,
 		store:   storage.NewStore(dataDir),
@@ -86,10 +87,12 @@ func NewServer(dataDir string) (*Server, error) {
 		// задания последовательно одним worker в пределах профиля с
 		// ограниченной очередью. История терминальных заданий ограничена;
 		// гарантия повтора отмены — журнал операций (персистентный), а не
-		// история очереди.
-		jobsQueue: jobs.NewLimited(context.Background(), 32, map[string]int{"checks": 8}, 1, 128),
+		// история очереди. Префикс instance_id в job_id: нумерация после
+		// перезапуска не переиспользует идентификаторы прошлого
+		// экземпляра (Q4-D04).
+		jobsQueue: jobs.NewLimited(context.Background(), 32, map[string]int{"checks": 8}, 1, 128, instanceID),
 
-		instanceID: hex.EncodeToString(idBytes),
+		instanceID: instanceID,
 		profileID:  "default",
 		connSem:    make(chan struct{}, protocol.MaxConnections),
 		stopCh:     make(chan struct{}),

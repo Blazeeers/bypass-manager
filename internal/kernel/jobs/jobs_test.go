@@ -194,7 +194,7 @@ func TestJobs_SetResult(t *testing.T) {
 // Отмена до запуска (Q4-R05): задание ждёт слот параллелизма, отмена
 // не запускает работу; итог — cancelled.
 func TestJobs_CancelBeforeStart(t *testing.T) {
-	q := NewLimited(context.Background(), 0, nil, 1, 0)
+	q := NewLimited(context.Background(), 0, nil, 1, 0, "")
 	release := make(chan struct{})
 	startedB := make(chan struct{}, 1)
 	if _, err := q.Submit("a", func(ctx context.Context, j *Job) error {
@@ -235,7 +235,7 @@ func TestJobs_CancelBeforeStart(t *testing.T) {
 // Предел параллелизма: не более maxParallel заданий running одновременно.
 func TestJobs_MaxParallel(t *testing.T) {
 	const maxParallel = 2
-	q := NewLimited(context.Background(), 0, nil, maxParallel, 0)
+	q := NewLimited(context.Background(), 0, nil, maxParallel, 0, "")
 	release := make(chan struct{})
 	var running, peak int
 	var mu sync.Mutex
@@ -291,7 +291,7 @@ func TestJobs_MaxParallel(t *testing.T) {
 // Ограничение истории: терминальные задания сверх предела удаляются
 // (самые старые); активные задания не удаляются.
 func TestJobs_HistoryPrune(t *testing.T) {
-	q := NewLimited(context.Background(), 0, nil, 0, 3)
+	q := NewLimited(context.Background(), 0, nil, 0, 3, "")
 	for range 5 {
 		id, err := q.Submit("fast", func(ctx context.Context, j *Job) error { return nil })
 		if err != nil {

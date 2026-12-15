@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -158,6 +159,103 @@ func TestChecksRunOutcomeUnknown(t *testing.T) {
 	}
 	if _, e := s.dispatch("checks.run", params); e == nil || e.Kind != protocol.KindOutcomeUnknown {
 		t.Errorf("ожидался OUTCOME_UNKNOWN: %v", e)
+	}
+}
+
+// TestChecksRunRestartReplay — после перезапуска повтор читает результат
+// из журнала и не создаёт новую работу (Q4-D04).
+func TestChecksRunRestartReplay(t *testing.T) {
+	dir := t.TempDir()
+	params := map[string]any{"operation_id": "op-restart", "targets": []any{"http://127.0.0.1:1"}}
+
+	s1, err := NewServer(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s1.SetChecksRun(fakeChecksRun(t))
+	out, e := s1.dispatch("checks.run", params)
+	if e != nil {
+		t.Fatal(e)
+	}
+	jobID, _ := out["job_id"].(string)
+	if jobID == "" {
+		t.Fatalf("job_id пуст: %v", out)
+	}
+	st, _, _ := waitTerminal(t, s1, jobID)
+	if st != jobs.StateSucceeded {
+		t.Fatalf("состояние = %s", st)
+	}
+
+	// Новый экземпляр на том же профиле: повтор — тот же результат, без работы.
+	s2, err := NewServer(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s2.SetChecksRun(fakeChecksRun(t))
+	out2, e := s2.dispatch("checks.run", params)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if out2["job_id"] != jobID {
+		t.Errorf("повтор после перезапуска: %v, хотим job_id %s", out2, jobID)
+	}
+	if n := s2.jobsQueue.Len(); n != 0 {
+		t.Errorf("после перезапуска очередь = %d, хотим 0 (работа не повторяется)", n)
+	}
+}
+
+// TestChecksRunRestartPending — намерение без итога: перезапуск не
+// повторяет эффект вслепую (Q4-D04).
+func TestChecksRunRestartPending(t *testing.T) {
+	dir := t.TempDir()
+	params := map[string]any{"operation_id": "op-pending-restart", "targets": []any{"http://127.0.0.1:1"}}
+	s1, err := NewServer(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s1.journal.Append(map[string]any{
+		"operation_id": "op-pending-restart", "method": "checks.run", "status": "pending",
+		"digest": operations.Fingerprint(params),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s2, err := NewServer(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s2.SetChecksRun(fakeChecksRun(t))
+	if _, e := s2.dispatch("checks.run", params); e == nil || e.Kind != protocol.KindOutcomeUnknown {
+		t.Errorf("ожидался OUTCOME_UNKNOWN: %v", e)
+	}
+	if n := s2.jobsQueue.Len(); n != 0 {
+		t.Errorf("очередь = %d, хотим 0", n)
+	}
+}
+
+// TestJobIDsInstanceScoped — job_id разных экземпляров не совпадают даже
+// при одинаковой нумерации (Q4-D04).
+func TestJobIDsInstanceScoped(t *testing.T) {
+	s1, err := NewServer(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s2, err := NewServer(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	id1, err := s1.jobsQueue.Submit("t", func(ctx context.Context, j *jobs.Job) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	id2, err := s2.jobsQueue.Submit("t", func(ctx context.Context, j *jobs.Job) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id1 == id2 {
+		t.Errorf("job_id экземпляров совпадают: %s", id1)
+	}
+	if !strings.Contains(id1, s1.InstanceID()) || !strings.Contains(id2, s2.InstanceID()) {
+		t.Errorf("job_id без префикса экземпляра: %s, %s", id1, id2)
 	}
 }
 
