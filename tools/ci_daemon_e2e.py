@@ -38,7 +38,8 @@ def main() -> int:
     proc = subprocess.Popen(
         [sys.executable, "-m", "bypass_manager.daemon",
          "--data-dir", str(data_dir)],
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        encoding="utf-8", errors="replace")
     try:
         # Демон занимает эндпоинт и пишет endpoint.json — ждём появления.
         info = None

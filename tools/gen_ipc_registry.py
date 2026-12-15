@@ -74,6 +74,11 @@ def render(doc: dict) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
+    # Windows выбирает cp1252 для перенаправленного stdout даже при
+    # русскоязычных сообщениях. Не меняем потоки вызывающего приложения.
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None and stream in (sys.__stdout__, sys.__stderr__):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(
         description="Сгенерировать contracts/ipc/v1/registry.json из реестра.")
     parser.add_argument("--check", action="store_true",

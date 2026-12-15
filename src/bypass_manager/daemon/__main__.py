@@ -56,6 +56,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: list[str] | None = None) -> int:
+    # Windows выбирает cp1252 для перенаправленного stdout даже при
+    # русскоязычных сообщениях. Не меняем потоки вызывающего приложения.
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None and stream in (sys.__stdout__, sys.__stderr__):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     args = parse_args(argv)
     data_dir = (Path(args.data_dir) if args.data_dir
                 else default_data_dir(args.profile_id))
