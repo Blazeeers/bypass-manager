@@ -12,10 +12,11 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"github.com/Blazeeers/bypass-manager/go/internal/transport"
 	"io"
 	"os"
 	"path/filepath"
-	"time"
+	"regexp"
 
 	"github.com/Blazeeers/bypass-manager/go/internal/buildinfo"
 	"github.com/Blazeeers/bypass-manager/go/internal/update/install"
@@ -34,11 +35,11 @@ const usageText = `bypass-updater — независимый updater ядра (�
 
 Команды:
   version                                  версия и сведения о сборке
-  status -data-dir <каталог>               состояние установки (журнал фаз)
+  status [-simulate] -data-dir <каталог>               состояние установки (журнал фаз)
   install -data-dir <каталог> -install-id <id> -version <v>
-                                           установка (идемпотентна по install_id)
+                                           только с -simulate, запись в тестовый журнал
   rollback -data-dir <каталог> -install-id <id>
-                                           возврат к резервной копии
+                                           только с -simulate, проверка записи без отката
 
 Коды выхода:
   0  успех
@@ -76,6 +77,7 @@ func runCommand(name string, args []string, stdout, stderr io.Writer) int {
 	dataDir := fs.String("data-dir", "", "каталог данных профиля (обязательно)")
 	installID := fs.String("install-id", "", "идентификатор установки")
 	version := fs.String("version", "", "ожидаемая версия")
+	simulate := fs.Bool("simulate", false, "изолированная проверка журнала без установки")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -84,6 +86,19 @@ func runCommand(name string, args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	updDir := filepath.Join(*dataDir, "updates")
+	if name != "status" {
+		if !regexp.MustCompile(`^[\pL0-9_-][\pL0-9._-]{0,127}$`).MatchString(*installID) || !filepath.IsLocal(*installID) || (name == "install" && *version == "") {
+			fmt.Fprintln(stderr, "нужны корректный -install-id и для установки -version")
+			return 2
+		}
+		if !*simulate {
+			fmt.Fprintln(stderr, "смена бинарника не реализована, доступен только -simulate")
+			return 1
+		}
+	}
+	if *simulate {
+		updDir = filepath.Join(*dataDir, "updates-simulation")
+	}
 	j, err := install.NewJournal(updDir)
 	if err != nil {
 		fmt.Fprintln(stderr, "bypass-updater: журнал:", err)
@@ -91,13 +106,13 @@ func runCommand(name string, args []string, stdout, stderr io.Writer) int {
 	}
 	switch name {
 	case "status":
-		return cmdStatus(j, stdout)
+		return cmdStatus(j, stdout, stderr, *simulate)
 	case "install":
 		if *installID == "" || *version == "" {
 			fmt.Fprintln(stderr, "bypass-updater: нужны -install-id и -version")
 			return 2
 		}
-		return cmdInstall(j, updDir, *dataDir, *installID, *version, stdout, stderr)
+		return cmdInstall(j, updDir, filepath.Join(updDir, "confirmations"), *installID, *version, stdout, stderr)
 	case "rollback":
 		if *installID == "" {
 			fmt.Fprintln(stderr, "bypass-updater: нужен -install-id")
@@ -108,10 +123,16 @@ func runCommand(name string, args []string, stdout, stderr io.Writer) int {
 	return 2
 }
 
-func cmdStatus(j *install.Journal, stdout io.Writer) int {
-	last, ok := j.Last()
-	out := map[string]any{"journal_empty": !ok}
+func cmdStatus(j *install.Journal, stdout, stderr io.Writer, simulate bool) int {
+	records, err := j.Read()
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	ok := len(records) > 0
+	out := map[string]any{"journal_empty": !ok, "simulation": simulate}
 	if ok {
+		last := records[len(records)-1]
 		out["phase"] = last.Phase.String()
 		out["install_id"] = last.InstallID
 		out["version"] = last.Version
@@ -138,11 +159,19 @@ func cmdInstall(j *install.Journal, updDir, dataDir, installID, version string, 
 		fmt.Fprintln(stderr, "bypass-updater: журнал:", err)
 		return 1
 	}
-	for _, rec := range records {
+	for i := len(records) - 1; i >= 0; i-- {
+		rec := records[i]
 		if rec.InstallID == installID {
+			if rec.Version != version {
+				fmt.Fprintln(stderr, "конфликт версии")
+				return 1
+			}
 			fmt.Fprintf(stderr, "bypass-updater: установка %s уже в журнале (фаза %s) — повтор не запускается\n",
 				installID, rec.Phase)
-			fmt.Fprintf(stdout, `{"install_id":%q,"phase":%q,"replayed":true}`+"\n", installID, rec.Phase.String())
+			json.NewEncoder(stdout).Encode(map[string]any{"simulation": true, "install_id": installID, "phase": rec.Phase.String(), "replayed": true})
+			if rec.Phase != install.PhaseCommitted {
+				return 1
+			}
 			return 0
 		}
 	}
@@ -155,12 +184,11 @@ func cmdInstall(j *install.Journal, updDir, dataDir, installID, version string, 
 			return 1
 		}
 	}
-	fmt.Fprintf(stdout, `{"install_id":%q,"version":%q,"phase":%q}`+"\n",
-		installID, version, install.PhaseCommitted.String())
+	json.NewEncoder(stdout).Encode(map[string]any{"simulation": true, "install_id": installID, "phase": install.PhaseCommitted.String(), "version": version})
 	return 0
 }
 
-// cmdRollback — возврат к резервной копии, привязанный к install_id.
+// cmdRollback — только с -simulate, проверка записи без отката, привязанный к install_id.
 func cmdRollback(j *install.Journal, updDir, installID string, stdout, stderr io.Writer) int {
 	unlock, err := acquireLock(updDir)
 	if err != nil {
@@ -184,41 +212,15 @@ func cmdRollback(j *install.Journal, updDir, installID string, stdout, stderr io
 		fmt.Fprintf(stderr, "bypass-updater: установка %s не найдена в журнале\n", installID)
 		return 1
 	}
-	fmt.Fprintf(stdout, `{"install_id":%q,"rolled_back":true}`+"\n", installID)
+	fmt.Fprintf(stdout, `{"simulation":true,"install_id":%q,"rolled_back":false,"record_found":true}`+"\n", installID)
 	return 0
 }
 
-// lockStaleAfter — блокировка старше этого времени считается устаревшей
-// (владелец упал, не освободив блокировку). Порог по времени — детерминирован
-// на обеих ОС (проверка живости pid на Windows ненадёжна).
-const lockStaleAfter = time.Hour
-
-// acquireLock — межпроцессная блокировка установки: эксклюзивный файл-
-// блокировка; устаревшая блокировка (старше lockStaleAfter) захватывается
-// заново. Возвращает функцию освобождения.
+// Блокировку освобождает ОС при завершении владельца.
 func acquireLock(updDir string) (func(), error) {
-	if err := os.MkdirAll(updDir, 0o755); err != nil {
+	l := transport.NewProfileLock(updDir)
+	if err := l.Acquire(); err != nil {
 		return nil, err
 	}
-	path := filepath.Join(updDir, "install.lock")
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
-	if err == nil {
-		fmt.Fprintf(f, "%d\n", os.Getpid())
-		f.Close()
-		return func() { os.Remove(path) }, nil
-	}
-	if !os.IsExist(err) {
-		return nil, err
-	}
-	// Блокировка есть: устарела?
-	if info, err := os.Stat(path); err == nil && time.Since(info.ModTime()) > lockStaleAfter {
-		os.Remove(path)
-		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
-		if err == nil {
-			fmt.Fprintf(f, "%d\n", os.Getpid())
-			f.Close()
-			return func() { os.Remove(path) }, nil
-		}
-	}
-	return nil, fmt.Errorf("владелец занят (блокировка %s)", path)
+	return l.Release, nil
 }

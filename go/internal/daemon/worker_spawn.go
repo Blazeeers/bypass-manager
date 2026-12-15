@@ -45,20 +45,22 @@ func spawnWorkerProcess(ctx context.Context, binPath string) (supervisor.Handle,
 		ready: make(chan struct{}),
 		done:  make(chan error, 1),
 	}
-	go func() { h.done <- cmd.Wait() }()
+
 	go func() {
+		defer func() { err := cmd.Wait(); stdin.Close(); h.done <- err }()
 		sc := bufio.NewScanner(stdout)
 		if sc.Scan() {
 			var m struct {
 				Type string `json:"type"`
+				V    int    `json:"v"`
 			}
-			if json.Unmarshal(sc.Bytes(), &m) == nil && m.Type == worker.TypeReady {
+			if json.Unmarshal(sc.Bytes(), &m) == nil && m.Type == worker.TypeReady && m.V == worker.ProtocolVersion {
 				close(h.ready)
 			}
 		}
 		// Процесс умер до Ready: Ready не закрывается — надзор увидит
 		// Wait и решит судьбу попытки.
 	}()
-	_ = stdin // worker читает задания из stdin; демон пока заданий не шлёт
+
 	return h, nil
 }

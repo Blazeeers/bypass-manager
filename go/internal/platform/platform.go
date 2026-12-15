@@ -44,18 +44,18 @@ const (
 type Privilege string
 
 const (
-	PrivilegeNone      Privilege = "none"      // без повышения
-	PrivilegeElevated  Privilege = "elevated"  // требует помощника/UAC
+	PrivilegeNone     Privilege = "none"     // без повышения
+	PrivilegeElevated Privilege = "elevated" // требует помощника/UAC
 )
 
 // Spec — строка таблицы H01: ресурс → владелец → права → наблюдение →
 // восстановление.
 type Spec struct {
-	Resource     string
-	Owner        Owner
-	Privilege    Privilege
-	Observe      string // способ независимого наблюдения
-	Recover      string // способ восстановления
+	Resource  string
+	Owner     Owner
+	Privilege Privilege
+	Observe   string // способ независимого наблюдения
+	Recover   string // способ восстановления
 }
 
 // Table — таблица H01 (детерминированный порядок).

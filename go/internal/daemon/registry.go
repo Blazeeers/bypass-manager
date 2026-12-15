@@ -190,7 +190,8 @@ func CapabilitiesFor(service string) []string {
 func typeCheck(value any, spec ParamSpec) bool {
 	switch spec.Type {
 	case "string":
-		return true // проверка ниже (enum)
+		_, ok := value.(string)
+		return ok
 	case "integer":
 		// ParseMessage использует UseNumber: числа приходят как json.Number.
 		n, ok := value.(json.Number)

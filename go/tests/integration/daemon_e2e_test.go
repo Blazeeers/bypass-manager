@@ -194,6 +194,7 @@ func TestDaemonRestartPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	srv1.SetWorkerSpawn(fakeSpawn)
 	if err := srv1.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -209,6 +210,7 @@ func TestDaemonRestartPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	srv2.SetWorkerSpawn(fakeSpawn)
 	if err := srv2.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -241,5 +243,19 @@ func TestSDKDaemonDown(t *testing.T) {
 	_, perr := sdk.Call(ctx, "core.health", nil)
 	if perr == nil {
 		t.Error("клиент при мёртвом демоне должен возвращать ошибку")
+	}
+}
+
+func TestSDKLiveDaemon(t *testing.T) {
+	_, dir := startServer(t)
+	sdk := client.NewSDK(dir)
+	defer sdk.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	for range 2 {
+		res, e := sdk.Call(ctx, "state.get", nil)
+		if e != nil || res["revision"] == nil {
+			t.Fatalf("state.get: %v %v", res, e)
+		}
 	}
 }

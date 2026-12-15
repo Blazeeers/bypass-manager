@@ -238,7 +238,7 @@ func serverOutbound(row Server) (map[string]any, bool) {
 	return nil, false
 }
 
-// isIPLike — адрес или его маска (``127.*``, ``::1``), а не домен.
+// isIPLike — адрес или его маска (“127.*“, “::1“), а не домен.
 var ipLikeRe = regexp.MustCompile(`^[\d.*]+$`)
 
 func isIPLike(name string) bool {
@@ -269,7 +269,7 @@ var rulePrefixes = map[string]bool{
 	"regexp": true, "keyword": true, "ext": true,
 }
 
-// domainRule — правило Xray для домена: голое имя получает префикс ``domain:``.
+// domainRule — правило Xray для домена: голое имя получает префикс “domain:“.
 func domainRule(domain string) string {
 	text := strings.TrimSpace(domain)
 	if text == "" {
@@ -283,7 +283,7 @@ func domainRule(domain string) string {
 
 var domainRoutePrefixes = []string{"domain:", "geosite:", "full:", "regexp:", "keyword:", "ext:"}
 
-// isIPRoute — запись пользовательского правила — IP-условие (поле ``ip``),
+// isIPRoute — запись пользовательского правила — IP-условие (поле “ip“),
 // не домен.
 func isIPRoute(text string) bool {
 	low := strings.ToLower(strings.TrimSpace(text))
@@ -299,7 +299,7 @@ func isIPRoute(text string) bool {
 }
 
 // appendRouteRules — правило(а) пользовательского маршрута: домен и IP —
-// РАЗНЫЕ правила (Xray сопоставляет ``domain`` только с доменами).
+// РАЗНЫЕ правила (Xray сопоставляет “domain“ только с доменами).
 func appendRouteRules(rules *[]map[string]any, entries []string, outboundTag string) {
 	var domains, ips []string
 	for _, name := range entries {
@@ -331,7 +331,7 @@ type proxyTargetsResult struct {
 
 // proxyTargets — куда вести proxy-правила с указанным сервером. Правила без
 // сервера и правила с текущим сервером сюда не попадают: их ведёт обычный
-// тег ``proxy``. Один сервер на несколько правил даёт один outbound.
+// тег “proxy“. Один сервер на несколько правил даёт один outbound.
 func proxyTargets(entries []routes.RouteEntry, current Server, servers []Server) proxyTargetsResult {
 	res := proxyTargetsResult{
 		tags:      map[string]string{},
@@ -461,8 +461,8 @@ func orderedOutbounds(server Server, mode string, extra []map[string]any) ([]map
 
 // ---- нормализация режимов (config.py) ----
 
-// NormaliseRoutingMode — значение ``routing_mode`` из конфига; неизвестное —
-// ``blocked``.
+// NormaliseRoutingMode — значение “routing_mode“ из конфига; неизвестное —
+// “blocked“.
 func NormaliseRoutingMode(value string) string {
 	mode := strings.ToLower(strings.TrimSpace(value))
 	if mode == "blocked" || mode == "all" {
@@ -471,7 +471,7 @@ func NormaliseRoutingMode(value string) string {
 	return "blocked"
 }
 
-// NormaliseDiscordVia — маршрут Discord; без ключа и при мусоре — ``zapret``.
+// NormaliseDiscordVia — маршрут Discord; без ключа и при мусоре — “zapret“.
 func NormaliseDiscordVia(value string) string {
 	mode := strings.ToLower(strings.TrimSpace(value))
 	if mode == "zapret" || mode == "vpn" {
@@ -519,8 +519,8 @@ func sortedExtraOutbounds(outbounds map[string]map[string]any) []map[string]any 
 }
 
 // BuildConfig — конфиг Xray: локальный прокси + маршрутизация (перенос
-// build_config из xraygeneration.py). Режим ``blocked`` — direct первым
-// outbound; ``all`` — сервер первым. TUN принудительно даёт режим ``all``.
+// build_config из xraygeneration.py). Режим “blocked“ — direct первым
+// outbound; “all“ — сервер первым. TUN принудительно даёт режим “all“.
 func BuildConfig(in Input) (BuiltConfig, error) {
 	warnings := []string{}
 	mode := NormaliseRoutingMode(in.RoutingMode)

@@ -157,3 +157,16 @@ func TestSupervisor_SpawnErrorExhausts(t *testing.T) {
 		t.Errorf("состояние = %s", s.State())
 	}
 }
+
+func TestStablePeriodResetsBudget(t *testing.T) {
+	s := New(fastConfig(), nil)
+	s.attempts = 2
+	s.windowStart = time.Now()
+	s.lastReady = time.Now().Add(-2 * s.cfg.StablePeriod)
+	if !s.registerAttempt() || s.Attempts() != 1 {
+		t.Fatal("stable worker did not reset restart budget")
+	}
+	if !s.registerAttempt() || s.Attempts() != 2 {
+		t.Fatal("reset twice")
+	}
+}

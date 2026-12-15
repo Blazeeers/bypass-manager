@@ -58,7 +58,7 @@ func TestParityProblemsCarryID(t *testing.T) {
 	// строки в порядке (приёмка E08).
 	path, moduleDir := writeParity(t,
 		parityRow("T-1", "internal/demo", "DONE", "TESTED", ""),
-		parityRow("T-1", "internal/demo", "DONE", "TESTED", ""), // повтор ID
+		parityRow("T-1", "internal/demo", "DONE", "TESTED", ""),    // повтор ID
 		parityRow("T-2", "internal/missing", "DONE", "TESTED", ""), // нет каталога
 		"T-3\tformat\tx", // обрезанная строка
 		parityRow("T-4", "", "DIVERGENCE_OK", "NOT_TESTED", ""), // расхождение без объяснения

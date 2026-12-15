@@ -13,12 +13,12 @@ type fakeBackend struct {
 	tun       []string
 }
 
-func (f *fakeBackend) ProxyGet() (ProxyState, error)          { return f.proxy, nil }
-func (f *fakeBackend) ProxySet(s ProxyState) error            { f.proxy = s; return nil }
-func (f *fakeBackend) AutostartGet() (string, error)          { return f.autostart, nil }
-func (f *fakeBackend) AutostartSet(cmd string) error          { f.autostart = cmd; return nil }
-func (f *fakeBackend) TUNList() ([]string, error)             { return f.tun, nil }
-func (f *fakeBackend) TUNRemove(name string) error            { return nil }
+func (f *fakeBackend) ProxyGet() (ProxyState, error) { return f.proxy, nil }
+func (f *fakeBackend) ProxySet(s ProxyState) error   { f.proxy = s; return nil }
+func (f *fakeBackend) AutostartGet() (string, error) { return f.autostart, nil }
+func (f *fakeBackend) AutostartSet(cmd string) error { f.autostart = cmd; return nil }
+func (f *fakeBackend) TUNList() ([]string, error)    { return f.tun, nil }
+func (f *fakeBackend) TUNRemove(name string) error   { return nil }
 
 var (
 	sessionInit = platform.Initiator{Owner: platform.OwnerSession, Name: "tray"}

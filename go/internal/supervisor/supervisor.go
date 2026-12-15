@@ -162,67 +162,43 @@ func (s *Supervisor) Run(ctx context.Context) error {
 			}
 			continue
 		}
-		// Готовность с пределом (зависание до Ready — сбой запуска).
-		select {
-		case <-h.Ready():
-			s.markReady()
-		case <-time.After(s.cfg.ReadyTimeout):
-			_ = h.Kill()
-			s.drain(h)
-			if !s.registerAttempt() {
-				s.setState(StateDegraded)
-				return ErrBudget
-			}
-			if err := s.sleepBackoff(ctx); err != nil {
-				s.setState(StateStopped)
-				return err
-			}
-			continue
-		case <-ctx.Done():
-			_ = h.Kill()
-			s.drain(h)
-			s.setState(StateStopped)
-			return nil
-		}
-
-		s.setState(StateRunning)
-		// Наблюдение: падение worker'а или штатная остановка по ctx.
+		// Один Wait на весь срок жизни процесса, включая запуск и отмену.
 		waitCh := make(chan error, 1)
 		go func() { waitCh <- h.Wait() }()
 		select {
-		case werr := <-waitCh:
-			// Падение (не штатный уход по ctx): перезапуск с backoff.
-			if ctx.Err() != nil {
-				s.drain(h)
-				s.setState(StateStopped)
-				return nil
-			}
-			_ = werr
-			// Устойчивый период сброшен упавшим worker'ом — бюджет по окну.
-			if !s.registerAttempt() {
-				s.setState(StateDegraded)
-				return ErrBudget
-			}
-			if err := s.sleepBackoff(ctx); err != nil {
-				s.setState(StateStopped)
-				return err
-			}
 		case <-ctx.Done():
-			// Штатная остановка: убить и дождаться (одиночный владелец Wait).
-			_ = h.Kill()
-			s.drain(h)
+			stopWorker(h, waitCh)
 			s.setState(StateStopped)
 			return nil
+		case <-waitCh: // вышел до Ready
+		case <-time.After(s.cfg.ReadyTimeout):
+			stopWorker(h, waitCh)
+		case <-h.Ready():
+			s.markReady()
+			s.setState(StateRunning)
+			select {
+			case <-waitCh:
+			case <-ctx.Done():
+				stopWorker(h, waitCh)
+			}
+		}
+		if ctx.Err() != nil {
+			s.setState(StateStopped)
+			return nil
+		}
+		if !s.registerAttempt() {
+			s.setState(StateDegraded)
+			return ErrBudget
+		}
+		if err := s.sleepBackoff(ctx); err != nil {
+			s.setState(StateStopped)
+			return err
 		}
 	}
 }
 
-// drain убивает процесс и ждёт его завершения с пределом (одиночный
-// владелец Wait в этой ветке; бесконечного ожидания нет).
-func (s *Supervisor) drain(h Handle) {
+func stopWorker(h Handle, done <-chan error) {
 	_ = h.Kill()
-	done := make(chan struct{})
-	go func() { _ = h.Wait(); close(done) }()
 	select {
 	case <-done:
 	case <-time.After(2 * time.Second):
@@ -234,7 +210,9 @@ func (s *Supervisor) registerAttempt() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := time.Now()
-	if now.Sub(s.windowStart) > s.cfg.Window {
+	stable := !s.lastReady.IsZero() && now.Sub(s.lastReady) >= s.cfg.StablePeriod
+	s.lastReady = time.Time{}
+	if stable || now.Sub(s.windowStart) > s.cfg.Window {
 		s.windowStart = now
 		s.attempts = 0
 	}
@@ -274,6 +252,7 @@ var ErrBudget = errors.New("supervisor: лимит перезапусков ис
 func (s *Supervisor) Reset() {
 	s.mu.Lock()
 	s.attempts = 0
+	s.lastReady = time.Time{}
 	s.windowStart = time.Now()
 	s.state = StateStopped
 	s.mu.Unlock()

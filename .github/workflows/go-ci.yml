@@ -32,7 +32,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go/go.mod
-          cache-dependency-path: go/go.sum
+          cache-dependency-path: go/go.mod
       - name: Версии компилятора и анализаторов
         run: |
           go version
@@ -63,15 +63,20 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go/go.mod
-          cache-dependency-path: go/go.sum
+          cache-dependency-path: go/go.mod
       - name: go mod verify
         run: go mod verify
       - name: go vet
-        run: go vet ./...
+        run: go vet -tags integration ./...
       - name: go test (unit)
         run: go test -count=1 ./...
       - name: go test (тег integration)
         run: go test -tags integration -count=1 ./tests/integration/
+      - name: Архитектура и структура матрицы совместимости
+        shell: bash
+        run: |
+          go run ./cmd/devcheck arch
+          go run ./cmd/devcheck parity
       - name: go build
         run: go build ./...
       - name: go mod tidy (go.mod/go.sum не должны измениться)
@@ -108,9 +113,9 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go/go.mod
-          cache-dependency-path: go/go.sum
+          cache-dependency-path: go/go.mod
       - name: go test -race
-        run: go test -race -count=1 ./...
+        run: go test -race -tags integration -count=1 -timeout 180s ./...
 
   build:
     name: Сборка пакетов (${{ matrix.os }})
@@ -127,14 +132,19 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go/go.mod
-          cache-dependency-path: go/go.sum
+          cache-dependency-path: go/go.mod
       - name: Бинарники в каталог артефактов
         shell: bash
         run: |
           mkdir -p ../artifacts/ci/${{ matrix.os }}
           go build -o ../artifacts/ci/${{ matrix.os }}/bypass-manager ./cmd/bypass-manager
+          for name in bypass-ctl bypass-updater; do
+            go build -o "../artifacts/ci/${{ matrix.os }}/$name" "./cmd/$name"
+          done
           if [ "${{ runner.os }}" = "Windows" ]; then
-            mv ../artifacts/ci/${{ matrix.os }}/bypass-manager ../artifacts/ci/${{ matrix.os }}/bypass-manager.exe
+            for name in bypass-manager bypass-ctl bypass-updater; do
+              mv "../artifacts/ci/${{ matrix.os }}/$name" "../artifacts/ci/${{ matrix.os }}/$name.exe"
+            done
           fi
       - name: Cross-компиляция целевых ОС (Linux-раннер)
         if: runner.os == 'Linux'
@@ -154,7 +164,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go/go.mod
-          cache-dependency-path: go/go.sum
+          cache-dependency-path: go/go.mod
       - name: Правила импортов (depguard)
         run: go test -count=1 ./internal/depguard/
       - name: Внешние зависимости (лицензии)

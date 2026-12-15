@@ -14,6 +14,7 @@ import (
 // лимит: диспетчер по этому признаку разрывает соединение. После
 // переполнения Feed больше ничего не возвращает.
 type MessageReader struct {
+	pending    [][]byte
 	buf        []byte
 	limit      int
 	overflowed bool
@@ -50,6 +51,24 @@ func (r *MessageReader) Feed(data []byte) [][]byte {
 		return nil
 	}
 	return messages
+}
+
+// Next возвращает ровно один кадр, сохраняя остаток пакета для следующего вызова.
+// Для одного потока используйте либо Next, либо Feed.
+func (r *MessageReader) Next(read func(int) ([]byte, error)) ([]byte, bool) {
+	for len(r.pending) == 0 {
+		chunk, err := read(4096)
+		if len(chunk) == 0 || err != nil {
+			return nil, false
+		}
+		r.pending = r.Feed(chunk)
+		if r.overflowed {
+			return nil, false
+		}
+	}
+	line := r.pending[0]
+	r.pending = r.pending[1:]
+	return line, true
 }
 
 // Overflowed сообщает, что превышен лимит сообщения.

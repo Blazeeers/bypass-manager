@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"net"
 	"testing"
 	"time"
 
@@ -71,4 +72,29 @@ func TestSDK_MutationNoBlindRetry(t *testing.T) {
 		t.Errorf("мутация повторялась вслепую (%s)", elapsed)
 	}
 	s.Close()
+}
+
+func TestSDKCancelBlockedRead(t *testing.T) {
+	a, b := net.Pipe()
+	defer b.Close()
+	s := NewSDK(t.TempDir())
+	s.client.Store(&Client{conn: a, reader: protocol.NewMessageReader()})
+	defer s.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan *protocol.Error, 1)
+	go func() { _, err := s.Call(ctx, "state.get", nil); done <- err }()
+	b.SetReadDeadline(time.Now().Add(time.Second))
+	if _, err := b.Read(make([]byte, 1024)); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	select {
+	case e := <-done:
+		if e == nil {
+			t.Fatal("missing cancellation")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("read still blocked")
+	}
 }

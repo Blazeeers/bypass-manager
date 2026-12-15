@@ -188,13 +188,13 @@ type Transaction struct {
 // NewTransaction — транзакция установки в каталоге dir.
 func NewTransaction(installID, version, dir string, j *Journal) *Transaction {
 	return &Transaction{
-		installID: installID,
-		version:   version,
-		journal:   j,
-		dir:       dir,
-		actions:   map[Phase]func() error{},
+		installID:     installID,
+		version:       version,
+		journal:       j,
+		dir:           dir,
+		actions:       map[Phase]func() error{},
 		compensations: map[Phase]func() error{},
-		now:       func() int64 { return 0 },
+		now:           func() int64 { return 0 },
 	}
 }
 

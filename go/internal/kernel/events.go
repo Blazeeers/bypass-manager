@@ -19,7 +19,7 @@ type Event struct {
 type Subscription struct {
 	id       uint64
 	ch       chan Event
-	resynced bool
+	overflow chan struct{}
 }
 
 // Events — канал событий подписки.
@@ -27,7 +27,14 @@ func (s *Subscription) Events() <-chan Event { return s.ch }
 
 // Resynced — подписка переполнена и требует переподписки с after_seq
 // (Python-эталон: переполнение очереди → RESYNC_REQUIRED).
-func (s *Subscription) Resynced() bool { return s.resynced }
+func (s *Subscription) Resynced() bool {
+	select {
+	case <-s.overflow:
+		return true
+	default:
+		return false
+	}
+}
 
 // ErrResync — запрошенный after_seq уже вне буфера событий.
 var ErrResync = &ResyncError{}
@@ -67,13 +74,13 @@ func (b *Bus) Publish(evType string, data any) Event {
 		b.events = b.events[len(b.events)-b.limit:]
 	}
 	for _, sub := range b.subs {
-		if sub.resynced {
+		if sub.Resynced() {
 			continue
 		}
 		select {
 		case sub.ch <- ev:
 		default:
-			sub.resynced = true
+			close(sub.overflow)
 		}
 	}
 	return ev
@@ -93,8 +100,11 @@ func (b *Bus) Subscribe(afterSeq int64, queue int) (*Subscription, error) {
 			return nil, ErrResync
 		}
 	}
+	if afterSeq < 0 || afterSeq > b.nextSeq || b.nextSeq-afterSeq > int64(queue) {
+		return nil, ErrResync
+	}
 	b.nextID++
-	sub := &Subscription{id: b.nextID, ch: make(chan Event, queue)}
+	sub := &Subscription{overflow: make(chan struct{}), id: b.nextID, ch: make(chan Event, queue)}
 	b.subs[sub.id] = sub
 	// История с after_seq (исключая его) — сразу в подписку.
 	for _, ev := range b.events {
@@ -124,3 +134,6 @@ func (b *Bus) OldestSeq() int64 {
 	}
 	return b.events[0].Seq
 }
+
+// Overflow закрывается при потере события у медленного клиента.
+func (s *Subscription) Overflow() <-chan struct{} { return s.overflow }

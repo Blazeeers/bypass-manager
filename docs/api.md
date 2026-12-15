@@ -30,10 +30,14 @@ JSON. Источник истины — [contracts/ipc/v1/](../contracts/ipc/v1/
 или очереди событий — разрыв соединения / `RESYNC_REQUIRED` (переподписка с
 `after_seq`).
 
-## Семейства методов
+## Доступность в Go
+
+В сборке 3f0709f сервер использует go/internal/daemon. Есть обработчики core.hello, core.health, state.get, jobs.list, jobs.get, jobs.cancel, operations.get и events.subscribe. Схемы параметров частично расходятся с контрактом. Системные действия и updater RPC недоступны. [Разбор по методам](go/AUDIT-3f0709f.md).
+
+## Целевые семейства методов
 
 Реестр — [contracts/ipc/v1/registry.json](../contracts/ipc/v1/registry.json)
-(29 методов: 22 core + 7 updater). Диспетчер — `internal/rpc` (G01).
+(29 методов: 22 core + 7 updater). Отдельный пакет `internal/rpc` ещё нужно связать с демоном.
 
 | Семейство | Методы | Назначение |
 |---|---|---|

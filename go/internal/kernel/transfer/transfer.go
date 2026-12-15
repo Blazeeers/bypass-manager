@@ -50,7 +50,7 @@ func SettingsFrom(cfg map[string]any, includeSecrets bool, knownKeys []string) m
 	return settings
 }
 
-// RoutesPayload — ``xray_routes`` из конфига в каноничном виде:
+// RoutesPayload — “xray_routes“ из конфига в каноничном виде:
 // нормализация, затем payload (строка без сервера, объект с ним).
 func RoutesPayload(cfg map[string]any) map[string]any {
 	entries := routes.NormaliseRoutes(cfg)

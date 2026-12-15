@@ -10,10 +10,10 @@ import (
 
 // fixtureCase — профиль старой версии и ожидаемый результат миграции.
 type fixtureCase struct {
-	file      string
-	legacy    []string         // ключи, которые должны исчезнуть
-	expect    map[string]any   // ожидаемые значения после миграции
-	preserved map[string]any   // ключи, сохранённые без изменений (включая секреты)
+	file                          string
+	legacy                        []string       // ключи, которые должны исчезнуть
+	expect                        map[string]any // ожидаемые значения после миграции
+	preserved                     map[string]any // ключи, сохранённые без изменений (включая секреты)
 	rollbackBefore, rollbackAfter bool
 }
 
@@ -31,10 +31,10 @@ var fixtureCases = []fixtureCase{
 		file:   "omarchy-4.1.2-filled.json",
 		legacy: []string{"refilter", "refilter_enabled", "theme"},
 		expect: map[string]any{
-			"blocked_list_enabled":    true,
-			"theme_mode":              "dark",
-			"auto_update_components":  false, // §12.1: true неразличим со старым дефолтом
-			"subscription_url":        "https://example.invalid/personal-key",
+			"blocked_list_enabled":   true,
+			"theme_mode":             "dark",
+			"auto_update_components": false, // §12.1: true неразличим со старым дефолтом
+			"subscription_url":       "https://example.invalid/personal-key",
 		},
 		preserved:      map[string]any{"desired_mode": "normal", "subscription_url": "https://example.invalid/personal-key"},
 		rollbackBefore: true, rollbackAfter: false,

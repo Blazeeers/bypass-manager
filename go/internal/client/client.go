@@ -4,6 +4,7 @@
 package client
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -16,15 +17,20 @@ import (
 
 // Client — соединение с демоном.
 type Client struct {
-	conn   net.Conn
-	reader *protocol.MessageReader
-	mu     sync.Mutex
-	nextID int64
+	conn    net.Conn
+	reader  *protocol.MessageReader
+	pending [][]byte
+	mu      sync.Mutex
+	nextID  int64
 }
 
 // Dial читает endpoint.json каталога данных профиля и соединяется с демоном.
 // Ошибка CORE_OFFLINE-семантики: endpoint.json отсутствует → демон не запущен.
 func Dial(dataDir string) (*Client, error) {
+	return dialContext(context.Background(), dataDir)
+}
+func dialContext(ctx context.Context, dataDir string) (*Client, error) {
+	var d net.Dialer
 	info := transport.ReadEndpointFile(dataDir)
 	if info == nil {
 		return nil, fmt.Errorf("демон не запущен: нет %s",
@@ -34,12 +40,16 @@ func Dial(dataDir string) (*Client, error) {
 	var err error
 	switch info["transport"] {
 	case "unix":
-		c, err = net.Dial("unix", info["path"].(string))
+		path, ok := info["path"].(string)
+		if !ok || path == "" {
+			return nil, fmt.Errorf("нет пути Unix-сокета")
+		}
+		c, err = d.DialContext(ctx, "unix", path)
 	case "tcp":
 		host, _ := info["host"].(string)
 		// JSON-разбор endpoint.json даёт port как float64.
 		portF, _ := info["port"].(float64)
-		c, err = net.Dial("tcp", net.JoinHostPort(host, fmt.Sprint(int(portF))))
+		c, err = d.DialContext(ctx, "tcp", net.JoinHostPort(host, fmt.Sprint(int(portF))))
 	default:
 		return nil, fmt.Errorf("неизвестный транспорт: %v", info["transport"])
 	}
@@ -98,7 +108,7 @@ func (c *Client) Call(method string, params map[string]any) (map[string]any, *pr
 		if c.reader.Overflowed() {
 			return nil, protocol.NewError(protocol.KindResponseTooLarge, "ответ превышает лимит")
 		}
-		for _, msg := range messages {
+		for i, msg := range messages {
 			resp, perr := protocol.ParseMessage(msg)
 			if perr != nil {
 				return nil, perr
@@ -112,6 +122,9 @@ func (c *Client) Call(method string, params map[string]any) (map[string]any, *pr
 			result, _ := resp["result"].(map[string]any)
 			if result == nil {
 				result = map[string]any{}
+			}
+			if method == "events.subscribe" {
+				c.pending = messages[i+1:]
 			}
 			return result, nil
 		}

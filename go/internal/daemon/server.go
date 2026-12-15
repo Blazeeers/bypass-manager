@@ -41,18 +41,19 @@ type Server struct {
 	instanceID string
 	profileID  string
 
-	mu       sync.Mutex
-	tr       transport.Transport
-	connSem  chan struct{}
-	stopOnce sync.Once
-	stopCh   chan struct{}
+	mu         sync.Mutex
+	tr         transport.Transport
+	connSem    chan struct{}
+	stopOnce   sync.Once
+	stopCh     chan struct{}
+	acceptDone chan struct{}
 
 	// Надзор worker'а (D05): spawn инъектируется в тестах (SetWorkerSpawn),
 	// по умолчанию — worker-роль этого же бинарника.
-	supervisor   *supervisor.Supervisor
-	supCancel    context.CancelFunc
-	supDone      chan struct{}
-	spawnWorker  func(context.Context) (supervisor.Handle, error)
+	supervisor  *supervisor.Supervisor
+	supCancel   context.CancelFunc
+	supDone     chan struct{}
+	spawnWorker func(context.Context) (supervisor.Handle, error)
 
 	log *observability.Logger
 }
@@ -103,6 +104,19 @@ func (s *Server) Store() *storage.Store { return s.store }
 // Start занимает эндпоинт (блокировка профиля + транспорт + endpoint.json)
 // и начинает принимать соединения.
 func (s *Server) Start() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	select {
+	case <-s.stopCh:
+		return fmt.Errorf("сервер уже остановлен")
+	default:
+	}
+	if s.tr != nil {
+		return transport.ErrProfileBusy
+	}
+	if err := os.MkdirAll(s.dataDir, 0700); err != nil {
+		return err
+	}
 	lock := transport.NewProfileLock(s.dataDir)
 	if err := lock.Acquire(); err != nil {
 		return err
@@ -124,14 +138,14 @@ func (s *Server) Start() error {
 		lock.Release()
 		return err
 	}
-	s.mu.Lock()
 	s.tr = tr
-	s.mu.Unlock()
 	if err := s.startSupervisor(); err != nil {
+		s.tr = nil
 		tr.Stop()
 		lock.Release()
 		return err
 	}
+	s.acceptDone = make(chan struct{})
 	go s.acceptLoop(tr, lock)
 	return nil
 }
@@ -164,12 +178,15 @@ func (s *Server) startSupervisor() error {
 // и надзор worker'а.
 func (s *Server) Stop() {
 	s.stopOnce.Do(func() {
-		close(s.stopCh)
 		s.mu.Lock()
+		close(s.stopCh)
 		tr := s.tr
 		s.mu.Unlock()
 		if tr != nil {
 			tr.Stop() // разблокирует Accept
+			if s.acceptDone != nil {
+				<-s.acceptDone
+			}
 		}
 		if s.supCancel != nil {
 			s.supCancel()
@@ -183,11 +200,11 @@ func (s *Server) Stop() {
 }
 
 func (s *Server) acceptLoop(tr transport.Transport, lock *transport.ProfileLock) {
+	defer close(s.acceptDone)
 	defer lock.Release()
 	for {
 		select {
 		case <-s.stopCh:
-			tr.Stop()
 			return
 		default:
 		}
@@ -219,6 +236,15 @@ func (s *Server) acceptLoop(tr transport.Transport, lock *transport.ProfileLock)
 // Переполнение лимита сообщения разрывает соединение.
 func (s *Server) serve(conn transport.Connection) {
 	defer conn.Close()
+	finished := make(chan struct{})
+	defer close(finished)
+	go func() {
+		select {
+		case <-finished:
+		case <-s.stopCh:
+			conn.Close()
+		}
+	}()
 	reader := protocol.NewMessageReader()
 	first, ok := s.nextMessage(conn, reader)
 	if !ok {
@@ -238,19 +264,7 @@ func (s *Server) serve(conn transport.Connection) {
 // nextMessage читает одно сообщение; ok=false — соединение закрыто или
 // переполнен лимит.
 func (s *Server) nextMessage(conn transport.Connection, reader *protocol.MessageReader) ([]byte, bool) {
-	for {
-		n, err := conn.Recv(4096)
-		if err != nil || len(n) == 0 {
-			return nil, false
-		}
-		messages := reader.Feed(n)
-		if reader.Overflowed() {
-			return nil, false
-		}
-		if len(messages) > 0 {
-			return messages[0], true
-		}
-	}
+	return reader.Next(conn.Recv)
 }
 
 // handshake — первое сообщение соединения: core.hello. Возвращает канал
@@ -325,7 +339,7 @@ func (s *Server) serveCommands(conn transport.Connection, reader *protocol.Messa
 // serveEvents — канал событий (Python-эталон _serve_events): первое
 // сообщение — events.subscribe; ответ с accepted, затем догонка и стрим
 // событий нотификациями {"method":"event"} до закрытия соединения.
-// Сокет не читается: мёртвое соединение замечается при отправке.
+// После подписки чтение служит для обнаружения отключения клиента.
 func (s *Server) serveEvents(conn transport.Connection, reader *protocol.MessageReader) {
 	raw, ok := s.nextMessage(conn, reader)
 	if !ok {
@@ -334,6 +348,14 @@ func (s *Server) serveEvents(conn transport.Connection, reader *protocol.Message
 	msg, perr := protocol.ParseMessage(raw)
 	if perr != nil {
 		s.sendRaw(conn, errorResponse(nil, perr))
+		return
+	}
+	if !protocol.HasID(msg) {
+		s.sendRaw(conn, errorResponse(nil, protocol.InvalidRequest("подписка требует id")))
+		return
+	}
+	if perr := protocol.ValidateRequestEnvelope(msg); perr != nil {
+		s.sendRaw(conn, errorResponse(msg["id"], perr))
 		return
 	}
 	id := msg["id"]
@@ -369,9 +391,23 @@ func (s *Server) serveEvents(conn transport.Connection, reader *protocol.Message
 	if !s.sendRaw(conn, resp) {
 		return
 	}
-	for ev := range sub.Events() {
-		if !s.sendRaw(conn, s.encodeEvent(ev)) {
+	disconnected := make(chan struct{})
+	go func() { defer close(disconnected); _, _ = conn.Recv(1) }()
+	for {
+		select {
+		case <-disconnected:
 			return
+		case <-s.stopCh:
+			return
+		case <-sub.Overflow():
+			return
+		case ev, ok := <-sub.Events():
+			if !ok {
+				return
+			}
+			if !s.sendRaw(conn, s.encodeEvent(ev)) {
+				return
+			}
 		}
 	}
 }
@@ -398,7 +434,7 @@ func (s *Server) encodeEvent(ev kernel.Event) []byte {
 			"jsonrpc": "2.0", "method": "event",
 			"params": map[string]any{
 				"instance_id": s.instanceID, "seq": ev.Seq,
-				"topic": "resync_required",
+				"topic":  "resync_required",
 				"reason": "событие превышает лимит протокола — перечитайте снимок",
 			},
 		})
@@ -470,7 +506,16 @@ func (s *Server) dispatch(method string, params map[string]any) (map[string]any,
 
 // handleJobsList — список заданий (internal/kernel/jobs).
 func (s *Server) handleJobsList(params map[string]any) (map[string]any, *protocol.Error) {
-	return map[string]any{"jobs": []any{}, "count": s.jobsQueue.Len()}, nil
+	state, _ := params["state"].(string)
+	var limit int64
+	if n, ok := params["limit"].(json.Number); ok {
+		limit, _ = n.Int64()
+		if limit < 1 {
+			return nil, protocol.InvalidParams("limit должен быть положительным")
+		}
+	}
+	items := s.jobsQueue.List(state, limit)
+	return map[string]any{"jobs": items, "count": len(items)}, nil
 }
 
 // handleJobsGet — задание по ID (jobsQueue.Get).
@@ -716,8 +761,7 @@ func Run(dataDir string, log *observability.Logger) error {
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 	<-sigCh
 	server.Stop()
-	// Даем accept-циклу завершиться.
-	time.Sleep(50 * time.Millisecond)
+	signal.Stop(sigCh)
 	server.emit(observability.Event{
 		OperationID: "lifecycle", ModuleID: "daemon", Generation: 1,
 		ResultCode: observability.CodeOK,

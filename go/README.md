@@ -11,30 +11,13 @@ Python-реализация (`src/`, `packages/`, `apps/`) сохранена б
 
 ## Текущее состояние
 
-Реализовано (каркас + фаза B плана docs/GO-PLAN.md):
+Сборка для разработки. [Результаты аудита](../docs/go/AUDIT-3f0709f.md) и [следующие задачи](../docs/progress/NEXT.md).
 
-- `cmd/bypass-manager` — точка входа: команды `version`, `help`, `serve`
-  (демон JSON-RPC API v1); коды выхода (0 — успех, 2 — неверные аргументы);
-- `cmd/devcheck` — проверочные команды (GO-PLAN §6): реализована `arch`
-  (границы импортов); остальные подкоманды появляются по карточкам плана;
-- `internal/buildinfo` — сведения о сборке (версия `dev`, commit, версия API,
-  ОС, архитектура, версия Go); ldflags-переменные задокументированы в пакете;
-- `internal/protocol`, `internal/transport`, `internal/kernel`,
-  `internal/storage`, `internal/daemon`, `internal/client` — каркас ядра
-  (этап 2 ROADMAP, см. docs/go/STATUS.md);
-- `internal/depguard` — правила границ импортов и разбор графа `go list`;
-- `internal/observability` — структурированные события (ограниченный набор
-  атрибутов) и маскирование секретов (карточка B04);
-- `internal/testkit` — изоляция профилей/каналов/среды/часов, помощник из
-  тестового бинарника (карточка B03);
-- `tests/integration` — интеграционные тесты (build-tag `integration`).
-
-Остальные каталоги целевой структуры (`internal/domain`, `internal/rpc`,
-`internal/supervisor`, `internal/worker`, `internal/migration`,
-`internal/platform`, `internal/update`, `cmd/bypass-ctl`,
-`cmd/bypass-updater`, `sdk/`, `packaging/`) **пока не созданы**: пустые
-Go-пакеты не плодим, создаём по мере появления функциональности. Целевая
-структура зафиксирована в [docs/go/ARCHITECTURE.md](../docs/go/ARCHITECTURE.md).
+- `bypass-manager` запускает демон и диагностический worker. Worker отвечает на тестовые задания. Подключение системных действий ещё предстоит.
+- `bypass-ctl status` запрашивает hello и health. Просмотр состояния доступен через API.
+- `bypass-updater` поддерживает чтение журнала. Симуляция требует явного `-simulate` и использует отдельный каталог. Реальные установка и возврат недоступны.
+- `devcheck arch` проверяет импорты, `devcheck parity` проверяет структуру матрицы. Готовность переноса отслеживается отдельно по строкам.
+- Реализации в internal/domain, kernel, migration, platform и update имеют локальные тесты. Наличие пакета не гарантирует доступности сценария через API.
 
 ## Зависимости и лицензии
 

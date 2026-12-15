@@ -46,9 +46,9 @@ func TestNormaliseRoutes_ConflictDirectWins(t *testing.T) {
 
 func TestNormaliseRoutes_JunkAndWrapper(t *testing.T) {
 	got := NormaliseRoutes(map[string]any{
-		"a.com": "block",  // неизвестный маршрут — пропуск
-		"b.com": 42,       // мусор — пропуск
-		"c.com": "",       // пустая строка — пропуск
+		"a.com": "block", // неизвестный маршрут — пропуск
+		"b.com": 42,      // мусор — пропуск
+		"c.com": "",      // пустая строка — пропуск
 	})
 	if len(got) != 0 {
 		t.Errorf("мусор не должен становиться правилом: %v", got)

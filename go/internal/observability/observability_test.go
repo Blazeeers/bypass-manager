@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -38,7 +39,7 @@ func TestMask_NestedAndURL(t *testing.T) {
 	dto := map[string]any{
 		"name": "profile-1",
 		"subscription": map[string]any{
-			"url":      "https://example.invalid/sub?token=" + marker + "&rev=2",
+			"url":      fmt.Sprintf("https://example.invalid/sub?token=%s&rev=2", marker),
 			"password": marker,
 		},
 		"servers": []any{
@@ -93,7 +94,7 @@ func TestScan_JSONAndStderr(t *testing.T) {
 		t.Fatal("секрет в JSON не обнаружен")
 	}
 	// stderr дочерней программы (симуляция) — тот же скан.
-	stderr := "xray: fatal: token=" + marker + " expired\n"
+	stderr := fmt.Sprintf("xray: fatal: token=%s expired\n", marker)
 	if len(ScanSecrets(stderr)) == 0 {
 		t.Fatal("секрет в stderr не обнаружен")
 	}

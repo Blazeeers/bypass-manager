@@ -1,3 +1,5 @@
+> Ветка Go-migration · [Сборка Go](go/README.md) · [Аудит и ограничения](docs/go/AUDIT-3f0709f.md). Описание Python ниже сохранено для сравнения.
+
 <div align="center">
 
 # bypass-manager

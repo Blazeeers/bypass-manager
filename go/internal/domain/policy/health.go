@@ -132,7 +132,7 @@ var (
 
 const (
 	// HealthMaxCustom — предел своих проверок: больше — уже не дашборд.
-	HealthMaxCustom = 10
+	HealthMaxCustom      = 10
 	healthTimeoutDefault = 5.0
 	healthTimeoutMin     = 1.0
 	healthTimeoutMax     = 15.0

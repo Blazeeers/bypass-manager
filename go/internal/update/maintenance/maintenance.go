@@ -13,9 +13,9 @@ import (
 
 // Состояния остатка.
 const (
-	StateCleaned         = "cleaned"
-	StateCleanupPending  = "cleanup_pending" // блокировка: повтор позже
-	StateProtected       = "protected"       // защищённое поколение
+	StateCleaned        = "cleaned"
+	StateCleanupPending = "cleanup_pending" // блокировка: повтор позже
+	StateProtected      = "protected"       // защищённое поколение
 	StateRetryExhausted = "retry_exhausted" // предел повторов исчерпан
 )
 
@@ -28,8 +28,8 @@ type Result struct {
 
 // Cleaner — очистка остатков установки.
 type Cleaner struct {
-	dirs       []string     // собственные каталоги (вне них — не трогаем)
-	protected  []string     // защищённые поколения: активная версия, незавершённая операция, резерв
+	dirs       []string // собственные каталоги (вне них — не трогаем)
+	protected  []string // защищённые поколения: активная версия, незавершённая операция, резерв
 	maxRetries int
 	remove     func(path string) error // инъекция: файловая блокировка — ошибка
 }

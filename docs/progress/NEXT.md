@@ -1,35 +1,19 @@
-# NEXT — входная точка новой сессии (журнал по docs/GO-PLAN.md)
+# Следующие задачи · 15 декабря 2026
 
-Дата: 15.12.2026. Ветка: Go-migration.
-Читать перед работой: этот файл, QWEN.md, docs/GO-PLAN.md (§1), docs/index.md.
+Ветка Go-migration, аудит исходного 3f0709f. Изменения подготовлены локально. [Дефекты, проверки, условия приёмки](../go/AUDIT-3f0709f.md).
 
-## Текущая цель
+1. B02/C02. Повторить штатные тесты Linux с Unix-сокетом и Windows на штатном TCP. Команды из go/ приведены ниже.
+2. G01–G04. Сверить 29 контрактов с сервером. Начать с events.subscribe, jobs.cancel и operations.get, включая повтор запроса после смены процесса.
+3. D–F, HC02. Привязать журнал операций, исполнителя и миграцию профиля к реальным действиям. Обновлять parity.tsv по подтверждённым сценариям.
+4. H и I. Подключить платформенные реализации и независимый updater. Испытать на снимках VM. Сохранить старые приложения для сравнения.
+5. J и K. Перевести клиентов после проверки ядра, затем провести приёмку пакетов.
 
-План владельца (15.12.2026): «доводим ядро до полного функционирования,
-убираем все баги и недоработки, а уже после на основе этого ядра
-переделываем приложения». Все карточки A–G + F05 VERIFIED; ядро
-проверено композиционными тестами (go/tests/integration: демон e2e,
-jobs+worker, операции+восстановление, состояние+хранилище, SDK).
-Блокированы инфраструктурой: C02 (Linux VM), H/J/K (VM/клиенты/выпуск).
-Следующее: фаза I (вход «после C и F» выполнен; карты I01–I07 не заведены
-в tasks.tsv), затем приложения (фаза J).
-
-## Последние проверенные ID
-
-A01–A06; B01–B04; C01/C03–C06 (C02 BLOCKED — Linux VM); D01–D08;
-E01–E08 (E05: 1b363bf дифференциальные золота Xray-конфига; E06: bb593e5
-policy; E07: cf06ecc transfer/wizard; E08: 07b074e devcheck parity);
-F01–F05 (F05: c90a5b1 матрица миграции + RollbackPolicy §3.3);
-G01–G04; HC01 (15.12.2026) — композиционные тесты ядра + фиксы
-(jobs.SetResult, hello capabilities, worker hang deadlock). Все VERIFIED.
-Отложенные: A01.3, A02 повтор, omarchy/xray на VM/сети, A05 корпуса
-transfer/xrayconfig/secrets, A06 idle, B01 Linux, B04 архив, C02 Linux VM,
-C06 долгоживущий worker, xrayconfig-валидатор, tray-мастер/presets.py,
-строки SET-* в parity.tsv.
-
-## Незакоммиченные правки
-
-Нет — всё закоммичено и запушено в Go-migration.
+```sh
+go vet -tags integration ./...
+go test -count=1 -timeout 180s -tags integration ./...
+go test -race -count=1 -timeout 180s -tags integration ./... # Linux с cgo
+go run ./cmd/devcheck parity
+```
 
 ## Открытые риски
 
@@ -44,42 +28,3 @@ C06 долгоживущий worker, xrayconfig-валидатор, tray-мас�
   сьюты Tray/Omarchy — только на VM. Инцидент зафиксирован владельцем.
 - Два журнала прогресса: docs/progress/ (действующий, по плану) и
   docs/go/progress/ (история прежней работы по ROADMAP, R2-xx).
-
-## Сопоставление путей (план ↔ репозиторий)
-
-- Пути кода из плана (cmd/, internal/, contracts/, fixtures/, sdk/,
-  packaging/, tests/) — относительны каталога `go/` (модуль
-  github.com/Blazeeers/bypass-manager/go; см. go/README.md).
-- docs/GO-PLAN.md и docs/progress/ — корень репозитория (явно по §1 плана).
-- Прочие пути документации из плана (docs/baseline.md, docs/requirements.md,
-  docs/architecture.md, docs/threat-model.md) — уточнить в A02–A05 по
-  фактическому составу Python-репозитория; существующие Go-документы —
-  docs/go/ (BASELINE.md, ARCHITECTURE.md, adr/).
-
-## Сопоставление прежнего журнала (R2-xx → карточки GO-PLAN)
-
-| Прежняя задача | Карточка плана | Состояние каркаса |
-|---|---|---|
-| R2-01 internal/protocol | C01 | каркас есть; проверить по C01 (fuzz, дубли ключей, границы кадра) |
-| R2-02 internal/transport | C02 | каркас есть (endpoint.json, блокировка профиля); C02 требует пооперационных реализаций Linux/Windows |
-| R2-03 internal/kernel (реестр, события) | C04, D07 | каркас реестра есть; проверить по C04 |
-| R2-04 internal/storage | D02 | каркас — файловое состояние с ревизией; D02 требует SQLite |
-| R2-05 internal/daemon | G01, C03 | каркас есть (hello/health/state.get) |
-| R2-06 internal/client | C03, G03 | каркас есть |
-| R2-07 интеграционные тесты | C03 | есть (build-tag integration) |
-| R2-08 CLI serve | C03 | cmd/bypass-ctl не создан |
-| R2-09 events.subscribe | D07 | не начато |
-| R2-10 методы API v1 | G01 | не начато |
-
-Каркас не считается VERIFIED по карточкам плана, пока не пройдена приёмка
-карточки (план §1, правило 5).
-
-## Точная команда следующей проверки
-
-A02: `git -C <репозиторий> rev-parse HEAD` и состояние дерева для ядра и
-обоих клиентов; затем запуск старых офлайн-тестов в изолированном окружении.
-
-## Файлы для чтения
-
-docs/GO-PLAN.md (§1, фаза A), docs/index.md, QWEN.md, go/README.md,
-docs/go/progress/NEXT.md (история).

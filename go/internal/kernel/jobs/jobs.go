@@ -177,8 +177,17 @@ func (q *Queue) Submit(class string, work func(ctx context.Context, j *Job) erro
 
 	go func() {
 		j.mu.Lock()
+		if ctx.Err() != nil {
+			j.mu.Unlock()
+			j.setTerminal(StateCancelled, nil, ctx.Err())
+			q.mu.Lock()
+			q.byClass[class]--
+			q.mu.Unlock()
+			return
+		}
 		j.state = StateRunning
 		j.mu.Unlock()
+		defer cancel()
 		err := work(ctx, j)
 		// Терминальный результат — один владелец (горутина работы); результат
 		// работы забирается здесь (SetResult до терминального состояния).
@@ -224,24 +233,17 @@ func (q *Queue) Cancel(id string) error {
 	if !ok {
 		return ErrNotFound
 	}
-	st := j.State()
-	if st.Terminal() {
-		return nil // уже завершено — повтор безопасен
-	}
-	if st == StateQueued {
-		// До запуска: отменить контекст; горутина работы увидит отмену.
-		j.cancel()
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.state.Terminal() {
 		return nil
 	}
-	// Running: намерение отмены до фактической остановки.
-	if j.isIrreversible() {
+	if j.irreversible {
 		return ErrIrreversible
 	}
-	j.mu.Lock()
 	if j.state == StateRunning {
 		j.state = StateCancelling
 	}
-	j.mu.Unlock()
 	j.cancel()
 	return nil
 }
@@ -265,4 +267,26 @@ func (q *Queue) Len() int {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	return len(q.jobs)
+}
+
+// List возвращает снимки от новых задач к старым, без данных результата.
+func (q *Queue) List(state string, limit int64) []any {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	out := []any{}
+	for n := q.nextID; n > 0; n-- {
+		id := fmt.Sprintf("job-%d", n)
+		if q.jobs[id] == nil {
+			continue
+		}
+		st := q.jobs[id].State().String()
+		if state != "" && state != st {
+			continue
+		}
+		out = append(out, map[string]any{"job_id": id, "state": st})
+		if int64(len(out)) == limit {
+			break
+		}
+	}
+	return out
 }

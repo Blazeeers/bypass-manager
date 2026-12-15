@@ -98,7 +98,8 @@ func Logf(format string, args ...any) {
 // Wait дожидается завершения процесса; Kill прерывает помощника.
 type HelperProc struct {
 	cmd  *exec.Cmd
-	done chan error
+	done chan struct{}
+	err  error
 }
 
 // SpawnHelper запускает помощника в режиме mode (exit0 | fail | sleep).
@@ -106,23 +107,27 @@ func SpawnHelper(t *testing.T, mode string) *HelperProc {
 	t.Helper()
 	cmd := exec.Command(os.Args[0], "-test.run=TestHelperProcess")
 	cmd.Env = ChildEnv(map[string]string{HelperEnv: mode})
-	done := make(chan error, 1)
+	done := make(chan struct{})
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("testkit: запуск помощника: %v", err)
 	}
-	go func() { done <- cmd.Wait() }()
+	p := &HelperProc{cmd: cmd, done: done}
+	go func() { p.err = cmd.Wait(); close(done) }()
 	t.Cleanup(func() {
 		// Помощник должен быть завершён после теста (утечки не допускаются).
-		if cmd.ProcessState == nil || !cmd.ProcessState.Exited() {
+		select {
+		case <-done:
+			return
+		default:
 			_ = cmd.Process.Kill()
 			<-done
 		}
 	})
-	return &HelperProc{cmd: cmd, done: done}
+	return p
 }
 
 // Wait дожидается завершения помощника и возвращает ошибку завершения.
-func (p *HelperProc) Wait() error { return <-p.done }
+func (p *HelperProc) Wait() error { <-p.done; return p.err }
 
 // Kill прерывает помощник.
 func (p *HelperProc) Kill() error { return p.cmd.Process.Kill() }

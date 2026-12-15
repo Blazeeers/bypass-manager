@@ -11,8 +11,8 @@ func TestWizardNormalise(t *testing.T) {
 		t.Errorf("мусор → чистое состояние: %v", base)
 	}
 	data := Normalise(map[string]any{
-		"step": "vpn",
-		"done": []any{"transfer", "components", "мусор", "transfer"},
+		"step":    "vpn",
+		"done":    []any{"transfer", "components", "мусор", "transfer"},
 		"skipped": []any{"strategy", "verify"}, // strategy нельзя пропускать
 	})
 	if data["step"] != "vpn" {

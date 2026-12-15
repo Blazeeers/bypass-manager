@@ -49,6 +49,7 @@ func DialEvents(dataDir string, afterSeq int64) (*EventStream, error) {
 // readLoop — читатель кадров соединения: нотификации method=event —
 // в канал; прочие кадры (ответ на subscribe уже получен) игнорируются.
 func (es *EventStream) readLoop() {
+	defer es.Close()
 	defer close(es.events)
 	buf := make([]byte, 4096)
 	for {
@@ -57,16 +58,17 @@ func (es *EventStream) readLoop() {
 			return
 		default:
 		}
-		n, err := es.client.conn.Read(buf)
-		if err != nil {
-			return
-		}
-		if n == 0 {
-			continue
-		}
-		messages := es.client.reader.Feed(buf[:n])
-		if es.client.reader.Overflowed() {
-			return
+		messages := es.client.pending
+		es.client.pending = nil
+		if len(messages) == 0 {
+			n, err := es.client.conn.Read(buf)
+			if n == 0 && err != nil {
+				return
+			}
+			messages = es.client.reader.Feed(buf[:n])
+			if es.client.reader.Overflowed() {
+				return
+			}
 		}
 		for _, msg := range messages {
 			var decoded map[string]any
@@ -98,6 +100,7 @@ func (es *EventStream) Done() <-chan struct{} { return es.done }
 
 // Close закрывает соединение событийный поток.
 func (es *EventStream) Close() error {
-	es.closeOnce.Do(func() { close(es.done) })
-	return es.client.Close()
+	var err error
+	es.closeOnce.Do(func() { close(es.done); err = es.client.Close() })
+	return err
 }

@@ -10,6 +10,7 @@ package client
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"time"
 
 	"github.com/Blazeeers/bypass-manager/go/internal/protocol"
@@ -26,7 +27,8 @@ var idempotentMethods = map[string]bool{
 // методов. Выбор транспорта (endpoint.json) — в Dial.
 type SDK struct {
 	dataDir string
-	client  *Client
+	client  atomic.Pointer[Client]
+	gate    chan struct{}
 
 	// retryAttempts/retryBackoff — политика повтора для идемпотентных методов.
 	retryAttempts int
@@ -35,45 +37,65 @@ type SDK struct {
 
 // NewSDK создаёт адаптер для каталога данных профиля.
 func NewSDK(dataDir string) *SDK {
-	return &SDK{dataDir: dataDir, retryAttempts: 3, retryBackoff: 50 * time.Millisecond}
+	return &SDK{gate: make(chan struct{}, 1), dataDir: dataDir, retryAttempts: 3, retryBackoff: 50 * time.Millisecond}
 }
 
 // Call выполняет метод: для идемпотентных — повтор с переподключением при
 // обрыве соединения; для мутаций — без слепого повтора (ошибка возвращается
 // вызывающему; ключ операции на стороне демона предотвращает дублирование).
 func (s *SDK) Call(ctx context.Context, method string, params map[string]any) (map[string]any, *protocol.Error) {
-	idempotent := idempotentMethods[method]
+	select {
+	case s.gate <- struct{}{}:
+		defer func() { <-s.gate }()
+	case <-ctx.Done():
+		return nil, protocol.NewError(protocol.KindInternalError, ctx.Err().Error())
+	}
 	var lastErr *protocol.Error
 	for attempt := 0; attempt < s.retryAttempts; attempt++ {
-		// Отмена до попытки.
 		if err := ctx.Err(); err != nil {
-			return nil, protocol.NewError(protocol.KindInternalError, "отменено")
+			return nil, protocol.NewError(protocol.KindInternalError, err.Error())
 		}
-		if s.client == nil {
-			c, err := Dial(s.dataDir)
+		c := s.client.Load()
+		fresh := c == nil
+		if fresh {
+			var err error
+			c, err = dialContext(ctx, s.dataDir)
 			if err != nil {
 				lastErr = protocol.NewError(protocol.KindInternalError, "соединение: "+err.Error())
-				if !idempotent {
+				if !idempotentMethods[method] {
 					return nil, lastErr
 				}
-				s.sleep(ctx)
+				if attempt+1 < s.retryAttempts {
+					s.sleep(ctx)
+				}
 				continue
 			}
-			s.client = c
+			s.client.Store(c)
 		}
-		result, perr := s.client.Call(method, params)
+		stop := context.AfterFunc(ctx, func() { c.Close() })
+		var result map[string]any
+		var perr *protocol.Error
+		if fresh && method != "core.hello" {
+			_, perr = c.Hello("bypass-sdk", "1", protocol.ChannelCommands, c.Token(s.dataDir))
+		}
+		if perr == nil {
+			result, perr = c.Call(method, params)
+		}
+		if !stop() || ctx.Err() != nil {
+			s.Close()
+			return nil, protocol.NewError(protocol.KindInternalError, "отменено")
+		}
 		if perr == nil {
 			return result, nil
 		}
 		lastErr = perr
-		// Повтор только для идемпотентных и только при обрыве соединения
-		// (транспортная ошибка), а не при отказе демона (BUSY/конфликт и т.п.).
-		if !idempotent || !isTransportError(perr) {
+		s.Close()
+		if !idempotentMethods[method] || !isTransportError(perr) {
 			return nil, perr
 		}
-		s.client.Close()
-		s.client = nil
-		s.sleep(ctx)
+		if attempt+1 < s.retryAttempts {
+			s.sleep(ctx)
+		}
 	}
 	return nil, lastErr
 }
@@ -105,8 +127,8 @@ func (s *SDK) sleep(ctx context.Context) {
 
 // Close закрывает соединение адаптера.
 func (s *SDK) Close() error {
-	if s.client != nil {
-		return s.client.Close()
+	if c := s.client.Swap(nil); c != nil {
+		return c.Close()
 	}
 	return nil
 }

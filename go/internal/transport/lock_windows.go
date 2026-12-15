@@ -26,11 +26,8 @@ const (
 	lockFileFailImmediately = 0x00000001 // LOCKFILE_FAIL_IMMEDIATELY
 )
 
-func lockFileEx(h syscall.Handle, lock bool) error {
+func lockFileEx(h syscall.Handle) error {
 	flags := uint32(lockFileExclusive | lockFileFailImmediately)
-	if !lock {
-		flags = 0
-	}
 	var ov overlapped
 	r1, _, err := procLockFileEx.Call(
 		uintptr(h), uintptr(flags), 0, 1, 0, uintptr(unsafe.Pointer(&ov)))
@@ -45,7 +42,7 @@ func (l *ProfileLock) acquirePlatform() error {
 	if err != nil {
 		return err
 	}
-	if err := lockFileEx(syscall.Handle(f.Fd()), true); err != nil {
+	if err := lockFileEx(syscall.Handle(f.Fd())); err != nil {
 		f.Close()
 		return ErrProfileBusy
 	}
@@ -61,7 +58,7 @@ func (l *ProfileLock) releasePlatform() {
 	}
 	f := l.file
 	l.file = nil
-	lockFileEx(syscall.Handle(f.Fd()), false)
+	// Закрытие дескриптора освобождает блокировку файла.
 	f.Close()
 }
 

@@ -114,7 +114,7 @@ func (t *UnixTransport) Stop() error {
 	var err error
 	if t.listener != nil {
 		err = t.listener.Close()
-		t.listener = nil
+		// Accept может ещё читать указатель. Закрываем сам listener.
 	}
 	os.Remove(t.path)
 	return err
@@ -169,7 +169,7 @@ func (t *TcpLoopbackTransport) Stop() error {
 		return nil
 	}
 	err := t.listener.Close()
-	t.listener = nil
+	// Accept может ещё читать указатель. Закрываем сам listener.
 	return err
 }
 

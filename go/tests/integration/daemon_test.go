@@ -16,20 +16,6 @@ import (
 	"github.com/Blazeeers/bypass-manager/go/internal/transport"
 )
 
-func startServer(t *testing.T) (*daemon.Server, string) {
-	t.Helper()
-	dir := t.TempDir()
-	server, err := daemon.NewServer(dir)
-	if err != nil {
-		t.Fatalf("server: %v", err)
-	}
-	if err := server.Start(); err != nil {
-		t.Fatalf("start: %v", err)
-	}
-	t.Cleanup(server.Stop)
-	return server, dir
-}
-
 func TestDaemonClientHello(t *testing.T) {
 	server, dir := startServer(t)
 	c, err := client.Dial(dir)
@@ -65,6 +51,9 @@ func TestDaemonClientStateGet(t *testing.T) {
 		t.Fatalf("dial: %v", err)
 	}
 	defer c.Close()
+	if _, e := c.Hello("test", "1", protocol.ChannelCommands, c.Token(dir)); e != nil {
+		t.Fatal(e)
+	}
 	res, perr := c.Call("state.get", nil)
 	if perr != nil {
 		t.Fatalf("state.get: %v", perr)
@@ -85,6 +74,9 @@ func TestDaemonClientErrors(t *testing.T) {
 		t.Fatalf("dial: %v", err)
 	}
 	defer c.Close()
+	if _, e := c.Hello("test", "1", protocol.ChannelCommands, c.Token(dir)); e != nil {
+		t.Fatal(e)
+	}
 	// Неизвестный метод.
 	_, perr := c.Call("core.nope", nil)
 	if perr == nil || perr.Kind != protocol.KindMethodNotFound {
@@ -102,12 +94,13 @@ func TestDaemonClientErrors(t *testing.T) {
 	}
 }
 
-func TestDaemonProfileLock(t *testing.T) {
+func TestDaemonProfileLockLegacy(t *testing.T) {
 	dir := t.TempDir()
 	first, err := daemon.NewServer(dir)
 	if err != nil {
 		t.Fatalf("server1: %v", err)
 	}
+	first.SetWorkerSpawn(fakeSpawn)
 	if err := first.Start(); err != nil {
 		t.Fatalf("start1: %v", err)
 	}

@@ -56,10 +56,10 @@ func TestVerifyRejections(t *testing.T) {
 		return raw
 	}
 	cases := []struct {
-		name string
-		md   Metadata
-		now  int64
-		seen string
+		name  string
+		md    Metadata
+		now   int64
+		seen  string
 		limit int64
 	}{
 		{"время слишком старое", testMeta(), 1000 + MaxSkewSeconds + 1, "n-0", 4096},
