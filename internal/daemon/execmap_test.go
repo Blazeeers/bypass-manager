@@ -7,19 +7,19 @@ import (
 )
 
 // TestExecutionMapGap фиксирует состояние карты исполнения (Q4-R01,
-// обновлено в Q4-R03 и Q4-H04/H05): checks.run и управление сеансом
-// (connection.start/stop/restart) подключены к исполнителям; методы
-// обновления (core.*_update) всё ещё не имеют исполнителя
-// (FEATURE_UNAVAILABLE — фаза U). Очередь пуста, пока работа не принята:
-// чтение и отмена используют ту же очередь.
+// обновлено в Q4-R03, Q4-H04/H05 и Q4-U03/U04): checks.run, управление
+// сеансом и транзакции обновления подключены; реальная подмена
+// бинарников (updater.install/rollback) не имеет исполнителя
+// (FEATURE_UNAVAILABLE — адаптер фазы H и VM). Очередь пуста, пока работа
+// не принята: чтение и отмена используют ту же очередь.
 func TestExecutionMapGap(t *testing.T) {
 	s, err := NewServer(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	// Методы без исполнителя (фаза обновления не подключена).
-	workCreators := []string{"core.prepare_update", "core.commit_update"}
+	// Методы без исполнителя (реальная подмена бинарников — фаза H/VM).
+	workCreators := []string{"updater.install", "updater.rollback"}
 	for _, name := range workCreators {
 		if _, ok := GetMethod(name); !ok {
 			t.Fatalf("%s отсутствует в реестре контракта", name)

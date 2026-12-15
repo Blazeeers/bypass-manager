@@ -67,6 +67,68 @@ func TestValidateExtraFile(t *testing.T) {
 	}
 }
 
+// TestPackageAB — две различающиеся сборки A и B с манифестами; чтение
+// пакета из чистого каталога без исходников (Q4-U01).
+func TestPackageAB(t *testing.T) {
+	// Пакет: содержимое в каталоге pkg, манифест рядом (состав точен —
+	// манифест не входит в проверяемый каталог).
+	build := func(version, buildID string, payload []byte) string {
+		dir := t.TempDir()
+		pkg := filepath.Join(dir, "pkg")
+		files := map[string][]byte{
+			"bin/bypass-manager.exe": payload,
+			"data/defaults.json":     []byte(`{"schema":1}`),
+		}
+		m := BuildManifest("windows", "amd64", version, buildID, []int{1}, []int{1}, files)
+		for path, data := range files {
+			full := filepath.Join(pkg, filepath.FromSlash(path))
+			os.MkdirAll(filepath.Dir(full), 0o755)
+			if err := os.WriteFile(full, data, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		raw, err := m.Encode()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "manifest.json"), raw, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	dirA := build("1.0.0", "build-a", []byte("core-build-A"))
+	dirB := build("1.1.0", "build-b", []byte("core-build-B-longer"))
+
+	// Чтение из чистого каталога: манифест + валидация состава.
+	var versions []string
+	for _, dir := range []string{dirA, dirB} {
+		raw, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, err := Decode(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := ValidateManifest(m, filepath.Join(dir, "pkg")); err != nil {
+			t.Errorf("%s: %v", dir, err)
+		}
+		versions = append(versions, m.Version)
+		if m.BuildID == "" || len(m.Files) != 2 {
+			t.Errorf("%s: неполный манифест: %+v", dir, m)
+		}
+	}
+	// Сборки различаются: версии и манифесты.
+	if versions[0] == versions[1] {
+		t.Errorf("сборки не различаются: %v", versions)
+	}
+	rawA, _ := os.ReadFile(filepath.Join(dirA, "manifest.json"))
+	rawB, _ := os.ReadFile(filepath.Join(dirB, "manifest.json"))
+	if string(rawA) == string(rawB) {
+		t.Error("манифесты A и B совпадают")
+	}
+}
+
 func TestValidateIncomplete(t *testing.T) {
 	m := Manifest{}
 	if err := ValidateManifest(m, t.TempDir()); err == nil {

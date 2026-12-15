@@ -36,14 +36,14 @@ Q4-H03	BLOCKED	cecf5b2a87ceb058d9150c5df951da3e328f8712	windows	internal/platfor
 Q4-H04	VERIFIED	cecf5b2a87ceb058d9150c5df951da3e328f8712	windows	internal/daemon/connection.go; internal/daemon/connection_test.go	connection.start/stop/restart; готовность исполнителя; двойной старт; STALE_REVISION; BUSY	TestConnectionLifecycle; TestConnectionStartExecutorNotReady; e2e обновлён	-	Q4-H05
 Q4-H05	VERIFIED	cecf5b2a87ceb058d9150c5df951da3e328f8712	windows	internal/daemon/connection.go; internal/supervisor/supervisor.go	panic.disable_all; Halt; повтор безопасен	TestPanicDisableAll; TestSupervisor_HaltStopsRestarts	-	Q4-H06
 Q4-H06	BLOCKED	cecf5b2a87ceb058d9150c5df951da3e328f8712	windows	tests/system	сквозные сценарии; VM-часть BLOCKED без VM	-	нет VM; каркас tests/system сохранён	Q4-U01
-Q4-U01	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	packaging; internal/update	сборки A и B; манифесты	-	-	Q4-U02
-Q4-U02	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	internal/update/verify	подпись; повреждение; пути архива	-	-	Q4-U03
-Q4-U03	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	cmd/bypass-updater; internal/update	updater.* API	-	-	Q4-U04
-Q4-U04	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	internal/daemon; internal/update	core.prepare/abort/commit_update	-	-	Q4-U05
-Q4-U05	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	cmd/bypass-updater	updater.install; восстановление A	-	-	Q4-U06
-Q4-U06	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	cmd/bypass-updater	updater.rollback; A→B→A	-	-	Q4-U07
-Q4-U07	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	cmd/bypass-updater	прерывание фаз; cleanup_pending	-	-	Q4-U08
-Q4-U08	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	internal/update	расписание; тестовые часы	-	-	Q4-T01
+Q4-U01	VERIFIED	379a55250238146ee68a2834837780ffbc2da7b3	windows	packaging/manifest_test.go	сборки A и B; манифесты; чтение из чистого каталога	TestPackageAB	-	Q4-U02
+Q4-U02	VERIFIED	379a55250238146ee68a2834837780ffbc2da7b3	windows	cmd/bypass-updater/main.go; cmd/bypass-updater/main_test.go	verify до изменений; отказ оставляет журнал неизменным	verifyPackageMeta (-meta, root.json); TestUpdaterInstallVerifyMeta; существующие verify-тесты	-	Q4-U03
+Q4-U03	VERIFIED	379a55250238146ee68a2834837780ffbc2da7b3	windows	internal/daemon/updater.go; internal/daemon/updater_test.go	updater.hello/status/check/policy.get/set; объединение проверок; перенос	TestUpdaterAPI	-	Q4-U04
+Q4-U04	VERIFIED	379a55250238146ee68a2834837780ffbc2da7b3	windows	internal/daemon/updater.go; internal/daemon/updater_test.go	core.prepare/abort/commit_update; чужая транзакция; сеанс не прерывается	TestUpdateTransaction	-	Q4-U05
+Q4-U05	BLOCKED	379a55250238146ee68a2834837780ffbc2da7b3	windows	cmd/bypass-updater	updater.install; восстановление A	-	реальная подмена бинарников — адаптер фазы H и VM; симуляция покрыта (install/rollback -simulate, журнал, блокировка)	Q4-U06
+Q4-U06	BLOCKED	379a55250238146ee68a2834837780ffbc2da7b3	windows	cmd/bypass-updater	updater.rollback; A→B→A	-	реальная подмена бинарников — адаптер фазы H и VM; симуляция покрыта	Q4-U07
+Q4-U07	BLOCKED	379a55250238146ee68a2834837780ffbc2da7b3	windows	cmd/bypass-updater	прерывание фаз; cleanup_pending	-	реальная подмена бинарников — адаптер фазы H и VM; журнал/компенсация покрыты (install journal tests)	Q4-U08
+Q4-U08	VERIFIED	379a55250238146ee68a2834837780ffbc2da7b3	windows	internal/update/policy; internal/update/recovery	расписание; тестовые часы; исторические U05/U09	TestSchedulerAuto/NoCatchUpStorm/OfflineDefer/ManualAndSession; recovery TestDecideCommittedNotInterrupted; install replay	Q4-T01
 Q4-T01	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	cmd/devcheck	arch/parity/contracts/smoke/recovery/bench/package/acceptance	-	-	Q4-T02
 Q4-T02	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows	internal/daemon	race; горутины; дескрипторы	-	-	Q4-T03
 Q4-T03	TODO	28fc13699f14048cf783e772810dbdbd1bd2c50d	windows		измерения задержек и ресурсов	-	-	Q4-T04

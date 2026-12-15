@@ -9,6 +9,8 @@
 package main
 
 import (
+	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -16,11 +18,16 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"time"
 
 	"github.com/Blazeeers/bypass-manager/internal/buildinfo"
 	"github.com/Blazeeers/bypass-manager/internal/transport"
 	"github.com/Blazeeers/bypass-manager/internal/update/install"
+	"github.com/Blazeeers/bypass-manager/internal/update/verify"
 )
+
+// maxPackageBytes — предел размера пакета (метаданные установщика).
+const maxPackageBytes = 64 << 20
 
 func newFlagSet(name string, stderr io.Writer) *flag.FlagSet {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
@@ -78,6 +85,7 @@ func runCommand(name string, args []string, stdout, stderr io.Writer) int {
 	installID := fs.String("install-id", "", "идентификатор установки")
 	version := fs.String("version", "", "ожидаемая версия")
 	simulate := fs.Bool("simulate", false, "изолированная проверка журнала без установки")
+	metaPath := fs.String("meta", "", "путь к подписанным метаданным пакета (проверка до установки)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -93,6 +101,14 @@ func runCommand(name string, args []string, stdout, stderr io.Writer) int {
 		}
 		if !*simulate {
 			fmt.Fprintln(stderr, "смена бинарника не реализована, доступен только -simulate")
+			return 1
+		}
+	}
+	// Проверка доверия до любых изменений (Q4-U02): отказ оставляет
+	// рабочую версию и резерв неизменными.
+	if name == "install" && *metaPath != "" {
+		if err := verifyPackageMeta(*dataDir, *metaPath); err != nil {
+			fmt.Fprintln(stderr, "bypass-updater: метаданные не доверены:", err)
 			return 1
 		}
 	}
@@ -223,4 +239,33 @@ func acquireLock(updDir string) (func(), error) {
 		return nil, err
 	}
 	return l.Release, nil
+}
+
+// verifyPackageMeta — проверка подписанных метаданных пакета до установки
+// (Q4-U02): доверенный корень <data-dir>/updates/root.json
+// (keyID → base64 публичного ключа), подпись, срок действия, nonce,
+// размер и пути. Любой отказ — ошибка до записи в журнал.
+func verifyPackageMeta(dataDir, metaPath string) error {
+	rootRaw, err := os.ReadFile(filepath.Join(dataDir, "updates", "root.json"))
+	if err != nil {
+		return fmt.Errorf("доверенный корень: %w", err)
+	}
+	var rootMap map[string]string
+	if err := json.Unmarshal(rootRaw, &rootMap); err != nil {
+		return fmt.Errorf("доверенный корень: %w", err)
+	}
+	roots := verify.RootSet{}
+	for keyID, encoded := range rootMap {
+		pub, err := base64.StdEncoding.DecodeString(encoded)
+		if err != nil {
+			return fmt.Errorf("корень: ключ %q: %w", keyID, err)
+		}
+		roots[keyID] = ed25519.PublicKey(pub)
+	}
+	raw, err := os.ReadFile(metaPath)
+	if err != nil {
+		return err
+	}
+	_, err = verify.Verify(roots, raw, time.Now().Unix(), "", maxPackageBytes)
+	return err
 }

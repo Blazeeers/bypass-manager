@@ -21,6 +21,8 @@ import (
 	"github.com/Blazeeers/bypass-manager/internal/storage"
 	"github.com/Blazeeers/bypass-manager/internal/supervisor"
 	"github.com/Blazeeers/bypass-manager/internal/transport"
+	"github.com/Blazeeers/bypass-manager/internal/update/install"
+	"github.com/Blazeeers/bypass-manager/internal/update/policy"
 )
 
 // CoreVersion — версия ядра Go-реализации (dev до первого релиза).
@@ -67,6 +69,12 @@ type Server struct {
 	// и прямых вызовов; соединения строят собственный реестр (бюджет на
 	// соединение).
 	rpcRegistry *rpc.Registry
+
+	// Обновление (Q4-U03/U04): журнал установок, политика/расписание
+	// (шов часов nowFunc — тестовые часы).
+	updateJournal   *install.Journal
+	updateScheduler *policy.Scheduler
+	nowFunc         func() time.Time
 
 	log *observability.Logger
 }
@@ -125,6 +133,9 @@ func NewServer(dataDir string) (*Server, error) {
 		})
 	})
 	srv.rpcRegistry = srv.buildRPCRegistry()
+	srv.updateJournal = newUpdateJournal(dataDir)
+	srv.updateScheduler = policy.NewScheduler(policy.Policy{Mode: policy.ModeManual})
+	srv.nowFunc = time.Now
 	return srv, nil
 }
 
@@ -206,6 +217,22 @@ func (s *Server) handlerFor(name string) func(params map[string]any) (map[string
 		return s.handleConnectionRestart
 	case "panic.disable_all":
 		return s.handlePanicDisableAll
+	case "updater.hello":
+		return s.handleUpdaterHello
+	case "updater.status":
+		return s.handleUpdaterStatus
+	case "updater.check":
+		return s.handleUpdaterCheck
+	case "updater.policy.get":
+		return s.handleUpdaterPolicyGet
+	case "updater.policy.set":
+		return s.handleUpdaterPolicySet
+	case "core.prepare_update":
+		return s.handlePrepareUpdate
+	case "core.abort_update":
+		return s.handleAbortUpdate
+	case "core.commit_update":
+		return s.handleCommitUpdate
 	}
 	return func(params map[string]any) (map[string]any, *protocol.Error) {
 		return nil, protocol.InternalError("обработчик не реализован: " + name)

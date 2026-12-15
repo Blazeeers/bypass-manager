@@ -2,11 +2,17 @@ package main
 
 import (
 	"bytes"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
 	"os"
 	"path/filepath"
-
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/Blazeeers/bypass-manager/internal/update/verify"
 )
 
 func TestUpdaterStatusEmpty(t *testing.T) {
@@ -121,6 +127,64 @@ func TestJournalIntegrity(t *testing.T) {
 	}
 	if run([]string{"status", "-simulate", "-data-dir", d}, &out, &err) == 0 {
 		t.Error("corrupt journal reported as empty")
+	}
+}
+
+// TestUpdaterInstallVerifyMeta — проверка доверия до изменений (Q4-U02):
+// валидные метаданные пропускают установку; отказ (битые/чужой ключ)
+// оставляет журнал и рабочую версию неизменными.
+func TestUpdaterInstallVerifyMeta(t *testing.T) {
+	dir := t.TempDir()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootDir := filepath.Join(dir, "updates")
+	if err := os.MkdirAll(rootDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rootRaw, _ := json.Marshal(map[string]string{
+		verify.KeyID(pub): base64.StdEncoding.EncodeToString(pub),
+	})
+	if err := os.WriteFile(filepath.Join(rootDir, "root.json"), rootRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	md := verify.Metadata{
+		Version: "2.0.0", PayloadHash: "0000000000000000000000000000000000000000000000000000000000000000",
+		PayloadSize: 4, MinAPI: 1, Timestamp: time.Now().Unix(), Nonce: "nonce-1",
+		KeyID: verify.KeyID(pub), Files: []string{"bin/app.exe"},
+	}
+	metaRaw, err := verify.Sign(priv, md)
+	if err != nil {
+		t.Fatal(err)
+	}
+	metaPath := filepath.Join(dir, "meta.json")
+	if err := os.WriteFile(metaPath, metaRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, errb bytes.Buffer
+	// Валидные метаданные: установка проходит.
+	if code := run([]string{"install", "-simulate", "-data-dir", dir, "-install-id", "inst-v", "-version", "2.0.0", "-meta", metaPath}, &out, &errb); code != 0 {
+		t.Fatalf("валидные метаданные: код = %d, stderr = %s", code, errb.String())
+	}
+	// Битые метаданные: отказ до записи; журнал не меняется.
+	out.Reset()
+	errb.Reset()
+	if err := os.WriteFile(metaPath, []byte("{битые"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code := run([]string{"install", "-simulate", "-data-dir", dir, "-install-id", "inst-v2", "-version", "2.0.0", "-meta", metaPath}, &out, &errb); code != 1 {
+		t.Errorf("битые метаданные: код = %d, хотим 1", code)
+	}
+	if out.Len() != 0 {
+		t.Errorf("отказ не должен печатать результат: %s", out.String())
+	}
+	// Журнал: только inst-v (отказ не создал inst-v2).
+	out.Reset()
+	errb.Reset()
+	run([]string{"status", "-simulate", "-data-dir", dir}, &out, &errb)
+	if !strings.Contains(out.String(), `"install_id":"inst-v"`) || strings.Contains(out.String(), "inst-v2") {
+		t.Errorf("журнал после отказа: %s", out.String())
 	}
 }
 
