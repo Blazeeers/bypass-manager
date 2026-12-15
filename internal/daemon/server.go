@@ -53,6 +53,10 @@ type Server struct {
 	supDone     chan struct{}
 	spawnWorker func(context.Context) (supervisor.Handle, error)
 
+	// Исполнитель проверок (Q4-R03): инъектируется в тестах (SetChecksRun),
+	// по умолчанию — одноразовый worker-процесс (ADR-017).
+	checksRun checksRunFunc
+
 	log *observability.Logger
 }
 
@@ -499,6 +503,8 @@ func (s *Server) dispatch(method string, params map[string]any) (map[string]any,
 		return s.handleJobsCancel(params)
 	case "operations.get":
 		return s.handleOperationsGet(params)
+	case "checks.run":
+		return s.handleChecksRun(params)
 	}
 	return nil, protocol.InternalError("обработчик не реализован: " + method)
 }

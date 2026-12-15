@@ -71,7 +71,7 @@ func TestValidateParams(t *testing.T) {
 func TestCapabilitiesFor(t *testing.T) {
 	// Доступные возможности (FEATURE_UNAVAILABLE не объявляются — фаза H).
 	caps := CapabilitiesFor("core")
-	want := []string{"events", "jobs", "state.read"}
+	want := []string{"checks", "events", "jobs", "state.read"}
 	if len(caps) != len(want) {
 		t.Fatalf("capabilities = %v, хотим %v", caps, want)
 	}
@@ -91,7 +91,7 @@ func TestFeatureUnavailable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("server: %v", err)
 	}
-	for _, m := range []string{"connection.start", "connection.stop", "checks.run", "panic.disable_all"} {
+	for _, m := range []string{"connection.start", "connection.stop", "panic.disable_all"} {
 		_, perr := s.dispatch(m, map[string]any{})
 		if perr == nil || perr.Kind != protocol.KindFeatureUnavailable {
 			t.Errorf("%s = %v, хотим FEATURE_UNAVAILABLE", m, perr)

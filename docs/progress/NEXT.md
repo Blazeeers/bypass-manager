@@ -4,11 +4,11 @@
 
 ## Журнал Qwen4 (рабочее состояние)
 
-- Текущая задача: Q4-R03 (очередь: сквозной запуск через checks.run).
-- Последний проверенный SHA: 4c6ed5f2ac19723d08de44f5d139d136f4f7de20 (R01; CI 49511643141 passed для 672f8db).
-- Сделано: Q4-S01–S06, Q4-R01, Q4-R02 VERIFIED. R02: типизированная диагностика worker'а (probe с проверкой версии/вида/цели/лимитов, различимые исходы ok/timeout/unreachable, маскирование секретов через secrets.RedactURL); интеграционные тесты worker'а обновлены под новый контракт.
+- Текущая задача: Q4-R04 (жизненный цикл worker, ADR-017).
+- Последний проверенный SHA: a5073970dc43a2a77df4c0f96abda9b7fe17063c (R02).
+- Сделано: Q4-S01–S06, Q4-R01–Q4-R03 VERIFIED. R03: checks.run сквозной — намерение в журнале до Submit, реальная очередь, исполнитель worker-роль (probe), повтор ключа без дубля, BUSY/OUTCOME_UNKNOWN/OPERATION_CONFLICT; интеграционный тест с отдельным процессом-клиентом. Capability "checks" объявляется; README/api.md/architecture.md обновлены.
 - Примечание: локальный gofmt -l задевает все файлы из-за core.autocrlf=true (в индексе LF); форматирование новых файлов контролируется CI.
-- Состояние отправки: R02 → commit/push; CI для R01/R02 ожидается.
+- Состояние отправки: R03 → commit/push; CI для R02/R03 ожидается.
 - Открытые блокеры: нет.
 - Команда продолжения: `pwsh -NoProfile -Command "Set-Location 'C:\Users\Egor Egorov\bypass-manager'; git fetch origin refs/heads/Go-migration:refs/remotes/origin/Go-migration"` затем первая строка TODO в [tasks.tsv](tasks.tsv).
 - Читать: QWEN4-PLAN.md, docs/architecture.md, docs/api.md, ADR-016…019.

@@ -51,20 +51,22 @@ cmd/bypass-ctl (runStatus)
 
 Точки подключения (разрывы, закрываются карточками R02–R06):
 
-1. `Queue.Submit` не вызывается из публичного API: ни один метод не создаёт
-   работу. `checks.run` и `connection.start/stop/restart` возвращают
-   FEATURE_UNAVAILABLE; очередь пуста (тест `TestExecutionMapGap`).
-2. `internal/worker.Runner` (полный цикл Ready/Run/Cancel/Result) не
-   подключён к демону: надзор выполняет только рукопожатие Ready, задания
-   через worker не проходят. Обработчик worker'а в
-   `cmd/bypass-manager/main.go` — echo.
+1. ~~`Queue.Submit` не вызывается из публичного API~~ — закрыто в Q4-R03:
+   `checks.run` принимает задание в ту же очередь с фиксацией намерения в
+   журнале; `connection.start/stop/restart` пока FEATURE_UNAVAILABLE
+   (тест `TestExecutionMapGap`).
+2. ~~Обработчик worker'а — echo~~ — закрыто в Q4-R02: типизированная
+   диагностика (probe с проверкой версии, вида, цели и лимитов).
+   `internal/worker.Runner` подключён к заданиям `checks.run` (одноразовый
+   запуск на цель, ADR-017); долгоживущий worker под надзором остаётся
+   только для рукопожатия Ready (готовность в health).
 3. `internal/rpc.Registry.Dispatch` (бюджет запросов, валидаторы, маппинг
    ошибок) дублируется собственной диспетчеризацией `internal/daemon`
    (см. Q4-G01).
 4. `jobs.New(context.Background(), 0, nil)`: лимит очереди и лимиты классов
    не заданы (см. Q4-R05).
-5. Журнал операций пополняется только отменами; запуск заданий не
-   фиксируется (см. Q4-D03, Q4-D04).
+5. Журнал операций пополняется отменами и запусками `checks.run`; прочие
+   мутации не фиксируются (см. Q4-D03, Q4-D04).
 
 ## Решения
 
