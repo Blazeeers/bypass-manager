@@ -1,0 +1,40 @@
+name: Process tests
+on:
+  push:
+    branches: [Go-migration]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  process:
+    name: Process tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Run isolated process scenarios
+        shell: bash
+        run: |
+          set -euo pipefail
+          go test -tags system -count=1 -timeout 5m -v -run '^TestHosted$' ./tests/system 2>&1 | tee process.log
+          grep -q -- '^--- PASS: TestHosted ' process.log
+          for scenario in Lifecycle Recovery Updater Load; do
+            grep -q -- "--- PASS: TestHosted/$scenario " process.log
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: process-${{ matrix.os }}-${{ github.sha }}
+          path: process.log
+          retention-days: 14
+          if-no-files-found: error
