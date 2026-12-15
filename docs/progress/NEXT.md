@@ -4,11 +4,11 @@
 
 ## Журнал Qwen4 (рабочее состояние)
 
-- Текущая задача: Q4-G01 (единая диспетчеризация internal/rpc).
-- Последний проверенный SHA: 67d3b542d778dbd9ddf939630642d231f58ff787 (P05).
-- Сделано: Q4-S01–S06, Q4-R01–Q4-R06, Q4-D01–Q4-D06, Q4-P01–Q4-P07 VERIFIED. P06/P07: Analyze (режим анализа без записи, отчёт изменений/заметок/риска); повторное применение безопасно; RollbackPolicy — явный путь восстановления через резервную копию. Этап P закрыт.
+- Текущая задача: Q4-G02 (settings.get/patch).
+- Последний проверенный SHA: 427c093ac996636c2fe128b4f2e12c6d1c8e97aa (P06+P07).
+- Сделано: Q4-S01–S06, Q4-R01–Q4-R06, Q4-D01–Q4-D06, Q4-P01–Q4-P07, Q4-G01 VERIFIED. G01: диспетчеризация демона — rpc.Registry.Dispatch (реестр из контракта, валидаторы, бюджет на соединение); старый switch удалён; TestAllMethodsReachable (29 методов).
 - Примечание: локальный gofmt -l задевает все файлы из-за core.autocrlf=true (в индексе LF); форматирование новых файлов контролируется CI.
-- Состояние отправки: P06+P07 → commit/push; CI для P05 прошёл.
+- Состояние отправки: G01 → commit/push; CI для P06+P07 ожидается.
 - Открытые блокеры: нет.
 - Команда продолжения: `pwsh -NoProfile -Command "Set-Location 'C:\Users\Egor Egorov\bypass-manager'; git fetch origin refs/heads/Go-migration:refs/remotes/origin/Go-migration"` затем первая строка TODO в [tasks.tsv](tasks.tsv).
 - Читать: QWEN4-PLAN.md, docs/architecture.md, docs/api.md, ADR-016…019.

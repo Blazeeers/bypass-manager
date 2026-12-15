@@ -109,6 +109,30 @@ func TestIncompleteCancellationDoesNotRepeat(t *testing.T) {
 		t.Fatalf("unsafe retry: %v", e)
 	}
 }
+// TestAllMethodsReachable — все 29 методов контракта достижимы единственным
+// путём диспетчеризации (rpc.Registry): ни METHOD_NOT_FOUND, ни
+// «обработчик не реализован» (Q4-G01).
+func TestAllMethodsReachable(t *testing.T) {
+	s, err := NewServer(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(AllMethods()) != 29 {
+		t.Fatalf("методов = %d, хотим 29", len(AllMethods()))
+	}
+	for _, name := range AllMethods() {
+		_, e := s.dispatch(name, map[string]any{})
+		if e == nil {
+			continue // метод принял пустые параметры
+		}
+		switch e.Kind {
+		case protocol.KindFeatureUnavailable, protocol.KindInvalidParams, protocol.KindInvalidRequest:
+		default:
+			t.Errorf("%s: неожиданный код %v: %v", name, e.Kind, e.Message)
+		}
+	}
+}
+
 func TestUnavailableContractMethods(t *testing.T) {
 	s, err := NewServer(t.TempDir())
 	if err != nil {

@@ -17,6 +17,7 @@ import (
 	"github.com/Blazeeers/bypass-manager/internal/kernel/jobs"
 	"github.com/Blazeeers/bypass-manager/internal/observability"
 	"github.com/Blazeeers/bypass-manager/internal/protocol"
+	"github.com/Blazeeers/bypass-manager/internal/rpc"
 	"github.com/Blazeeers/bypass-manager/internal/storage"
 	"github.com/Blazeeers/bypass-manager/internal/supervisor"
 	"github.com/Blazeeers/bypass-manager/internal/transport"
@@ -61,6 +62,11 @@ type Server struct {
 	// Исполнитель проверок (Q4-R03): инъектируется в тестах (SetChecksRun),
 	// по умолчанию — одноразовый worker-процесс (ADR-017).
 	checksRun checksRunFunc
+
+	// Серверный реестр rpc (Q4-G01): единый путь диспетчеризации для тестов
+	// и прямых вызовов; соединения строят собственный реестр (бюджет на
+	// соединение).
+	rpcRegistry *rpc.Registry
 
 	log *observability.Logger
 }
@@ -118,7 +124,72 @@ func NewServer(dataDir string) (*Server, error) {
 			"job_id": id, "done": done, "total": total,
 		})
 	})
+	srv.rpcRegistry = srv.buildRPCRegistry()
 	return srv, nil
+}
+
+// buildRPCRegistry — реестр rpc из контракта (Q4-G01): все 29 методов
+// единственного пути. Реализованные методы получают валидатор схемы и
+// обработчик; недоступные (фаза H) — обработчик FEATURE_UNAVAILABLE без
+// валидатора (код контракта важнее проверки параметров); events.subscribe
+// обслуживается каналом событий — на канале команд отказ InvalidRequest.
+func (s *Server) buildRPCRegistry() *rpc.Registry {
+	reg := rpc.NewRegistry(protocol.MaxPendingRequests)
+	for name, spec := range REGISTRY {
+		name, spec := name, spec
+		if IsFeatureUnavailable(name) {
+			reg.Register(spec.Service, name, unavailableHandler(name), nil)
+			continue
+		}
+		if name == "events.subscribe" {
+			reg.Register(spec.Service, name, func(ctx context.Context, params map[string]any) (map[string]any, error) {
+				return nil, protocol.InvalidRequest("нужен канал events")
+			}, nil)
+			continue
+		}
+		handler := s.handlerFor(name)
+		validate := func(params map[string]any) *protocol.Error { return ValidateParams(name, params) }
+		reg.Register(spec.Service, name, func(ctx context.Context, params map[string]any) (map[string]any, error) {
+			result, perr := handler(params)
+			if perr != nil {
+				return nil, perr
+			}
+			return result, nil
+		}, validate)
+	}
+	return reg
+}
+
+func unavailableHandler(name string) rpc.Handler {
+	return func(ctx context.Context, params map[string]any) (map[string]any, error) {
+		return nil, protocol.NewError(protocol.KindFeatureUnavailable, "метод недоступен: "+name)
+	}
+}
+
+// handlerFor — обработчик реализованного метода (старый switch заменён
+// реестром; здесь — только связывание имён с обработчиками).
+func (s *Server) handlerFor(name string) func(params map[string]any) (map[string]any, *protocol.Error) {
+	switch name {
+	case "core.hello":
+		return s.handleHello
+	case "core.health":
+		return func(params map[string]any) (map[string]any, *protocol.Error) { return s.handleHealth() }
+	case "state.get":
+		return func(params map[string]any) (map[string]any, *protocol.Error) { return s.handleStateGet() }
+	case "jobs.list":
+		return s.handleJobsList
+	case "jobs.get":
+		return s.handleJobsGet
+	case "jobs.cancel":
+		return s.handleJobsCancel
+	case "operations.get":
+		return s.handleOperationsGet
+	case "checks.run":
+		return s.handleChecksRun
+	}
+	return func(params map[string]any) (map[string]any, *protocol.Error) {
+		return nil, protocol.InternalError("обработчик не реализован: " + name)
+	}
 }
 
 // Bus — шина событий сервера.
@@ -358,13 +429,15 @@ func (s *Server) sendRaw(conn transport.Connection, raw []byte) bool {
 }
 
 // serveCommands — канал команд: запросы до закрытия соединения.
+// Бюджет запросов — на соединение: реестр rpc создаётся на соединение.
 func (s *Server) serveCommands(conn transport.Connection, reader *protocol.MessageReader) {
+	reg := s.buildRPCRegistry()
 	for {
 		raw, ok := s.nextMessage(conn, reader)
 		if !ok {
 			return
 		}
-		resp, close := s.handleMessage(raw)
+		resp, close := s.handleMessage(raw, reg)
 		if close {
 			return
 		}
@@ -485,8 +558,9 @@ func (s *Server) encodeEvent(ev kernel.Event) []byte {
 }
 
 // handleMessage разбирает одно сообщение и формирует ответ.
-// Возвращает (ответ, разрыв соединения).
-func (s *Server) handleMessage(raw []byte) ([]byte, bool) {
+// Возвращает (ответ, разрыв соединения). Диспетчеризация — rpc.Registry
+// (единый путь: реестр из контракта, валидаторы, бюджет, коды ошибок).
+func (s *Server) handleMessage(raw []byte, reg *rpc.Registry) ([]byte, bool) {
 	msg, perr := protocol.ParseMessage(raw)
 	if perr != nil {
 		// Ошибку разбора можно ответить только при известном id.
@@ -506,45 +580,18 @@ func (s *Server) handleMessage(raw []byte) ([]byte, bool) {
 	if params == nil {
 		params = map[string]any{}
 	}
-	result, derr := s.dispatch(method, params)
+	result, derr := reg.Dispatch(context.Background(), method, params)
 	if derr != nil {
 		return errorResponse(id, derr), false
 	}
 	return successResponse(id, result)
 }
 
+// dispatch — диспетчеризация через rpc.Registry (серверный реестр; путь
+// тестов и прямых вызовов). Продакшен-соединения используют реестр на
+// соединение (бюджет запросов — на соединение, контракт IPC).
 func (s *Server) dispatch(method string, params map[string]any) (map[string]any, *protocol.Error) {
-	if _, ok := GetMethod(method); !ok {
-		return nil, protocol.MethodNotFound(method)
-	}
-	if IsFeatureUnavailable(method) {
-		return nil, protocol.NewError(protocol.KindFeatureUnavailable, "метод недоступен: "+method)
-	}
-	if method == "events.subscribe" {
-		return nil, protocol.InvalidRequest("нужен канал events")
-	}
-	if perr := ValidateParams(method, params); perr != nil {
-		return nil, perr
-	}
-	switch method {
-	case "core.hello":
-		return s.handleHello(params)
-	case "core.health":
-		return s.handleHealth()
-	case "state.get":
-		return s.handleStateGet()
-	case "jobs.list":
-		return s.handleJobsList(params)
-	case "jobs.get":
-		return s.handleJobsGet(params)
-	case "jobs.cancel":
-		return s.handleJobsCancel(params)
-	case "operations.get":
-		return s.handleOperationsGet(params)
-	case "checks.run":
-		return s.handleChecksRun(params)
-	}
-	return nil, protocol.InternalError("обработчик не реализован: " + method)
+	return s.rpcRegistry.Dispatch(context.Background(), method, params)
 }
 
 // handleJobsList — список заданий (internal/kernel/jobs).
