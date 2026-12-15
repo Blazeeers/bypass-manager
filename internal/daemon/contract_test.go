@@ -109,6 +109,7 @@ func TestIncompleteCancellationDoesNotRepeat(t *testing.T) {
 		t.Fatalf("unsafe retry: %v", e)
 	}
 }
+
 // TestAllMethodsReachable — все 29 методов контракта достижимы единственным
 // путём диспетчеризации (rpc.Registry): ни METHOD_NOT_FOUND, ни
 // «обработчик не реализован» (Q4-G01).

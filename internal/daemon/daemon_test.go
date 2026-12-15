@@ -71,7 +71,7 @@ func TestValidateParams(t *testing.T) {
 func TestCapabilitiesFor(t *testing.T) {
 	// Доступные возможности (FEATURE_UNAVAILABLE не объявляются — фаза H).
 	caps := CapabilitiesFor("core")
-	want := []string{"checks", "events", "jobs", "state.read"}
+	want := []string{"checks", "events", "jobs", "settings", "state.read"}
 	if len(caps) != len(want) {
 		t.Fatalf("capabilities = %v, хотим %v", caps, want)
 	}
