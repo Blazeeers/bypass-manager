@@ -1,6 +1,12 @@
 # Очередь работ для Go-migration
 
-[План по фазам](../GO-PLAN.md) · [Контракт API](../api.md) · [Матрица сценариев](../../contracts/parity.tsv) · [Журнал Qwen4](QWEN4-PLAN.md) · [Журнал Qwen4-Finish](QWEN4-FINISH.md) · [Задачи](tasks.tsv) · [План DeepSeek](DEEPSEEK-PLAN.md)
+[План по фазам](../GO-PLAN.md) · [Контракт API](../api.md) · [Матрица сценариев](../../contracts/parity.tsv) · [Журнал Qwen4](QWEN4-PLAN.md) · [Журнал Qwen4-Finish](QWEN4-FINISH.md) · [Задачи](tasks.tsv) · [План DeepSeek](DEEPSEEK-PLAN.md) · [План выпуска Qwen](QWEN-RELEASE.md)
+
+## Журнал Qwen Release (QR) — текущее состояние
+
+- База — `807ae98673f023382b4c588f247fc2f0753f892e` (origin/Go-migration, совпадает с GitHub). Локальная ветка обновлена `merge --ff-only` с d90c254; неотслеживаемые файлы владельца сохранены без изменений. План — [QWEN-RELEASE.md](QWEN-RELEASE.md), карточки QR00…QR17 добавлены в [tasks.tsv](tasks.tsv) без изменения прежних строк.
+- Стенды: Omarchy — существующий стенд `D:\bypass-vm-stand` (вне Git), VM `omarchy-live`, образ Omarchy 4.6.1 (live, не пересоздаётся); Windows — физический ПК владельца (лаборатория W0 в `%LocalAppData%\bypass-manager-lab\<run-id>`, вне Git). Текущая задача: QR00/QR01 и базовый прогон, затем QR03.
+- Точка возобновления: базовый прогон из корня чистой копии (см. раздел «Базовый прогон» в QWEN-RELEASE.md), результаты — в lab\results и ниже в этом журнале.
 
 ## Журнал DeepSeek (рабочее состояние)
 
