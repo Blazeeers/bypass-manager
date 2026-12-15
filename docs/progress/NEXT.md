@@ -1,6 +1,13 @@
 # Очередь работ для Go-migration
 
-[План по фазам](../GO-PLAN.md) · [Контракт API](../api.md) · [Матрица сценариев](../../contracts/parity.tsv) · [Журнал Qwen4](QWEN4-PLAN.md) · [Журнал Qwen4-Finish](QWEN4-FINISH.md) · [Задачи](tasks.tsv)
+[План по фазам](../GO-PLAN.md) · [Контракт API](../api.md) · [Матрица сценариев](../../contracts/parity.tsv) · [Журнал Qwen4](QWEN4-PLAN.md) · [Журнал Qwen4-Finish](QWEN4-FINISH.md) · [Задачи](tasks.tsv) · [План DeepSeek](DEEPSEEK-PLAN.md)
+
+## Журнал DeepSeek (рабочее состояние)
+
+- База цикла — `a2c817ba89d6f4991f2aa4d1d27b675ba5bf13a9` (origin/Go-migration, совпадает с GitHub). План — [DEEPSEEK-PLAN.md](DEEPSEEK-PLAN.md), карточки DS0-01…DS7-02 добавлены в [tasks.tsv](tasks.tsv) после журнала Qwen без изменения прежних строк.
+- Чистый клон: `C:\Users\Egor Egorov\bypass-manager-deepseek` (прежний каталог с чужими неотслеживаемыми файлами не тронут).
+- Стенд: на хосте нет доступного гипервизора (ни Hyper-V/VirtualBox/VMware, ни WSL), запрос Hyper-V требует повышения прав. Гостевые проверки заблокированы; DS0-03 и зависящие от VM карточки сохраняют отдельные отметки Windows/Linux.
+- Контур A на a2c817b (Windows, Go 1.27.4, CGO выключен): vet, build, devcheck arch/contracts/parity/smoke, unit-тесты (включая TestReview/TestImport/TestReconcileFailure ×3) и integration-тесты — успешно. `gofmt -l .` помечает все 177 файлов только из-за CRLF рабочего дерева (autocrlf=true); формат проверяется Linux CI.
 
 ## После проверки d90c254
 

@@ -98,3 +98,40 @@ F7-01	VERIFIED	8d5e41468161d25775648728820688f1df53995c	linux;windows	tests/inte
 F7-02	VERIFIED	8d5e41468161d25775648728820688f1df53995c	linux;windows	docs/api.md; docs/architecture.md; README.md	GUI function path table; docs vs actual installed responses	GUI path table in api.md (action->API->capability->expect->event->error->recovery); OS diffs noted; ownership/endpoint/token/version/reconnect documented	-	F8-01
 F8-01	VERIFIED	8d5e41468161d25775648728820688f1df53995c	linux;windows	docs/progress; contracts/parity.tsv	clean checkout rerun; no secrets/binaries/logs in index	clean clone ac7637c: gofmt/vet/devcheck/build/test/integration green; index clean (248 files, no secrets/binaries/artifacts); VM trials BLOCKED	-	F8-02
 F8-02	VERIFIED	8d5e41468161d25775648728820688f1df53995c	linux;windows	docs/progress/READINESS.md; docs/progress/NEXT.md; docs/progress/CORE-ACCEPTANCE.md	three decisions: prototypes/integration/release	READINESS/NEXT/CORE-ACCEPTANCE/parity updated; three decisions: prototypes OK, working-API integration NOT READY, public release NOT READY	-	-
+DS0-01	ACTIVE	a2c817ba89d6f4991f2aa4d1d27b675ba5bf13a9	linux;windows	docs/progress/DEEPSEEK-PLAN.md; docs/progress/tasks.tsv; docs/progress/NEXT.md	sync SHA vs origin; a2c817b ancestor; contour A (unit, integration, devcheck, vet, build)	clean clone a2c817b; unit+integration green; race via CI; stand unavailable (no hypervisor)	-	DS0-02
+DS0-02	TODO	a2c817ba89d6f4991f2aa4d1d27b675ba5bf13a9	-	-	call graph and parity row audit	-	-	DS0-03
+DS0-03	BLOCKED	a2c817ba89d6f4991f2aa4d1d27b675ba5bf13a9	linux;windows	docs; tests/system	stand config outside Git; controller guard checks	no hypervisor tooling on host (no Hyper-V/VBox/VMware/WSL); stand unavailable	need hypervisor+guest IDs+snapshot names from owner	DS1-01
+DS1-01	TODO	a2c817ba89d6f4991f2aa4d1d27b675ba5bf13a9	-	-	profile format and public IPC entry	-	-	DS1-02
+DS1-02	TODO	a2c817ba89d6f4991f2aa4d1d27b675ba5bf13a9	-	-	verifiable import plan	-	-	DS1-03
+DS1-03	TODO	a2c817ba89d6f4991f2aa4d1d27b675ba5bf13a9	-	-	real import transaction	-	-	DS1-04
+DS1-04	TODO	a2c817ba89d6f4991f2aa4d1d27b675ba5bf13a9	-	-	reversible export	-	-	DS1-05
+DS1-05	TODO	a2c817ba89d6f4991f2aa4d1d27b675ba5bf13a9	-	-	confirmed profile return	-	-	DS2-01
+DS2-01	TODO	a2c817ba89d6f4991f2aa4d1d27b675ba5bf13a9	-	-	catalog update via API	-	-	DS2-02
+DS2-02	TODO	a2c817ba89d6f4991f2aa4d1d27b675ba5bf13a9	-	-	whole-profile apply	-	-	DS2-03
+DS2-03	TODO	a2c817ba89d6f4991f2aa4d1d27b675ba5bf13a9	-	-	node switch with rev checks	-	-	DS2-04
+DS2-04	TODO	a2c817ba89d6f4991f2aa4d1d27b675ba5bf13a9	-	-	parity gap closure	-	-	DS3-01
+DS3-01	TODO	a2c817ba89d6f4991f2aa4d1d27b675ba5bf13a9	-	-	resource ownership	-	-	DS3-02
+DS3-02	TODO	a2c817ba89d6f4991f2aa4d1d27b675ba5bf13a9	-	-	bind real platform impls	-	-	DS3-03
+DS3-03	TODO	a2c817ba89d6f4991f2aa4d1d27b675ba5bf13a9	-	-	Linux/Omarchy adapter	-	-	DS3-04
+DS3-04	TODO	a2c817ba89d6f4991f2aa4d1d27b675ba5bf13a9	-	-	Windows adapter	-	-	DS3-05
+DS3-05	TODO	a2c817ba89d6f4991f2aa4d1d27b675ba5bf13a9	-	-	return after partial failure	-	-	DS4-01
+DS4-01	TODO	a2c817ba89d6f4991f2aa4d1d27b675ba5bf13a9	-	-	session readiness kinds	-	-	DS4-02
+DS4-02	TODO	a2c817ba89d6f4991f2aa4d1d27b675ba5bf13a9	-	-	confirmed start	-	-	DS4-03
+DS4-03	TODO	a2c817ba89d6f4991f2aa4d1d27b675ba5bf13a9	-	-	stop/restart/switch	-	-	DS4-04
+DS4-04	TODO	a2c817ba89d6f4991f2aa4d1d27b675ba5bf13a9	-	-	panic.disable_all	-	-	DS4-05
+DS4-05	TODO	a2c817ba89d6f4991f2aa4d1d27b675ba5bf13a9	-	-	crash recovery reconcile	-	-	DS5-01
+DS5-01	TODO	a2c817ba89d6f4991f2aa4d1d27b675ba5bf13a9	-	-	single updater owner	-	-	DS5-02
+DS5-02	TODO	a2c817ba89d6f4991f2aa4d1d27b675ba5bf13a9	-	-	reproducible packages A/B/C	-	-	DS5-03
+DS5-03	TODO	a2c817ba89d6f4991f2aa4d1d27b675ba5bf13a9	-	-	verify package bytes	-	-	DS5-04
+DS5-04	TODO	a2c817ba89d6f4991f2aa4d1d27b675ba5bf13a9	-	-	maintenance transaction	-	-	DS5-05
+DS5-05	TODO	a2c817ba89d6f4991f2aa4d1d27b675ba5bf13a9	-	-	install B over A	-	-	DS5-06
+DS5-06	TODO	a2c817ba89d6f4991f2aa4d1d27b675ba5bf13a9	-	-	rollback and run A	-	-	DS5-07
+DS5-07	TODO	a2c817ba89d6f4991f2aa4d1d27b675ba5bf13a9	-	-	interrupt phases	-	-	DS5-08
+DS5-08	TODO	a2c817ba89d6f4991f2aa4d1d27b675ba5bf13a9	-	-	schedule and maintenance	-	-	DS6-01
+DS6-01	TODO	a2c817ba89d6f4991f2aa4d1d27b675ba5bf13a9	-	-	VM scenario controller	-	-	DS6-02
+DS6-02	TODO	a2c817ba89d6f4991f2aa4d1d27b675ba5bf13a9	-	-	client boundary	-	-	DS6-03
+DS6-03	TODO	a2c817ba89d6f4991f2aa4d1d27b675ba5bf13a9	-	-	verify system effects	-	-	DS6-04
+DS6-04	TODO	a2c817ba89d6f4991f2aa4d1d27b675ba5bf13a9	-	-	long run	-	-	DS6-05
+DS6-05	TODO	a2c817ba89d6f4991f2aa4d1d27b675ba5bf13a9	-	-	performance	-	-	DS7-01
+DS7-01	TODO	a2c817ba89d6f4991f2aa4d1d27b675ba5bf13a9	-	-	clean install	-	-	DS7-02
+DS7-02	TODO	a2c817ba89d6f4991f2aa4d1d27b675ba5bf13a9	-	-	hand result to owner	-	-	-
