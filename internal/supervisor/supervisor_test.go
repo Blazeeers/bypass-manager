@@ -186,8 +186,13 @@ func TestSupervisor_SpawnErrorExhausts(t *testing.T) {
 }
 
 // Ручная остановка (Halt, Q4-H05): автоперезапуск исключён, итог штатный.
+// Бюджет заведомо велик: при MaxRestarts=2 надзор успевает завершиться
+// с ErrBudget раньше вызова Halt на загруженном раннере (гонка CI,
+// Go CI #49559838546 windows-latest).
 func TestSupervisor_HaltStopsRestarts(t *testing.T) {
-	s := New(fastConfig(), func(context.Context) (Handle, error) { return crashHandle(), nil })
+	cfg := fastConfig()
+	cfg.MaxRestarts = 1000
+	s := New(cfg, func(context.Context) (Handle, error) { return crashHandle(), nil })
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
