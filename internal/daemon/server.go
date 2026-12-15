@@ -307,15 +307,40 @@ func (s *Server) Start() error {
 	s.tr = tr
 	if s.updaterOnly {
 		go s.runSchedule()
-	} else if err := s.startSupervisor(); err != nil {
-		s.tr = nil
-		tr.Stop()
-		lock.Release()
-		return err
+	} else {
+		if err := s.startSupervisor(); err != nil {
+			s.tr = nil
+			tr.Stop()
+			lock.Release()
+			return err
+		}
+		s.reconcileConnectionStatus()
 	}
 	s.acceptDone = make(chan struct{})
 	go s.acceptLoop(tr, lock)
 	return nil
+}
+
+// reconcileConnectionStatus — безопасное продолжение после перезапуска
+// (F4-06): сеанс не пережил перезапуск демона (worker — дочерний процесс
+// прежнего экземпляра), сохранённый running устарел. Сбрасываем в stopped;
+// новый worker поднимает надзор. Сироты прежнего поколения автоматически не
+// удаляются (требуют проверки на ОС — VM): непроверенная очистка запрещена.
+func (s *Server) reconcileConnectionStatus() {
+	st, err := s.store.Load()
+	if err != nil {
+		return
+	}
+	if connStatus(st) != "running" {
+		return
+	}
+	if _, err := s.store.Save(func(st2 *storage.State) { setConnStatus(st2, "stopped") }); err != nil {
+		return
+	}
+	s.emit(observability.Event{
+		OperationID: "connection-reconcile", ModuleID: "daemon", Generation: 1,
+		ResultCode: observability.CodeOK,
+	}, "connection.status_reset_after_restart")
 }
 
 // startSupervisor запускает надзор worker'а: по умолчанию — worker-роль

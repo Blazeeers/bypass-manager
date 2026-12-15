@@ -99,6 +99,71 @@ func TestConnectionSelectStaleRevisionsSeparate(t *testing.T) {
 	}
 }
 
+// F4-04: изменение только имени узла в каталоге — не переключение:
+// active_node сохраняется; устаревший выбор отклоняется до действия.
+func TestCatalogRenameNotSwitch(t *testing.T) {
+	s, err := NewServer(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, e := s.dispatch("settings.patch", map[string]any{
+		"operation_id":        "op-seed-rename",
+		"patch":               map[string]any{"catalog": map[string]any{"rev": json.Number("1"), "nodes": []any{map[string]any{"id": "n1", "name": "Old Name"}}}},
+		"expected_config_rev": json.Number("0"),
+	}); e != nil {
+		t.Fatal(e)
+	}
+	nodes, e := s.dispatch("connection.nodes", nil)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e := s.dispatch("connection.select", map[string]any{
+		"operation_id":        "op-sel-rename",
+		"node_id":             "n1",
+		"expected_config_rev": json.Number(fmtRev(revOf(t, nodes))),
+		"catalog_rev":         json.Number("1"),
+	}); e != nil {
+		t.Fatal(e)
+	}
+	// После выбора конфигурационная ревизия выросла — перечитываем.
+	nodes, e = s.dispatch("connection.nodes", nil)
+	if e != nil {
+		t.Fatal(e)
+	}
+	// Переименование узла (тот же id) при новой ревизии каталога.
+	if _, e := s.dispatch("settings.patch", map[string]any{
+		"operation_id":        "op-rename",
+		"patch":               map[string]any{"catalog": map[string]any{"rev": json.Number("2"), "nodes": []any{map[string]any{"id": "n1", "name": "New Name"}}}},
+		"expected_config_rev": json.Number(fmtRev(revOf(t, nodes))),
+	}); e != nil {
+		t.Fatal(e)
+	}
+	nodes, e = s.dispatch("connection.nodes", nil)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if nodes["active_node"] != "n1" {
+		t.Errorf("active_node = %v, хотим n1 (переименование — не переключение)", nodes["active_node"])
+	}
+	list, _ := nodes["nodes"].([]any)
+	if len(list) != 1 {
+		t.Fatalf("узлов = %d", len(list))
+	}
+	obj, _ := list[0].(map[string]any)
+	if obj["name"] != "New Name" {
+		t.Errorf("имя не обновлено: %v", obj["name"])
+	}
+	// Устаревший выбор (catalog_rev=1) отклоняется до действия.
+	if _, e := s.dispatch("connection.select", map[string]any{
+		"operation_id":        "op-sel-stale",
+		"node_id":             "n1",
+		"expected_config_rev": json.Number(fmtRev(revOf(t, nodes))),
+		"catalog_rev":         json.Number("1"),
+	}); e == nil || e.Kind != protocol.KindStaleRevision {
+		t.Errorf("устаревший выбор = %v, хотим STALE_REVISION", e)
+	}
+}
+
 // F2-06: имена узлов, похожие на правила групп N09 (b1/b10/b100), — каталог
 // плоский: правила групп применяются только к маршрутам (domain/routes,
 // TestN09_GroupNodeSelection); выбор узла не затрагивает групповую логику.
