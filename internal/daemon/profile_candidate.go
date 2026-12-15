@@ -81,21 +81,27 @@ func promotePendingProfile(st *storage.State) {
 
 // saveSessionStart — переход в starting с применением отложенного профиля.
 func (s *Server) saveSessionStart() (*storage.State, error) {
-	var terr error
-	saved, err := s.store.Save(func(st2 *storage.State) {
-		terr = transitionSession(st2, SessionStarting, ObsPending)
-		if terr == nil {
-			promotePendingProfile(st2)
-			promotePendingNode(st2)
+	return s.store.Update(func(st *storage.State) (bool, error) {
+		if err := transitionSession(st, SessionStarting, ObsPending); err != nil {
+			return false, err
 		}
+		promotePendingProfile(st)
+		promotePendingNode(st)
+		return true, nil
 	})
-	if terr != nil {
-		return nil, terr
+}
+
+// Если отложенный узел исчез, сохраняем работающий выбор при наличии его в каталоге.
+func restorePendingSelection(data map[string]any, nodes []any) {
+	pending, _ := data["pending_node"].(string)
+	if pending == "" || catalogHasNode(nodes, pending) {
+		return
 	}
-	if err != nil {
-		return nil, err
+	applied, _ := data["applied_node"].(string)
+	if catalogHasNode(nodes, applied) {
+		data["active_node"] = applied
 	}
-	return saved, nil
+	delete(data, "pending_node")
 }
 
 // promotePendingNode применяет выбранный узел к новому поколению сеанса
@@ -108,14 +114,11 @@ func promotePendingNode(st *storage.State) {
 	if catalog != nil {
 		nodes, _ = catalog["nodes"].([]any)
 	}
+	restorePendingSelection(st.Data, nodes)
 	applied, _ := st.Data["applied_node"].(string)
 	pending, _ := st.Data["pending_node"].(string)
 	if pending != "" {
-		if catalogHasNode(nodes, pending) {
-			st.Data["applied_node"] = pending
-		} else if applied != "" && catalogHasNode(nodes, applied) {
-			st.Data["active_node"] = applied
-		}
+		st.Data["applied_node"] = pending
 		delete(st.Data, "pending_node")
 		return
 	}

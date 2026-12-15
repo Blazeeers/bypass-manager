@@ -119,17 +119,10 @@ func transitionSession(st *storage.State, to, observation string) error {
 
 // saveSessionTransition сохраняет переход как новую ревизию настроек.
 func (s *Server) saveSessionTransition(to, observation string) (*storage.State, error) {
-	var terr error
-	saved, err := s.store.Save(func(st2 *storage.State) {
-		terr = transitionSession(st2, to, observation)
+	return s.store.Update(func(st *storage.State) (bool, error) {
+		err := transitionSession(st, to, observation)
+		return err == nil, err
 	})
-	if terr != nil {
-		return nil, terr
-	}
-	if err != nil {
-		return nil, err
-	}
-	return saved, nil
 }
 
 // effectiveSession — наблюдаемое состояние сеанса. Сохранённый running без

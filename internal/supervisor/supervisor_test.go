@@ -235,3 +235,30 @@ func TestStablePeriodResetsBudget(t *testing.T) {
 		t.Fatal("reset twice")
 	}
 }
+
+func TestCancelDuringBackoff(t *testing.T) {
+	cfg := fastConfig()
+	cfg.BaseDelay = time.Minute
+	cfg.MaxDelay = time.Minute
+	s := New(cfg, func(context.Context) (Handle, error) { return nil, errors.New("spawn failed") })
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- s.Run(ctx) }()
+	deadline := time.Now().Add(2 * time.Second)
+	for s.Attempts() == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("no restart attempt")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("shutdown blocked in backoff")
+	}
+}

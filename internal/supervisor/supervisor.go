@@ -52,6 +52,7 @@ func (s State) String() string {
 // перезапуска за минуту с увеличением задержки).
 type Config struct {
 	ModuleID     string
+	OnReady      func()        // Вызывается синхронно перед публикацией StateRunning.
 	ReadyTimeout time.Duration // предел готовности worker'а
 	MaxRestarts  int           // бюджет перезапусков в окне
 	Window       time.Duration // окно бюджета
@@ -196,7 +197,7 @@ func (s *Supervisor) Run(ctx context.Context) error {
 			}
 			if err := s.sleepBackoff(ctx); err != nil {
 				s.setState(StateStopped)
-				if errors.Is(err, errHalt) {
+				if errors.Is(err, errHalt) || ctx.Err() != nil {
 					return nil
 				}
 				return err
@@ -220,6 +221,9 @@ func (s *Supervisor) Run(ctx context.Context) error {
 			stopWorker(h, waitCh)
 		case <-h.Ready():
 			s.markReady()
+			if s.cfg.OnReady != nil {
+				s.cfg.OnReady()
+			}
 			s.setState(StateRunning)
 			if restarting != nil {
 				restarting <- nil
@@ -253,7 +257,7 @@ func (s *Supervisor) Run(ctx context.Context) error {
 		}
 		if err := s.sleepBackoff(ctx); err != nil {
 			s.setState(StateStopped)
-			if errors.Is(err, errHalt) {
+			if errors.Is(err, errHalt) || ctx.Err() != nil {
 				return nil
 			}
 			return err

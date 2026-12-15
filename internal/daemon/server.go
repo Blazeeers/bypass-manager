@@ -396,7 +396,7 @@ func (s *Server) reconcileConnectionStatus() error {
 	changed := false
 	_, err := s.store.Update(func(st *storage.State) (bool, error) {
 		switch connStatus(st) {
-		case SessionRunning, SessionRecovery:
+		case SessionRunning:
 			if terr := transitionSession(st, SessionStopped, ObsStartupReconcile); terr != nil {
 				return false, terr
 			}
@@ -435,16 +435,10 @@ func (s *Server) startSupervisor() error {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s.supCancel = cancel
-	// Каждый запуск надзора оборачивается наблюдателем готовности: счётчик
-	// workerGen растёт, когда конкретный handle сообщил Ready.
-	tracked := func(spawnCtx context.Context) (supervisor.Handle, error) {
-		h, err := spawn(spawnCtx)
-		if err != nil {
-			return nil, err
-		}
-		return &observedHandle{Handle: h, onReady: func() { s.workerGen.Add(1) }}, nil
-	}
-	s.supervisor = supervisor.New(supervisor.Config{ModuleID: "worker"}, tracked)
+	s.supervisor = supervisor.New(supervisor.Config{
+		ModuleID: "worker",
+		OnReady:  func() { s.workerGen.Add(1) },
+	}, spawn)
 	s.supDone = make(chan struct{})
 	go func() {
 		defer close(s.supDone)
@@ -886,22 +880,6 @@ func (s *Server) handleHello(params map[string]any) (map[string]any, *protocol.E
 		"capabilities":    caps,
 		"mode":            "ready",
 	}, nil
-}
-
-// observedHandle — обёртка handle надзора, отмечающая наблюдённый Ready.
-type observedHandle struct {
-	supervisor.Handle
-	once    sync.Once
-	onReady func()
-}
-
-func (o *observedHandle) Ready() <-chan struct{} {
-	ch := o.Handle.Ready()
-	go func() {
-		<-ch
-		o.once.Do(o.onReady)
-	}()
-	return ch
 }
 
 func (s *Server) handleHealth() (map[string]any, *protocol.Error) {

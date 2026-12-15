@@ -53,8 +53,16 @@ func readCatalogSource(ctx context.Context, path string) ([]byte, error) {
 			return nil, ctx.Err()
 		default:
 		}
+		if info, err := os.Stat(path); err == nil && !info.Mode().IsRegular() {
+			return nil, errors.New("источник каталога должен быть обычным файлом")
+		}
 		f, err := os.Open(path)
 		if err == nil {
+			info, statErr := f.Stat()
+			if statErr != nil || !info.Mode().IsRegular() {
+				f.Close()
+				return nil, errors.New("источник каталога недоступен или не является обычным файлом")
+			}
 			raw, rerr := io.ReadAll(io.LimitReader(f, catalogSourceLimit+1))
 			f.Close()
 			if rerr != nil {
@@ -78,6 +86,37 @@ func readCatalogSource(ctx context.Context, path string) ([]byte, error) {
 	return nil, fmt.Errorf("источник каталога недоступен: %v", lastErr)
 }
 
+// Файловая система может не прервать Open/Read по контексту. Ограничиваем
+// число таких чтений даже после завершения заданий. Читатель не пишет в Store.
+var catalogReaders = make(chan struct{}, 4)
+
+func readCatalogWithin(ctx context.Context, read func(context.Context, string) ([]byte, error), source string) ([]byte, error) {
+	select {
+	case catalogReaders <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	type reply struct {
+		raw []byte
+		err error
+	}
+	done := make(chan reply, 1)
+	go func() {
+		defer func() { <-catalogReaders }()
+		raw, err := read(ctx, source)
+		done <- reply{raw, err}
+	}()
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case r := <-done:
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return r.raw, r.err
+	}
+}
+
 // parseCatalogCandidate — строгий разбор и проверка всего кандидата: только
 // известные поля, неотрицательный rev, 1..500 узлов, непустые уникальные id,
 // строковые значения. Текст ошибки не содержит значений из источника.
@@ -88,7 +127,7 @@ func parseCatalogCandidate(raw []byte) (catalogSource, error) {
 	if err := dec.Decode(&cand); err != nil {
 		return cand, fmt.Errorf("некорректный JSON источника каталога: %v", sanitizeCatalogErr(err))
 	}
-	if dec.More() {
+	if err := dec.Decode(new(json.RawMessage)); err != io.EOF {
 		return cand, fmt.Errorf("источник каталога содержит лишние данные")
 	}
 	if cand.Rev < 0 {
@@ -177,7 +216,7 @@ func (s *Server) handleCatalogUpdate(params map[string]any) (map[string]any, *pr
 	jobID, serr := s.jobsQueue.SubmitPrepared("catalog", func() error { return s.journal.Append(entry) }, func(ctx context.Context, j *jobs.Job) error {
 		jctx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
-		raw, err := readFn(jctx, source)
+		raw, err := readCatalogWithin(jctx, readFn, source)
 		if err != nil {
 			if errors.Is(err, context.DeadlineExceeded) {
 				return errCatalogTimeout
@@ -207,6 +246,9 @@ func (s *Server) handleCatalogUpdate(params map[string]any) (map[string]any, *pr
 		var cleared bool
 		var updateErr error
 		j.ReportProgress(50, 100)
+		// Сериализуем замену с синхронными операциями, включая settings.patch.
+		s.operationMu.Lock()
+		defer s.operationMu.Unlock()
 		saved, updateErr = s.store.Update(func(st2 *storage.State) (bool, error) {
 			if activeUpdateTransaction(st2) != nil {
 				return false, errCatalogUpdate
@@ -214,6 +256,10 @@ func (s *Server) handleCatalogUpdate(params map[string]any) (map[string]any, *pr
 			if int64(st2.Revision) != expected {
 				return false, errCatalogStale
 			}
+			if err := j.BeginCommit(jctx); err != nil {
+				return false, err
+			}
+			restorePendingSelection(st2.Data, nodesAny)
 			st2.Data["catalog"] = map[string]any{"rev": cand.Rev, "nodes": nodesAny}
 			if active, _ := st2.Data["active_node"].(string); active != "" && !ids[active] {
 				delete(st2.Data, "active_node")
@@ -229,6 +275,8 @@ func (s *Server) handleCatalogUpdate(params map[string]any) (map[string]any, *pr
 		})
 		if updateErr != nil {
 			switch {
+			case errors.Is(updateErr, context.DeadlineExceeded):
+				return errCatalogTimeout
 			case errors.Is(updateErr, errCatalogStale):
 				return fmt.Errorf("устаревший план: ревизия настройки изменилась до замены каталога (ожидалась %d)", expected)
 			case errors.Is(updateErr, errCatalogUpdate):

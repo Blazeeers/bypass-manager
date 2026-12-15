@@ -95,6 +95,10 @@ func (s *Server) handleSettingsPatch(params map[string]any) (map[string]any, *pr
 	for k, v := range patch {
 		data[k] = v
 	}
+	if catalog, ok := patch["catalog"].(map[string]any); ok {
+		nodes, _ := catalog["nodes"].([]any)
+		restorePendingSelection(data, nodes)
+	}
 	saved, err := s.store.Save(func(st2 *storage.State) { st2.Data = data })
 	if err != nil {
 		return nil, protocol.InternalError("запись настроек")

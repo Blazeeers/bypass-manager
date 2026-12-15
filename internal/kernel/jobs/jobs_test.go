@@ -364,3 +364,37 @@ func waitForJob(t *testing.T, q *Queue, id string) (State, map[string]any, error
 		time.Sleep(time.Millisecond)
 	}
 }
+
+func TestBeginCommitAgainstCancel(t *testing.T) {
+	for _, cancelFirst := range []bool{true, false} {
+		q := newTestQueue()
+		entered := make(chan *Job, 1)
+		release := make(chan struct{})
+		id, err := q.Submit("catalog", func(ctx context.Context, j *Job) error {
+			entered <- j
+			<-release
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		j := <-entered
+		if cancelFirst {
+			if err := q.Cancel(id); err != nil {
+				t.Error(err)
+			}
+			if err := j.BeginCommit(j.ctx); !errors.Is(err, context.Canceled) {
+				t.Errorf("commit after cancel: %v", err)
+			}
+		} else {
+			if err := j.BeginCommit(j.ctx); err != nil {
+				t.Error(err)
+			}
+			if err := q.Cancel(id); !errors.Is(err, ErrIrreversible) {
+				t.Errorf("cancel after commit: %v", err)
+			}
+		}
+		close(release)
+		waitFor(t, j, time.Second)
+	}
+}

@@ -116,7 +116,7 @@ func (s *Server) handleConnectionStart(params map[string]any) (map[string]any, *
 		return nil, protocol.InternalError("запись старта")
 	}
 	// Подтверждение: worker наблюдаемо готов (Ready после намерения).
-	if !s.waitWorkerReady(before, sessionConfirmTimeout) {
+	if err := s.supervisor.Restart(); err != nil || !s.waitWorkerReady(before+1, sessionConfirmTimeout) {
 		degraded, derr := s.saveSessionTransition(SessionDegraded, ObsWorkerUnavailable)
 		if derr != nil {
 			return nil, protocol.NewError(protocol.KindOutcomeUnknown, "итог старта требует сверки")
@@ -171,8 +171,8 @@ func (s *Server) handleConnectionStop(params map[string]any) (map[string]any, *p
 	}
 	current := normalizeSessionState(connStatus(st))
 	if current == SessionStopped || current == SessionStopping {
-		// Остановка уже выполненная: повтор безопасен, второй остановки нет.
-		return s.recordUnchanged(id, "connection.stop", digest, SessionStopped, st.Revision)
+		// Повторная команда не завершает незаконченный переход.
+		return s.recordUnchanged(id, "connection.stop", digest, current, st.Revision)
 	}
 	entry := map[string]any{"operation_id": id, "method": "connection.stop", "digest": digest, "status": "pending"}
 	if err := s.journal.Append(entry); err != nil {

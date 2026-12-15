@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 // State — состояние задания.
@@ -96,6 +97,23 @@ func (j *Job) ReportProgress(done, total int) {
 	if j.progress != nil {
 		j.progress(j.ID, done, total)
 	}
+}
+
+// BeginCommit атомарно решает гонку с Queue.Cancel. Контекст включает срок задания.
+func (j *Job) BeginCommit(ctx context.Context) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if err := j.ctx.Err(); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+		return context.DeadlineExceeded
+	}
+	j.irreversible = true
+	return nil
 }
 
 // MarkIrreversible помечает: точка необратимости пройдена (отмена невозможна,
