@@ -6,6 +6,11 @@
 // тот же результат (новые ключи не переписываются, старые — игнорируются).
 package migration
 
+import (
+	"reflect"
+	"sort"
+)
+
 // ApplyIdempotent — применить миграцию к конфигу (old → new), идемпотентно.
 // Переносит задокументированные старые ключи в новые:
 //   - auto_update_components → правило §12.1 (MigrateAutoUpdate);
@@ -85,6 +90,41 @@ func IsMigrated(cfg map[string]any) bool {
 // auto_update_components сюда не входит: он есть и в старой схеме, его
 // наличие не признак новых данных.
 var newKeys = []string{"blocked_list_enabled", "theme_mode"}
+
+// MigrationReport — отчёт анализа (Q4-P06): изменения, заметки и риск
+// возврата. Запись профиля не выполняется.
+type MigrationReport struct {
+	Changes []string `json:"changes"` // добавленные/удалённые/изменённые ключи
+	Notes   []string `json:"notes"`   // что переносится
+	Risk    string   `json:"risk"`    // политика возврата
+	Allowed bool     `json:"rollback_allowed"`
+}
+
+// Analyze — режим анализа: что миграция изменила бы и какие риски несёт.
+// Профиль не изменяется (вход не копируется наружу и не мутируется).
+func Analyze(cfg map[string]any, alreadyMigrated bool) MigrationReport {
+	report := MigrationReport{}
+	report.Notes = MigrateNotes(cfg)
+	migrated := ApplyIdempotent(cfg, alreadyMigrated)
+	for key, value := range migrated {
+		old, ok := cfg[key]
+		if !ok {
+			report.Changes = append(report.Changes, "добавлен: "+key)
+			continue
+		}
+		if !reflect.DeepEqual(old, value) {
+			report.Changes = append(report.Changes, "изменён: "+key)
+		}
+	}
+	for key := range cfg {
+		if _, ok := migrated[key]; !ok {
+			report.Changes = append(report.Changes, "удалён: "+key)
+		}
+	}
+	sort.Strings(report.Changes)
+	report.Allowed, report.Risk = RollbackPolicy(cfg)
+	return report
+}
 
 // RollbackPolicy — политика возврата §3.3 (GO-PLAN): после открытия записи
 // возврат разрешён только при совместимой схеме или проверенном обратном
