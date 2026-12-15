@@ -155,6 +155,47 @@ func TestDaemonStorageComposition(t *testing.T) {
 	_ = st
 }
 
+// TestDaemonRestartPersistence — перезапуск демона: состояние переживает
+// остановку (JSON-стор), instance_id новый, профиль тот же.
+func TestDaemonRestartPersistence(t *testing.T) {
+	dir := t.TempDir()
+	srv1, err := daemon.NewServer(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := srv1.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv1.Store().Save(func(st *storage.State) {
+		st.Data["persisted"] = "after-first-run"
+	}); err != nil {
+		t.Fatal(err)
+	}
+	id1 := srv1.InstanceID()
+	srv1.Stop()
+
+	srv2, err := daemon.NewServer(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := srv2.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer srv2.Stop()
+	if srv2.InstanceID() == id1 {
+		t.Error("instance_id должен быть новым после перезапуска")
+	}
+	c := dial(t, dir)
+	got, perr := c.Call("state.get", nil)
+	if perr != nil {
+		t.Fatalf("state.get после перезапуска: %v", perr)
+	}
+	data, _ := got["data"].(map[string]any)
+	if data["persisted"] != "after-first-run" {
+		t.Errorf("состояние не пережило перезапуск: %v", got["data"])
+	}
+}
+
 // TestSDKDaemonDown — клиент при недоступном демоне: связная ошибка,
 // без висящих запросов (SDK повторяет идемпотентные и сдаётся).
 func TestSDKDaemonDown(t *testing.T) {
