@@ -5,9 +5,9 @@
 ## Журнал QWEN-RECOVERY (R00–R12) — текущее состояние
 
 - План — [QWEN-RECOVERY.md](QWEN-RECOVERY.md); регрессионные тесты аудита — [internal/daemon/qr_review_20474fe_test.go](../../internal/daemon/qr_review_20474fe_test.go) (хеш `97d14fb7…` сверен). База `20474fe` = origin/Go-migration (2026-12-16), ancestry подтверждён, неотслеживаемые файлы владельца сохранены.
-- R00–R08 (код) закрыты: все шесть регрессионных сценариев аудита PASS; ./internal/daemon, ./..., integration, devcheck green (Windows-ПК, локально). Коммиты: f2b39c8 (R00), ce1f308 (R01-win), e3e57cc (R02/R03), 2efd366 (R04/R05), 9b7da9d (R06), 40e3624 (R07), 9c2eeb3 (R08), b22aea7 (R01-omarchy). Публикации нет (локальные коммиты; разрешение владельца не запрашивалось).
-- Контроллеры испытаний: windows.ps1 selftest PASS на ПК; omarchy.sh selftest PASS в Git Bash (backend-режим). Реальный режим gsettings/.desktop — гостевой Omarchy (R09).
-- Точка возобновления: R09 (стенды), R10 (parity/рабочий сеанс), R11 (выпускные испытания), R12 (журнал/решение). Команды проверки: `go test -count=1 -run '^TestAudit' ./internal/daemon`; `pwsh -File tools/lab/windows.ps1 selftest`; `bash tools/lab/omarchy.sh selftest`.
+- R00–R08 (код) закрыты: все шесть регрессионных сценариев аудита PASS; ./internal/daemon, ./..., integration, devcheck green (Windows-ПК, локально). Коммиты: f2b39c8 (R00), ce1f308 (R01-win), e3e57cc (R02/R03), 2efd366 (R04/R05), 9b7da9d (R06), 40e3624 (R07), 9c2eeb3 (R08), b22aea7 (R01-omarchy), 0cdfb0d/92eefbb/d78f7e4 (R12), 9a83775 (R01/R09 правки по гостю). Публикации нет (локальные коммиты; разрешение владельца не запрашивалось).
+- Контроллеры испытаний: windows.ps1 selftest PASS на ПК; omarchy.sh selftest PASS в Git Bash и в гостевом Omarchy; реальный цикл gsettings/.desktop в госте PASS (verify подтвердил возврат; VM остановлена).
+- Точка возобновления: R09 остаток (W0 длительные прогоны; W1/W2 и живой tun_create — согласие владельца; постоянный диск Omarchy — решение владельца), R10 (parity/рабочий сеанс), R11 (выпускные испытания), R12 (CORE-ACCEPTANCE). Команды проверки: `go test -count=1 -run '^TestAudit' ./internal/daemon`; `pwsh -File tools/lab/windows.ps1 selftest`; `bash tools/lab/omarchy.sh selftest`.
 - W1/W2 и живой tun_create — закрыты до R01/R06–R09 и отдельного согласия владельца.
 
 ## Журнал Qwen Release (QR) — текущее состояние

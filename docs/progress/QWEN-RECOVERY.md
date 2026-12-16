@@ -179,6 +179,18 @@ go test -tags system -count=1 -timeout 5m -v -run '^TestHosted$' ./tests/system
 | 2026-12-16 | R08 | Владение wintun: дескриптор удерживается до подтверждённой остановки, закрытие ровно одно; ADR-021; тесты на фиктивных дескрипторах | см. ниже |
 | 2026-12-16 | R06 | Владение при восстановлении: идентичность процесса в маркере, сигнал только при доказанном владении, маркер не удаляется при недоступном порту | см. ниже |
 | 2026-12-16 | R01 | Omarchy-часть: omarchy.sh переработан (зеркало windows.ps1); selftest PASS в Git Bash (backend-режим) | см. ниже |
+| 2026-12-16 | R09 | Гость Omarchy (OMARCHY 4.6.1 live, QEMU TCG): selftest backend PASS + реальный цикл snapshot→arm→run→restore→verify PASS; состояние гостя возвращено | см. ниже |
+
+### R09 · Гостевой Omarchy (2026-12-16)
+
+Стенд `D:\bypass-vm-stand`, VM `omarchy-live` (live ISO 4.6.1, не пересоздавалась; запущена и остановлена в этом прогоне). Гость: Omarchy 4.6.1 live, пользователь `omarchy` (uid=1000, wheel), сессия wayland, SSH через hostfwd 2223.
+
+- Selftest `omarchy.sh` (backend-режим, запись в ОС не выполнялась): все 8 сценариев PASS.
+- Реальный цикл (gsettings proxy + .desktop): snapshot → arm (сторож PID) → run (живой сервис 127.0.0.1:<порт>, изменения подтверждены повторным чтением) → restore (возврат) → verify (состояние совпадает со снимком, сторож снят) → inspect (чисто: mode=none, autostart absent). Журнал-доказательство: `D:\bypass-vm-stand\results\r09-omarchy-real-cycle-journal.txt` (intent→effect→confirmed→restored по обоим ресурсам).
+- По прогону исправлены дефекты контроллера (коммит `9a83775`): run-id не фиксировался между вызовами; цикл решения читал строку ключей целиком; host/port proxy искались в верхнем уровне схемы (живут в `.http`); run вызывал семантику восстановления для .desktop вместо создания тестового файла.
+- Гостевой прогон не трогал рабочий комплект владельца: изменения только в гостевой live-сессии (ephemeral), возврат подтверждён verify.
+
+Остаётся R09: W0-лаборатория на ПК (длительные прогоны), W1/W2 и живой tun_create — только по согласованию владельца; постоянный тестовый диск Omarchy — решение владельца.
 
 ### R01 · Omarchy-часть (2026-12-16)
 
@@ -301,6 +313,6 @@ go test -tags system -count=1 -timeout 5m -v -run '^TestHosted$' ./tests/system
 
 ## Точка возобновления
 
-R00–R08 (код) закрыты: все шесть аудита PASS; контроллеры испытаний на обеих ОС (selftest PASS в доступных средах: windows.ps1 на ПК, omarchy.sh в Git Bash/backend). Коммиты: f2b39c8 (R00), ce1f308 (R01-win), e3e57cc (R02/R03), 2efd366 (R04/R05), 9b7da9d (R06), 40e3624 (R07), 9c2eeb3 (R08), b22aea7 (R01-omarchy), 0cdfb0d (R12 журнал), 92eefbb (R12 документы/контракт). Финальная верификация (Windows-ПК, локально, без публикации): build+vet+./... — ALL OK; integration ok; TestAudit×3 ok; TestDS×10 ok; devcheck arch/contracts/parity/smoke pass.
+R00–R08 (код) закрыты: все шесть аудита PASS; контроллеры испытаний на обеих ОС (selftest PASS: windows.ps1 на ПК, omarchy.sh в Git Bash и в гостевом Omarchy; реальный цикл gsettings/.desktop в госте PASS, возврат подтверждён). Коммиты: f2b39c8 (R00), ce1f308 (R01-win), e3e57cc (R02/R03), 2efd366 (R04/R05), 9b7da9d (R06), 40e3624 (R07), 9c2eeb3 (R08), b22aea7 (R01-omarchy), 0cdfb0d (R12 журнал), 92eefbb (R12 документы/контракт), d78f7e4 (R12 точка), 9a83775 (R01/R09 правки по гостю). Финальная верификация (Windows-ПК, локально, без публикации): build+vet+./... — ALL OK; integration ok; TestAudit×3 ok; TestDS×10 ok; devcheck arch/contracts/parity/smoke pass.
 
-Далее: R09 (стенды: гостевой Omarchy — реальный режим gsettings/.desktop и selftest backend в госте; W0-лаборатория; W1/W2 — согласие владельца), R10 (parity/рабочий сеанс), R11 (выпускные испытания: 8h-соак, 100 циклов — стенд/окно владельца; race — CI), R12 (CORE-ACCEPTANCE.md — повторная приёмка после R09). Команды проверки: `go test -count=1 -run '^TestAudit' ./internal/daemon`; `pwsh -File tools/lab/windows.ps1 selftest`; `bash tools/lab/omarchy.sh selftest`.
+Далее: R09 остаток (W0-лаборатория длительные прогоны; W1/W2 и живой tun_create — согласие владельца; постоянный диск Omarchy — решение владельца), R10 (parity/рабочий сеанс), R11 (выпускные испытания: 8h-соак, 100 циклов — стенд/окно владельца; race — CI), R12 (CORE-ACCEPTANCE.md — повторная приёмка). Команды проверки: `go test -count=1 -run '^TestAudit' ./internal/daemon`; `pwsh -File tools/lab/windows.ps1 selftest`; `bash tools/lab/omarchy.sh selftest`.
