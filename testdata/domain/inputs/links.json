@@ -1,0 +1,152 @@
+[
+  {
+    "expect": "ok",
+    "format": "vless",
+    "id": "vless-min",
+    "input": "vless://11111111-2222-3333-4444-555555555555@example.invalid:443?encryption=none&security=tls#min"
+  },
+  {
+    "expect": "ok",
+    "format": "vless",
+    "id": "vless-ws",
+    "input": "vless://11111111-2222-3333-4444-555555555555@example.invalid:443?type=ws&security=tls&path=%2Fws&host=cdn.example.invalid&sni=example.invalid&fp=chrome#ws"
+  },
+  {
+    "expect": "ok",
+    "format": "vless",
+    "id": "vless-reality",
+    "input": "vless://11111111-2222-3333-4444-555555555555@example.invalid:443?type=tcp&security=reality&sni=www.example.invalid&fp=chrome&pbk=TESTPUBLICKEY&sid=ab12&flow=xtls-rprx-vision#reality"
+  },
+  {
+    "expect": "ok",
+    "format": "vless",
+    "id": "vless-ipv6",
+    "input": "vless://11111111-2222-3333-4444-555555555555@[::1]:443?security=none#v6"
+  },
+  {
+    "expect": "ok",
+    "format": "vless",
+    "id": "vless-encoded-fragment",
+    "input": "vless://11111111-2222-3333-4444-555555555555@example.invalid:443?security=none#%D0%B8%D0%BC%D1%8F%20%D1%82%D0%B5%D1%81%D1%82"
+  },
+  {
+    "expect": "error",
+    "format": "vless",
+    "id": "vless-err-noid",
+    "input": "vless://@example.invalid:443"
+  },
+  {
+    "expect": "error",
+    "format": "vless",
+    "id": "vless-err-nohost",
+    "input": "vless://11111111-2222-3333-4444-555555555555:443"
+  },
+  {
+    "expect": "error",
+    "format": "vless",
+    "id": "vless-err-port0",
+    "input": "vless://11111111-2222-3333-4444-555555555555@example.invalid:0"
+  },
+  {
+    "expect": "ok",
+    "format": "vmess",
+    "id": "vmess-min",
+    "input": "vmess://eyJhZGQiOiAiZXhhbXBsZS5pbnZhbGlkIiwgInBvcnQiOiA0NDMsICJpZCI6ICIxMTExMTExMS0yMjIyLTMzMzMtNDQ0NC01NTU1NTU1NTU1NTUiLCAicHMiOiAibWluIiwgIm5ldCI6ICJ0Y3AifQ=="
+  },
+  {
+    "expect": "ok",
+    "format": "vmess",
+    "id": "vmess-ws",
+    "input": "vmess://eyJhZGQiOiAiZXhhbXBsZS5pbnZhbGlkIiwgInBvcnQiOiA0NDMsICJpZCI6ICIxMTExMTExMS0yMjIyLTMzMzMtNDQ0NC01NTU1NTU1NTU1NTUiLCAicHMiOiAid3MiLCAibmV0IjogIndzIiwgInBhdGgiOiAiL3dzIiwgImhvc3QiOiAiY2RuLmV4YW1wbGUuaW52YWxpZCIsICJ0bHMiOiAidGxzIiwgInNuaSI6ICJleGFtcGxlLmludmFsaWQifQ=="
+  },
+  {
+    "expect": "error",
+    "format": "vmess",
+    "id": "vmess-err-notjson",
+    "input": "vmess://bm90LWpzb24="
+  },
+  {
+    "expect": "ok",
+    "format": "trojan",
+    "id": "trojan-min",
+    "input": "trojan://testpass@example.invalid:443?security=tls&sni=example.invalid#min"
+  },
+  {
+    "expect": "error",
+    "format": "trojan",
+    "id": "trojan-err-empty-pass",
+    "input": "trojan://@example.invalid:443"
+  },
+  {
+    "expect": "ok",
+    "format": "ss",
+    "id": "ss-b64",
+    "input": "ss://ImNoYWNoYTIwLWlldGYtcG9seTEzMDU6dGVzdHBhc3Mi@example.invalid:8388#ss"
+  },
+  {
+    "expect": "ok",
+    "format": "ss",
+    "id": "ss-plain",
+    "input": "ss://chacha20-ietf-poly1305:testpass@example.invalid:8388#ss"
+  },
+  {
+    "expect": "error",
+    "format": "ss",
+    "id": "ss-err-invalid",
+    "input": "ss://invalid"
+  },
+  {
+    "expect": "ok",
+    "format": "socks",
+    "id": "socks-min",
+    "input": "socks://example.invalid:1080#socks"
+  },
+  {
+    "expect": "error",
+    "format": "socks",
+    "id": "socks-err-empty",
+    "input": "socks://"
+  },
+  {
+    "expect": "ok",
+    "format": "links_from_text",
+    "id": "text-mixed",
+    "input": "noise\nvless://11111111-2222-3333-4444-555555555555@example.invalid:443?security=none#a\ngarbage\nvless://11111111-2222-3333-4444-555555555555@example.invalid:443?security=none#b\n"
+  },
+  {
+    "expect": "ok",
+    "format": "links_from_text",
+    "id": "text-empty",
+    "input": ""
+  },
+  {
+    "expect": "ok",
+    "format": "share_links",
+    "id": "share-unsupported",
+    "input": "hysteria2://testpass@example.invalid:443"
+  },
+  {
+    "expect": "ok",
+    "format": "share_links",
+    "id": "share-mixed",
+    "input": "vless://11111111-2222-3333-4444-555555555555@example.invalid:443?security=none#a\nhysteria2://testpass@example.invalid:443\n"
+  },
+  {
+    "expect": "ok",
+    "format": "parse_input",
+    "id": "sub-base64",
+    "input": "dmxlc3M6Ly8xMTExMTExMS0yMjIyLTMzMzMtNDQ0NC01NTU1NTU1NTU1NTVAZXhhbXBsZS5pbnZhbGlkOjQ0Mz9zZWN1cml0eT1ub25lI2EKdmxlc3M6Ly8xMTExMTExMS0yMjIyLTMzMzMtNDQ0NC01NTU1NTU1NTU1NTVAZXhhbXBsZS5pbnZhbGlkOjQ0Mz9zZWN1cml0eT1ub25lI2IK"
+  },
+  {
+    "expect": "ok",
+    "format": "parse_input",
+    "id": "sub-plain",
+    "input": "vless://11111111-2222-3333-4444-555555555555@example.invalid:443?security=none#a\nvless://11111111-2222-3333-4444-555555555555@example.invalid:443?security=none#b\n"
+  },
+  {
+    "expect": "ok",
+    "format": "parse_input",
+    "id": "input-empty",
+    "input": ""
+  }
+]

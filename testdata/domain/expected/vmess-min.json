@@ -1,0 +1,32 @@
+{
+  "ok": true,
+  "result": {
+    "host": "example.invalid",
+    "link": "vmess://eyJhZGQiOiAiZXhhbXBsZS5pbnZhbGlkIiwgInBvcnQiOiA0NDMsICJpZCI6ICIxMTExMTExMS0yMjIyLTMzMzMtNDQ0NC01NTU1NTU1NTU1NTUiLCAicHMiOiAibWluIiwgIm5ldCI6ICJ0Y3AifQ==",
+    "name": "min",
+    "outbound": {
+      "protocol": "vmess",
+      "settings": {
+        "vnext": [
+          {
+            "address": "example.invalid",
+            "port": 443,
+            "users": [
+              {
+                "alterId": 0,
+                "id": "11111111-2222-3333-4444-555555555555",
+                "security": "auto"
+              }
+            ]
+          }
+        ]
+      },
+      "streamSettings": {
+        "network": "tcp",
+        "security": "none"
+      },
+      "tag": "proxy"
+    },
+    "port": 443
+  }
+}

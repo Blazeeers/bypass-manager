@@ -1,0 +1,1160 @@
+package daemon
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"sort"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+
+	"github.com/Blazeeers/bypass-manager/internal/kernel"
+	"github.com/Blazeeers/bypass-manager/internal/kernel/jobs"
+	"github.com/Blazeeers/bypass-manager/internal/observability"
+	"github.com/Blazeeers/bypass-manager/internal/protocol"
+	"github.com/Blazeeers/bypass-manager/internal/rpc"
+	"github.com/Blazeeers/bypass-manager/internal/storage"
+	"github.com/Blazeeers/bypass-manager/internal/supervisor"
+	"github.com/Blazeeers/bypass-manager/internal/transport"
+	"github.com/Blazeeers/bypass-manager/internal/update/install"
+	"github.com/Blazeeers/bypass-manager/internal/update/policy"
+)
+
+// CoreVersion — версия ядра Go-реализации (dev до первого релиза).
+const CoreVersion = "dev"
+
+// journalRetention — срок хранения записей журнала операций (Q4-D05):
+// согласован с гарантией повтора мутаций (ADR-019); намерения без итога
+// и легаси-записи без метки времени не удаляются.
+const journalRetention = 7 * 24 * time.Hour
+
+// Server — JSON-RPC сервер ядра: транспорт, состояние, реестр модулей,
+// шина событий.
+type Server struct {
+	dataDir     string
+	store       *storage.Store
+	journal     *storage.Journal
+	bus         *kernel.Bus
+	kernel      *kernel.Registry
+	jobsQueue   *jobs.Queue
+	operationMu sync.Mutex
+	token       string // токен локального сеанса (TCP-loopback)
+	instanceID  string
+	profileID   string
+
+	mu         sync.Mutex
+	tr         transport.Transport
+	connSem    chan struct{}
+	stopOnce   sync.Once
+	stopCh     chan struct{}
+	acceptDone chan struct{}
+
+	// Надзор worker'а (D05): spawn инъектируется в тестах (SetWorkerSpawn),
+	// по умолчанию — worker-роль этого же бинарника.
+	supervisor  *supervisor.Supervisor
+	supCancel   context.CancelFunc
+	supDone     chan struct{}
+	spawnWorker func(context.Context) (supervisor.Handle, error)
+	// workerGen — счётчик наблюдённых Ready от запущенных надзором worker'ов
+	// (DS4-01: поколение готовности для подтверждения сеанса).
+	workerGen atomic.Int64
+
+	// Исполнитель проверок (Q4-R03): инъектируется в тестах (SetChecksRun),
+	// по умолчанию — одноразовый worker-процесс (ADR-017).
+	checksRun checksRunFunc
+
+	// Серверный реестр rpc (Q4-G01): единый путь диспетчеризации для тестов
+	// и прямых вызовов; соединения строят собственный реестр (бюджет на
+	// соединение).
+	rpcRegistry *rpc.Registry
+
+	// Обновление (Q4-U03/U04): журнал установок, политика/расписание
+	// (шов часов nowFunc — тестовые часы).
+	updateJournal   *install.Journal
+	policyMu        sync.Mutex
+	updaterOnly     bool
+	profileDir      string
+	updateScheduler *policy.Scheduler
+	nowFunc         func() time.Time
+	// panicTimeout — бюджет подтверждения остановки надзора при аварийной остановке.
+	panicTimeout time.Duration
+	// catalogRead/catalogTimeout — источник и тайм-аут обновления каталога (DS2-01);
+	// catalogRead инъектируется тестами для отмены/тайм-аута.
+	catalogRead    func(ctx context.Context, path string) ([]byte, error)
+	catalogTimeout time.Duration
+
+	log *observability.Logger
+
+	// platformProbe — DI-точка подключения реальных ОС-адаптеров (cmd).
+	platformProbe PlatformProbe
+
+	// elevatedOpExecutor — DI-точка elevated-операций через помощника (W2):
+	// подключается cmd до Start; nil — elevated-операции не поддерживаются
+	// (system.elevated → FEATURE_UNAVAILABLE).
+	elevatedOpExecutor ElevatedOpExecutor
+	releaseTUN         func() error
+
+	// sessionExecutor — DI-точка исполнительного процесса сеанса (QR07):
+	// подключается cmd до Start; nil — исполнитель не подключён.
+	sessionExecutor SessionExecutor
+	// executorReaper — порт возврата owned-ресурса после аварии (QR08).
+	executorReaper ExecutorReaper
+	executorMu     sync.Mutex
+}
+
+// SetLogger устанавливает журнал событий (B04.1: зависимости передаются
+// явно из main).
+func (s *Server) SetLogger(log *observability.Logger) { s.log = log }
+
+// PlatformResource — наблюдаемое состояние ресурса ОС (без импорта platform в daemon).
+type PlatformResource struct {
+	Resource string `json:"resource"`
+	Enabled  bool   `json:"enabled"`
+	Owner    string `json:"owner,omitempty"`
+	Error    string `json:"error,omitempty"`
+}
+
+// PlatformProbe читает реальные ресурсы ОС через подключённый адаптер.
+type PlatformProbe func() []PlatformResource
+
+// SetPlatformProbe задаёт источник чтения ресурсов ОС (вызывается cmd до Start).
+func (s *Server) SetPlatformProbe(fn PlatformProbe) { s.platformProbe = fn }
+
+// ElevatedOpExecutor выполняет фиксированную elevated-операцию (tun_create/
+// tun_remove/service_start/service_stop) через помощника (W2). Платформенная
+// проводка (cmd): Windows — делегирование хэлперу через UAC; другие ОС —
+// не подключается (nil → system.elevated возвращает FEATURE_UNAVAILABLE).
+// Произвольные команды не выполняются — только фиксированные операции.
+type ElevatedOpExecutor func(operation, name string) error
+
+// ElevatedError — типизированная причина отказа elevated-операции (R07.4):
+// фаза (launch | connect | operation) и причина. Проводка cmd маппит в неё
+// платформенные фазовые ошибки; простая ошибка сохраняет совместимый
+// PERMISSION_DENIED.
+type ElevatedError struct {
+	Phase  string
+	Reason string
+}
+
+func (e *ElevatedError) Error() string { return "фаза " + e.Phase + ": " + e.Reason }
+
+// SetElevatedOpExecutor задаёт источник elevated-операций (вызывается cmd до Start).
+func (s *Server) SetElevatedOpExecutor(fn ElevatedOpExecutor) { s.elevatedOpExecutor = fn }
+
+func platformHealth(probe PlatformProbe) map[string]any {
+	out := map[string]any{"available": probe != nil, "resources": []any{}}
+	if probe == nil {
+		out["reason"] = "платформенный адаптер не подключён для этой ОС"
+		return out
+	}
+	items := []any{}
+	for _, r := range probe() {
+		m := map[string]any{"resource": r.Resource, "enabled": r.Enabled}
+		if r.Owner != "" {
+			m["owner"] = r.Owner
+		}
+		if r.Error != "" {
+			m["error"] = r.Error
+		}
+		items = append(items, m)
+	}
+	out["resources"] = items
+	return out
+}
+
+// SetWorkerSpawn инъектирует запуск worker'а (тесты: фиктивный помощник).
+// До Start; по умолчанию — worker-роль этого же бинарника.
+func (s *Server) SetWorkerSpawn(spawn func(context.Context) (supervisor.Handle, error)) {
+	s.spawnWorker = spawn
+}
+
+// NewServer создаёт сервер в каталоге данных профиля.
+func NewServer(dataDir string) (*Server, error) {
+	idBytes := make([]byte, 8)
+	if _, err := rand.Read(idBytes); err != nil {
+		return nil, err
+	}
+	instanceID := hex.EncodeToString(idBytes)
+	srv := &Server{
+		dataDir:    dataDir,
+		profileDir: dataDir,
+		store:      storage.NewStore(dataDir),
+		journal:    storage.NewJournal(dataDir),
+		bus:        kernel.NewBus(),
+		kernel:     kernel.NewRegistry(),
+		// Лимиты очереди (Q4-R05): GO-PLAN §C04 — первая версия обрабатывает
+		// задания последовательно одним worker в пределах профиля с
+		// ограниченной очередью. История терминальных заданий ограничена;
+		// гарантия повтора отмены — журнал операций (персистентный), а не
+		// история очереди. Префикс instance_id в job_id: нумерация после
+		// перезапуска не переиспользует идентификаторы прошлого
+		// экземпляра (Q4-D04).
+		jobsQueue: jobs.NewLimited(context.Background(), 32, map[string]int{"checks": 8}, 1, 128, instanceID),
+
+		instanceID: instanceID,
+		profileID:  "default",
+		connSem:    make(chan struct{}, protocol.MaxConnections),
+		stopCh:     make(chan struct{}),
+	}
+	// События жизненного цикла заданий (Q4-R06): запуск, прогресс,
+	// завершение/отмена — с идентификаторами задания.
+	srv.jobsQueue.SetObserver(func(id, class string, st jobs.State) {
+		topic := "job.finished"
+		if st == jobs.StateRunning {
+			topic = "job.started"
+		}
+		srv.bus.Publish(topic, map[string]any{
+			"job_id": id, "class": class, "state": st.String(),
+		})
+	})
+	srv.jobsQueue.SetProgress(func(id string, done, total int) {
+		srv.bus.Publish("job.progress", map[string]any{
+			"job_id": id, "done": done, "total": total,
+		})
+	})
+	srv.rpcRegistry = srv.buildRPCRegistry()
+	srv.updateJournal = newUpdateJournal(dataDir)
+	srv.updateScheduler = policy.NewScheduler(policy.Policy{})
+	srv.nowFunc = time.Now
+	srv.panicTimeout = 8 * time.Second
+	return srv, nil
+}
+
+// buildRPCRegistry — реестр rpc из контракта (Q4-G01): все 29 методов
+// единственного пути. Реализованные методы получают валидатор схемы и
+// обработчик; недоступные (фаза H) — обработчик FEATURE_UNAVAILABLE без
+// валидатора (код контракта важнее проверки параметров); events.subscribe
+// обслуживается каналом событий — на канале команд отказ InvalidRequest.
+func (s *Server) buildRPCRegistry() *rpc.Registry {
+	reg := rpc.NewRegistry(protocol.MaxPendingRequests)
+	for name, spec := range REGISTRY {
+		name, spec := name, spec
+		if s.updaterOnly && spec.Service != "updater" {
+			continue
+		}
+		if IsFeatureUnavailable(name) {
+			reg.Register(spec.Service, name, unavailableHandler(name), nil)
+			continue
+		}
+		if name == "events.subscribe" {
+			reg.Register(spec.Service, name, func(ctx context.Context, params map[string]any) (map[string]any, error) {
+				return nil, protocol.InvalidRequest("нужен канал events")
+			}, nil)
+			continue
+		}
+		handler := s.handlerFor(name)
+		validate := func(params map[string]any) *protocol.Error { return ValidateParams(name, params) }
+		reg.Register(spec.Service, name, func(ctx context.Context, params map[string]any) (map[string]any, error) {
+			result, perr := handler(params)
+			if perr != nil {
+				return nil, perr
+			}
+			return result, nil
+		}, validate)
+	}
+	return reg
+}
+
+func unavailableHandler(name string) rpc.Handler {
+	return func(ctx context.Context, params map[string]any) (map[string]any, error) {
+		return nil, protocol.NewError(protocol.KindFeatureUnavailable, "метод недоступен: "+name)
+	}
+}
+
+// handlerFor — обработчик реализованного метода (старый switch заменён
+// реестром; здесь — только связывание имён с обработчиками).
+func (s *Server) handlerFor(name string) func(params map[string]any) (map[string]any, *protocol.Error) {
+	switch name {
+	case "core.hello":
+		return s.handleHello
+	case "core.health":
+		return func(params map[string]any) (map[string]any, *protocol.Error) { return s.handleHealth() }
+	case "state.get":
+		return func(params map[string]any) (map[string]any, *protocol.Error) { return s.handleStateGet() }
+	case "system.elevated":
+		return s.handleSystemElevated
+	case "jobs.list":
+		return s.handleJobsList
+	case "jobs.get":
+		return s.handleJobsGet
+	case "jobs.cancel":
+		return s.handleJobsCancel
+	case "operations.get":
+		return s.handleOperationsGet
+	case "checks.run":
+		return s.handleChecksRun
+	case "settings.get":
+		return s.handleSettingsGet
+	case "settings.patch":
+		return s.handleSettingsPatch
+	case "profiles.list":
+		return s.handleProfilesList
+	case "profiles.apply":
+		return s.handleProfilesApply
+	case "connection.nodes":
+		return s.handleConnectionNodes
+	case "connection.select":
+		return s.handleConnectionSelect
+	case "connection.start":
+		return s.handleConnectionStart
+	case "connection.stop":
+		return s.handleConnectionStop
+	case "connection.restart":
+		return s.handleConnectionRestart
+	case "panic.disable_all":
+		return s.handlePanicDisableAll
+	case "transfer.analyze":
+		return s.handleTransferAnalyze
+	case "transfer.export":
+		return s.handleTransferExport
+	case "transfer.import":
+		return s.handleTransferImport
+	case "transfer.restore":
+		return s.handleTransferRestore
+	case "catalog.update":
+		return s.handleCatalogUpdate
+	case "updater.hello":
+		return s.handleUpdaterHello
+	case "updater.status":
+		return s.handleUpdaterStatus
+	case "updater.check":
+		return s.handleUpdaterCheck
+	case "updater.policy.get":
+		return s.handleUpdaterPolicyGet
+	case "updater.policy.set":
+		return s.handleUpdaterPolicySet
+	case "updater.install":
+		return s.handleUpdaterInstall
+	case "updater.rollback":
+		return s.handleUpdaterRollback
+	case "core.prepare_update":
+		return s.handlePrepareUpdate
+	case "core.abort_update":
+		return s.handleAbortUpdate
+	case "core.commit_update":
+		return s.handleCommitUpdate
+	}
+	return func(params map[string]any) (map[string]any, *protocol.Error) {
+		return nil, protocol.InternalError("обработчик не реализован: " + name)
+	}
+}
+
+// handleSystemElevated — триггер elevated-операции (W2): делегирует фиксированную
+// операцию (operation из enum контракта) помощнику через DI-исполнитель (cmd).
+// Исполнитель не подключён (платформа не поддерживает elevated) —
+// FEATURE_UNAVAILABLE; отказ исполнителя (UAC/права/бэкенд) — PERMISSION_DENIED
+// с сохранением сообщения. Ложного успеха нет.
+func (s *Server) handleSystemElevated(params map[string]any) (map[string]any, *protocol.Error) {
+	op, _ := params["operation"].(string)
+	name, _ := params["name"].(string)
+	if s.elevatedOpExecutor == nil {
+		return nil, protocol.NewError(protocol.KindFeatureUnavailable, "elevated-операции не поддерживаются на этой платформе")
+	}
+	if err := s.elevatedOpExecutor(op, name); err != nil {
+		// R07.4: фазы различимы — отказ запуска (в т.ч. UAC) совместимо
+		// PERMISSION_DENIED; утрата подключения — INTERNAL_ERROR; неопределённый
+		// исход операции — OUTCOME_UNKNOWN (сверка состояния до повтора).
+		var ee *ElevatedError
+		if errors.As(err, &ee) {
+			switch ee.Phase {
+			case "launch":
+				return nil, protocol.NewError(protocol.KindPermissionDenied, err.Error())
+			case "connect":
+				return nil, protocol.NewError(protocol.KindInternalError, err.Error())
+			case "operation":
+				return nil, protocol.NewError(protocol.KindOutcomeUnknown, err.Error())
+			}
+		}
+		return nil, protocol.NewError(protocol.KindPermissionDenied, err.Error())
+	}
+	return map[string]any{"ok": true, "operation": op}, nil
+}
+
+// Bus — шина событий сервера.
+func (s *Server) Bus() *kernel.Bus { return s.bus }
+
+// InstanceID — идентификатор экземпляра демона.
+func (s *Server) InstanceID() string { return s.instanceID }
+
+// Kernel — реестр модулей сервера.
+func (s *Server) Kernel() *kernel.Registry { return s.kernel }
+
+// Store — хранилище состояния сервера.
+func (s *Server) Store() *storage.Store { return s.store }
+
+// Start занимает эндпоинт (блокировка профиля + транспорт + endpoint.json)
+// и начинает принимать соединения.
+func (s *Server) Start() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	select {
+	case <-s.stopCh:
+		return fmt.Errorf("сервер уже остановлен")
+	default:
+	}
+	if s.tr != nil {
+		return transport.ErrProfileBusy
+	}
+	if err := os.MkdirAll(s.dataDir, 0700); err != nil {
+		return err
+	}
+	lock := transport.NewProfileLock(s.dataDir)
+	if err := lock.Acquire(); err != nil {
+		return err
+	}
+	if !s.updaterOnly {
+		if err := s.reconcileConnectionStatus(); err != nil {
+			lock.Release()
+			return fmt.Errorf("сверка состояния сеанса: %w", err)
+		}
+		// QR08: возврат owned-ресурса исполнителя после аварии (чужой процесс
+		// не затрагивается; без порта возврата ресурс не трогаем).
+		if reclaimed, conflict := s.reconcileOwnedExecutor(); reclaimed > 0 || conflict {
+			code := observability.CodeOK
+			if conflict {
+				code = observability.CodeConflict
+			}
+			s.emit(observability.Event{OperationID: "executor-reconcile", ModuleID: "daemon", Generation: 1, ResultCode: code}, "executor.owned_reconciled")
+		}
+	}
+	// Очистка журнала при старте (Q4-D05): сбой очистки не мешает запуску —
+	// журнал остаётся прежним, запись об ошибке в наблюдаемости.
+	if _, cerr := s.journal.Compact(journalRetention); cerr != nil {
+		s.emit(observability.Event{
+			OperationID: "journal-compact", ModuleID: "storage", Generation: 1,
+			ResultCode: observability.CodeInternal,
+		}, "journal.compact_failed")
+	}
+	tr, err := transport.CreateTransport(s.dataDir)
+	if err != nil {
+		lock.Release()
+		return err
+	}
+	if err := tr.Start(); err != nil {
+		lock.Release()
+		return err
+	}
+	if tcp, ok := tr.(*transport.TcpLoopbackTransport); ok {
+		s.token = tcp.Token()
+	}
+	if _, err := transport.WriteEndpointFile(s.dataDir, tr.EndpointInfo()); err != nil {
+		tr.Stop()
+		lock.Release()
+		return err
+	}
+	s.tr = tr
+	if s.updaterOnly {
+		go s.runSchedule()
+	} else {
+		if err := s.startSupervisor(); err != nil {
+			s.tr = nil
+			tr.Stop()
+			lock.Release()
+			return err
+		}
+	}
+	s.acceptDone = make(chan struct{})
+	go s.acceptLoop(tr, lock)
+	return nil
+}
+
+// reconcileConnectionStatus — безопасное продолжение после перезапуска
+// (F4-06, DS4-01): сеанс не пережил перезапуск демона (worker — дочерний
+// процесс прежнего экземпляра), сохранённый running устарел — сбрасываем в
+// stopped; незавершённый переход (starting/stopping) переводится в recovery
+// и остаётся видимым клиенту до разрешения. Сироты прежнего поколения
+// автоматически не удаляются (требуют проверки на ОС — VM): непроверенная
+// очистка запрещена.
+func (s *Server) reconcileConnectionStatus() error {
+	changed := false
+	_, err := s.store.Update(func(st *storage.State) (bool, error) {
+		switch connStatus(st) {
+		case SessionRunning:
+			if terr := transitionSession(st, SessionStopped, ObsStartupReconcile); terr != nil {
+				return false, terr
+			}
+			changed = true
+			return true, nil
+		case SessionStarting, SessionStopping:
+			if terr := transitionSession(st, SessionRecovery, ObsStartupReconcile); terr != nil {
+				return false, terr
+			}
+			changed = true
+			return true, nil
+		}
+		return false, nil
+	})
+	if err != nil {
+		return err
+	}
+	if changed {
+		s.emit(observability.Event{OperationID: "connection-reconcile", ModuleID: "daemon", Generation: 1, ResultCode: observability.CodeOK}, "connection.status_reset_after_restart")
+	}
+	return nil
+}
+
+// startSupervisor запускает надзор worker'а: по умолчанию — worker-роль
+// этого же бинарника (доверенный путь, фиксированный аргумент).
+func (s *Server) startSupervisor() error {
+	spawn := s.spawnWorker
+	if spawn == nil {
+		exe, err := os.Executable()
+		if err != nil {
+			return fmt.Errorf("worker: бинарник: %w", err)
+		}
+		spawn = func(ctx context.Context) (supervisor.Handle, error) {
+			return spawnWorkerProcess(ctx, exe)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s.supCancel = cancel
+	s.supervisor = supervisor.New(supervisor.Config{
+		ModuleID: "worker",
+		OnReady:  func() { s.workerGen.Add(1) },
+	}, spawn)
+	s.supDone = make(chan struct{})
+	go func() {
+		defer close(s.supDone)
+		_ = s.supervisor.Run(ctx)
+	}()
+	return nil
+}
+
+// Stop останавливает приём соединений (эндпоинт освобождается transport'ом)
+// и надзор worker'а.
+func (s *Server) Stop() {
+	s.stopOnce.Do(func() {
+		s.mu.Lock()
+		close(s.stopCh)
+		tr := s.tr
+		s.mu.Unlock()
+		if tr != nil {
+			tr.Stop() // разблокирует Accept
+			if s.acceptDone != nil {
+				<-s.acceptDone
+			}
+		}
+		if s.supCancel != nil {
+			s.supCancel()
+			select {
+			case <-s.supDone:
+			case <-time.After(2 * time.Second):
+				// Надзор завис — не держим остановку вечно.
+			}
+		}
+		// R05: собственный исполнитель сеанса гасится при остановке демона;
+		// при неподтверждённом выходе маркер владельца сохраняется.
+		_ = s.stopSessionExecutor()
+		if s.releaseTUN != nil {
+			_ = s.releaseTUN()
+		}
+	})
+}
+
+func (s *Server) acceptLoop(tr transport.Transport, lock *transport.ProfileLock) {
+	defer close(s.acceptDone)
+	defer lock.Release()
+	for {
+		select {
+		case <-s.stopCh:
+			return
+		default:
+		}
+		conn, err := tr.Accept()
+		if err != nil {
+			select {
+			case <-s.stopCh:
+				return // остановка: транспорт закрыт
+			default:
+				continue // временная ошибка приёма — повторяем
+			}
+		}
+		select {
+		case s.connSem <- struct{}{}:
+		case <-s.stopCh:
+			conn.Close()
+			return
+		}
+		go func() {
+			defer func() { <-s.connSem }()
+			s.serve(conn)
+		}()
+	}
+}
+
+// serve обслуживает соединение от hello до закрытия.
+// Первое сообщение — core.hello или updater.hello, затем
+// канал команд (запрос/ответ) или канал событий (догонка + стрим).
+// Переполнение лимита сообщения разрывает соединение.
+func (s *Server) serve(conn transport.Connection) {
+	defer conn.Close()
+	finished := make(chan struct{})
+	defer close(finished)
+	go func() {
+		select {
+		case <-finished:
+		case <-s.stopCh:
+			conn.Close()
+		}
+	}()
+	reader := protocol.NewMessageReader()
+	first, ok := s.nextMessage(conn, reader)
+	if !ok {
+		return
+	}
+	channel, ok := s.handshake(conn, first)
+	if !ok {
+		return
+	}
+	if channel == protocol.ChannelEvents {
+		s.serveEvents(conn, reader)
+		return
+	}
+	s.serveCommands(conn, reader)
+}
+
+// nextMessage читает одно сообщение; ok=false — соединение закрыто или
+// переполнен лимит.
+func (s *Server) nextMessage(conn transport.Connection, reader *protocol.MessageReader) ([]byte, bool) {
+	return reader.Next(conn.Recv)
+}
+
+// handshake — первое сообщение соединения: core.hello или updater.hello. Возвращает канал
+// из параметров; ok=false — ответ отправлен или соединение разорвано.
+func (s *Server) handshake(conn transport.Connection, raw []byte) (string, bool) {
+	msg, perr := protocol.ParseMessage(raw)
+	if perr != nil {
+		s.sendRaw(conn, errorResponse(nil, perr))
+		return "", false
+	}
+	if !protocol.HasID(msg) {
+		s.sendRaw(conn, errorResponse(nil, protocol.InvalidRequest("рукопожатие: нужен запрос с id")))
+		return "", false
+	}
+	id := msg["id"]
+	method, _ := msg["method"].(string)
+	if method != "updater.hello" && (s.updaterOnly || method != "core.hello") {
+		s.sendRaw(conn, errorResponse(id, protocol.MethodNotFound(method)))
+		return "", false
+	}
+	if verr := protocol.ValidateRequestEnvelope(msg); verr != nil {
+		s.sendRaw(conn, errorResponse(id, verr))
+		return "", false
+	}
+	params, _ := msg["params"].(map[string]any)
+	if params == nil {
+		params = map[string]any{}
+	}
+	if perr := ValidateParams(method, params); perr != nil {
+		s.sendRaw(conn, errorResponse(id, perr))
+		return "", false
+	}
+	hello := s.handleHello
+	if method == "updater.hello" {
+		hello = s.handleUpdaterHello
+	}
+	result, derr := hello(params)
+	if derr != nil {
+		s.sendRaw(conn, errorResponse(id, derr))
+		return "", false
+	}
+	resp, _ := successResponse(id, result)
+	if !s.sendRaw(conn, resp) {
+		return "", false
+	}
+	channel, _ := params["channel"].(string)
+	return channel, true
+}
+
+func (s *Server) sendRaw(conn transport.Connection, raw []byte) bool {
+	if raw == nil {
+		return true
+	}
+	return conn.Send(raw) == nil
+}
+
+// serveCommands — канал команд: запросы до закрытия соединения.
+// Бюджет запросов — на соединение: реестр rpc создаётся на соединение.
+func (s *Server) serveCommands(conn transport.Connection, reader *protocol.MessageReader) {
+	reg := s.buildRPCRegistry()
+	for {
+		raw, ok := s.nextMessage(conn, reader)
+		if !ok {
+			return
+		}
+		resp, close := s.handleMessage(raw, reg)
+		if close {
+			return
+		}
+		if resp != nil {
+			if err := conn.Send(resp); err != nil {
+				return
+			}
+		}
+	}
+}
+
+// serveEvents обслуживает канал событий. Первое
+// сообщение — events.subscribe; ответ с accepted, затем догонка и стрим
+// событий нотификациями {"method":"event"} до закрытия соединения.
+// После подписки чтение служит для обнаружения отключения клиента.
+func (s *Server) serveEvents(conn transport.Connection, reader *protocol.MessageReader) {
+	raw, ok := s.nextMessage(conn, reader)
+	if !ok {
+		return
+	}
+	msg, perr := protocol.ParseMessage(raw)
+	if perr != nil {
+		s.sendRaw(conn, errorResponse(nil, perr))
+		return
+	}
+	if !protocol.HasID(msg) {
+		s.sendRaw(conn, errorResponse(nil, protocol.InvalidRequest("подписка требует id")))
+		return
+	}
+	if perr := protocol.ValidateRequestEnvelope(msg); perr != nil {
+		s.sendRaw(conn, errorResponse(msg["id"], perr))
+		return
+	}
+	id := msg["id"]
+	method, _ := msg["method"].(string)
+	// Endpoint обновления не рекламирует события ядра: метод core-семейства
+	// отклоняется до подписки (F1-05).
+	if s.updaterOnly {
+		s.sendRaw(conn, errorResponse(id, protocol.MethodNotFound(method)))
+		return
+	}
+	if method != "events.subscribe" {
+		s.sendRaw(conn, errorResponse(id, protocol.MethodNotFound(method)))
+		return
+	}
+	params, _ := msg["params"].(map[string]any)
+	if params == nil {
+		params = map[string]any{}
+	}
+	if perr := ValidateParams("events.subscribe", params); perr != nil {
+		s.sendRaw(conn, errorResponse(id, perr))
+		return
+	}
+	if params["instance_id"] != s.instanceID {
+		s.sendRaw(conn, errorResponse(id, protocol.NewError(protocol.KindResyncRequired, "экземпляр службы изменился")))
+		return
+	}
+	afterSeq := int64(0)
+	if n, ok := params["after_seq"].(json.Number); ok {
+		if v, err := n.Int64(); err == nil {
+			afterSeq = v
+		}
+	}
+	sub, err := s.bus.Subscribe(afterSeq, protocol.MaxEventQueue)
+	if err != nil {
+		s.sendRaw(conn, errorResponse(id, protocol.NewError(protocol.KindResyncRequired,
+			"требуется переподписка")))
+		return
+	}
+	defer s.bus.Unsubscribe(sub)
+	resp, _ := successResponse(id, map[string]any{
+		"instance_id": s.instanceID, "after_seq": afterSeq, "accepted": true,
+	})
+	if !s.sendRaw(conn, resp) {
+		return
+	}
+	disconnected := make(chan struct{})
+	go func() { defer close(disconnected); _, _ = conn.Recv(1) }()
+	for {
+		select {
+		case <-disconnected:
+			return
+		case <-s.stopCh:
+			return
+		case <-sub.Overflow():
+			return
+		case ev, ok := <-sub.Events():
+			if !ok {
+				return
+			}
+			if !s.sendRaw(conn, s.encodeEvent(ev)) {
+				return
+			}
+		}
+	}
+}
+
+// eventParams формирует данные уведомления.
+func (s *Server) eventParams(ev kernel.Event) map[string]any {
+	return map[string]any{
+		"instance_id": s.instanceID,
+		"seq":         ev.Seq,
+		"topic":       ev.Type,
+		"data":        ev.Data,
+	}
+}
+
+// encodeEvent — нотификация события; чрезмерная — требование снимка
+func (s *Server) encodeEvent(ev kernel.Event) []byte {
+	data, _ := protocol.EncodeMessage(map[string]any{
+		"jsonrpc": "2.0", "method": "event", "params": s.eventParams(ev),
+	})
+	if len(data) > int(protocol.MaxMessageBytes) {
+		data, _ = protocol.EncodeMessage(map[string]any{
+			"jsonrpc": "2.0", "method": "event",
+			"params": map[string]any{
+				"instance_id": s.instanceID, "seq": ev.Seq,
+				"topic":  "resync_required",
+				"reason": "событие превышает лимит протокола — перечитайте снимок",
+			},
+		})
+	}
+	return data
+}
+
+// handleMessage разбирает одно сообщение и формирует ответ.
+// Возвращает (ответ, разрыв соединения). Диспетчеризация — rpc.Registry
+// (единый путь: реестр из контракта, валидаторы, бюджет, коды ошибок).
+func (s *Server) handleMessage(raw []byte, reg *rpc.Registry) ([]byte, bool) {
+	msg, perr := protocol.ParseMessage(raw)
+	if perr != nil {
+		// Ошибку разбора можно ответить только при известном id.
+		var id any
+		return errorResponse(id, perr), false
+	}
+	if !protocol.HasID(msg) {
+		// Уведомления клиента не требуют ответа.
+		return nil, false
+	}
+	id := msg["id"]
+	if verr := protocol.ValidateRequestEnvelope(msg); verr != nil {
+		return errorResponse(id, verr), false
+	}
+	method, _ := msg["method"].(string)
+	params, _ := msg["params"].(map[string]any)
+	if params == nil {
+		params = map[string]any{}
+	}
+	result, derr := reg.Dispatch(context.Background(), method, params)
+	if derr != nil {
+		return errorResponse(id, derr), false
+	}
+	return successResponse(id, result)
+}
+
+// dispatch — диспетчеризация через rpc.Registry (серверный реестр; путь
+// тестов и прямых вызовов). Продакшен-соединения используют реестр на
+// соединение (бюджет запросов — на соединение, контракт IPC).
+func (s *Server) dispatch(method string, params map[string]any) (map[string]any, *protocol.Error) {
+	return s.rpcRegistry.Dispatch(context.Background(), method, params)
+}
+
+// handleJobsList — список заданий (internal/kernel/jobs).
+func (s *Server) handleJobsList(params map[string]any) (map[string]any, *protocol.Error) {
+	state, _ := params["state"].(string)
+	limit := int64(50)
+	if n, ok := params["limit"].(json.Number); ok {
+		limit, _ = n.Int64()
+		limit = max(1, min(limit, 500))
+	}
+	items := s.jobsQueue.List(state, limit)
+	return map[string]any{"jobs": items, "count": len(items)}, nil
+}
+
+// handleJobsGet — задание по ID (jobsQueue.Get).
+func (s *Server) handleJobsGet(params map[string]any) (map[string]any, *protocol.Error) {
+	jobID, _ := params["job_id"].(string)
+	if jobID == "" {
+		return nil, protocol.InvalidParams("нужен job_id")
+	}
+	st, result, jerr, ok := s.jobsQueue.Get(jobID)
+	if !ok {
+		return nil, protocol.NewError(protocol.KindInvalidParams, "неизвестная задача: "+jobID)
+	}
+	out := map[string]any{"job_id": jobID, "state": st.String()}
+	if result != nil {
+		out["result"] = result
+	}
+	if jerr != nil {
+		out["error"] = jerr.Error()
+	}
+	return out, nil
+}
+
+// handleHello согласует версию API и возможности.
+// При отсутствии общей версии или возможностей возвращается
+// API_INCOMPATIBLE; токен TCP-loopback сверяется при его наличии у сервера.
+func (s *Server) handleHello(params map[string]any) (map[string]any, *protocol.Error) {
+	if s.token != "" {
+		token, _ := params["token"].(string)
+		if token != s.token {
+			return nil, protocol.NewError(protocol.KindPermissionDenied,
+				"неверный токен локального сеанса")
+		}
+	}
+	versions, _ := params["api_versions"].([]any)
+	var common []int
+	for _, v := range versions {
+		n, ok := v.(json.Number)
+		if !ok {
+			continue
+		}
+		iv, err := n.Int64()
+		if err != nil || iv < 1 || int(iv) > protocol.APIVersion {
+			continue
+		}
+		common = append(common, int(iv))
+	}
+	if len(common) == 0 {
+		return nil, &protocol.Error{
+			Kind:    protocol.KindAPIIncompatible,
+			Message: "Нет общей версии протокола API.",
+			Data:    map[string]any{"supported_versions": []int{protocol.APIVersion}},
+		}
+	}
+	apiVersion := common[0]
+	for _, v := range common {
+		if v > apiVersion {
+			apiVersion = v
+		}
+	}
+	// Возможности: реестр ядра (подключённые модули) + реестр методов
+	// (семейства, связанные с готовыми компонентами: state.read, jobs,
+	// events). Системные возможности (connection.control/checks/panic/
+	// update) не объявляются до подключения адаптеров.
+	available := map[string]bool{}
+	for _, cap := range s.kernel.Capabilities() {
+		available[cap] = true
+	}
+	for _, cap := range CapabilitiesFor("core") {
+		available[cap] = true
+	}
+	if !s.supervisorReady() {
+		delete(available, "connection.control")
+		delete(available, "panic")
+	}
+	caps := make([]string, 0, len(available))
+	for cap := range available {
+		caps = append(caps, cap)
+	}
+	sort.Strings(caps)
+	required, _ := params["required"].([]any)
+	var missing []string
+	for _, r := range required {
+		name, _ := r.(string)
+		if !available[name] {
+			missing = append(missing, name)
+		}
+	}
+	if len(missing) > 0 {
+		return nil, &protocol.Error{
+			Kind:    protocol.KindAPIIncompatible,
+			Message: "Недостающие возможности: " + join(missing),
+			Data:    map[string]any{"missing": missing},
+		}
+	}
+	return map[string]any{
+		"api_version":     apiVersion,
+		"core_version":    CoreVersion,
+		"profile_id":      s.profileID,
+		"instance_id":     s.instanceID,
+		"data_schema":     protocol.DataSchema,
+		"snapshot_schema": protocol.SnapshotSchema,
+		"capabilities":    caps,
+		"mode":            "ready",
+	}, nil
+}
+
+func (s *Server) handleHealth() (map[string]any, *protocol.Error) {
+	// DS4-01: виды готовности разделены — API отвечает; хранилище читаемо;
+	// диагностический worker под надзором running; конфигурация профиля
+	// полна; сеанс подтверждён живым worker'ом. Диагностическая готовность
+	// (status=ok) не требует настроенного профиля и запущенного сеанса.
+	st, err := s.store.Load()
+	storageReady := err == nil
+	apiReady := true
+	workerReady := s.supervisor != nil && s.supervisor.State() == supervisor.StateRunning
+	configReady := false
+	missing := []string{"state"}
+	session := map[string]any{"state": SessionStopped, "generation": 0, "observation": ObsStateOnly}
+	if storageReady && st != nil {
+		missing = missingSessionConfig(st)
+		configReady = len(missing) == 0
+		session = effectiveSession(st, workerReady)
+	}
+	sessionRunning := session["state"] == SessionRunning
+	// R04: утрата обязательного процесса видна клиенту — сеанс running при
+	// мёртвом исполнителе не подтверждается (деградация с причиной).
+	if sessionRunning {
+		if ex := s.currentExecutor(); ex != nil && !ex.Status().Running {
+			session = map[string]any{
+				"state":       SessionDegraded,
+				"generation":  session["generation"],
+				"observation": session["observation"],
+				"reason":      "исполнитель сеанса завершился: подтверждённого сеанса нет",
+			}
+			sessionRunning = false
+		}
+	}
+	status := "ok"
+	if !storageReady || !workerReady {
+		status = "degraded"
+	}
+	// QR07: исполнитель сеанса отражается отдельно от API, worker'а,
+	// конфигурации и платформы; причина деградации видна в reason.
+	executorState := executorHealth(s.currentExecutor(), sessionRunning)
+	if sessionRunning && executorState["path"] == "unavailable" {
+		session["state"] = SessionDegraded
+		session["reason"] = executorState["reason"]
+		sessionRunning = false
+	}
+	readiness := map[string]any{
+		"http_path":          sessionRunning && executorState["path"] == "verified",
+		"api":                apiReady,
+		"storage":            storageReady,
+		"worker":             workerReady,
+		"diagnostics_worker": workerReady,
+		"config":             configReady,
+		"session":            sessionRunning,
+		"executor":           executorState["ready"],
+	}
+	out := map[string]any{
+		"status":         status,
+		"version":        CoreVersion,
+		"api_version":    protocol.APIVersion,
+		"instance_id":    s.instanceID,
+		"profile_id":     s.profileID,
+		"readiness":      readiness,
+		"session":        session,
+		"executor":       executorState,
+		"config_missing": missing,
+		"platform":       platformHealth(s.platformProbe),
+	}
+	return out, nil
+}
+
+func (s *Server) handleStateGet() (map[string]any, *protocol.Error) {
+	// Читаем курсор до снимка. Повтор события безопаснее пропуска изменения.
+	seq := s.bus.LatestSeq()
+	st, err := s.store.Load()
+	if err != nil {
+		return nil, protocol.InternalError("чтение состояния: " + err.Error())
+	}
+	return map[string]any{"revision": st.Revision, "data": publicSnapshot(st.Data), "instance_id": s.instanceID, "event_seq": seq}, nil
+}
+
+func successResponse(id any, result map[string]any) ([]byte, bool) {
+	resp := map[string]any{"jsonrpc": "2.0", "result": result, "id": id}
+	raw, perr := protocol.EncodeMessage(resp)
+	if perr != nil {
+		return errorResponse(id, perr), false
+	}
+	return raw, false
+}
+
+func errorResponse(id any, perr *protocol.Error) []byte {
+	data := map[string]any{"kind": string(perr.Kind)}
+	if perr.Data != nil {
+		data["detail"] = perr.Data
+	}
+	resp := map[string]any{
+		"jsonrpc": "2.0",
+		"error": map[string]any{
+			"code":    perr.Code(),
+			"message": perr.Message,
+			"data":    data,
+		},
+		"id": id,
+	}
+	raw, _ := protocol.EncodeMessage(resp)
+	return raw
+}
+
+func join(items []string) string {
+	out := ""
+	for i, s := range items {
+		if i > 0 {
+			out += ", "
+		}
+		out += s
+	}
+	return out
+}
+
+// Run блокирует процесс до сигнала остановки (SIGINT/SIGTERM).
+// Журнал (observability.Logger) строится в main и передаётся явно (B04.1);
+// nil допустим — событийная запись тогда отключена.
+func Run(dataDir string, log *observability.Logger) error {
+	return runService(dataDir, log, false, nil, nil, nil, nil, nil)
+}
+
+// RunWithProbe запускает демон с подключённым ОС-адаптером (DI из cmd).
+func RunWithProbe(dataDir string, log *observability.Logger, probe PlatformProbe) error {
+	return runService(dataDir, log, false, probe, nil, nil, nil, nil)
+}
+
+// RunWithExecutor запускает демон с ОС-адаптером, исполнительным процессом
+// сеанса, портом возврата owned-ресурса и elevated-исполнителем (DI из cmd,
+// QR07/QR08/W2). elevated — делегирование elevated-операций помощнику;
+// nil — elevated-операции не поддерживаются (platform-dependent).
+func RunWithExecutor(dataDir string, log *observability.Logger, probe PlatformProbe, executor SessionExecutor, reaper ExecutorReaper, elevated ElevatedOpExecutor, release func() error) error {
+	return runService(dataDir, log, false, probe, executor, reaper, elevated, release)
+}
+
+func RunUpdater(dir string) error { return runService(dir, nil, true, nil, nil, nil, nil, nil) }
+
+func runService(dataDir string, log *observability.Logger, updaterOnly bool, probe PlatformProbe, executor SessionExecutor, reaper ExecutorReaper, elevated ElevatedOpExecutor, release func() error) error {
+	server, err := NewServer(dataDir)
+	if err != nil {
+		return err
+	}
+	if updaterOnly {
+		server.updaterOnly = true
+		server.dataDir = filepath.Join(dataDir, "updater")
+		server.journal = storage.NewJournal(server.dataDir)
+		server.rpcRegistry = server.buildRPCRegistry()
+	}
+	server.releaseTUN = release
+	server.SetLogger(log)
+	if probe != nil {
+		server.SetPlatformProbe(probe)
+	}
+	if executor != nil {
+		server.SetSessionExecutor(executor)
+	}
+	if reaper != nil {
+		server.SetExecutorReaper(reaper)
+	}
+	if elevated != nil {
+		server.SetElevatedOpExecutor(elevated)
+	}
+	if err := server.Start(); err != nil {
+		return fmt.Errorf("демон не запущен: %w", err)
+	}
+	server.emit(observability.Event{
+		OperationID: "lifecycle", ModuleID: "daemon", Generation: 1,
+		ResultCode: observability.CodeOK,
+	}, "daemon.started")
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	<-sigCh
+	server.Stop()
+	signal.Stop(sigCh)
+	server.emit(observability.Event{
+		OperationID: "lifecycle", ModuleID: "daemon", Generation: 1,
+		ResultCode: observability.CodeOK,
+	}, "daemon.stopped")
+	return nil
+}
+
+// emit выводит событие журнала, если журнал установлен.
+func (s *Server) emit(ev observability.Event, msg string) {
+	if s.log == nil {
+		return
+	}
+	s.log.Log(context.Background(), ev, msg)
+}

@@ -1,0 +1,15 @@
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "result": {
+    "status": "ok",
+    "version": "dev",
+    "api_version": 1,
+    "instance_id": "run-71",
+    "profile_id": "default",
+    "readiness": {
+      "storage": true,
+      "worker": true
+    }
+  }
+}

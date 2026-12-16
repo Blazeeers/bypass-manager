@@ -1,0 +1,154 @@
+# Публичный API ядра bypass-manager (v1)
+
+Карточка G04. Протокол — JSON-RPC 2.0 поверх локального транспорта
+(unix-сокет на Linux, TCP-loopback на Windows), кадры — LF-terminated
+JSON. Источник истины — [contracts/ipc/v1/](../contracts/ipc/v1/) (registry.json,
+схемы request/response/event/snapshot/error).
+
+## Версионирование
+
+- Версия протокола API — `v1` (`protocol.APIVersion = 1`).
+- Версии данных: `DataSchema = 2`, `SnapshotSchema = 1` (независимо версионируются).
+- Согласование: клиент передаёт `api_versions` (список поддерживаемых); демон
+  выбирает максимальную общую в диапазоне `[1..supportedAPI]`. Нет общей —
+  отказ `API_INCOMPATIBLE` (объяснимый, see G02).
+- Политика: мажорная версия протокола меняется только с ADR и миграцией;
+  минорные изменения — аддитивные (новые методы/поля без слома старых клиентов).
+
+## Транспорты и лимиты
+
+| Лимит | Значение | Источник |
+|---|---|---|
+| Макс. сообщение | 1 МиБ | `protocol.MaxMessageBytes` |
+| Макс. вложенность JSON | 32 | `protocol.MaxDepth` |
+| Незавершённых запросов на соединение | 16 | `protocol.MaxPendingRequests` |
+| Очередь событий на подписчика | 256 | `protocol.MaxEventQueue` |
+| Соединений на профиль | 8 | `protocol.MaxConnections` |
+| Буфер событий профиля | 1024 | `protocol.MaxEventBuffer` |
+
+Каналы: `commands` (запросы), `events` (подписка). Превышение лимита сообщения
+или очереди событий — разрыв соединения / `RESYNC_REQUIRED` (переподписка с
+`after_seq`).
+
+## Доступность в Go
+
+Демон встраивает схемы 35 методов из `contracts/ipc/v1/registry.json`. Установка и возврат комплекта требуют свободной блокировки профиля. Остановите основной демон и используйте отдельный updater. При занятом профиле операция вернёт `BUSY`. [Формат пакета и команды](INSTALL.md).
+
+- core.health содержит platform {available, resources:[{resource, enabled, owner?, error?}], reason?}: в Linux-сборке через DI из cmd подключён реальный ExecBackend/linux.Adapter (чтение system_proxy, autostart, tun, service), в сборках без продакшн-адаптера platform.available=false с причиной (DS3-02).
+- core.hello открывает канал. core.health разделяет виды готовности (DS4-01): readiness.api (демон отвечает), readiness.storage, readiness.worker и readiness.diagnostics_worker (надзор worker в состоянии running), readiness.config (профиль настроен: mode, активный профиль из списка, непустой каталог и выбранный узел) и readiness.session (сеанс подтверждён живым worker). status=ok означает готовность диагностики и не требует настроенного профиля; top-level session {state, generation, observation, reason?} и config_missing показывают состояние сеанса и чего не хватает.
+- При включённом engine запуск требует успешного `HEAD /probe` через локальный исполнитель. Предел ожидания 2 секунды, нужен HTTP 2xx. Затем запрос повторяется каждые 5 секунд. В `core.health` поле `executor.path` принимает `unknown`, `verified` или `unavailable`. Используйте `readiness.http_path` для индикации проверенного HTTP-пути. При потере пути `session.state` в health переходит в `degraded`, после восстановления возвращается в `running`. Процесс может оставаться живым. Сохранённое состояние сеанса и `health.status` не доказывают прохождение трафика.
+- state.get возвращает revision, data, instance_id и event_seq. Курсор считывается перед снимком. При совпадении чтения и изменения возможна повторная доставка события.
+- events.subscribe требует отдельного канала events, instance_id и after_seq. Для первой подписки используйте instance_id и event_seq из снимка. Для продолжения сохраните идентификатор и номер последнего обработанного события. При RESYNC_REQUIRED прочитайте снимок заново. SDK поддерживает ResumeEvents.
+- jobs.list принимает state и limit (по умолчанию 50, диапазон 1–500). jobs.get принимает job_id. Создание заданий — через checks.run (очередь та же).
+- checks.run принимает operation_id (обязательно) и targets (список URL http/https). Задание принимается в очередь, исполнитель — worker-процесс с типизированной диагностикой (probe с лимитом 5 s на цель). Повтор с тем же operation_id и тем же отпечатком параметров возвращает тот же job_id; иной отпечаток — OPERATION_CONFLICT; намерение без итога — OUTCOME_UNKNOWN; переполнение очереди — BUSY.
+- settings.get принимает keys (список строк, необязательно); чувствительные ключи маскируются. settings.patch принимает operation_id, patch (объект) и expected_config_rev (целое); несовпадение ревизии — STALE_REVISION; повтор с тем же operation_id и отпечатком возвращает сохранённый результат; иной отпечаток — OPERATION_CONFLICT.
+- profiles.list возвращает профили и ревизию настроек. profiles.apply принимает operation_id, profile_id и expected_config_rev; неизвестный профиль — INVALID_PARAMS, устаревшая ревизия — STALE_REVISION. DS2-02: кандидат проверяется до сохранения — допустимый mode (blocked|all), непустой каталог, существование выбранного active_node в каталоге; отказ INVALID_PARAMS с data.detail.issues не меняет ревизию и active_profile. При активном подтверждённом сеансе выбор откладывается: ответ содержит deferred=true, applied_profile (прежний), pending_profile; state.get показывает active_profile/effective_profile/pending_profile. Отложенный профиль применяется при следующем старте или перезапуске сеанса (новое поколение); при остановленном сеансе выбор применяется сразу (deferred=false, applied_profile=profile_id).
+- connection.nodes возвращает узлы каталога, catalog_rev и config_rev. connection.select принимает operation_id, node_id, expected_config_rev и catalog_rev и проверяет все три условия одновременно; неизвестный узел — INVALID_REQUEST, устаревшая ревизия — STALE_REVISION; повтор с тем же ключом идемпотентен. DS2-03: active_node — выбор клиента, applied_node — узел, применённый текущим поколением сеанса, pending_node — отложенный выбор при активном сеансе (deferred=true в ответе и pending_node в state.get). Перезапуск/старт нового поколения применяет pending_node (applied_node=pending_node, pending_node очищается); если отложенный узел исчез из каталога, он не применяется и active_node откатывается к applied_node. Переименование узла с тем же id — не переключение.
+- connection.start/stop/restart принимают operation_id и expected_config_rev. Состояния сеанса: stopped, starting, running, stopping, degraded, recovery; generation растёт только при входе в starting, observation фиксирует источник факта (supervisor_worker, pending, worker_unavailable, client_stop, panic, startup_reconcile, state). connection.start на пустом или неполном профиле отказывает BUSY с data.detail.missing (mode, active_profile, catalog, active_node) до записи состояния и не создаёт ложный сеанс; исполнитель не готов — BUSY, устаревшая ревизия — STALE_REVISION; повтор не порождает второй сеанс (already). starting подтверждается наблюдённым Ready worker и, при подключённом engine, проверкой пути исполнителя нового поколения (тайм-аут 5 s, отмена остановкой сервера), иначе сеанс переходит в degraded. Остановка идёт через stopping → stopped. Повтор во время stopping возвращает stopping. Повторный запуск демона сохраняет recovery до явной команды. При старте демона сохранённый running сбрасывается в stopped, а незавершённый переход starting/stopping — в recovery (observation=startup_reconcile). health показывает сохранённый running без живого worker как degraded. panic.disable_all принимает operation_id; доступна в любом состоянии сеанса и при подготовленном обновлении; останавливает только собственные объекты ядра (надзор worker — без автоперезапуска, активные задания очереди, сеанс), не меняет чужие поля состояния; ответ содержит completed/skipped/uncertain/failed; при неопределённом итоге worker возвращается OUTCOME_UNKNOWN без подмены состояния, повтор с новым operation_id обрабатывает остаток; повтор того же ID безопасен (журнал).
+- updater.hello согласует версии (как core.hello); updater.status — журнал установок и состояние расписания; updater.check объединяет параллельные проверки, отказ источника — перенос без фиксации времени; updater.policy.get/set — режим manual/auto, интервал, проверка только при активной сессии.
+- core.prepare_update/abort_update/commit_update принимают transaction_id; чужая транзакция — UPDATE_IN_PROGRESS; prepare не прерывает сеанс; abort восстанавливает рабочий режим; повтор безопасен.
+- jobs.cancel требует job_id и operation_id. Повтор идентичного запроса возвращает сохранённый ответ, включая повтор после перезапуска. Иной job_id для того же ключа даёт OPERATION_CONFLICT. Если сохранилось только намерение, повтор вернёт OUTCOME_UNKNOWN. Не отправляйте новую отмену вслепую.
+- operations.get принимает operation_id. Возвращает status и result. При отсутствии записи status равен unknown. Для известной операции также возвращается method. Сейчас журнал пополняется только при отменах.
+
+- transfer.analyze/export/import/restore (DS1, api v1, capability transfer): публичный IPC-путь переноса поверх internal/kernel/transfer/fs. `transfer.analyze {path}` читает файл без записи состояния и файла: проверяет формат/размер (лимит transfer.MaxBytes), возвращает format, settings_keys, routes, bytes, sha256, unknown_keys, secrets_present, warnings (QR05: неизвестные ключи и наличие секретов видны до импорта). `transfer.export {operation_id, expected_config_rev, path, include_secrets?}` атомарно пишет переносимые поля (mode, profiles, catalog, маршруты без секретов; api_key и секреты в безопасный экспорт не попадают, секреты маршрутов — только include_secrets=true), ревизию не меняет. `transfer.import {operation_id, expected_config_rev, path, sha256?}` выполняется единственным писателем через Store.Update под operationMu: устаревшая ревизия — STALE_REVISION до записи, битый файл/секреты в маршрутах — VERIFY_FAILED без изменения состояния, sha256 — привязка отпечатка анализа (QR05: подмена входа после analyze отклоняется VERIFY_FAILED до записи), резерв transfer-backup.json и манифест transfer-manifest.json пишутся до активации в приватный каталог dataDir/transfers/<hash(operation_id)>, повтор того же operation_id возвращает исторический ответ и не дублирует импорт. `transfer.restore {operation_id, expected_config_rev, import_id}` возвращает резерв импорта новой ревизией (номер не откатывается); конфликт с более новыми правками — OPERATION_CONFLICT/VERIFY_FAILED; повтор идемпотентен. Неизвестные/неразрешённые ключи и секреты при импорте попадают в skipped.
+
+- catalog.update (DS2-01, api v1, capability catalog): {operation_id, expected_config_rev, source} — обычный локальный JSON-файл {rev, nodes:[{id,name,endpoint?}]} читается фоновым заданием очереди jobs (лимит источника 1 МиБ, 1..500 узлов, 2 попытки чтения, тайм-аут 10 s); кандидат целиком проверяется до атомарной замены в Store.Update (дубликаты/пустой каталог/неизвестные поля/типы отклоняются, прежний каталог сохраняется); ошибки не содержат значений источника. При исчезновении отложенного узла выбор возвращается к применённому узлу, если тот ещё доступен. Остальные отсутствующие узлы очищаются. active_node_cleared=true означает сброс выбора. При отмене или истечении срока до начала фиксации каталог сохраняется без изменений. Ответ постановки: {operation_id, job_id, state:queued}; итог — jobs.get (catalog_rev, config_rev, nodes_count, active_node_cleared) или error; отмена — jobs.cancel; устаревший expected_config_rev на постановке — STALE_REVISION, гонка двух заданий — одно обновление, второе failed «устаревший план». Повтор operation_id идемпотентен, каталог переживает перезапуск демона.
+
+- system.elevated (W2, api v1, семейство system): триггер elevated-операции через помощника. Параметры `{operation, name}`, где `operation` — фиксированная операция из enum (`tun_create`, `tun_remove`, `service_start`, `service_stop`); произвольные команды отклоняются валидацией контракта (INVALID_PARAMS). Демон непривилегирован: на Windows операция делегируется повышенному хэлперу через UAC (DI-исполнитель из cmd, `DelegateElevatedOp`); на других ОС elevated-исполнитель не подключён → FEATURE_UNAVAILABLE. Отказ типизирован по фазам (R07): отказ запуска/UAC-права → PERMISSION_DENIED с сохранением сообщения; утрата подключения/аутентификации хэлпера → INTERNAL_ERROR; неопределённый исход операции (результат не получен) → OUTCOME_UNKNOWN (сверка состояния до повтора; побочный эффект не дублируется). Ложного успеха нет. `tun_remove` на Windows (R08): подтверждённая остановка закрывает удерживаемый дескриптор владельца ровно один раз (удаляет этот адаптер; `WintunDeleteDriver` не используется — чужие TUN не затрагиваются); повторный вызов закрытие не повторяет. Реальное исполнение требует UAC-согласия владельца и wintun.dll в комплекте.
+- Для каждого созданного Windows TUN сохраняется отдельный канал с создавшим его помощником до `tun_remove`, `panic.disable_all` или завершения демона. Управление службами выполняется отдельно.
+
+## Целевые семейства методов
+
+Реестр — [contracts/ipc/v1/registry.json](../contracts/ipc/v1/registry.json)
+(35 методов: 28 core + 7 updater). Демон вызывает обработчики через `internal/rpc`.
+
+| Семейство | Методы | Назначение |
+|---|---|---|
+| core | core.hello, core.health, core.prepare_update, core.abort_update, core.commit_update | рукопожатие, готовность, транзакция обновления |
+| state | state.get | снимок состояния профиля |
+| events | events.subscribe | подписка на события (after_seq, RESYNC_REQUIRED) |
+| jobs | jobs.list, jobs.get, jobs.cancel | фоновые задания |
+| operations | operations.get | результат операции по operation_id |
+| settings | settings.get, settings.patch | чтение/точечное изменение настроек |
+| profiles | profiles.list, profiles.apply | профили маршрутов/настроек |
+| connection | connection.nodes, connection.select, connection.start, connection.stop, connection.restart | управление соединением |
+| checks | checks.run | проверки (долгая задача) |
+| panic | panic.disable_all | аварийная остановка |
+| system | system.elevated | elevated-операция через помощника (W2; Windows — UAC-делегирование) |
+| updater | updater.hello, updater.status, updater.check, updater.install, updater.rollback, updater.policy.get, updater.policy.set | самостоятельный обновлятор |
+
+Возможности (capabilities): `state.read`, `events`, `jobs`, `settings`,
+`profiles`, `connection.read`, `connection.select`, `connection.control`,
+`checks`, `panic`, `update`. Метод разрешается объявлять только после проверки
+его поведения на ОС (готовность платформ — карточки H).
+
+## Коды ошибок
+
+Клиент получает числовой код и стабильную причину в `error.data.kind`.
+
+| Код | Имя | Смысл |
+|---|---|---|
+| -32001 | API_INCOMPATIBLE | нет общей версии / недостающие возможности |
+| -32002 | BUSY | занятость / бюджет запросов |
+| -32003 | STALE_REVISION | устаревшая ревизия (конкурентная правка) |
+| -32004 | PERMISSION_DENIED | отказ по правам |
+| -32005 | RESYNC_REQUIRED | пропуск событий / чужой instance_id |
+| -32006 | OPERATION_CONFLICT | конфликт операций |
+| -32007 | OUTCOME_UNKNOWN | результат неизвестен (требует сверки) |
+| -32008 | UPDATE_IN_PROGRESS | обновление уже выполняется |
+| -32009 | DATA_INCOMPATIBLE | данные несовместимы |
+| -32010 | VERIFY_FAILED | проверка артефакта не пройдена |
+| -32011 | FEATURE_UNAVAILABLE | возможность недоступна на платформе |
+| -32012 | RESPONSE_TOO_LARGE | ответ превышает лимит |
+
+Внутренние ошибки диспетчер переводит в код без стек-трейса; отказ по
+правам/конфликту отличим от транспортного сбоя (G01).
+
+
+## GUI-пути (карта действий, F7-02)
+
+Действие пользователя → метод API → возможность → ожидание → событие → ошибка → восстановление.
+Передача интерфейсного контракта и готовность реальных GUI — отдельные статусы: таблица описывает
+путь, который GUI будет использовать; реализация GUI и платформенные адаптеры ОС — будущие этапы (F3/F7).
+
+| Действие GUI | Метод API | Возможность | Ожидание | Событие | Ошибка | Восстановление |
+|---|---|---|---|---|---|---|
+| Подключить VPN | connection.start | connection.control | status=running | сессия/задание | BUSY, STALE_REVISION | повтор со свежей ревизией |
+| Отключить VPN | connection.stop | connection.control | status=stopped | сессия | STALE_REVISION | повтор |
+| Перезапустить VPN | connection.restart | connection.control | status=running (новый worker) | сессия | BUSY, STALE_REVISION | повтор |
+| Выбор сервера | connection.select | connection.select | active_node | выбор | INVALID_REQUEST, STALE_REVISION | свежий catalog_rev |
+| Лучший сервер пробой | checks.run → connection.select | checks, connection.select | probe → узел → выбор | задание | BUSY, OUTCOME_UNKNOWN | operations.get / jobs.cancel |
+| Применение профиля | profiles.apply | profiles | active_profile | профиль | INVALID_PARAMS, STALE_REVISION | повтор |
+| Создание/правка/удаление профиля | settings.patch (profiles) | settings | список профилей | профиль | OPERATION_CONFLICT, STALE_REVISION | повтор |
+| Экспорт/импорт настроек | transfer/fs (библиотека) | — | файл переноса | — | — | будущий API-путь |
+| Health-проверка / проверка цели | checks.run | checks | job_id | задание | BUSY, OUTCOME_UNKNOWN | operations.get, jobs.cancel |
+| Аварийная остановка | panic.disable_all | panic | надзор остановлен | сессия | — | повтор безопасен |
+| Проверка обновлений | updater.check | update | checked/version | — | VERIFY_FAILED | перенос по расписанию |
+| Обновление приложения | updater.install / updater.rollback | update | kit_dir, candidate_dir (install) / kit_dir (rollback) | замена бинарников комплекта | VERIFY_FAILED | фаза H: kit-адаптер (backup→switch→verify, откат при сбое); quiesce — демон и обновлятор остановлены до замены |
+| Системный прокси / автозапуск / TUN / zapret / Telegram | settings.patch (ключи конфигурации) / платформенный адаптер | settings / platform | изменение конфигурации | конфигурация | STALE_REVISION | повтор |
+| Мастер онбординга | transfer wizard FSM (библиотека) | — | шаг мастера | — | — | будущий API-путь |
+
+Различия ОС: системный прокси, автозапуск, TUN и управление службой — платформенные адаптеры
+(Linux: пользовательская сессия/systemd; Windows: пользовательская и служебная сессии, реестр).
+Порты и контракт — `internal/platform` (Table H01); продакшн-бэкенды ОС подключаются на VM (F3-04/F3-05).
+Демон не содержит правил конкретной ОС (depguard): платформенные действия идут через порты, а не через API-методы ядра.
+
+Владение запуском: ядро (`bypass-manager serve`) и обновлятор (`bypass-updater serve`) — отдельные
+процессы с отдельными endpoint'ами (`<профиль>/endpoint.json` и `<профиль>/updater/endpoint.json`).
+Обнаружение endpoint: чтение файла из каталога профиля; токен — из endpoint.json (локальный транспорт).
+Диапазон версий: клиент передаёт `api_versions`, демон выбирает общую в `[1..supportedAPI]`.
+Переподключение: потеря события → `RESYNC_REQUIRED` → повторный снимок (`state.get`) → подписка с `after_seq`;
+SDK `ResumeEvents` поддерживает сохранённый `instance_id`.
+
+## Ограничения и проверка после аудита 8f90865
+
+- `settings.patch` принимает непустое подмножество полей `mode` и `api_key` (строки), `profiles` (список объектов с уникальным непустым строковым id и необязательным строковым name), `catalog` (объект с неотрицательной целой rev и списком nodes того же формата). Неизвестное поле отклоняет весь запрос. Служебные поля недоступны для записи через настройки. Снимок отдаёт разрешённые поля с рекурсивным маскированием.
+- `connection.start` при создании сеанса и `connection.restart` требуют настроенного профиля и ждут завершения старого и Ready нового worker (новое поколение readiness-наблюдения). QR07: при подключённом исполнителе running публикуется только после подтверждения исполнительного процесса (поколение совпадает, Ready наблюдаем); stop ждёт выхода собственного процесса исполнителя; restart не допускает двух активных поколений (прежнее поколение выходит до запуска нового). Узел каталога может содержать приватный параметр `endpoint` (адрес подключения, host:port) — в публичной сводке connection.nodes он не раскрывается; исполнитель запускается с адресом applied-узла. Реальный внешний сетевой компонент (Xray и т.п.) остаётся внешним компонентом комплекта (ADR-017: ядро только генерирует конфиг); роль engine — исполнительный процесс комплекта для контрольного сценария. DS4-01: пустой профиль при готовом worker не создаёт сеанс (BUSY + missing, ревизия не меняется); диагностика (health status=ok, checks.run) доступна без пользовательской конфигурации.
+- `core.prepare_update` блокирует изменения настроек, выбор профиля, узла и команды сеанса до завершения транзакции. Аварийное отключение остаётся доступным. Сохраняются 128 последних результатов. Повтор завершившей команды возвращает сохранённый статус, отмена после фиксации даёт OPERATION_CONFLICT.
+- `bypass-updater serve -data-dir <профиль>` работает отдельно от ядра и принимает `updater.hello` через `<профиль>/updater/endpoint.json`. Команды ядра через этот сервер недоступны. На основном endpoint сохранена совместимость с updater RPC. Оба процесса читают общую политику из `updater/policy/state.json`. Статусы выполняемой и последней проверки относятся к текущему процессу. `last_check` содержит время UTC или null.
+- Расписание выполняет отдельный updater. Режим по умолчанию manual, в auto интервал задаётся целым числом часов. Источник проверки — подписанный файл `updates/metadata.json` и доверенные ключи `updates/root.json`. Подтверждается только подпись и допустимость метаданных. После проверки используйте `release_id` из ответа `updater.check` и текущую версию в `expected_active_version`. При установке отдельно проверяются манифест и фактический состав. Ответ содержит версию кандидата. Для отката по IPC передайте новый `operation_id` и исходный `kit_dir`. Старый запрос не изменит более позднюю установку.
+
+
+## Внешний исполнитель
+
+Для узлов с endpoint вида `external:first` настройте [каталог компонентов](EXTERNAL.md). Команды connection.start и connection.restart выбирают движок по локальной записи. Определять работоспособность пути следует по `readiness.http_path`. В этом режиме `executor.listen` указывает на локальный SOCKS5, `executor.engine` задаёт движок, а `executor.tun` показывает активацию выборочного TUN. Клиенту следует выделить 120 секунд для команд запуска с запросом UAC.

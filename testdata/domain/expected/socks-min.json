@@ -1,0 +1,25 @@
+{
+  "ok": true,
+  "result": {
+    "host": "example.invalid",
+    "link": "socks://example.invalid:1080#socks",
+    "name": "socks",
+    "outbound": {
+      "protocol": "socks",
+      "settings": {
+        "servers": [
+          {
+            "address": "example.invalid",
+            "port": 1080
+          }
+        ]
+      },
+      "streamSettings": {
+        "network": "tcp",
+        "security": "none"
+      },
+      "tag": "proxy"
+    },
+    "port": 1080
+  }
+}

@@ -1,0 +1,38 @@
+{
+  "ok": true,
+  "result": {
+    "host": "example.invalid",
+    "link": "vless://11111111-2222-3333-4444-555555555555@example.invalid:443?type=tcp&security=reality&sni=www.example.invalid&fp=chrome&pbk=TESTPUBLICKEY&sid=ab12&flow=xtls-rprx-vision#reality",
+    "name": "reality",
+    "outbound": {
+      "protocol": "vless",
+      "settings": {
+        "vnext": [
+          {
+            "address": "example.invalid",
+            "port": 443,
+            "users": [
+              {
+                "encryption": "none",
+                "flow": "xtls-rprx-vision",
+                "id": "11111111-2222-3333-4444-555555555555"
+              }
+            ]
+          }
+        ]
+      },
+      "streamSettings": {
+        "network": "tcp",
+        "realitySettings": {
+          "fingerprint": "chrome",
+          "publicKey": "TESTPUBLICKEY",
+          "serverName": "www.example.invalid",
+          "shortId": "ab12"
+        },
+        "security": "reality"
+      },
+      "tag": "proxy"
+    },
+    "port": 443
+  }
+}

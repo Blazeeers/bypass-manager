@@ -1,0 +1,271 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Blazeeers/bypass-manager/internal/buildinfo"
+	"github.com/Blazeeers/bypass-manager/internal/daemon"
+	"github.com/Blazeeers/bypass-manager/internal/engine"
+)
+
+// processExecutor — реализация жизненного цикла исполнительного процесса
+// сеанса (QR07): запускает доверенный бинарник комплекта с фиксированной
+// ролью engine (путь — сам бинарник, не из запроса), подтверждает Ready
+// кадром с проверкой версии, останавливает ждя выхода процесса.
+type processExecutor struct {
+	components string
+	external   *externalSession
+	mu         sync.Mutex
+	cmd        *exec.Cmd
+	done       chan struct{}
+	status     daemon.ExecutorStatus
+}
+
+func newProcessExecutor() *processExecutor {
+	return &processExecutor{}
+}
+
+// Start запускает исполнителя и ждёт Ready в пределах контекста. Два
+// активных поколения не допускаются: прежний процесс должен быть остановлен
+// вызывающей стороной (stop/restart демона).
+func (e *processExecutor) Start(ctx context.Context, cand daemon.ExecutorCandidate) (daemon.ExecutorStatus, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.external != nil {
+		select {
+		case <-e.external.finished:
+			if e.external.cleanupErr != nil {
+				return e.external.health(), e.external.cleanupErr
+			}
+			e.external = nil
+		default:
+			return e.external.health(), errors.New("предыдущий внешний сеанс ещё активен")
+		}
+	}
+	if e.cmd != nil {
+		return e.status, errors.New("исполнитель уже запущен")
+	}
+	if alias, ok := strings.CutPrefix(cand.UpstreamAddr, "external:"); ok {
+		ext, err := startExternal(ctx, e.components, alias, cand.Generation)
+		if err != nil {
+			return daemon.ExecutorStatus{}, err
+		}
+		e.external = ext
+		return ext.health(), nil
+	}
+	bin, err := os.Executable()
+	if err != nil {
+		return e.status, fmt.Errorf("доверенный бинарник: %w", err)
+	}
+	args := []string{"engine",
+		"-listen", cand.ListenAddr,
+		"-upstream", cand.UpstreamAddr,
+		"-gen", strconv.FormatInt(cand.Generation, 10),
+		"-token", cand.Token,
+	}
+	if cand.OwnedFile != "" {
+		args = append(args, "-owned-file", cand.OwnedFile)
+	}
+	cmd := exec.Command(bin, args...)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return e.status, err
+	}
+	cmd.Stderr = io.Discard
+	if err := cmd.Start(); err != nil {
+		return e.status, fmt.Errorf("запуск исполнителя: %w", err)
+	}
+	done := make(chan struct{})
+	e.cmd = cmd
+	e.done = done
+	go func() {
+		err := cmd.Wait()
+		// close(done) до блокировки за mutex: Start ждёт выхода процесса
+		// и не должен упираться в собственный захват.
+		close(done)
+		e.mu.Lock()
+		if e.cmd == cmd {
+			e.cmd = nil
+			e.status = daemon.ExecutorStatus{Reason: "процесс исполнителя завершился"}
+			if err != nil {
+				e.status.Reason = "процесс исполнителя завершился с ошибкой"
+			}
+		}
+		e.mu.Unlock()
+	}()
+	ready, rerr := readReadyFrame(ctx, stdout)
+	if rerr == nil && (ready.Version != buildinfo.Version() || ready.Gen != cand.Generation) {
+		rerr = errors.New("не совпала версия или поколение исполнителя")
+	}
+	if rerr == nil {
+		rerr = probePath(ctx, ready.Listen)
+	}
+	if rerr != nil {
+		cmd.Process.Kill()
+		<-done
+		// Start already holds e.mu. Wait closes done before acquiring it.
+		e.cmd = nil
+		e.status = daemon.ExecutorStatus{Reason: "контрольный HTTP-путь не подтверждён", Path: "unavailable"}
+		if cand.OwnedFile != "" {
+			_ = os.Remove(cand.OwnedFile)
+		}
+		return e.status, rerr
+	}
+	e.status = daemon.ExecutorStatus{
+		Running: true, Path: "verified", Generation: cand.Generation, ListenAddr: ready.Listen,
+		PID: cmd.Process.Pid,
+	}
+	go e.monitorPath(cmd, done, ready.Listen)
+	return e.status, nil
+}
+
+// probePath uses the same local forwarding process as the client. A redirect
+// must never let a probe leave the selected path.
+func probePath(ctx context.Context, addr string) error {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, "http://"+addr+"/probe", nil)
+	if err != nil {
+		return err
+	}
+	tr := &http.Transport{DisableKeepAlives: true}
+	resp, err := tr.RoundTrip(req)
+	if err != nil {
+		return errors.New("контрольный запрос не выполнен")
+	}
+	resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("контрольный запрос: HTTP %d", resp.StatusCode)
+	}
+	return nil
+}
+
+func (e *processExecutor) monitorPath(cmd *exec.Cmd, done <-chan struct{}, addr string) {
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-done:
+			return
+		case <-ticker.C:
+			err := probePath(context.Background(), addr)
+			e.mu.Lock()
+			if e.cmd != cmd {
+				e.mu.Unlock()
+				return
+			}
+			e.status.Path = "verified"
+			e.status.Reason = ""
+			if err != nil {
+				e.status.Path = "unavailable"
+				e.status.Reason = err.Error()
+			}
+			e.mu.Unlock()
+		}
+	}
+}
+
+// Stop ждёт выхода собственного процесса исполнителя в пределах контекста.
+func (e *processExecutor) Stop(ctx context.Context) (daemon.ExecutorStatus, error) {
+	e.mu.Lock()
+	if ext := e.external; ext != nil {
+		e.mu.Unlock()
+		err := ext.stop(ctx)
+		e.mu.Lock()
+		if err == nil && e.external == ext {
+			e.external = nil
+			e.status = daemon.ExecutorStatus{}
+		}
+		e.mu.Unlock()
+		return ext.health(), err
+	}
+	cmd := e.cmd
+	done := e.done
+	e.mu.Unlock()
+	if cmd == nil {
+		e.mu.Lock()
+		st := e.status
+		e.mu.Unlock()
+		return st, nil
+	}
+	if cmd.Process != nil {
+		cmd.Process.Kill()
+	}
+	select {
+	case <-done:
+	case <-ctx.Done():
+		return daemon.ExecutorStatus{Running: true, Reason: "процесс исполнителя не вышел в срок"}, ctx.Err()
+	}
+	e.mu.Lock()
+	if e.cmd == cmd {
+		e.cmd = nil
+		e.status = daemon.ExecutorStatus{}
+	}
+	st := e.status
+	e.mu.Unlock()
+	return st, nil
+}
+
+// Status — текущее наблюдаемое состояние исполнителя.
+func (e *processExecutor) Status() daemon.ExecutorStatus {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.external != nil {
+		return e.external.health()
+	}
+	return e.status
+}
+
+// liveChild — R06: pid — наш неотобранный дочерний процесс (владение
+// доказано дескриптором; переиспользование PID невозможно, пока дочерний
+// процесс необран). Используется reaper'ом для сверки после аварии.
+func (e *processExecutor) liveChild(pid int) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.cmd != nil && e.cmd.Process != nil && e.cmd.Process.Pid == pid
+}
+
+// readReadyFrame читает кадр готовности исполнителя из stdout в пределах
+// контекста; проверяет тип, версию протокола и поколение.
+func readReadyFrame(ctx context.Context, r io.Reader) (engine.Ready, error) {
+	type result struct {
+		ready engine.Ready
+		err   error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		sc := bufio.NewScanner(r)
+		if !sc.Scan() {
+			ch <- result{err: errors.New("нет кадра готовности исполнителя")}
+			return
+		}
+		var ready engine.Ready
+		if err := json.Unmarshal(sc.Bytes(), &ready); err != nil {
+			ch <- result{err: fmt.Errorf("кадр готовности: %w", err)}
+			return
+		}
+		if ready.Type != engine.TypeReady || ready.V != engine.ProtocolVersion {
+			ch <- result{err: fmt.Errorf("кадр готовности: тип %q версия %d", ready.Type, ready.V)}
+			return
+		}
+		ch <- result{ready: ready}
+	}()
+	select {
+	case res := <-ch:
+		return res.ready, res.err
+	case <-ctx.Done():
+		return engine.Ready{}, ctx.Err()
+	}
+}

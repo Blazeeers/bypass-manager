@@ -1,0 +1,11 @@
+{
+ "schema": 2,
+ "desired_mode": "normal",
+ "refilter": true,
+ "blocked_list_enabled": false,
+ "theme_mode": "auto",
+ "telemetry_endpoint": "https://example.invalid/telemetry",
+ "future_field": {
+  "nested": 2
+ }
+}

@@ -1,0 +1,8 @@
+{
+ "desired_mode": "normal",
+ "refilter": true,
+ "refilter_enabled": false,
+ "blocked_list_enabled": true,
+ "theme": "dark",
+ "theme_mode": "light"
+}

@@ -1,0 +1,14 @@
+{
+  "kind": "local-stand-config",
+  "hypervisor": "qemu-tcg",
+  "qemu_dir": "<stand-root>/qemu",
+  "base_image": "<stand-root>/images/alpine-stand-base.qcow2",
+  "allowed_guests": ["clean"],
+  "guest_os": "alpine-linux-3.25.0",
+  "guest_user": "root",
+  "ssh_port": 2222,
+  "results_dir": "<stand-root>/results",
+  "share_dir": "<stand-root>/share",
+  "snapshot_policy": "fresh qcow2 overlay backed by base; rollback = delete overlay and recreate; base is read-only",
+  "notes": "Example with fictional values. Real local stand config lives outside Git."
+}

@@ -1,0 +1,65 @@
+name: Windows Wintun live
+on:
+  push:
+    branches: [feature/wintun-external]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  driver:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Windows unit tests
+        run: go test -count=1 ./cmd/bypass-manager ./internal/helper ./internal/platform/windows
+      - name: Signed driver and disposable adapter
+        shell: pwsh
+        run: ./tools/lab/live-wintun.ps1
+      - name: Test Xray and sing-box over SOCKS and two Windows host routes
+        shell: pwsh
+        run: |
+          $env:BM_COMPONENTS = Join-Path $env:RUNNER_TEMP 'components'
+          ./tools/lab/get-components.ps1 -Destination $env:BM_COMPONENTS
+          $env:BM_LIVE_TUN = '1'
+          $before = @(Get-NetRoute -DestinationPrefix '0.0.0.0/0' | ForEach-Object { "$($_.InterfaceIndex)/$($_.NextHop)" } | Sort-Object)
+          go test -v -count=1 -tags "integration components" -run '^TestExternalComponents$' -timeout 4m ./tests/integration
+          if ($LASTEXITCODE) { throw 'Component tests failed' }
+          $after = @(Get-NetRoute -DestinationPrefix '0.0.0.0/0' | ForEach-Object { "$($_.InterfaceIndex)/$($_.NextHop)" } | Sort-Object)
+          if (Compare-Object $before $after) { throw 'Default routes changed' }
+          foreach ($route in @('192.0.2.1/32','192.0.2.2/32')) { if (Get-NetRoute -DestinationPrefix $route -ErrorAction SilentlyContinue) { throw 'Test route still present' } }
+          Write-Host 'PASS default routes preserved; test routes removed'
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Real Linux processes and Unix IPC
+        shell: bash
+        run: |
+          set -euo pipefail
+          export BM_COMPONENTS="$RUNNER_TEMP/components"
+          mkdir -p "$BM_COMPONENTS"
+          cd "$BM_COMPONENTS"
+          curl -fLsS --retry 3 https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-linux-64.zip -o xray.zip
+          curl -fLsS --retry 3 https://github.com/SagerNet/sing-box/releases/download/v1.14.9/sing-box-1.14.9-linux-amd64.tar.gz -o sing.tar.gz
+          echo 'b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82  xray.zip' | sha256sum -c
+          echo '24cadd90f6907ea0c5786a7dd61a3bfc1aa6b6fd0c4455fcf8737b57f6018f33  sing.tar.gz' | sha256sum -c
+          unzip -q xray.zip xray
+          tar -xzf sing.tar.gz --strip-components=1 sing-box-1.14.9-linux-amd64/sing-box
+          chmod 755 xray sing-box
+          cd "$GITHUB_WORKSPACE"
+          go test -v -count=1 -tags "integration components" -run '^TestExternalComponents$' ./tests/integration
+          go test -race -count=1 -tags integration -timeout 180s ./...

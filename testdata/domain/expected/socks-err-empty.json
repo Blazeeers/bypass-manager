@@ -1,0 +1,5 @@
+{
+  "error": "socks: в ссылке нет адреса сервера",
+  "error_type": "ValueError",
+  "ok": false
+}

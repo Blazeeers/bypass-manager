@@ -1,0 +1,26 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "api_version": 1,
+    "core_version": "dev",
+    "profile_id": "default",
+    "instance_id": "run-71",
+    "data_schema": 2,
+    "snapshot_schema": 1,
+    "capabilities": [
+      "state.read",
+      "events",
+      "jobs",
+      "settings",
+      "profiles",
+      "connection.read",
+      "connection.select",
+      "connection.control",
+      "checks",
+      "panic",
+      "update"
+    ],
+    "mode": "ready"
+  }
+}

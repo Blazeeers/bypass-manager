@@ -1,0 +1,262 @@
+package daemon
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/Blazeeers/bypass-manager/internal/protocol"
+)
+
+// QR07: жизненный цикл исполнительного процесса сеанса. Порт объявлен в
+// допустимом слое (daemon); реализация подключается через cmd/bypass-manager
+// (DI, depguard: daemon не импортирует реализацию). Диагностика (worker)
+// остаётся отдельной: исполнитель — это процесс-сеанс, который слушает
+// локальный порт и перенаправляет запросы к адресу узла.
+
+// ExecutorCandidate — проверенный кандидат запуска исполнителя: поколение
+// сеанса, адрес прослушивания, адрес узла, токен цепочки и путь маркера
+// владельца (QR08).
+type ExecutorCandidate struct {
+	Generation   int64
+	ListenAddr   string
+	UpstreamAddr string
+	Token        string
+	OwnedFile    string
+}
+
+// ExecutorStatus — наблюдаемый статус исполнителя: запуск, поколение,
+// выбранный адрес, PID процесса и причина отказа/деградации.
+type ExecutorStatus struct {
+	Engine     string
+	TUN        bool
+	Path       string // verified, unavailable or empty when no HTTP probe exists
+	Running    bool
+	Generation int64
+	ListenAddr string
+	PID        int
+	Reason     string
+}
+
+// ExecutorReaper — порт возврата owned-ресурса после аварии (QR08): демон
+// вызывает его при согласовании старта с сохранённым реестром владельца.
+// Реализация (cmd, ОС-зависимая) проверяет владение (pid + generation по
+// маркеру) и завершает только собственный процесс; чужой не затрагивает.
+// Возвращает nil при возврате/отсутствии процесса, ошибку — при конфликте.
+type ExecutorReaper func(pid int, generation int64) error
+
+// SessionExecutor — жизненный цикл исполнительного процесса:
+// Start запускает и подтверждает готовность, Stop ждёт выхода процесса
+// и возврата ресурсов, Status читает текущее состояние.
+type SessionExecutor interface {
+	Start(ctx context.Context, cand ExecutorCandidate) (ExecutorStatus, error)
+	Stop(ctx context.Context) (ExecutorStatus, error)
+	Status() ExecutorStatus
+}
+
+// SetSessionExecutor задаёт исполнитель сеанса (вызывается cmd до Start).
+// nil — исполнитель не подключён: сеанс подтверждается только worker'ом
+// диагностики, health честно показывает executor.ready=false.
+func (s *Server) SetSessionExecutor(e SessionExecutor) {
+	s.executorMu.Lock()
+	defer s.executorMu.Unlock()
+	s.sessionExecutor = e
+}
+
+// SetExecutorReaper задаёт порт возврата owned-ресурса после аварии (QR08).
+func (s *Server) SetExecutorReaper(r ExecutorReaper) {
+	s.executorMu.Lock()
+	defer s.executorMu.Unlock()
+	s.executorReaper = r
+}
+
+// ownedMarkerFile — путь маркера владельца исполнителя (пишет движок).
+func (s *Server) ownedMarkerFile() string {
+	return filepath.Join(s.dataDir, "executor-owned.json")
+}
+
+// reconcileOwnedExecutor — согласование после аварии (QR08): источник
+// истины — маркер владельца, записанный движком (эффект запуска). Если он
+// есть, процесс прежнего поколения должен быть возвращён: reaper сверяет
+// владение (pid + generation) и завершает только собственный процесс.
+// Чужой процесс не затрагивается (конфликт). Без порта возврата ресурс не
+// трогаем (непроверенная очистка запрещена). Возвращает число возвращённых
+// ресурсов и признак конфликта.
+func (s *Server) reconcileOwnedExecutor() (reclaimed int, conflict bool) {
+	raw, err := os.ReadFile(s.ownedMarkerFile())
+	if err != nil {
+		return 0, false // маркера нет — возвращать нечего
+	}
+	var marker struct {
+		Generation int64  `json:"generation"`
+		PID        int    `json:"pid"`
+		Listen     string `json:"listen"`
+	}
+	if json.Unmarshal(raw, &marker) != nil || marker.PID <= 0 {
+		return 0, false // битый маркер — не трогаем
+	}
+	s.executorMu.Lock()
+	reaper := s.executorReaper
+	s.executorMu.Unlock()
+	if reaper == nil {
+		return 0, false
+	}
+	if rerr := reaper(marker.PID, marker.Generation); rerr != nil {
+		return 0, true
+	}
+	_ = os.Remove(s.ownedMarkerFile())
+	return 1, false
+}
+
+func (s *Server) currentExecutor() SessionExecutor {
+	s.executorMu.Lock()
+	defer s.executorMu.Unlock()
+	return s.sessionExecutor
+}
+
+// newSessionToken — токен цепочки сеанса (случайный, не из запроса).
+func newSessionToken() (string, error) {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
+}
+
+// nodeEndpoint — приватный параметр подключения узла каталога (host:port).
+// Публичная сводка connection.nodes адрес не раскрывает (QR06/QR07).
+func nodeEndpoint(data map[string]any, nodeID string) (string, error) {
+	catalog, _ := data["catalog"].(map[string]any)
+	nodes, _ := catalog["nodes"].([]any)
+	for _, item := range nodes {
+		obj, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		if id, _ := obj["id"].(string); id == nodeID {
+			ep, _ := obj["endpoint"].(string)
+			if ep == "" {
+				return "", fmt.Errorf("узел %s не имеет адреса подключения", nodeID)
+			}
+			return ep, nil
+		}
+	}
+	return "", fmt.Errorf("узел %s отсутствует в каталоге", nodeID)
+}
+
+// confirmSessionExecutor — подтверждение исполнителя перед публикацией
+// running (QR07): кандидат строится из состояния (поколение, applied-узел),
+// запуск и ожидание Ready ограничены бюджетом подтверждения. Возвращает
+// ошибку отказа или nil при подтверждённом поколении.
+func (s *Server) confirmSessionExecutor() *protocol.Error {
+	ex := s.currentExecutor()
+	if ex == nil {
+		return nil
+	}
+	st, err := s.store.Load()
+	if err != nil {
+		return protocol.NewError(protocol.KindOutcomeUnknown, "итог старта требует сверки")
+	}
+	gen := connGeneration(st)
+	applied, _ := st.Data["applied_node"].(string)
+	upstream, uerr := nodeEndpoint(st.Data, applied)
+	if uerr != nil {
+		// R04: рабочий сеанс требует адреса узла. Исполнитель подключён —
+		// запускать нечего: понятная причина отказа без ложного running
+		// (неполный узел можно хранить и редактировать, но не запускать).
+		return protocol.NewError(protocol.KindBusy, "рабочий сеанс не подтверждается: "+uerr.Error())
+	}
+	token, terr := newSessionToken()
+	if terr != nil {
+		return protocol.NewError(protocol.KindOutcomeUnknown, "токен сеанса не сгенерирован")
+	}
+	budget := sessionConfirmTimeout
+	if strings.HasPrefix(upstream, "external:") {
+		budget = 100 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), budget)
+	defer cancel()
+	est, serr := ex.Start(ctx, ExecutorCandidate{
+		Generation: int64(gen), ListenAddr: "127.0.0.1:0", UpstreamAddr: upstream, Token: token,
+		OwnedFile: s.ownedMarkerFile(),
+	})
+	if serr != nil {
+		return protocol.NewError(protocol.KindBusy, "сеанс не подтверждён: исполнитель: "+serr.Error())
+	}
+	if !est.Running || est.Generation != int64(gen) {
+		return protocol.NewError(protocol.KindBusy, "сеанс не подтверждён: исполнитель не готов")
+	}
+	// QR08: эффект запуска зафиксирован маркером владельца (пишет движок до
+	// кадра Ready); при аварии демон вернёт ресурс по маркеру и порту reaper.
+	return nil
+}
+
+// stopSessionExecutor — остановка исполнительного процесса (stop/restart/
+// panic): ждёт выхода процесса в пределах бюджета подтверждения. R05:
+// возвращает подтверждённый результат и ошибку; различает уже завершившийся
+// процесс (идемпотентный повтор) и неопределённый исход (тайм-аут или процесс
+// жив после команды) — при неопределённом исходе маркер владельца и сведения
+// для сверки сохраняются, stopped не публикуется.
+func (s *Server) stopSessionExecutor() error {
+	ex := s.currentExecutor()
+	if ex == nil {
+		return nil
+	}
+	status := ex.Status()
+	if !status.Running && status.Engine == "" {
+		return nil // уже завершившийся процесс: повтор идемпотентен
+	}
+	budget := sessionConfirmTimeout
+	if status.TUN {
+		budget = 35 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), budget)
+	defer cancel()
+	_, serr := ex.Stop(ctx)
+	if serr != nil && status.Engine != "" {
+		return serr
+	}
+	if ex.Status().Running {
+		if serr != nil {
+			return fmt.Errorf("исполнитель не вышел после остановки: %v", serr)
+		}
+		return fmt.Errorf("исполнитель не вышел после остановки")
+	}
+	// Выход подтверждён наблюдением: ресурс возвращён, реестр владельца удалён.
+	_ = os.Remove(s.ownedMarkerFile())
+	return nil
+}
+
+// executorHealth — наблюдаемое состояние исполнителя для health (QR07:
+// исполнитель отражается отдельно от API, worker'а и конфигурации).
+func executorHealth(e SessionExecutor, sessionRunning bool) map[string]any {
+	out := map[string]any{"ready": false, "path": "unknown"}
+	if e == nil {
+		out["reason"] = "исполнитель не подключён для этой ОС"
+		return out
+	}
+	st := e.Status()
+	if st.Engine != "" {
+		out["engine"] = st.Engine
+		out["protocol"] = "socks5"
+		out["tun"] = st.TUN
+	}
+	if st.Path != "" {
+		out["path"] = st.Path
+	}
+	out["ready"] = st.Running && sessionRunning && st.Path != "unavailable"
+	out["generation"] = int(st.Generation)
+	if st.ListenAddr != "" {
+		out["listen"] = st.ListenAddr
+	}
+	if st.Reason != "" {
+		out["reason"] = st.Reason
+	}
+	return out
+}

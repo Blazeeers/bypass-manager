@@ -1,0 +1,7 @@
+{
+ "refilter": true,
+ "future_field": {
+  "nested": 1
+ },
+ "unknown_key": "keep"
+}

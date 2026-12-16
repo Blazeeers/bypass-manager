@@ -1,0 +1,984 @@
+// Command bypass-ctl — клиентская утилита публичного API ядра (карточка C03).
+//
+// Машинный результат — в stdout (JSON), пояснения — в stderr. Коды выхода
+// документированы в справка (help) и различают классы отказа.
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/Blazeeers/bypass-manager/internal/buildinfo"
+	"github.com/Blazeeers/bypass-manager/internal/client"
+	"github.com/Blazeeers/bypass-manager/internal/protocol"
+)
+
+const (
+	exitOK         = 0 // успех
+	exitArgs       = 2 // неверные аргументы
+	exitDaemonDown = 1 // демон не запущен / транспортная ошибка
+	exitIncompat   = 3 // несовместимость версии API
+	exitIndet      = 4 // неопределённый ответ (тайм-аут / обрыв после hello)
+	exitRefused    = 5 // сервер отклонил метод (BUSY, конфликт, параметры)
+)
+
+const usageText = `bypass-ctl — клиент публичного API ядра bypass-manager.
+
+Использование:
+  bypass-ctl <команда> [флаги]
+
+Состояние и диагностика:
+  version                          локальная сборка (без сети и профиля)
+  status -data-dir <каталог>       данные сервера: hello + health (JSON в stdout)
+  state -data-dir <каталог>        состояние профиля: state.get
+  nodes -data-dir <каталог>        каталог узлов: connection.nodes
+    -catalog-rev <n>               ожидаемая ревизия каталога (необязательно)
+  events -data-dir <каталог>       поток событий (канал events)
+    -after-seq <n>                 номер события для возобновления (0 — всё)
+    -timeout <предел>              время потока (по умолчанию 10s)
+    -count <n>                     остановиться после n событий (0 — до тайм-аута)
+  check -data-dir <каталог>        запуск проверок: checks.run
+    -operation-id <id>             ключ операции (обязательно)
+    -targets <url1,url2,...>       цели http/https (обязательно)
+    -timeout <предел>              предел соединения (по умолчанию 35s)
+
+Задания и операции:
+  jobs -data-dir <каталог>         список заданий: jobs.list
+    -state <состояние>             фильтр состояния
+    -limit <n>                     предел (1–500, по умолчанию 50)
+  job -data-dir <каталог>          чтение задания: jobs.get
+    -job-id <id>                   идентификатор задания (обязательно)
+  cancel -data-dir <каталог>       отмена задания: jobs.cancel
+    -job-id <id>                   идентификатор задания (обязательно)
+    -operation-id <id>             ключ операции (обязательно)
+  operation -data-dir <каталог>    результат операции: operations.get
+    -operation-id <id>             ключ операции (обязательно)
+
+Настройки и профили:
+  settings -data-dir <каталог>     настройки: settings.get
+    -keys <k1,k2,...>              только перечисленные ключи
+  set -data-dir <каталог>          изменение настроек: settings.patch
+    -patch-file <путь>             JSON-объект патча из файла (секреты не
+                                   передавать аргументами командной строки)
+    -expected-rev <n>              ожидаемая ревизия конфигурации (обязательно)
+    -operation-id <id>             ключ операции (обязательно)
+  profiles -data-dir <каталог>     список профилей: profiles.list
+  apply -data-dir <каталог>        применить профиль: profiles.apply
+    -profile-id <id>               идентификатор профиля (обязательно)
+    -expected-rev <n>              ожидаемая ревизия конфигурации (обязательно)
+    -operation-id <id>             ключ операции (обязательно)
+
+Сеанс и каталог:
+  select -data-dir <каталог>       выбор узла: connection.select
+    -node-id <id>                  узел каталога (обязательно)
+    -expected-rev <n>              ожидаемая ревизия конфигурации (обязательно)
+    -catalog-rev <n>               ревизия каталога (обязательно)
+    -operation-id <id>             ключ операции (обязательно)
+    -mode manual|auto              режим (необязательно)
+  start -data-dir <каталог>        запуск сеанса: connection.start
+    -expected-rev <n>              ожидаемая ревизия конфигурации (обязательно)
+    -operation-id <id>             ключ операции (обязательно)
+    -timeout <предел>              по умолчанию 15s (ожидание worker'а)
+  stop -data-dir <каталог>         остановка сеанса: connection.stop
+    -expected-rev <n>              ожидаемая ревизия конфигурации (обязательно)
+    -operation-id <id>             ключ операции (обязательно)
+  restart -data-dir <каталог>      перезапуск сеанса: connection.restart
+    -expected-rev <n>              ожидаемая ревизия конфигурации (обязательно)
+    -operation-id <id>             ключ операции (обязательно)
+    -timeout <предел>              по умолчанию 15s (ожидание worker'а)
+  panic -data-dir <каталог>        аварийная остановка: panic.disable_all
+    -operation-id <id>             ключ операции (обязательно)
+    -timeout <предел>              по умолчанию 15s
+  catalog -data-dir <каталог>      обновление каталога: catalog.update
+    -source <путь>                 локальный JSON-файл {rev, nodes} (обязательно)
+    -expected-rev <n>              ожидаемая ревизия конфигурации (обязательно)
+    -operation-id <id>             ключ операции (обязательно)
+    -timeout <предел>              по умолчанию 20s (фоновое задание)
+
+Перенос профиля:
+  transfer-analyze -data-dir <каталог>  разбор файла без записи: transfer.analyze
+    -path <путь>                   файл переноса (обязательно)
+  transfer-export -data-dir <каталог>   экспорт: transfer.export
+    -path <путь>                   файл назначения (обязательно)
+    -expected-rev <n>              ожидаемая ревизия конфигурации (обязательно)
+    -operation-id <id>             ключ операции (обязательно)
+    -include-secrets               явный выбор владельца (секреты в экспорт)
+  transfer-import -data-dir <каталог>   импорт: transfer.import
+    -path <путь>                   файл переноса (обязательно)
+    -expected-rev <n>              ожидаемая ревизия конфигурации (обязательно)
+    -operation-id <id>             ключ операции (обязательно)
+    -sha256 <отпечаток>            отпечаток из анализа (необязательно;
+                                   несовпадение — отказ до записи)
+  transfer-restore -data-dir <каталог>  восстановление: transfer.restore
+    -import-id <id>                идентификатор импорта (обязательно)
+    -expected-rev <n>              ожидаемая ревизия конфигурации (обязательно)
+    -operation-id <id>             ключ операции (обязательно)
+
+Обновление (отдельная служба, свой каталог данных):
+  updater-status -data-dir <каталог>    состояние: updater.status
+  updater-check -data-dir <каталог>     проверка доступности: updater.check
+    -operation-id <id>             ключ операции (необязательно)
+  updater-policy -data-dir <каталог>    политика: updater.policy.get
+    -set                           записать политику: updater.policy.set
+    -policy-file <путь>            JSON-объект политики из файла
+
+Флаги большинства команд:
+  -data-dir   каталог данных профиля (обязательно)
+  -timeout    предел на чтение/запись (по умолчанию 5s)
+
+Результат команд — JSON в stdout; ошибки — в stderr. Секреты не принимаются
+в аргументах командной строки: патч настроек и политика обновления — только
+через файлы (-patch-file, -policy-file).
+
+Примеры (PowerShell):
+  bypass-ctl status -data-dir C:\labs\profile
+  bypass-ctl select -data-dir C:\labs\profile -node-id node-a -expected-rev 1 -catalog-rev 1 -operation-id sel-1
+  bypass-ctl start -data-dir C:\labs\profile -expected-rev 2 -operation-id start-1
+  bypass-ctl events -data-dir C:\labs\profile -timeout 5s -count 3
+
+Примеры (cmd.exe):
+  bypass-ctl status -data-dir C:\labs\profile
+  bypass-ctl stop -data-dir C:\labs\profile -expected-rev 3 -operation-id stop-1
+
+Коды выхода:
+  0  успех
+  1  демон не запущен / транспортная ошибка
+  2  неверные аргументы
+  3  несовместимость версии API
+  4  неопределённый ответ (тайм-аут соединения или обрыв после hello)
+  5  сервер отклонил метод (BUSY, OPERATION_CONFLICT, INVALID_PARAMS и т.п.)
+
+Тайм-аут отличим от отказа: истечение предела — код 4, отказ сервера — код 5.
+Команда events завершается кодом 0 по истечении -timeout; обрыв соединения —
+код 1.
+`
+
+func main() {
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+func run(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		fmt.Fprint(stderr, usageText)
+		return exitArgs
+	}
+	switch args[0] {
+	case "version":
+		fmt.Fprintln(stdout, buildinfo.String())
+		return exitOK
+	case "help", "-h", "--help":
+		fmt.Fprint(stdout, usageText)
+		return exitOK
+	case "status":
+		return runStatus(args[1:], stdout, stderr)
+	case "check":
+		return runCheck(args[1:], stdout, stderr)
+	case "jobs":
+		return runJobs(args[1:], stdout, stderr)
+	case "job":
+		return runJob(args[1:], stdout, stderr)
+	case "cancel":
+		return runCancel(args[1:], stdout, stderr)
+	case "operation":
+		return runOperation(args[1:], stdout, stderr)
+	case "state":
+		return runState(args[1:], stdout, stderr)
+	case "settings":
+		return runSettings(args[1:], stdout, stderr)
+	case "set":
+		return runSet(args[1:], stdout, stderr)
+	case "profiles":
+		return runProfiles(args[1:], stdout, stderr)
+	case "apply":
+		return runApply(args[1:], stdout, stderr)
+	case "nodes":
+		return runNodes(args[1:], stdout, stderr)
+	case "select":
+		return runSelect(args[1:], stdout, stderr)
+	case "start":
+		return runConnectionControl(args[1:], "connection.start", "start", stdout, stderr)
+	case "stop":
+		return runConnectionControl(args[1:], "connection.stop", "stop", stdout, stderr)
+	case "restart":
+		return runConnectionControl(args[1:], "connection.restart", "restart", stdout, stderr)
+	case "panic":
+		return runPanic(args[1:], stdout, stderr)
+	case "elevated":
+		return runElevated(args[1:], stdout, stderr)
+	case "events":
+		return runEvents(args[1:], stdout, stderr)
+	case "catalog":
+		return runCatalog(args[1:], stdout, stderr)
+	case "transfer-analyze":
+		return runTransferAnalyze(args[1:], stdout, stderr)
+	case "transfer-export":
+		return runTransferExport(args[1:], stdout, stderr)
+	case "transfer-import":
+		return runTransferImport(args[1:], stdout, stderr)
+	case "transfer-restore":
+		return runTransferRestore(args[1:], stdout, stderr)
+	case "updater-status":
+		return runUpdaterMethod(args[1:], "updater.status", "updater-status", nil, stdout, stderr)
+	case "updater-check":
+		return runUpdaterCheck(args[1:], stdout, stderr)
+	case "updater-policy":
+		return runUpdaterPolicy(args[1:], stdout, stderr)
+	default:
+		fmt.Fprintf(stderr, "bypass-ctl: неизвестная команда %q\n\n", args[0])
+		fmt.Fprint(stderr, usageText)
+		return exitArgs
+	}
+}
+
+func runStatus(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("status", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dataDir := fs.String("data-dir", "", "каталог данных профиля (обязательно)")
+	timeout := fs.Duration("timeout", 5*time.Second, "предел на чтение/запись")
+	if err := fs.Parse(args); err != nil {
+		return exitArgs
+	}
+	if *dataDir == "" {
+		fmt.Fprintln(stderr, "bypass-ctl status: укажите -data-dir")
+		return exitArgs
+	}
+
+	c, err := client.Dial(*dataDir)
+	if err != nil {
+		fmt.Fprintf(stderr, "bypass-ctl: демон недоступен: %v\n", err)
+		return exitDaemonDown
+	}
+	defer c.Close()
+	if err := c.SetDeadline(time.Now().Add(*timeout)); err != nil {
+		fmt.Fprintf(stderr, "bypass-ctl: предел соединения: %v\n", err)
+		return exitDaemonDown
+	}
+
+	hello, perr := c.Hello("bypass-ctl", buildinfo.Version(), protocol.ChannelCommands, c.Token(*dataDir))
+	if perr != nil {
+		if perr.Kind == protocol.KindAPIIncompatible {
+			fmt.Fprintf(stderr, "bypass-ctl: несовместимая версия API: %s\n", perr.Message)
+			return exitIncompat
+		}
+		fmt.Fprintf(stderr, "bypass-ctl: рукопожатие не выполнено: %s\n", perr.Message)
+		return exitDaemonDown
+	}
+
+	health, perr := c.Call("core.health", nil)
+	if perr != nil {
+		// Тайм-аут — неопределённый ответ; отказ сервера — отдельный код.
+		if client.IsTimeout(perr) {
+			fmt.Fprintf(stderr, "bypass-ctl: тайм-аут соединения: %s\n", perr.Message)
+			return exitIndet
+		}
+		fmt.Fprintf(stderr, "bypass-ctl: сервер отклонил core.health: %s\n", perr.Message)
+		return exitRefused
+	}
+
+	out := map[string]any{"hello": hello, "health": health}
+	enc := json.NewEncoder(stdout)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(out); err != nil {
+		fmt.Fprintf(stderr, "bypass-ctl: вывод JSON: %v\n", err)
+		return exitIndet
+	}
+	return exitOK
+}
+
+// callMethod подключается к демону, выполняет рукопожатие, вызывает метод
+// и печатает результат JSON в stdout. Ошибки сервера — exitRefused.
+func callMethod(dataDir string, timeout time.Duration, method string, params map[string]any, stdout, stderr io.Writer) int {
+	c, err := client.Dial(dataDir)
+	if err != nil {
+		fmt.Fprintf(stderr, "bypass-ctl: демон недоступен: %v\n", err)
+		return exitDaemonDown
+	}
+	defer c.Close()
+	if err := c.SetDeadline(time.Now().Add(timeout)); err != nil {
+		fmt.Fprintf(stderr, "bypass-ctl: предел соединения: %v\n", err)
+		return exitDaemonDown
+	}
+	if _, perr := c.Hello("bypass-ctl", buildinfo.Version(), protocol.ChannelCommands, c.Token(dataDir)); perr != nil {
+		if perr.Kind == protocol.KindAPIIncompatible {
+			fmt.Fprintf(stderr, "bypass-ctl: несовместимая версия API: %s\n", perr.Message)
+			return exitIncompat
+		}
+		fmt.Fprintf(stderr, "bypass-ctl: рукопожатие не выполнено: %s\n", perr.Message)
+		return exitDaemonDown
+	}
+	res, perr := c.Call(method, params)
+	if perr != nil {
+		// Тайм-аут — неопределённый ответ; отказ сервера — отдельный код.
+		if client.IsTimeout(perr) {
+			fmt.Fprintf(stderr, "bypass-ctl: %s: тайм-аут соединения: %s\n", method, perr.Message)
+			return exitIndet
+		}
+		fmt.Fprintf(stderr, "bypass-ctl: %s: %s\n", method, perr.Message)
+		return exitRefused
+	}
+	enc := json.NewEncoder(stdout)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(res); err != nil {
+		fmt.Fprintf(stderr, "bypass-ctl: вывод JSON: %v\n", err)
+		return exitIndet
+	}
+	return exitOK
+}
+
+func runCheck(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("check", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dataDir := fs.String("data-dir", "", "каталог данных профиля (обязательно)")
+	timeout := fs.Duration("timeout", 35*time.Second, "предел на чтение/запись")
+	opID := fs.String("operation-id", "", "ключ операции (обязательно)")
+	targets := fs.String("targets", "", "цели http/https через запятую (обязательно)")
+	if err := fs.Parse(args); err != nil {
+		return exitArgs
+	}
+	if *dataDir == "" || *opID == "" || *targets == "" {
+		fmt.Fprintln(stderr, "bypass-ctl check: укажите -data-dir, -operation-id и -targets")
+		return exitArgs
+	}
+	list := []any{}
+	for _, t := range strings.Split(*targets, ",") {
+		if t = strings.TrimSpace(t); t != "" {
+			list = append(list, t)
+		}
+	}
+	if len(list) == 0 {
+		fmt.Fprintln(stderr, "bypass-ctl check: пустой список целей")
+		return exitArgs
+	}
+	return callMethod(*dataDir, *timeout, "checks.run",
+		map[string]any{"operation_id": *opID, "targets": list}, stdout, stderr)
+}
+
+func runJobs(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("jobs", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dataDir := fs.String("data-dir", "", "каталог данных профиля (обязательно)")
+	state := fs.String("state", "", "фильтр состояния")
+	limit := fs.Int("limit", 50, "предел списка (1–500)")
+	if err := fs.Parse(args); err != nil {
+		return exitArgs
+	}
+	if *dataDir == "" {
+		fmt.Fprintln(stderr, "bypass-ctl jobs: укажите -data-dir")
+		return exitArgs
+	}
+	params := map[string]any{"limit": *limit}
+	if *state != "" {
+		params["state"] = *state
+	}
+	return callMethod(*dataDir, 5*time.Second, "jobs.list", params, stdout, stderr)
+}
+
+func runJob(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("job", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dataDir := fs.String("data-dir", "", "каталог данных профиля (обязательно)")
+	jobID := fs.String("job-id", "", "идентификатор задания (обязательно)")
+	if err := fs.Parse(args); err != nil {
+		return exitArgs
+	}
+	if *dataDir == "" || *jobID == "" {
+		fmt.Fprintln(stderr, "bypass-ctl job: укажите -data-dir и -job-id")
+		return exitArgs
+	}
+	return callMethod(*dataDir, 5*time.Second, "jobs.get",
+		map[string]any{"job_id": *jobID}, stdout, stderr)
+}
+
+func runCancel(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("cancel", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dataDir := fs.String("data-dir", "", "каталог данных профиля (обязательно)")
+	jobID := fs.String("job-id", "", "идентификатор задания (обязательно)")
+	opID := fs.String("operation-id", "", "ключ операции (обязательно)")
+	if err := fs.Parse(args); err != nil {
+		return exitArgs
+	}
+	if *dataDir == "" || *jobID == "" || *opID == "" {
+		fmt.Fprintln(stderr, "bypass-ctl cancel: укажите -data-dir, -job-id и -operation-id")
+		return exitArgs
+	}
+	return callMethod(*dataDir, 5*time.Second, "jobs.cancel",
+		map[string]any{"job_id": *jobID, "operation_id": *opID}, stdout, stderr)
+}
+
+func runOperation(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("operation", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dataDir := fs.String("data-dir", "", "каталог данных профиля (обязательно)")
+	opID := fs.String("operation-id", "", "ключ операции (обязательно)")
+	if err := fs.Parse(args); err != nil {
+		return exitArgs
+	}
+	if *dataDir == "" || *opID == "" {
+		fmt.Fprintln(stderr, "bypass-ctl operation: укажите -data-dir и -operation-id")
+		return exitArgs
+	}
+	return callMethod(*dataDir, 5*time.Second, "operations.get",
+		map[string]any{"operation_id": *opID}, stdout, stderr)
+}
+
+// QR04: публичное управление до CLI. Команды ниже используют существующие
+// методы реестра; мутации требуют ключа операции, секреты не принимаются в
+// аргументах (патч и политика — только через файлы).
+
+func runState(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("state", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dataDir := fs.String("data-dir", "", "каталог данных профиля (обязательно)")
+	timeout := fs.Duration("timeout", 5*time.Second, "предел на чтение/запись")
+	if err := fs.Parse(args); err != nil {
+		return exitArgs
+	}
+	if *dataDir == "" {
+		fmt.Fprintln(stderr, "bypass-ctl state: укажите -data-dir")
+		return exitArgs
+	}
+	return callMethod(*dataDir, *timeout, "state.get", nil, stdout, stderr)
+}
+
+func runSettings(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("settings", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dataDir := fs.String("data-dir", "", "каталог данных профиля (обязательно)")
+	keys := fs.String("keys", "", "только перечисленные ключи через запятую")
+	timeout := fs.Duration("timeout", 5*time.Second, "предел на чтение/запись")
+	if err := fs.Parse(args); err != nil {
+		return exitArgs
+	}
+	if *dataDir == "" {
+		fmt.Fprintln(stderr, "bypass-ctl settings: укажите -data-dir")
+		return exitArgs
+	}
+	var params map[string]any
+	if *keys != "" {
+		list := []any{}
+		for _, k := range strings.Split(*keys, ",") {
+			if k = strings.TrimSpace(k); k != "" {
+				list = append(list, k)
+			}
+		}
+		if len(list) == 0 {
+			fmt.Fprintln(stderr, "bypass-ctl settings: пустой список ключей")
+			return exitArgs
+		}
+		params = map[string]any{"keys": list}
+	}
+	return callMethod(*dataDir, *timeout, "settings.get", params, stdout, stderr)
+}
+
+func runSet(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("set", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dataDir := fs.String("data-dir", "", "каталог данных профиля (обязательно)")
+	patchFile := fs.String("patch-file", "", "JSON-объект патча из файла (обязательно)")
+	expectedRev := fs.Int("expected-rev", -1, "ожидаемая ревизия конфигурации (обязательно)")
+	opID := fs.String("operation-id", "", "ключ операции (обязательно)")
+	timeout := fs.Duration("timeout", 5*time.Second, "предел на чтение/запись")
+	if err := fs.Parse(args); err != nil {
+		return exitArgs
+	}
+	if *dataDir == "" || *patchFile == "" || *opID == "" {
+		fmt.Fprintln(stderr, "bypass-ctl set: укажите -data-dir, -patch-file и -operation-id")
+		return exitArgs
+	}
+	if fs.NArg() > 0 || *expectedRev < 0 {
+		fmt.Fprintln(stderr, "bypass-ctl set: укажите -expected-rev")
+		return exitArgs
+	}
+	patch, perr := readJSONObjectFile(*patchFile)
+	if perr != "" {
+		fmt.Fprintf(stderr, "bypass-ctl set: %s\n", perr)
+		return exitArgs
+	}
+	return callMethod(*dataDir, *timeout, "settings.patch", map[string]any{
+		"operation_id":        *opID,
+		"patch":               patch,
+		"expected_config_rev": json.Number(fmt.Sprint(*expectedRev)),
+	}, stdout, stderr)
+}
+
+func runProfiles(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("profiles", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dataDir := fs.String("data-dir", "", "каталог данных профиля (обязательно)")
+	timeout := fs.Duration("timeout", 5*time.Second, "предел на чтение/запись")
+	if err := fs.Parse(args); err != nil {
+		return exitArgs
+	}
+	if *dataDir == "" {
+		fmt.Fprintln(stderr, "bypass-ctl profiles: укажите -data-dir")
+		return exitArgs
+	}
+	return callMethod(*dataDir, *timeout, "profiles.list", nil, stdout, stderr)
+}
+
+func runApply(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("apply", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dataDir := fs.String("data-dir", "", "каталог данных профиля (обязательно)")
+	profileID := fs.String("profile-id", "", "идентификатор профиля (обязательно)")
+	expectedRev := fs.Int("expected-rev", -1, "ожидаемая ревизия конфигурации (обязательно)")
+	opID := fs.String("operation-id", "", "ключ операции (обязательно)")
+	timeout := fs.Duration("timeout", 5*time.Second, "предел на чтение/запись")
+	if err := fs.Parse(args); err != nil {
+		return exitArgs
+	}
+	if *dataDir == "" || *profileID == "" || *opID == "" {
+		fmt.Fprintln(stderr, "bypass-ctl apply: укажите -data-dir, -profile-id и -operation-id")
+		return exitArgs
+	}
+	if *expectedRev < 0 {
+		fmt.Fprintln(stderr, "bypass-ctl apply: укажите -expected-rev")
+		return exitArgs
+	}
+	return callMethod(*dataDir, *timeout, "profiles.apply", map[string]any{
+		"operation_id":        *opID,
+		"profile_id":          *profileID,
+		"expected_config_rev": json.Number(fmt.Sprint(*expectedRev)),
+	}, stdout, stderr)
+}
+
+func runNodes(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("nodes", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dataDir := fs.String("data-dir", "", "каталог данных профиля (обязательно)")
+	catalogRev := fs.Int("catalog-rev", -1, "ожидаемая ревизия каталога (необязательно)")
+	timeout := fs.Duration("timeout", 5*time.Second, "предел на чтение/запись")
+	if err := fs.Parse(args); err != nil {
+		return exitArgs
+	}
+	if *dataDir == "" {
+		fmt.Fprintln(stderr, "bypass-ctl nodes: укажите -data-dir")
+		return exitArgs
+	}
+	var params map[string]any
+	if *catalogRev >= 0 {
+		params = map[string]any{"catalog_rev": json.Number(fmt.Sprint(*catalogRev))}
+	}
+	return callMethod(*dataDir, *timeout, "connection.nodes", params, stdout, stderr)
+}
+
+func runSelect(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("select", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dataDir := fs.String("data-dir", "", "каталог данных профиля (обязательно)")
+	nodeID := fs.String("node-id", "", "узел каталога (обязательно)")
+	expectedRev := fs.Int("expected-rev", -1, "ожидаемая ревизия конфигурации (обязательно)")
+	catalogRev := fs.Int("catalog-rev", -1, "ревизия каталога (обязательно)")
+	opID := fs.String("operation-id", "", "ключ операции (обязательно)")
+	mode := fs.String("mode", "", "режим manual|auto (необязательно)")
+	timeout := fs.Duration("timeout", 5*time.Second, "предел на чтение/запись")
+	if err := fs.Parse(args); err != nil {
+		return exitArgs
+	}
+	if *dataDir == "" || *nodeID == "" || *opID == "" || *catalogRev < 0 {
+		fmt.Fprintln(stderr, "bypass-ctl select: укажите -data-dir, -node-id, -catalog-rev и -operation-id")
+		return exitArgs
+	}
+	if *expectedRev < 0 {
+		fmt.Fprintln(stderr, "bypass-ctl select: укажите -expected-rev")
+		return exitArgs
+	}
+	if *mode != "" && *mode != "manual" && *mode != "auto" {
+		fmt.Fprintln(stderr, "bypass-ctl select: -mode принимает manual или auto")
+		return exitArgs
+	}
+	params := map[string]any{
+		"operation_id":        *opID,
+		"expected_config_rev": json.Number(fmt.Sprint(*expectedRev)),
+		"catalog_rev":         json.Number(fmt.Sprint(*catalogRev)),
+		"node_id":             *nodeID,
+	}
+	if *mode != "" {
+		params["mode"] = *mode
+	}
+	return callMethod(*dataDir, *timeout, "connection.select", params, stdout, stderr)
+}
+
+// runConnectionControl — start/stop/restart сеанса. Предел по умолчанию
+// больше 5s: подтверждение запуска ждёт готовности worker'а (до 5s).
+func runConnectionControl(args []string, method, name string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dataDir := fs.String("data-dir", "", "каталог данных профиля (обязательно)")
+	expectedRev := fs.Int("expected-rev", -1, "ожидаемая ревизия конфигурации (обязательно)")
+	opID := fs.String("operation-id", "", "ключ операции (обязательно)")
+	timeout := fs.Duration("timeout", 120*time.Second, "предел на чтение/запись")
+	if err := fs.Parse(args); err != nil {
+		return exitArgs
+	}
+	if *dataDir == "" || *opID == "" {
+		fmt.Fprintf(stderr, "bypass-ctl %s: укажите -data-dir и -operation-id\n", name)
+		return exitArgs
+	}
+	if *expectedRev < 0 {
+		fmt.Fprintf(stderr, "bypass-ctl %s: укажите -expected-rev\n", name)
+		return exitArgs
+	}
+	return callMethod(*dataDir, *timeout, method, map[string]any{
+		"operation_id":        *opID,
+		"expected_config_rev": json.Number(fmt.Sprint(*expectedRev)),
+	}, stdout, stderr)
+}
+
+func runPanic(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("panic", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dataDir := fs.String("data-dir", "", "каталог данных профиля (обязательно)")
+	opID := fs.String("operation-id", "", "ключ операции (обязательно)")
+	timeout := fs.Duration("timeout", 45*time.Second, "предел на чтение/запись")
+	if err := fs.Parse(args); err != nil {
+		return exitArgs
+	}
+	if *dataDir == "" || *opID == "" {
+		fmt.Fprintln(stderr, "bypass-ctl panic: укажите -data-dir и -operation-id")
+		return exitArgs
+	}
+	return callMethod(*dataDir, *timeout, "panic.disable_all",
+		map[string]any{"operation_id": *opID}, stdout, stderr)
+}
+
+// runElevated — вызов system.elevated (W2): фиксированная elevated-операция
+// через помощника (делегирование демоном, UAC-prompt при запуске хэлпера).
+// Тайм-аут щедрый: включает согласие владельца в UAC и запуск хэлпера.
+func runElevated(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("elevated", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dataDir := fs.String("data-dir", "", "каталог данных профиля (обязательно)")
+	operation := fs.String("operation", "", "фиксированная операция (tun_create/tun_remove/service_start/service_stop)")
+	name := fs.String("name", "", "имя TUN-адаптера или службы")
+	timeout := fs.Duration("timeout", 120*time.Second, "предел на выполнение (включая UAC-prompt)")
+	if err := fs.Parse(args); err != nil {
+		return exitArgs
+	}
+	if *dataDir == "" || *operation == "" || *name == "" {
+		fmt.Fprintln(stderr, "bypass-ctl elevated: укажите -data-dir, -operation и -name")
+		return exitArgs
+	}
+	return callMethod(*dataDir, *timeout, "system.elevated",
+		map[string]any{"operation": *operation, "name": *name}, stdout, stderr)
+}
+
+// runEvents — поток событий отдельным соединением (канал events).
+// По истечении -timeout код 0; обрыв соединения — код 1.
+func runEvents(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("events", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dataDir := fs.String("data-dir", "", "каталог данных профиля (обязательно)")
+	afterSeq := fs.Int64("after-seq", 0, "номер события для возобновления (0 — всё из буфера)")
+	streamTimeout := fs.Duration("timeout", 10*time.Second, "время потока событий")
+	count := fs.Int("count", 0, "остановиться после n событий (0 — до тайм-аута)")
+	if err := fs.Parse(args); err != nil {
+		return exitArgs
+	}
+	if *dataDir == "" {
+		fmt.Fprintln(stderr, "bypass-ctl events: укажите -data-dir")
+		return exitArgs
+	}
+	es, err := client.ResumeEvents(*dataDir, "", *afterSeq)
+	if err != nil {
+		fmt.Fprintf(stderr, "bypass-ctl events: %v\n", err)
+		return exitDaemonDown
+	}
+	defer es.Close()
+	enc := json.NewEncoder(stdout)
+	received := 0
+	deadline := time.After(*streamTimeout)
+	for {
+		select {
+		case ev, ok := <-es.Events():
+			if !ok {
+				if received == 0 {
+					fmt.Fprintln(stderr, "bypass-ctl events: соединение событий закрыто")
+					return exitDaemonDown
+				}
+				return exitOK
+			}
+			if eerr := enc.Encode(ev); eerr != nil {
+				fmt.Fprintln(stderr, "bypass-ctl events: вывод JSON")
+				return exitIndet
+			}
+			received++
+			if *count > 0 && received >= *count {
+				return exitOK
+			}
+		case <-deadline:
+			return exitOK
+		}
+	}
+}
+
+func runCatalog(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("catalog", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dataDir := fs.String("data-dir", "", "каталог данных профиля (обязательно)")
+	source := fs.String("source", "", "локальный JSON-файл {rev, nodes} (обязательно)")
+	expectedRev := fs.Int("expected-rev", -1, "ожидаемая ревизия конфигурации (обязательно)")
+	opID := fs.String("operation-id", "", "ключ операции (обязательно)")
+	timeout := fs.Duration("timeout", 20*time.Second, "предел на чтение/запись")
+	if err := fs.Parse(args); err != nil {
+		return exitArgs
+	}
+	if *dataDir == "" || *source == "" || *opID == "" {
+		fmt.Fprintln(stderr, "bypass-ctl catalog: укажите -data-dir, -source и -operation-id")
+		return exitArgs
+	}
+	if *expectedRev < 0 {
+		fmt.Fprintln(stderr, "bypass-ctl catalog: укажите -expected-rev")
+		return exitArgs
+	}
+	return callMethod(*dataDir, *timeout, "catalog.update", map[string]any{
+		"operation_id":        *opID,
+		"expected_config_rev": json.Number(fmt.Sprint(*expectedRev)),
+		"source":              *source,
+	}, stdout, stderr)
+}
+
+func runTransferAnalyze(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("transfer-analyze", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dataDir := fs.String("data-dir", "", "каталог данных профиля (обязательно)")
+	path := fs.String("path", "", "файл переноса (обязательно)")
+	timeout := fs.Duration("timeout", 10*time.Second, "предел на чтение/запись")
+	if err := fs.Parse(args); err != nil {
+		return exitArgs
+	}
+	if *dataDir == "" || *path == "" {
+		fmt.Fprintln(stderr, "bypass-ctl transfer-analyze: укажите -data-dir и -path")
+		return exitArgs
+	}
+	return callMethod(*dataDir, *timeout, "transfer.analyze",
+		map[string]any{"path": *path}, stdout, stderr)
+}
+
+func runTransferExport(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("transfer-export", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dataDir := fs.String("data-dir", "", "каталог данных профиля (обязательно)")
+	path := fs.String("path", "", "файл назначения (обязательно)")
+	expectedRev := fs.Int("expected-rev", -1, "ожидаемая ревизия конфигурации (обязательно)")
+	opID := fs.String("operation-id", "", "ключ операции (обязательно)")
+	includeSecrets := fs.Bool("include-secrets", false, "включить секреты (явный выбор владельца)")
+	timeout := fs.Duration("timeout", 10*time.Second, "предел на чтение/запись")
+	if err := fs.Parse(args); err != nil {
+		return exitArgs
+	}
+	if *dataDir == "" || *path == "" || *opID == "" {
+		fmt.Fprintln(stderr, "bypass-ctl transfer-export: укажите -data-dir, -path и -operation-id")
+		return exitArgs
+	}
+	if *expectedRev < 0 {
+		fmt.Fprintln(stderr, "bypass-ctl transfer-export: укажите -expected-rev")
+		return exitArgs
+	}
+	params := map[string]any{
+		"operation_id":        *opID,
+		"expected_config_rev": json.Number(fmt.Sprint(*expectedRev)),
+		"path":                *path,
+	}
+	if *includeSecrets {
+		params["include_secrets"] = true
+	}
+	return callMethod(*dataDir, *timeout, "transfer.export", params, stdout, stderr)
+}
+
+func runTransferImport(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("transfer-import", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dataDir := fs.String("data-dir", "", "каталог данных профиля (обязательно)")
+	path := fs.String("path", "", "файл переноса (обязательно)")
+	expectedRev := fs.Int("expected-rev", -1, "ожидаемая ревизия конфигурации (обязательно)")
+	opID := fs.String("operation-id", "", "ключ операции (обязательно)")
+	sha256 := fs.String("sha256", "", "отпечаток файла из анализа (необязательно)")
+	timeout := fs.Duration("timeout", 10*time.Second, "предел на чтение/запись")
+	if err := fs.Parse(args); err != nil {
+		return exitArgs
+	}
+	if *dataDir == "" || *path == "" || *opID == "" {
+		fmt.Fprintln(stderr, "bypass-ctl transfer-import: укажите -data-dir, -path и -operation-id")
+		return exitArgs
+	}
+	if *expectedRev < 0 {
+		fmt.Fprintln(stderr, "bypass-ctl transfer-import: укажите -expected-rev")
+		return exitArgs
+	}
+	params := map[string]any{
+		"operation_id":        *opID,
+		"expected_config_rev": json.Number(fmt.Sprint(*expectedRev)),
+		"path":                *path,
+	}
+	if *sha256 != "" {
+		params["sha256"] = *sha256
+	}
+	return callMethod(*dataDir, *timeout, "transfer.import", params, stdout, stderr)
+}
+
+func runTransferRestore(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("transfer-restore", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dataDir := fs.String("data-dir", "", "каталог данных профиля (обязательно)")
+	importID := fs.String("import-id", "", "идентификатор импорта (обязательно)")
+	expectedRev := fs.Int("expected-rev", -1, "ожидаемая ревизия конфигурации (обязательно)")
+	opID := fs.String("operation-id", "", "ключ операции (обязательно)")
+	timeout := fs.Duration("timeout", 10*time.Second, "предел на чтение/запись")
+	if err := fs.Parse(args); err != nil {
+		return exitArgs
+	}
+	if *dataDir == "" || *importID == "" || *opID == "" {
+		fmt.Fprintln(stderr, "bypass-ctl transfer-restore: укажите -data-dir, -import-id и -operation-id")
+		return exitArgs
+	}
+	if *expectedRev < 0 {
+		fmt.Fprintln(stderr, "bypass-ctl transfer-restore: укажите -expected-rev")
+		return exitArgs
+	}
+	return callMethod(*dataDir, *timeout, "transfer.restore", map[string]any{
+		"operation_id":        *opID,
+		"expected_config_rev": json.Number(fmt.Sprint(*expectedRev)),
+		"import_id":           *importID,
+	}, stdout, stderr)
+}
+
+// callUpdaterMethod — метод службы обновления: рукопожатие updater.hello
+// (у службы собственный эндпоинт в каталоге данных updater'а).
+func callUpdaterMethod(dataDir string, timeout time.Duration, method string, params map[string]any, stdout, stderr io.Writer) int {
+	c, err := client.Dial(dataDir)
+	if err != nil {
+		fmt.Fprintf(stderr, "bypass-ctl: служба обновления недоступна: %v\n", err)
+		return exitDaemonDown
+	}
+	defer c.Close()
+	if err := c.SetDeadline(time.Now().Add(timeout)); err != nil {
+		fmt.Fprintf(stderr, "bypass-ctl: предел соединения: %v\n", err)
+		return exitDaemonDown
+	}
+	helloParams := map[string]any{
+		"client":         "bypass-ctl",
+		"client_version": buildinfo.Version(),
+		"api_versions":   []any{json.Number(fmt.Sprint(protocol.APIVersion))},
+		"required":       []any{},
+		"channel":        protocol.ChannelCommands,
+	}
+	if token := c.Token(dataDir); token != "" {
+		helloParams["token"] = token
+	}
+	if _, perr := c.Call("updater.hello", helloParams); perr != nil {
+		if perr.Kind == protocol.KindAPIIncompatible {
+			fmt.Fprintf(stderr, "bypass-ctl: несовместимая версия API: %s\n", perr.Message)
+			return exitIncompat
+		}
+		fmt.Fprintf(stderr, "bypass-ctl: рукопожатие службы обновления не выполнено: %s\n", perr.Message)
+		return exitDaemonDown
+	}
+	res, perr := c.Call(method, params)
+	if perr != nil {
+		if client.IsTimeout(perr) {
+			fmt.Fprintf(stderr, "bypass-ctl: %s: тайм-аут соединения: %s\n", method, perr.Message)
+			return exitIndet
+		}
+		fmt.Fprintf(stderr, "bypass-ctl: %s: %s\n", method, perr.Message)
+		return exitRefused
+	}
+	enc := json.NewEncoder(stdout)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(res); err != nil {
+		fmt.Fprintf(stderr, "bypass-ctl: вывод JSON: %v\n", err)
+		return exitIndet
+	}
+	return exitOK
+}
+
+func runUpdaterMethod(args []string, method, name string, params map[string]any, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dataDir := fs.String("data-dir", "", "каталог данных службы обновления (обязательно)")
+	timeout := fs.Duration("timeout", 5*time.Second, "предел на чтение/запись")
+	if err := fs.Parse(args); err != nil {
+		return exitArgs
+	}
+	if *dataDir == "" {
+		fmt.Fprintf(stderr, "bypass-ctl %s: укажите -data-dir\n", name)
+		return exitArgs
+	}
+	return callUpdaterMethod(*dataDir, *timeout, method, params, stdout, stderr)
+}
+
+func runUpdaterCheck(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("updater-check", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dataDir := fs.String("data-dir", "", "каталог данных службы обновления (обязательно)")
+	opID := fs.String("operation-id", "", "ключ операции (необязательно)")
+	timeout := fs.Duration("timeout", 15*time.Second, "предел на чтение/запись")
+	if err := fs.Parse(args); err != nil {
+		return exitArgs
+	}
+	if *dataDir == "" {
+		fmt.Fprintln(stderr, "bypass-ctl updater-check: укажите -data-dir")
+		return exitArgs
+	}
+	var params map[string]any
+	if *opID != "" {
+		params = map[string]any{"operation_id": *opID}
+	}
+	return callUpdaterMethod(*dataDir, *timeout, "updater.check", params, stdout, stderr)
+}
+
+func runUpdaterPolicy(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("updater-policy", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dataDir := fs.String("data-dir", "", "каталог данных службы обновления (обязательно)")
+	set := fs.Bool("set", false, "записать политику из файла")
+	policyFile := fs.String("policy-file", "", "JSON-объект политики из файла")
+	timeout := fs.Duration("timeout", 5*time.Second, "предел на чтение/запись")
+	if err := fs.Parse(args); err != nil {
+		return exitArgs
+	}
+	if *dataDir == "" {
+		fmt.Fprintln(stderr, "bypass-ctl updater-policy: укажите -data-dir")
+		return exitArgs
+	}
+	if !*set {
+		return callUpdaterMethod(*dataDir, *timeout, "updater.policy.get", nil, stdout, stderr)
+	}
+	if *policyFile == "" {
+		fmt.Fprintln(stderr, "bypass-ctl updater-policy -set: укажите -policy-file")
+		return exitArgs
+	}
+	policy, perr := readJSONObjectFile(*policyFile)
+	if perr != "" {
+		fmt.Fprintf(stderr, "bypass-ctl updater-policy: %s\n", perr)
+		return exitArgs
+	}
+	return callUpdaterMethod(*dataDir, *timeout, "updater.policy.set",
+		map[string]any{"policy": policy}, stdout, stderr)
+}
+
+// readJSONObjectFile читает JSON-объект из файла. Текст файла не попадает в
+// вывод и в аргументы: только объект или ошибка.
+func readJSONObjectFile(path string) (map[string]any, string) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, "файл недоступен: " + err.Error()
+	}
+	var obj map[string]any
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&obj); err != nil {
+		return nil, "файл не содержит JSON-объект: " + err.Error()
+	}
+	if obj == nil {
+		return nil, "файл не содержит JSON-объект"
+	}
+	return obj, ""
+}

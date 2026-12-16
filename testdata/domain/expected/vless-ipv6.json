@@ -1,0 +1,32 @@
+{
+  "ok": true,
+  "result": {
+    "host": "::1",
+    "link": "vless://11111111-2222-3333-4444-555555555555@[::1]:443?security=none#v6",
+    "name": "v6",
+    "outbound": {
+      "protocol": "vless",
+      "settings": {
+        "vnext": [
+          {
+            "address": "::1",
+            "port": 443,
+            "users": [
+              {
+                "encryption": "none",
+                "flow": "",
+                "id": "11111111-2222-3333-4444-555555555555"
+              }
+            ]
+          }
+        ]
+      },
+      "streamSettings": {
+        "network": "tcp",
+        "security": "none"
+      },
+      "tag": "proxy"
+    },
+    "port": 443
+  }
+}

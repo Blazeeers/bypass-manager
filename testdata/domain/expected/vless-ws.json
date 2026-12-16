@@ -1,0 +1,42 @@
+{
+  "ok": true,
+  "result": {
+    "host": "example.invalid",
+    "link": "vless://11111111-2222-3333-4444-555555555555@example.invalid:443?type=ws&security=tls&path=%2Fws&host=cdn.example.invalid&sni=example.invalid&fp=chrome#ws",
+    "name": "ws",
+    "outbound": {
+      "protocol": "vless",
+      "settings": {
+        "vnext": [
+          {
+            "address": "example.invalid",
+            "port": 443,
+            "users": [
+              {
+                "encryption": "none",
+                "flow": "",
+                "id": "11111111-2222-3333-4444-555555555555"
+              }
+            ]
+          }
+        ]
+      },
+      "streamSettings": {
+        "network": "ws",
+        "security": "tls",
+        "tlsSettings": {
+          "fingerprint": "chrome",
+          "serverName": "example.invalid"
+        },
+        "wsSettings": {
+          "headers": {
+            "Host": "cdn.example.invalid"
+          },
+          "path": "/ws"
+        }
+      },
+      "tag": "proxy"
+    },
+    "port": 443
+  }
+}

@@ -1,0 +1,113 @@
+name: Go CI
+
+on:
+  push:
+    branches: [Go-migration]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: go-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  checks:
+    name: Форматирование и зависимости
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.mod
+      - name: Проверка исходников
+        run: |
+          files=$(gofmt -l .)
+          if [[ -n "$files" ]]; then echo "$files"; exit 1; fi
+          go mod verify
+          go mod tidy -diff
+          go run ./cmd/devcheck arch
+          go run ./cmd/devcheck parity
+          go test -count=1 ./internal/depguard
+      - name: Проверка состава модуля
+        run: |
+          modules=$(go list -m all)
+          if [[ "$modules" != 'github.com/Blazeeers/bypass-manager' ]]; then
+            echo "Проверьте лицензии внешних зависимостей и обновите README и CI."
+            echo "$modules"
+            exit 1
+          fi
+      - name: Проверка на секреты
+        run: |
+          if git grep -lE 'BEGIN [A-Z ]*PRIVATE KEY|AKIA[0-9A-Z]{16}|(api_key|apikey|secret|password|token)[[:space:]]*[:=][[:space:]]*"[^"]{8,}"' -- '*.go'; then
+            echo "Проверьте возможные секреты в перечисленных файлах."
+            exit 1
+          else
+            test "$?" -eq 1
+          fi
+  test:
+    name: Тесты (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.mod
+      - run: go vet -tags integration ./...
+      - name: Тесты ядра и интеграции
+        run: |
+          go test -count=1 -timeout 180s ./... 2>&1 | tee unit.log
+          go test -tags integration -count=1 -timeout 180s ./tests/integration 2>&1 | tee integration.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tests-${{ matrix.os }}
+          path: |
+            unit.log
+            integration.log
+          if-no-files-found: ignore
+  race:
+    name: Гонки (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.mod
+      - run: go test -race -tags integration -count=1 -timeout 180s ./...
+  build:
+    name: Сборка (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.mod
+      - run: |
+          go build ./...
+          mkdir -p bin
+          go build -trimpath -o bin/ ./cmd/...
+          for name in bypass-manager bypass-ctl bypass-updater; do
+            "./bin/$name$(go env GOEXE)" version
+          done
+      - name: Кросс-компиляция
+        if: runner.os == 'Linux'
+        run: GOOS=windows GOARCH=amd64 go build ./...

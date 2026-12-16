@@ -1,0 +1,30 @@
+{
+  "ok": true,
+  "result": {
+    "host": "example.invalid",
+    "link": "trojan://testpass@example.invalid:443?security=tls&sni=example.invalid#min",
+    "name": "min",
+    "outbound": {
+      "protocol": "trojan",
+      "settings": {
+        "servers": [
+          {
+            "address": "example.invalid",
+            "password": "testpass",
+            "port": 443
+          }
+        ]
+      },
+      "streamSettings": {
+        "network": "tcp",
+        "security": "tls",
+        "tlsSettings": {
+          "fingerprint": "chrome",
+          "serverName": "example.invalid"
+        }
+      },
+      "tag": "proxy"
+    },
+    "port": 443
+  }
+}

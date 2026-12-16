@@ -1,0 +1,12 @@
+{
+  "jsonrpc": "2.0",
+  "method": "core.hello",
+  "id": 1,
+  "params": {
+    "client": "tray",
+    "client_version": "2.0.3",
+    "api_versions": [1],
+    "required": ["state.read", "events"],
+    "channel": "commands"
+  }
+}

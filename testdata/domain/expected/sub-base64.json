@@ -1,0 +1,30 @@
+{
+  "ok": true,
+  "result": {
+    "error": "",
+    "kind": "links",
+    "links": [
+      "vless://11111111-2222-3333-4444-555555555555@example.invalid:443?security=none#a",
+      "vless://11111111-2222-3333-4444-555555555555@example.invalid:443?security=none#b"
+    ],
+    "ok": true,
+    "servers": [
+      {
+        "host": "example.invalid",
+        "link": "vless://11111111-2222-3333-4444-555555555555@example.invalid:443?security=none#a",
+        "name": "a",
+        "port": 443,
+        "protocol": "vless"
+      },
+      {
+        "host": "example.invalid",
+        "link": "vless://11111111-2222-3333-4444-555555555555@example.invalid:443?security=none#b",
+        "name": "b",
+        "port": 443,
+        "protocol": "vless"
+      }
+    ],
+    "subscription": "",
+    "warnings": []
+  }
+}

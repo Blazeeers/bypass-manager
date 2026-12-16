@@ -1,0 +1,8 @@
+{
+ "desired_mode": "normal",
+ "refilter": true,
+ "refilter_enabled": true,
+ "theme": "dark",
+ "auto_update_components": true,
+ "subscription_url": "https://example.invalid/personal-key"
+}
