@@ -168,6 +168,17 @@ func (p autostartPort) Restore(previous platform.State, init platform.Initiator)
 
 // ---- TUN (повышенные права: помощник; отказ сессии — типизированный) ----
 
+// tunOwnerMarker — маркер принадлежности нашего TUN-адаптера (соглашение об
+// имени для помощника). Соотнесение по маркеру, а не по общему "tun": иначе
+// "Tailscale Tunnel" и другие рабочие подключения давали бы ложное срабатывание
+// и удалёние (безопасность W2: чужие TUN-адаптеры не трогаем).
+const tunOwnerMarker = "bypass-tun"
+
+// isOurTUN — TUN-адаптер принадлежит нам (маркер в имени).
+func isOurTUN(name string) bool {
+	return strings.Contains(strings.ToLower(name), tunOwnerMarker)
+}
+
 type tunPort struct{ a *Adapter }
 
 func (p tunPort) Resource() string { return platform.ResourceTUN }
@@ -179,8 +190,7 @@ func (p tunPort) Read() (platform.State, error) {
 	}
 	enabled := false
 	for _, name := range names {
-		low := strings.ToLower(name)
-		if strings.Contains(low, "wintun") || strings.Contains(low, "tun") {
+		if isOurTUN(name) {
 			enabled = true
 			break
 		}
@@ -198,11 +208,21 @@ func (p tunPort) Apply(desired platform.State, init platform.Initiator) (platfor
 	if err != nil {
 		return platform.Result{}, err
 	}
-	previous := platform.State{Enabled: len(names) > 0}
+	// previous и удаление — только наши TUN-адаптеры (по маркеру); чужие
+	// (например, рабочий Tailscale Tunnel) не затрагиваются.
+	previous := platform.State{Enabled: false}
+	for _, name := range names {
+		if isOurTUN(name) {
+			previous.Enabled = true
+			break
+		}
+	}
 	if !desired.Enabled {
 		for _, name := range names {
-			if err := p.a.backend.TUNRemove(name); err != nil {
-				return platform.Result{}, err
+			if isOurTUN(name) {
+				if err := p.a.backend.TUNRemove(name); err != nil {
+					return platform.Result{}, err
+				}
 			}
 		}
 	}

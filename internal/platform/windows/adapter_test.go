@@ -21,7 +21,15 @@ func (f *fakeBackend) ProxySet(s ProxyState) error   { f.proxy = s; return nil }
 func (f *fakeBackend) AutostartGet() (string, error) { return f.autostart, nil }
 func (f *fakeBackend) AutostartSet(cmd string) error { f.autostart = cmd; return nil }
 func (f *fakeBackend) TUNList() ([]string, error)    { return f.tun, nil }
-func (f *fakeBackend) TUNRemove(name string) error   { return nil }
+func (f *fakeBackend) TUNRemove(name string) error {
+	for i, n := range f.tun {
+		if n == name {
+			f.tun = append(f.tun[:i], f.tun[i+1:]...)
+			break
+		}
+	}
+	return nil
+}
 func (f *fakeBackend) ServiceState(name string) (string, error) {
 	return f.serviceState, nil
 }
@@ -89,7 +97,7 @@ func TestAutostartPort(t *testing.T) {
 }
 
 func TestTUNPortPrivileges(t *testing.T) {
-	b := &fakeBackend{tun: []string{"Wintun"}}
+	b := &fakeBackend{tun: []string{"bypass-tun"}}
 	a := NewAdapter(b)
 	// Сессия на привилегированном порту — типизированный отказ.
 	res, err := a.TUN().Apply(platform.State{Enabled: false}, sessionInit)
@@ -99,13 +107,47 @@ func TestTUNPortPrivileges(t *testing.T) {
 	if !res.Denied {
 		t.Errorf("сессия на TUN: %+v", res)
 	}
-	// Помощник — можно.
+	// Помощник — можно: previous (наш адаптер есть), удалён только наш.
 	res, err = a.TUN().Apply(platform.State{Enabled: false}, serviceInit)
 	if err != nil || !res.OK {
 		t.Errorf("помощник на TUN: %+v, %v", res, err)
 	}
 	if !res.Previous.Enabled {
 		t.Errorf("Previous не сохранён: %+v", res.Previous)
+	}
+	if len(b.tun) != 0 {
+		t.Errorf("наш TUN не удалён: %v", b.tun)
+	}
+}
+
+// TestTUNOwnershipNoFalsePositive — ownership-соотнесение: чужой рабочий
+// TUN-адаптер ("Tailscale Tunnel", без маркера "bypass-tun") не считается
+// нашим: Read без ложного срабатывания, Apply чужой адаптер не удаляет.
+func TestTUNOwnershipNoFalsePositive(t *testing.T) {
+	b := &fakeBackend{tun: []string{"Tailscale Tunnel"}}
+	a := NewAdapter(b)
+	st, err := a.TUN().Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Enabled {
+		t.Error("Tailscale Tunnel — ложное срабатывание (не наш TUN)")
+	}
+	// Помощник Apply(false): чужой адаптер не удалён.
+	if _, err := a.TUN().Apply(platform.State{Enabled: false}, serviceInit); err != nil {
+		t.Fatal(err)
+	}
+	if len(b.tun) != 1 || b.tun[0] != "Tailscale Tunnel" {
+		t.Errorf("чужой TUN затронут: %v", b.tun)
+	}
+	// Наш + чужой: previous=true, удалён только наш, чужой остался.
+	b.tun = []string{"bypass-tun", "Tailscale Tunnel"}
+	res, err := a.TUN().Apply(platform.State{Enabled: false}, serviceInit)
+	if err != nil || !res.OK || !res.Previous.Enabled {
+		t.Fatalf("наш+чужой: %+v, %v", res, err)
+	}
+	if len(b.tun) != 1 || b.tun[0] != "Tailscale Tunnel" {
+		t.Errorf("после удаления нашего состав: %v, хотим [Tailscale Tunnel]", b.tun)
 	}
 }
 
