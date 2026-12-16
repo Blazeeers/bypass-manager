@@ -379,6 +379,8 @@ switch ($Mode) {
             $snap.resources[$name] = @{ scope = $spec.Scope; values = (Read-ResourceState $spec) }
         }
         ($snap | ConvertTo-Json -Depth 10) | Set-Content (Join-Path $snapDir 'snapshot.json') -Encoding utf8NoBOM
+        # run-id фиксируется для последующих вызовов (arm/run/restore/verify).
+        Set-Content $runIdFile ${RunId} -Encoding utf8NoBOM
         Write-Host "снимок сохранён: $(Join-Path $snapDir 'snapshot.json') (run-id ${RunId})"
         Write-Host 'Снимок содержит тип, отсутствие и точное значение ресурсов; весь реестр не экспортируется.'
     }

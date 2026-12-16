@@ -115,15 +115,16 @@ write_backend_state() { # $1 — ключи, $2 — состояние (стро
 proxy_state() {
   local mode host port
   mode="$(gsettings get "$PROXY_SCHEMA" mode 2>/dev/null)" || { echo "ошибка чтения gsettings proxy" >&2; exit 1; }
-  host="$(gsettings get "$PROXY_SCHEMA" host 2>/dev/null || echo "''")"
-  port="$(gsettings get "$PROXY_SCHEMA" port 2>/dev/null || echo 0)"
+  # host/port — в подсхеме http (верхний уровень их не содержит).
+  host="$(gsettings get "$PROXY_SCHEMA.http" host 2>/dev/null || echo "''")"
+  port="$(gsettings get "$PROXY_SCHEMA.http" port 2>/dev/null || echo 0)"
   printf 'mode=%s\nhost=%s\nport=%s\n' "${mode//\'/}" "${host//\'/}" "$port"
 }
 
 proxy_set_state() { # $1 — состояние (mode/host/port)
   gsettings set "$PROXY_SCHEMA" mode "$(state_get "$1" mode)"
-  gsettings set "$PROXY_SCHEMA" host "'$(state_get "$1" host)'"
-  gsettings set "$PROXY_SCHEMA" port "$(state_get "$1" port)"
+  gsettings set "$PROXY_SCHEMA.http" host "'$(state_get "$1" host)'"
+  gsettings set "$PROXY_SCHEMA.http" port "$(state_get "$1" port)"
 }
 
 desktop_state() {
@@ -166,11 +167,25 @@ read_state() { # $1 — имя ресурса
   esac
 }
 
-write_state() { # $1 — имя ресурса, $2 — состояние
+write_state() { # $1 — имя ресурса, $2 — состояние (восстановление из снимка)
   case "$1" in
     selftest) write_backend_state "SelfTestValue" "$2" ;;
     system_proxy) proxy_set_state "$2" ;;
     autostart) desktop_restore "$2" ;;
+  esac
+}
+
+# apply_state — применение планового состояния (run): для .desktop создаётся
+# тестовый файл с маркером; восстановление (.desktop из снимка) — write_state.
+apply_state() { # $1 — имя ресурса, $2 — плановое состояние
+  case "$1" in
+    selftest) write_backend_state "SelfTestValue" "$2" ;;
+    system_proxy) proxy_set_state "$2" ;;
+    autostart)
+      mkdir -p "$(dirname "$AUTOSTART_PATH")"
+      printf '[Desktop Entry]\nType=Application\nName=Bypass Lab Test\nExec=/bin/true\n' > "$AUTOSTART_PATH"
+      chmod 0644 "$AUTOSTART_PATH"
+      ;;
   esac
 }
 
@@ -207,6 +222,8 @@ planned_of() { # resource
 # --- Снимок ------------------------------------------------------------------
 snapshot_write() {
   mkdir -p "$SNAP_DIR"
+  # run-id фиксируется для последующих вызовов (arm/run/restore/verify).
+  printf '%s' "$RUN_ID" > "$RUN_ID_FILE"
   {
     echo "run_id $RUN_ID"
     echo "owner $OWNER"
@@ -260,9 +277,7 @@ restore_pass() { # reason
     plan="$(planned_of "$r")"
     cur="$(read_state "$r")"
     local touched=0
-    while IFS= read -r k; do
-      [[ -z "$k" ]] && continue
-      local c o p
+    for k in $(decision_keys "$r"); do
       c="$(state_get "$cur" "$k")"; o="$(state_get "$orig" "$k")"
       p=""
       if [[ -n "$plan" ]]; then p="$(state_get "$plan" "$k")"; fi
@@ -274,7 +289,7 @@ restore_pass() { # reason
         conflicts=$((conflicts+1))
         journal restore-conflict "$r" "key=$k current=$c plan=$p original=$o"
       fi
-    done < <(decision_keys "$r")
+    done
     if [[ $touched -eq 1 ]]; then
       if ! write_state "$r" "$orig"; then
         conflicts=$((conflicts+1))
@@ -411,7 +426,7 @@ time.sleep(900)
       esac
       # Намерение до эффекта: run-id, владелец, исходное и плановое.
       journal_planned "$r" "$after"
-      write_state "$r" "$after"
+      apply_state "$r" "$after"
       check="$(read_state "$r")"
       journal effect "$r" "$(printf '%s' "$after" | tr '\n' ';')"
       # Неожиданный эффект: остановка сценария.
