@@ -92,7 +92,11 @@ func checkParityFile(path, moduleDir string) ([]parityProblem, map[string]int, e
 		if portStatus == "DIVERGENCE_OK" && (divergences == "" || divergences == "-") {
 			found = append(found, parityProblem{lineNo, id, "расхождение без объяснения (нужна ссылка на ADR и нормативный тест)"})
 		}
-		if portStatus == "DONE" {
+		// QR14: исполняемая матрица — строки, заявленные как покрытые тестом
+		// (DONE/TESTED/GOLDEN/DIFFERENTIAL), должны ссылаться на существующий
+		// пакет; иначе выходной код devcheck parity отражает неполное покрытие.
+		tested := portStatus == "DONE" || testStatus == "TESTED" || testStatus == "GOLDEN" || testStatus == "DIFFERENTIAL"
+		if tested {
 			loc := strings.TrimSpace(fields[7])
 			if loc != "" && strings.HasPrefix(loc, "internal/") {
 				dir := filepath.Join(moduleDir, filepath.FromSlash(loc))
