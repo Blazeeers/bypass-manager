@@ -31,20 +31,45 @@ type Backend interface {
 	AutostartSet(cmd string) error
 	TUNList() ([]string, error)
 	TUNRemove(name string) error
+	// ServiceState/ServiceControl — состояние и управление службой (W2).
+	// Управление требует повышения (helper); без него — типизированный отказ.
+	ServiceState(name string) (string, error)
+	ServiceControl(name, cmd string) error
 }
+
+// DefaultServiceName — пользовательская служба ядра (Windows: имя службы).
+const DefaultServiceName = "bypass-manager"
 
 // Adapter — ресурсы Windows как platform.Port.
 type Adapter struct {
-	backend Backend
+	backend     Backend
+	serviceName string
 }
 
 // NewAdapter — адаптер с бэкендом (продакшн-реализация подключается на VM).
-func NewAdapter(backend Backend) *Adapter { return &Adapter{backend: backend} }
+func NewAdapter(backend Backend) *Adapter {
+	return &Adapter{backend: backend, serviceName: DefaultServiceName}
+}
 
-// SystemProxy/Autostart/TUN — порты адаптера.
+// NewAdapterWithService — адаптер с явным именем службы.
+func NewAdapterWithService(backend Backend, serviceName string) *Adapter {
+	if strings.TrimSpace(serviceName) == "" {
+		serviceName = DefaultServiceName
+	}
+	return &Adapter{backend: backend, serviceName: serviceName}
+}
+
+// SystemProxy/Autostart/TUN/Service — порты адаптера.
 func (a *Adapter) SystemProxy() platform.Port { return proxyPort{a: a} }
 func (a *Adapter) Autostart() platform.Port   { return autostartPort{a: a} }
 func (a *Adapter) TUN() platform.Port         { return tunPort{a: a} }
+func (a *Adapter) Service() platform.Port {
+	name := a.serviceName
+	if name == "" {
+		name = DefaultServiceName
+	}
+	return servicePort{a: a, name: name}
+}
 
 // ---- системный прокси (HKCU, непривилегированный, с проверкой владельца) ----
 
@@ -190,5 +215,52 @@ func (p tunPort) Cancel(init platform.Initiator) (platform.Result, error) {
 }
 
 func (p tunPort) Restore(previous platform.State, init platform.Initiator) (platform.Result, error) {
+	return p.Apply(previous, init)
+}
+
+// ---- служба (W2: elevated, помощник; сессия получает типизированный отказ) ----
+
+type servicePort struct {
+	a    *Adapter
+	name string
+}
+
+func (p servicePort) Resource() string { return platform.ResourceService }
+
+func (p servicePort) Read() (platform.State, error) {
+	state, err := p.a.backend.ServiceState(p.name)
+	if err != nil {
+		return platform.State{}, err
+	}
+	return platform.State{Enabled: state == "active"}, nil
+}
+
+func (p servicePort) Verify() (platform.State, error) { return p.Read() }
+
+func (p servicePort) Apply(desired platform.State, init platform.Initiator) (platform.Result, error) {
+	if err := init.CanPerform(platform.PrivilegeElevated); err != nil {
+		return platform.Result{Denied: true, Reason: err.Error()}, nil
+	}
+	current, err := p.a.backend.ServiceState(p.name)
+	if err != nil {
+		return platform.Result{}, err
+	}
+	previous := platform.State{Enabled: current == "active"}
+	cmd := "stop"
+	if desired.Enabled {
+		cmd = "start"
+	}
+	// Итог проверяется независимо от exit code: состояние службы после команды.
+	if err := p.a.backend.ServiceControl(p.name, cmd); err != nil {
+		return platform.Result{}, err
+	}
+	return platform.Result{OK: true, Previous: previous}, nil
+}
+
+func (p servicePort) Cancel(init platform.Initiator) (platform.Result, error) {
+	return p.Apply(platform.State{Enabled: false}, init)
+}
+
+func (p servicePort) Restore(previous platform.State, init platform.Initiator) (platform.Result, error) {
 	return p.Apply(previous, init)
 }

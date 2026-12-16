@@ -177,6 +177,58 @@ func errReg(code uintptr) error {
 	return syscall.Errno(code)
 }
 
+// --- Службы (W2): OpenSCManager/OpenService/QueryServiceStatus (read-only) ---
+
+var (
+	procOpenSCManagerW     = advapi32.NewProc("OpenSCManagerW")
+	procOpenServiceW       = advapi32.NewProc("OpenServiceW")
+	procQueryServiceStatus = advapi32.NewProc("QueryServiceStatus")
+	procCloseServiceHandle = advapi32.NewProc("CloseServiceHandle")
+)
+
+// serviceStatus — Win32 SERVICE_STATUS (layout поле dwServiceType..dwWaitHint).
+type serviceStatus struct {
+	serviceType      uint32
+	currentState     uint32
+	controlsAccepted uint32
+	win32ExitCode    uint32
+	specExitCode     uint32
+	checkPoint       uint32
+	waitHint         uint32
+}
+
+func openSCManager(access uint32) (syscall.Handle, error) {
+	r, _, _ := procOpenSCManagerW.Call(0, 0, uintptr(access))
+	if r == 0 {
+		return 0, syscall.GetLastError()
+	}
+	return syscall.Handle(r), nil
+}
+
+func openService(mgr syscall.Handle, name string, access uint32) (syscall.Handle, error) {
+	np, err := syscall.UTF16PtrFromString(name)
+	if err != nil {
+		return 0, err
+	}
+	r, _, _ := procOpenServiceW.Call(uintptr(mgr), uintptr(unsafe.Pointer(np)), uintptr(access))
+	if r == 0 {
+		return 0, syscall.GetLastError()
+	}
+	return syscall.Handle(r), nil
+}
+
+func queryServiceStatus(h syscall.Handle, st *serviceStatus) error {
+	r, _, _ := procQueryServiceStatus.Call(uintptr(h), uintptr(unsafe.Pointer(st)))
+	if r == 0 {
+		return syscall.GetLastError()
+	}
+	return nil
+}
+
+func closeServiceHandle(h syscall.Handle) {
+	procCloseServiceHandle.Call(uintptr(h))
+}
+
 // ProxyGet — состояние системного прокси (HKCU Internet Settings).
 // Владение: включённый прокси без нашей метки — чужой (OwnerTag != MarkerTag),
 // Adapter его не трогает.
@@ -303,5 +355,45 @@ func (registryBackend) TUNList() ([]string, error) {
 }
 
 func (registryBackend) TUNRemove(name string) error {
+	return syscall.EPERM
+}
+
+// ServiceState — состояние службы (read-only, без повышения): OpenSCManager +
+// OpenService(SERVICE_QUERY_STATUS) + QueryServiceStatus. Служба отсутствует —
+// "inactive".
+func (registryBackend) ServiceState(name string) (string, error) {
+	const (
+		scManagerConnect     = 0x1
+		serviceQueryStatus   = 0x4
+		stateRunning         = 4
+		stateStartPending    = 2
+		stateContinuePending = 5
+		statePausePending    = 6
+		statePaused          = 7
+	)
+	mgr, err := openSCManager(scManagerConnect)
+	if err != nil {
+		return "inactive", nil // менеджер недоступен — служба считается неактивной
+	}
+	defer closeServiceHandle(mgr)
+	h, err := openService(mgr, name, serviceQueryStatus)
+	if err != nil {
+		return "inactive", nil // служба отсутствует — неактивна
+	}
+	defer closeServiceHandle(h)
+	var st serviceStatus
+	if err := queryServiceStatus(h, &st); err != nil {
+		return "inactive", nil
+	}
+	switch st.currentState {
+	case stateRunning, stateStartPending, stateContinuePending, statePausePending, statePaused:
+		return "active", nil
+	}
+	return "inactive", nil
+}
+
+// ServiceControl — управление службой (start/stop): повышенные права (помощник,
+// W2). Демон непривилегирован — типизированный отказ (требуется повышение).
+func (registryBackend) ServiceControl(name, cmd string) error {
 	return syscall.EPERM
 }

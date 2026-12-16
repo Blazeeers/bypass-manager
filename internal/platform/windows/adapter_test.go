@@ -9,9 +9,11 @@ import (
 
 // fakeBackend — фейк операций ОС (офлайн: без системных эффектов).
 type fakeBackend struct {
-	proxy     ProxyState
-	autostart string
-	tun       []string
+	proxy        ProxyState
+	autostart    string
+	tun          []string
+	serviceState string
+	serviceCmd   string
 }
 
 func (f *fakeBackend) ProxyGet() (ProxyState, error) { return f.proxy, nil }
@@ -20,6 +22,18 @@ func (f *fakeBackend) AutostartGet() (string, error) { return f.autostart, nil }
 func (f *fakeBackend) AutostartSet(cmd string) error { f.autostart = cmd; return nil }
 func (f *fakeBackend) TUNList() ([]string, error)    { return f.tun, nil }
 func (f *fakeBackend) TUNRemove(name string) error   { return nil }
+func (f *fakeBackend) ServiceState(name string) (string, error) {
+	return f.serviceState, nil
+}
+func (f *fakeBackend) ServiceControl(name, cmd string) error {
+	f.serviceCmd = cmd
+	if cmd == "start" {
+		f.serviceState = "active"
+	} else {
+		f.serviceState = "inactive"
+	}
+	return nil
+}
 
 var (
 	sessionInit = platform.Initiator{Owner: platform.OwnerSession, Name: "tray"}
@@ -92,6 +106,36 @@ func TestTUNPortPrivileges(t *testing.T) {
 	}
 	if !res.Previous.Enabled {
 		t.Errorf("Previous не сохранён: %+v", res.Previous)
+	}
+}
+
+func TestServicePortPrivileges(t *testing.T) {
+	b := &fakeBackend{serviceState: "inactive"}
+	a := NewAdapter(b)
+	// Сессия на привилегированном порту службы — типизированный отказ.
+	res, err := a.Service().Apply(platform.State{Enabled: true}, sessionInit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Denied {
+		t.Errorf("сессия на службе: %+v", res)
+	}
+	if b.serviceState != "inactive" {
+		t.Error("служба тронута сессией (должен быть отказ)")
+	}
+	// Помощник (служба-инициатор) — можно: start, проверка состояния, возврат.
+	res, err = a.Service().Apply(platform.State{Enabled: true}, serviceInit)
+	if err != nil || !res.OK {
+		t.Fatalf("помощник на службе: %+v, %v", res, err)
+	}
+	if b.serviceState != "active" || b.serviceCmd != "start" {
+		t.Errorf("служба не запущена: state=%s cmd=%s", b.serviceState, b.serviceCmd)
+	}
+	if _, err := a.Service().Restore(platform.State{Enabled: false}, serviceInit); err != nil {
+		t.Fatal(err)
+	}
+	if b.serviceState != "inactive" {
+		t.Errorf("возврат не остановил службу: %s", b.serviceState)
 	}
 }
 
