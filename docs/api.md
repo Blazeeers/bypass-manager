@@ -32,7 +32,7 @@ JSON. Источник истины — [contracts/ipc/v1/](../contracts/ipc/v1/
 
 ## Доступность в Go
 
-Демон встраивает схемы 34 методов из contracts/ipc/v1/registry.json. Go встраивает этот файл при сборке через `go:embed`. Для проверки выполните `go test ./internal/daemon -run TestContractV1`. Исполняются тридцать четыре метода. `updater.install`/`updater.rollback` (фаза H) подключены к kit-адаптеру реальной смены бинарников (backup→switch→verify, откат при сбое); quiesce — демон и обновлятор должны быть остановлены до замены (на Windows перезапись запущенного бинарника невозможна, при блокировке kit откатится и вернёт ошибку).
+Демон встраивает схемы 35 методов из contracts/ipc/v1/registry.json. Go встраивает этот файл при сборке через `go:embed`. Для проверки выполните `go test ./internal/daemon -run TestContractV1`. Исполняются тридцать пять методов. `updater.install`/`updater.rollback` (фаза H) подключены к kit-адаптеру реальной смены бинарников (backup→switch→verify, откат при сбое); quiesce — демон и обновлятор должны быть остановлены до замены (на Windows перезапись запущенного бинарника невозможна, при блокировке kit откатится и вернёт ошибку).
 
 - core.health содержит platform {available, resources:[{resource, enabled, owner?, error?}], reason?}: в Linux-сборке через DI из cmd подключён реальный ExecBackend/linux.Adapter (чтение system_proxy, autostart, tun, service), в сборках без продакшн-адаптера platform.available=false с причиной (DS3-02).
 - core.hello открывает канал. core.health разделяет виды готовности (DS4-01): readiness.api (демон отвечает), readiness.storage, readiness.worker и readiness.diagnostics_worker (надзор worker в состоянии running), readiness.config (профиль настроен: mode, активный профиль из списка, непустой каталог и выбранный узел) и readiness.session (сеанс подтверждён живым worker). status=ok означает готовность диагностики и не требует настроенного профиля; top-level session {state, generation, observation, reason?} и config_missing показывают состояние сеанса и чего не хватает.
@@ -54,10 +54,12 @@ JSON. Источник истины — [contracts/ipc/v1/](../contracts/ipc/v1/
 
 - catalog.update (DS2-01, api v1, capability catalog): {operation_id, expected_config_rev, source} — обычный локальный JSON-файл {rev, nodes:[{id,name,endpoint?}]} читается фоновым заданием очереди jobs (лимит источника 1 МиБ, 1..500 узлов, 2 попытки чтения, тайм-аут 10 s); кандидат целиком проверяется до атомарной замены в Store.Update (дубликаты/пустой каталог/неизвестные поля/типы отклоняются, прежний каталог сохраняется); ошибки не содержат значений источника. При исчезновении отложенного узла выбор возвращается к применённому узлу, если тот ещё доступен. Остальные отсутствующие узлы очищаются. active_node_cleared=true означает сброс выбора. При отмене или истечении срока до начала фиксации каталог сохраняется без изменений. Ответ постановки: {operation_id, job_id, state:queued}; итог — jobs.get (catalog_rev, config_rev, nodes_count, active_node_cleared) или error; отмена — jobs.cancel; устаревший expected_config_rev на постановке — STALE_REVISION, гонка двух заданий — одно обновление, второе failed «устаревший план». Повтор operation_id идемпотентен, каталог переживает перезапуск демона.
 
+- system.elevated (W2, api v1, семейство system): триггер elevated-операции через помощника. Параметры `{operation, name}`, где `operation` — фиксированная операция из enum (`tun_create`, `tun_remove`, `service_start`, `service_stop`); произвольные команды отклоняются валидацией контракта (INVALID_PARAMS). Демон непривилегирован: на Windows операция делегируется повышенному хэлперу через UAC (DI-исполнитель из cmd, `DelegateElevatedOp`); на других ОС elevated-исполнитель не подключён → FEATURE_UNAVAILABLE. Отказ UAC/прав/бэкенда — PERMISSION_DENIED с сохранением сообщения (ложного успеха нет). `tun_remove` на Windows честно отказывает (в API wintun нет удаления одного адаптера). Реальное исполнение требует UAC-согласия владельца и wintun.dll в комплекте.
+
 ## Целевые семейства методов
 
 Реестр — [contracts/ipc/v1/registry.json](../contracts/ipc/v1/registry.json)
-(34 метода: 27 core + 7 updater). Демон вызывает обработчики через `internal/rpc`.
+(35 методов: 28 core + 7 updater). Демон вызывает обработчики через `internal/rpc`.
 
 | Семейство | Методы | Назначение |
 |---|---|---|
@@ -71,6 +73,7 @@ JSON. Источник истины — [contracts/ipc/v1/](../contracts/ipc/v1/
 | connection | connection.nodes, connection.select, connection.start, connection.stop, connection.restart | управление соединением |
 | checks | checks.run | проверки (долгая задача) |
 | panic | panic.disable_all | аварийная остановка |
+| system | system.elevated | elevated-операция через помощника (W2; Windows — UAC-делегирование) |
 | updater | updater.hello, updater.status, updater.check, updater.install, updater.rollback, updater.policy.get, updater.policy.set | самостоятельный обновлятор |
 
 Возможности (capabilities): `state.read`, `events`, `jobs`, `settings`,
