@@ -29,3 +29,8 @@ func platformProbe() daemon.PlatformProbe {
 		return out
 	}
 }
+
+// elevatedOpExecutor — для Linux elevated-операции выполняются через sudo
+// (адаптер DS3-03), а не через helper/UAC-канал (это Windows-механизм W2);
+// триггер system.elevated на Linux не подключён → FEATURE_UNAVAILABLE.
+func elevatedOpExecutor() daemon.ElevatedOpExecutor { return nil }

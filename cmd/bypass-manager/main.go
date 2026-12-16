@@ -53,7 +53,9 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 	log := observability.New(stderr)
 	// QR07/QR08: исполнитель сеанса и возврат owned-ресурса после аварии
 	// подключаются из комплекта (доверенный бинарник, фиксированная роль).
-	if err := daemon.RunWithExecutor(*dataDir, log, platformProbe(), newProcessExecutor(), executorReaper(*dataDir)); err != nil {
+	// W2: elevated-исполнитель (делегирование помощнику через UAC) — только
+	// Windows; на других ОС nil → system.elevated возвращает FEATURE_UNAVAILABLE.
+	if err := daemon.RunWithExecutor(*dataDir, log, platformProbe(), newProcessExecutor(), executorReaper(*dataDir), elevatedOpExecutor()); err != nil {
 		fmt.Fprintln(stderr, "bypass-manager serve:", err)
 		return 1
 	}

@@ -681,6 +681,40 @@
       "errors": [],
       "masking": []
     },
+    "system.elevated": {
+      "service": "core",
+      "family": "system",
+      "min_api": 1,
+      "capability": null,
+      "op_type": "mutate",
+      "channels": [
+        "commands"
+      ],
+      "resources": [
+        "system"
+      ],
+      "params": {
+        "operation": {
+          "type": "string",
+          "required": true,
+          "enum": [
+            "tun_create",
+            "tun_remove",
+            "service_start",
+            "service_stop"
+          ]
+        },
+        "name": {
+          "type": "string",
+          "required": true
+        }
+      },
+      "errors": [
+        "FEATURE_UNAVAILABLE",
+        "PERMISSION_DENIED"
+      ],
+      "masking": []
+    },
     "updater.check": {
       "service": "updater",
       "family": "observation",

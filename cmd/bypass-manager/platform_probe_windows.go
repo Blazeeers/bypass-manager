@@ -3,7 +3,11 @@
 package main
 
 import (
+	"errors"
+	"os"
+
 	"github.com/Blazeeers/bypass-manager/internal/daemon"
+	"github.com/Blazeeers/bypass-manager/internal/helper"
 	"github.com/Blazeeers/bypass-manager/internal/platform"
 	"github.com/Blazeeers/bypass-manager/internal/platform/windows"
 )
@@ -29,5 +33,27 @@ func platformProbe() daemon.PlatformProbe {
 			out = append(out, r)
 		}
 		return out
+	}
+}
+
+// elevatedOpExecutor — проводка elevated-операций (W2): делегирование
+// фиксированной операции (operation из enum контракта = тип операции хэлпера)
+// хэлперу через UAC (DelegateElevatedOp). Путь хэлпера — доверенный бинарник
+// комплекта (тот же исполняемый файл, роль helper). Отказ UAC/бэкенда —
+// ошибка (без ложного успеха); произвольные команды не выполняются.
+func elevatedOpExecutor() daemon.ElevatedOpExecutor {
+	return func(operation, name string) error {
+		exe, err := os.Executable()
+		if err != nil {
+			return err
+		}
+		res, err := windows.DelegateElevatedOp(exe, helper.Request{Type: operation, Name: name}, windows.ElevatedLauncher(exe))
+		if err != nil {
+			return err
+		}
+		if !res.OK {
+			return errors.New(res.Error)
+		}
+		return nil
 	}
 }

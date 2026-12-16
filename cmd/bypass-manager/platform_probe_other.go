@@ -8,3 +8,7 @@ import "github.com/Blazeeers/bypass-manager/internal/daemon"
 // сообщает platform.available=false и причину (DS3-02: отсутствующая
 // реализация — явная недоступность, не тихий суррогат).
 func platformProbe() daemon.PlatformProbe { return nil }
+
+// elevatedOpExecutor для ОС без elevated-помощника: elevated-операции
+// недоступны (system.elevated → FEATURE_UNAVAILABLE).
+func elevatedOpExecutor() daemon.ElevatedOpExecutor { return nil }

@@ -95,6 +95,11 @@ type Server struct {
 	// platformProbe — DI-точка подключения реальных ОС-адаптеров (cmd).
 	platformProbe PlatformProbe
 
+	// elevatedOpExecutor — DI-точка elevated-операций через помощника (W2):
+	// подключается cmd до Start; nil — elevated-операции не поддерживаются
+	// (system.elevated → FEATURE_UNAVAILABLE).
+	elevatedOpExecutor ElevatedOpExecutor
+
 	// sessionExecutor — DI-точка исполнительного процесса сеанса (QR07):
 	// подключается cmd до Start; nil — исполнитель не подключён.
 	sessionExecutor SessionExecutor
@@ -120,6 +125,16 @@ type PlatformProbe func() []PlatformResource
 
 // SetPlatformProbe задаёт источник чтения ресурсов ОС (вызывается cmd до Start).
 func (s *Server) SetPlatformProbe(fn PlatformProbe) { s.platformProbe = fn }
+
+// ElevatedOpExecutor выполняет фиксированную elevated-операцию (tun_create/
+// tun_remove/service_start/service_stop) через помощника (W2). Платформенная
+// проводка (cmd): Windows — делегирование хэлперу через UAC; другие ОС —
+// не подключается (nil → system.elevated возвращает FEATURE_UNAVAILABLE).
+// Произвольные команды не выполняются — только фиксированные операции.
+type ElevatedOpExecutor func(operation, name string) error
+
+// SetElevatedOpExecutor задаёт источник elevated-операций (вызывается cmd до Start).
+func (s *Server) SetElevatedOpExecutor(fn ElevatedOpExecutor) { s.elevatedOpExecutor = fn }
 
 func platformHealth(probe PlatformProbe) map[string]any {
 	out := map[string]any{"available": probe != nil, "resources": []any{}}
@@ -251,6 +266,8 @@ func (s *Server) handlerFor(name string) func(params map[string]any) (map[string
 		return func(params map[string]any) (map[string]any, *protocol.Error) { return s.handleHealth() }
 	case "state.get":
 		return func(params map[string]any) (map[string]any, *protocol.Error) { return s.handleStateGet() }
+	case "system.elevated":
+		return s.handleSystemElevated
 	case "jobs.list":
 		return s.handleJobsList
 	case "jobs.get":
@@ -315,6 +332,23 @@ func (s *Server) handlerFor(name string) func(params map[string]any) (map[string
 	return func(params map[string]any) (map[string]any, *protocol.Error) {
 		return nil, protocol.InternalError("обработчик не реализован: " + name)
 	}
+}
+
+// handleSystemElevated — триггер elevated-операции (W2): делегирует фиксированную
+// операцию (operation из enum контракта) помощнику через DI-исполнитель (cmd).
+// Исполнитель не подключён (платформа не поддерживает elevated) —
+// FEATURE_UNAVAILABLE; отказ исполнителя (UAC/права/бэкенд) — PERMISSION_DENIED
+// с сохранением сообщения. Ложного успеха нет.
+func (s *Server) handleSystemElevated(params map[string]any) (map[string]any, *protocol.Error) {
+	op, _ := params["operation"].(string)
+	name, _ := params["name"].(string)
+	if s.elevatedOpExecutor == nil {
+		return nil, protocol.NewError(protocol.KindFeatureUnavailable, "elevated-операции не поддерживаются на этой платформе")
+	}
+	if err := s.elevatedOpExecutor(op, name); err != nil {
+		return nil, protocol.NewError(protocol.KindPermissionDenied, err.Error())
+	}
+	return map[string]any{"ok": true, "operation": op}, nil
 }
 
 // Bus — шина событий сервера.
@@ -1003,23 +1037,25 @@ func join(items []string) string {
 // Журнал (observability.Logger) строится в main и передаётся явно (B04.1);
 // nil допустим — событийная запись тогда отключена.
 func Run(dataDir string, log *observability.Logger) error {
-	return runService(dataDir, log, false, nil, nil, nil)
+	return runService(dataDir, log, false, nil, nil, nil, nil)
 }
 
 // RunWithProbe запускает демон с подключённым ОС-адаптером (DI из cmd).
 func RunWithProbe(dataDir string, log *observability.Logger, probe PlatformProbe) error {
-	return runService(dataDir, log, false, probe, nil, nil)
+	return runService(dataDir, log, false, probe, nil, nil, nil)
 }
 
 // RunWithExecutor запускает демон с ОС-адаптером, исполнительным процессом
-// сеанса и портом возврата owned-ресурса (DI из cmd, QR07/QR08).
-func RunWithExecutor(dataDir string, log *observability.Logger, probe PlatformProbe, executor SessionExecutor, reaper ExecutorReaper) error {
-	return runService(dataDir, log, false, probe, executor, reaper)
+// сеанса, портом возврата owned-ресурса и elevated-исполнителем (DI из cmd,
+// QR07/QR08/W2). elevated — делегирование elevated-операций помощнику;
+// nil — elevated-операции не поддерживаются (platform-dependent).
+func RunWithExecutor(dataDir string, log *observability.Logger, probe PlatformProbe, executor SessionExecutor, reaper ExecutorReaper, elevated ElevatedOpExecutor) error {
+	return runService(dataDir, log, false, probe, executor, reaper, elevated)
 }
 
-func RunUpdater(dir string) error { return runService(dir, nil, true, nil, nil, nil) }
+func RunUpdater(dir string) error { return runService(dir, nil, true, nil, nil, nil, nil) }
 
-func runService(dataDir string, log *observability.Logger, updaterOnly bool, probe PlatformProbe, executor SessionExecutor, reaper ExecutorReaper) error {
+func runService(dataDir string, log *observability.Logger, updaterOnly bool, probe PlatformProbe, executor SessionExecutor, reaper ExecutorReaper, elevated ElevatedOpExecutor) error {
 	server, err := NewServer(dataDir)
 	if err != nil {
 		return err
@@ -1039,6 +1075,9 @@ func runService(dataDir string, log *observability.Logger, updaterOnly bool, pro
 	}
 	if reaper != nil {
 		server.SetExecutorReaper(reaper)
+	}
+	if elevated != nil {
+		server.SetElevatedOpExecutor(elevated)
 	}
 	if err := server.Start(); err != nil {
 		return fmt.Errorf("демон не запущен: %w", err)
