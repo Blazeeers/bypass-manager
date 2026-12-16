@@ -141,6 +141,15 @@ func (e *processExecutor) Status() daemon.ExecutorStatus {
 	return e.status
 }
 
+// liveChild — R06: pid — наш неотобранный дочерний процесс (владение
+// доказано дескриптором; переиспользование PID невозможно, пока дочерний
+// процесс необран). Используется reaper'ом для сверки после аварии.
+func (e *processExecutor) liveChild(pid int) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.cmd != nil && e.cmd.Process != nil && e.cmd.Process.Pid == pid
+}
+
 // readReadyFrame читает кадр готовности исполнителя из stdout в пределах
 // контекста; проверяет тип, версию протокола и поколение.
 func readReadyFrame(ctx context.Context, r io.Reader) (engine.Ready, error) {

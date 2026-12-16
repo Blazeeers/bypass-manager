@@ -51,10 +51,14 @@ type Options struct {
 // OwnedMarker — маркер владельца исполнителя (QR08): позволяет демону
 // после аварии проверить, что процесс на порту — его собственный, и только
 // тогда вернуть ресурс. Чужой процесс (другой generation/pid) не затрагивается.
+// R06: StartedAt — время создания процесса-владельца (unix-нс): независимая
+// идентичность для сверки при повторном использовании PID; маркеры без
+// идентичности (StartedAt=0) не доказывают владение — сигнал не посылается.
 type OwnedMarker struct {
 	Generation int64  `json:"generation"`
 	PID        int    `json:"pid"`
 	Listen     string `json:"listen"`
+	StartedAt  int64  `json:"started_at,omitempty"`
 }
 
 // Ready — кадр готовности исполнителя.
@@ -77,8 +81,9 @@ func Run(ctx context.Context, opts Options, stdout io.Writer) (string, error) {
 	addr := ln.Addr().String()
 	// QR08: маркер владельца — до кадра Ready, атомарно (временный файл +
 	// rename). Демон сверяет его при согласовании после аварии.
+	// R06: маркер содержит идентичность процесса (время создания).
 	if opts.OwnedFile != "" {
-		marker, merr := json.Marshal(OwnedMarker{Generation: opts.Generation, PID: os.Getpid(), Listen: addr})
+		marker, merr := json.Marshal(OwnedMarker{Generation: opts.Generation, PID: os.Getpid(), Listen: addr, StartedAt: ProcessCreationNanos(os.Getpid())})
 		if merr != nil {
 			ln.Close()
 			return "", merr
