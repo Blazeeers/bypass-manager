@@ -161,9 +161,15 @@ func (s *Server) confirmSessionExecutor() *protocol.Error {
 	gen := connGeneration(st)
 	applied, _ := st.Data["applied_node"].(string)
 	upstream, uerr := nodeEndpoint(st.Data, applied)
+	if uerr != nil {
+		// Узел без адреса подключения: исполнитель не запускается, сеанс
+		// подтверждается worker'ом диагностики (readiness.executor=false,
+		// причина видна в health). Это не отказ старта.
+		return nil
+	}
 	token, terr := newSessionToken()
-	if uerr != nil || terr != nil {
-		return protocol.NewError(protocol.KindBusy, "сеанс не подтверждён: "+uerr.Error())
+	if terr != nil {
+		return protocol.NewError(protocol.KindOutcomeUnknown, "токен сеанса не сгенерирован")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), sessionConfirmTimeout)
 	defer cancel()
