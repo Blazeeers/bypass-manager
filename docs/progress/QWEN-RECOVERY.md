@@ -181,6 +181,25 @@ go test -tags system -count=1 -timeout 5m -v -run '^TestHosted$' ./tests/system
 | 2026-12-16 | R01 | Omarchy-часть: omarchy.sh переработан (зеркало windows.ps1); selftest PASS в Git Bash (backend-режим) | см. ниже |
 | 2026-12-16 | R09 | Гость Omarchy (OMARCHY 4.6.1 live, QEMU TCG): selftest backend PASS + реальный цикл snapshot→arm→run→restore→verify PASS; состояние гостя возвращено | см. ниже |
 | 2026-12-16 | R10 | Карта parity и рабочего сеанса: [R10-PARITY-MAP.md](R10-PARITY-MAP.md); названные тесты зелёные | см. ниже |
+| 2026-12-16 | R11 | SOAK 2h PASS (согласовано владельцем вместо 8h): 100 циклов, 30 перезапусков, 0 ошибок, p95=502.8µs, canaries plateau | см. ниже |
+
+### R11 · Длительный прогон 2h (2026-12-16)
+
+Согласие владельца: длительные тесты, 2 часа вместо 8. Прогон `go test -tags soak`
+(тег `soak`, tests/system/soak_test.go), W0-лаборатория вне репозитория
+(`%LocalAppData%\bypass-manager-lab\soak-20261216-145405`), loopback, синтетическая
+тестовая точка, запись в настройки ОС не выполнялась.
+
+Итоги (run-id `soak-20261216-145405`, 7213s): статусов 3582 — p50≈0, p95=502.8µs,
+p99=553.1µs, max=235.5ms (ориентир p95 ≤ 5ms выполнен; max — одиночный выброс на
+границе перезапуска); циклов worker 100/100 succeeded; перезапусков 30/30 готовы
+(холодный старт 171ms первый, ~27ms перезапуски); ошибок 0; конкурентных отказов 0;
+провалов переподключения 0; canary: RSS final/warmup 18.5/12.3 MiB (плато под
+нагрузкой, неограниченного роста нет), дескрипторы 234/144 (плато ~220–240).
+Результаты и метрики — в каталоге лаборатории (вне Git).
+
+Остаётся R11: race — CI (локально CGO_ENABLED=0); Linux-длительный — гость ephemeral
+(постоянный диск — решение владельца); публикация/CI на SHA — разрешение владельца.
 
 ### R10 · Карта parity (2026-12-16)
 
@@ -323,6 +342,6 @@ engine (TestExecutorChainQR07) подтверждает только свою ц
 
 ## Точка возобновления
 
-R00–R10 закрыты (код + карты + журналы); R11-частично (локальный набор зелёный + TestPerfQR15 PASS на Windows); R12-журналы обновлены (включая CORE-ACCEPTANCE и контракт registry). Итоговое решение QR17 и остаток R09/R11 требуют стендов и решений владельца (W0 длительные прогоны, W1/W2 и живой tun_create, постоянный диск Omarchy, публикация/CI на SHA). Коммиты: f2b39c8, ce1f308, e3e57cc, 2efd366, 9b7da9d, 40e3624, 9c2eeb3, b22aea7, 0cdfb0d, 92eefbb, d78f7e4, 9a83775, e2d2b3e, 36ff5e2, следующий (R11/R12).
+R00–R10 закрыты; R11-частично: локальный набор зелёный + TestPerfQR15 PASS + SOAK 2h PASS (согласовано владельцем; run-id `soak-20261216-145405`, результаты в лаборатории вне репозитория); R12-журналы обновлены. Остаток требует владельца/стендов: race — CI; Linux-длительный — постоянный диск Omarchy; W1/W2 и живой tun_create — согласие; публикация/CI на SHA — разрешение; итоговое решение QR17 — после полного набора. Коммиты: f2b39c8 … 369f4a9 (soak-инфраструктура), следующий (R11 журнал).
 
-Команды проверки: `go test -count=1 -run '^TestAudit' ./internal/daemon`; `pwsh -File tools/lab/windows.ps1 selftest`; `bash tools/lab/omarchy.sh selftest`; `go test -tags perf -count=1 -run TestPerfQR15 ./tests/system`.
+Команды проверки: `go test -count=1 -run '^TestAudit' ./internal/daemon`; `pwsh -File tools/lab/windows.ps1 selftest`; `bash tools/lab/omarchy.sh selftest`; `set BYPASS_SOAK_DURATION=2h && go test -tags soak -count=1 -timeout 150m -run TestSoakQR15 ./tests/system`.
