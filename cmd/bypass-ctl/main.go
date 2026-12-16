@@ -209,6 +209,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runConnectionControl(args[1:], "connection.restart", "restart", stdout, stderr)
 	case "panic":
 		return runPanic(args[1:], stdout, stderr)
+	case "elevated":
+		return runElevated(args[1:], stdout, stderr)
 	case "events":
 		return runEvents(args[1:], stdout, stderr)
 	case "catalog":
@@ -645,6 +647,27 @@ func runPanic(args []string, stdout, stderr io.Writer) int {
 	}
 	return callMethod(*dataDir, *timeout, "panic.disable_all",
 		map[string]any{"operation_id": *opID}, stdout, stderr)
+}
+
+// runElevated — вызов system.elevated (W2): фиксированная elevated-операция
+// через помощника (делегирование демоном, UAC-prompt при запуске хэлпера).
+// Тайм-аут щедрый: включает согласие владельца в UAC и запуск хэлпера.
+func runElevated(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("elevated", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dataDir := fs.String("data-dir", "", "каталог данных профиля (обязательно)")
+	operation := fs.String("operation", "", "фиксированная операция (tun_create/tun_remove/service_start/service_stop)")
+	name := fs.String("name", "", "имя TUN-адаптера или службы")
+	timeout := fs.Duration("timeout", 120*time.Second, "предел на выполнение (включая UAC-prompt)")
+	if err := fs.Parse(args); err != nil {
+		return exitArgs
+	}
+	if *dataDir == "" || *operation == "" || *name == "" {
+		fmt.Fprintln(stderr, "bypass-ctl elevated: укажите -data-dir, -operation и -name")
+		return exitArgs
+	}
+	return callMethod(*dataDir, *timeout, "system.elevated",
+		map[string]any{"operation": *operation, "name": *name}, stdout, stderr)
 }
 
 // runEvents — поток событий отдельным соединением (канал events).
