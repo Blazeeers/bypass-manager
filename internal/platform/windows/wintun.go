@@ -3,10 +3,12 @@
 package windows
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"syscall"
 	"unsafe"
@@ -31,7 +33,7 @@ const wintunTunnelType = "bypass-tun"
 
 // errWintunMissing — wintun.dll недоступен (не найден/не загружен/нет функции):
 // честный отказ TUN-операции, без ложного успеха.
-var errWintunMissing = errors.New("wintun.dll недоступен: TUN-адаптер не может быть создан")
+var errWintunMissing = errors.New("нужна проверенная wintun.dll 0.14.1 amd64 рядом с bypass-manager.exe")
 
 // wintunBackend — функции wintun (шв): create/close. Продакшн заполняется
 // loadWintun (LoadDLL + FindProc); тесты подставляют фейк. handle — дескриптор
@@ -112,18 +114,30 @@ func loadWintun(path string) wintunBackend {
 	if path == "" {
 		return wintunBackend{}
 	}
+	// Use only the AMD64 library shipped in the verified upstream 0.14.1 archive.
+	if runtime.GOARCH != "amd64" || !filepath.IsAbs(path) {
+		return wintunBackend{}
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil || fmt.Sprintf("%x", sha256.Sum256(raw)) != "e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce" {
+		return wintunBackend{}
+	}
 	dll, err := syscall.LoadDLL(path)
 	if err != nil {
 		return wintunBackend{}
 	}
-	createProc, err := dll.FindProc("WintunCreateAdapter")
-	if err != nil {
-		return wintunBackend{}
+	funcs := map[string]*syscall.Proc{}
+	for _, name := range []string{"WintunCreateAdapter", "WintunCloseAdapter", "WintunStartSession", "WintunEndSession", "WintunGetRunningDriverVersion", "WintunGetReadWaitEvent"} {
+		proc, err := dll.FindProc(name)
+		if err != nil {
+			dll.Release()
+			return wintunBackend{}
+		}
+		funcs[name] = proc
 	}
-	closeProc, err := dll.FindProc("WintunCloseAdapter")
-	if err != nil {
-		return wintunBackend{}
-	}
+	createProc, closeProc := funcs["WintunCreateAdapter"], funcs["WintunCloseAdapter"]
+	var mu sync.Mutex
+	sessions := map[uintptr]uintptr{}
 	return wintunBackend{
 		owner: newTUNRegistry(),
 		create: func(name, tunnelType string) (uintptr, error) {
@@ -136,13 +150,39 @@ func loadWintun(path string) wintunBackend {
 				return 0, err
 			}
 			// RequestedGUID опционален (wintun.h _In_opt_) — передаём 0 (nil).
-			r, _, _ := createProc.Call(uintptr(unsafe.Pointer(np)), uintptr(unsafe.Pointer(tp)), 0)
+			r, _, callErr := createProc.Call(uintptr(unsafe.Pointer(np)), uintptr(unsafe.Pointer(tp)), 0)
 			if r == 0 {
-				return 0, syscall.GetLastError()
+				return 0, fmt.Errorf("WintunCreateAdapter: %w", callErr)
 			}
+			version, _, verErr := funcs["WintunGetRunningDriverVersion"].Call()
+			if version == 0 {
+				closeProc.Call(r)
+				return 0, fmt.Errorf("WintunGetRunningDriverVersion: %w", verErr)
+			}
+			session, _, startErr := funcs["WintunStartSession"].Call(r, 0x400000)
+			if session == 0 {
+				closeProc.Call(r)
+				return 0, fmt.Errorf("WintunStartSession: %w", startErr)
+			}
+			event, _, evErr := funcs["WintunGetReadWaitEvent"].Call(session)
+			if event == 0 {
+				funcs["WintunEndSession"].Call(session)
+				closeProc.Call(r)
+				return 0, fmt.Errorf("WintunGetReadWaitEvent: %w", evErr)
+			}
+			mu.Lock()
+			sessions[r] = session
+			mu.Unlock()
 			return r, nil
 		},
 		close: func(handle uintptr) {
+			mu.Lock()
+			session := sessions[handle]
+			delete(sessions, handle)
+			mu.Unlock()
+			if session != 0 {
+				funcs["WintunEndSession"].Call(session)
+			}
 			closeProc.Call(handle)
 		},
 	}
@@ -160,13 +200,14 @@ func (w wintunBackend) CreateTUNAdapter(name string) error {
 	if w.create == nil {
 		return errWintunMissing
 	}
+	if w.owner == nil || w.owner.held(name) {
+		return errors.New("нет свободного владельца Wintun")
+	}
 	h, err := w.create(name, wintunTunnelType)
 	if err != nil {
 		return err
 	}
-	if w.owner == nil {
-		return errors.New("создание TUN: реестр владельца не подключён")
-	}
+
 	w.owner.set(name, h)
 	return nil
 }

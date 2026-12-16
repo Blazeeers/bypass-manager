@@ -79,3 +79,10 @@ func (helperBackend) ServiceControl(name, cmd string) error {
 	}
 	return nil
 }
+
+// Close also runs on EOF when the daemon exits unexpectedly.
+func (b helperBackend) Close() {
+	if b.tun.owner != nil && b.tun.close != nil {
+		b.tun.owner.forceRelease(b.tun.close)
+	}
+}

@@ -1,0 +1,24 @@
+name: Windows Wintun live
+on:
+  push:
+    branches: [feature/wintun-external]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  driver:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Windows unit tests
+        run: go test -count=1 ./cmd/bypass-manager ./internal/helper ./internal/platform/windows
+      - name: Signed driver and disposable adapter
+        shell: pwsh
+        run: ./tools/lab/live-wintun.ps1

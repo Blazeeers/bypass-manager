@@ -33,6 +33,9 @@ func runHelper(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	b := newHelperBackend()
+	if c, ok := b.(interface{ Close() }); ok {
+		defer c.Close()
+	}
 	if *socket != "" {
 		if err := helper.ChannelClient(*socket, *token, b); err != nil {
 			fmt.Fprintln(stderr, "bypass-manager helper:", err)
