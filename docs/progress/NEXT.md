@@ -2,6 +2,13 @@
 
 [План по фазам](../GO-PLAN.md) · [Контракт API](../api.md) · [Матрица сценариев](../../contracts/parity.tsv) · [Журнал Qwen4](QWEN4-PLAN.md) · [Журнал Qwen4-Finish](QWEN4-FINISH.md) · [Задачи](tasks.tsv) · [План DeepSeek](DEEPSEEK-PLAN.md) · [План выпуска Qwen](QWEN-RELEASE.md)
 
+## Журнал QWEN-RECOVERY (R00–R12) — текущее состояние
+
+- План — [QWEN-RECOVERY.md](QWEN-RECOVERY.md); регрессионные тесты аудита — [internal/daemon/qr_review_20474fe_test.go](../../internal/daemon/qr_review_20474fe_test.go) (хеш `97d14fb7…` сверен). База `20474fe` = origin/Go-migration (2026-12-16), ancestry подтверждён, неотслеживаемые файлы владельца сохранены.
+- R00 DONE: шесть нарушений воспроизведены до правок (TestAuditRollback/repeat+partial, NoEndpoint, StopTimeout, EngineExited, Shutdown — FAIL; permissions — PASS); TestDS×10 ok; helper/platform-windows/update ok. Карточки R00–R12 в [tasks.tsv](tasks.tsv).
+- Точка возобновления: R02/R03 (резерв и транзакция установки) и R04–R06 (сеанс). Команда проверки: `go test -count=1 -run '^TestAudit' ./internal/daemon` из корня.
+- Публикация новых коммитов — только с разрешения владельца на эту серию, в Go-migration без force; до этого — локальные коммиты и патчи. W1/W2 и живой tun_create — закрыты до R01/R06–R09.
+
 ## Журнал Qwen Release (QR) — текущее состояние
 
 - База — `807ae98673f023382b4c588f247fc2f0753f892e` (origin/Go-migration, совпадает с GitHub). Локальная ветка обновлена `merge --ff-only` с d90c254; неотслеживаемые файлы владельца сохранены без изменений. План — [QWEN-RELEASE.md](QWEN-RELEASE.md), карточки QR00…QR17 добавлены в [tasks.tsv](tasks.tsv) без изменения прежних строк.
