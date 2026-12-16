@@ -49,6 +49,13 @@ func elevatedOpExecutor() daemon.ElevatedOpExecutor {
 		}
 		res, err := windows.DelegateElevatedOp(exe, helper.Request{Type: operation, Name: name}, windows.ElevatedLauncher(exe))
 		if err != nil {
+			// R07.4: фазовые ошибки Windows маппит в типизированную причину
+			// демона (launch/connect/operation); простая ошибка сохраняет
+			// совместимый PERMISSION_DENIED.
+			var pe *windows.PhaseError
+			if errors.As(err, &pe) {
+				return &daemon.ElevatedError{Phase: pe.Phase, Reason: pe.Err.Error()}
+			}
 			return err
 		}
 		if !res.OK {

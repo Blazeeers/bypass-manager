@@ -4,6 +4,7 @@ package windows
 
 import (
 	"fmt"
+	"strings"
 	"syscall"
 	"unsafe"
 )
@@ -29,14 +30,38 @@ var shellExecuteW = func(verb, file, params string) uintptr {
 	return r
 }
 
+// HelperParams — аргументы запуска роли helper: первым элементом идёт роль
+// (общий диспетчер cmd/bypass-manager переключается по args[0]; без роли
+// диспетчер возвращает код 2), затем параметры канала. Значения с пробелами
+// или кавычками экранируются по правилам Windows. Токен в сообщениях об
+// ошибках не используется.
+func HelperParams(socketAddr, token string) (string, error) {
+	if socketAddr == "" || token == "" {
+		return "", fmt.Errorf("helper params: нужны адрес сокета и токен")
+	}
+	return "helper -socket " + quoteWin(socketAddr) + " -token " + quoteWin(token), nil
+}
+
+// quoteWin — экранирование аргумента Windows: кавычки при пробелах/кавычках,
+// внутренние кавычки удваиваются.
+func quoteWin(v string) string {
+	if !strings.ContainsAny(v, " \t\"") {
+		return v
+	}
+	return "\"" + strings.ReplaceAll(v, "\"", "\\\"") + "\""
+}
+
 // LaunchHelperElevated запускает хэлпер повышенным (UAC "runas") с аргументами
-// канала (-socket/-token). Возвращает ошибку при отказе запуска (код <= 32,
-// включая отказ UAC — владелец отклонил prompt). Ложного успеха нет.
+// роли helper и канала (HelperParams). Возвращает ошибку при отказе запуска
+// (код <= 32, включая отказ UAC — владелец отклонил prompt). Ложного успеха нет.
 func LaunchHelperElevated(helperPath, socketAddr, token string) error {
 	if helperPath == "" || socketAddr == "" || token == "" {
 		return fmt.Errorf("UAC-запуск: нужны путь хэлпера, адрес сокета и токен")
 	}
-	params := fmt.Sprintf("-socket %s -token %s", socketAddr, token)
+	params, perr := HelperParams(socketAddr, token)
+	if perr != nil {
+		return perr
+	}
 	r := shellExecuteW("runas", helperPath, params)
 	if r <= 32 {
 		return fmt.Errorf("UAC-запуск хэлпера отклонён (код %d; включая отказ владельца в prompt)", r)

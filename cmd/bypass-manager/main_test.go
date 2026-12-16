@@ -56,3 +56,15 @@ func TestVersionOutputHasBuildInfo(t *testing.T) {
 		}
 	}
 }
+
+// TestOldHelperParamsExit2 — воспроизведение старого набора параметров
+// UAC-запуска (без роли helper первым аргументом): диспетчер ролей уходит
+// в default-ветку и возвращает код 2 — хэлпер не подключается (корневая
+// причина живого сбоя W2, W2-ELEVATED-STATUS.md). Исправленный формирователь
+// (windows.HelperParams) передаёт роль первой — см. helper_windows_test.go.
+func TestOldHelperParamsExit2(t *testing.T) {
+	var stderr bytes.Buffer
+	if code := run([]string{"-socket", "127.0.0.1:9", "-token", "tok"}, &bytes.Buffer{}, &stderr); code != 2 {
+		t.Errorf("старый набор параметров: код выхода = %d, хотим 2", code)
+	}
+}

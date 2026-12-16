@@ -19,6 +19,11 @@ import (
 // (запуск дочерним процессом с каналами, например в тестах). Процесс уже
 // повышен; TUN — wintun-бэкенд (создание адаптера реально; удаление — честный
 // отказ: в API wintun нет удаления одного адаптера).
+// newHelperBackend — DI-шов тестов (R07.2): безопасная операция фиктивного
+// Backend через тестовую оболочку без UAC, драйверов и служб. Продакшн —
+// реальный Windows-бэкенд (SCM/wintun).
+var newHelperBackend func() helper.Backend = func() helper.Backend { return windows.NewHelperBackend() }
+
 func runHelper(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("helper", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -27,7 +32,7 @@ func runHelper(args []string, stdout, stderr io.Writer) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	b := windows.NewHelperBackend()
+	b := newHelperBackend()
 	if *socket != "" {
 		if err := helper.ChannelClient(*socket, *token, b); err != nil {
 			fmt.Fprintln(stderr, "bypass-manager helper:", err)

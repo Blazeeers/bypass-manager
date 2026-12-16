@@ -10,6 +10,18 @@ import (
 
 var errEmptyHelperPath = errors.New("делегирование: пустой путь хэлпера")
 
+// PhaseError — типизированная причина отказа elevated-операции (R07.3):
+// фаза (launch | connect | operation) и исходная ошибка. Фаза позволяет
+// вызывающей стороне различить отказ запуска (в т.ч. отказ UAC), утрату
+// подключения/аутентификации и неопределённый исход операции.
+type PhaseError struct {
+	Phase string
+	Err   error
+}
+
+func (e *PhaseError) Error() string { return "фаза " + e.Phase + ": " + e.Err.Error() }
+func (e *PhaseError) Unwrap() error { return e.Err }
+
 // Делегирование elevated-операций хэлперу (W2, интеграция демона). Демон
 // непривилегирован: elevated-операция (TUN/служба) выполняется хэлпером,
 // запущенным повышенным через UAC. Демон слушает канал (ChannelServer),
@@ -34,12 +46,18 @@ func DelegateElevatedOp(helperPath string, op helper.Request, launch LaunchFunc)
 	}
 	defer srv.Close()
 	if err := launch(srv.Addr(), srv.Token()); err != nil {
-		return helper.Result{}, err
+		return helper.Result{}, &PhaseError{Phase: "launch", Err: err}
 	}
 	if err := srv.Accept(); err != nil {
-		return helper.Result{}, err
+		return helper.Result{}, &PhaseError{Phase: "connect", Err: err}
 	}
-	return srv.Request(op)
+	res, err := srv.Request(op)
+	if err != nil {
+		// Результат операции не получен: исход неопределённый (R07.4 —
+		// сверка состояния до повтора, побочный эффект не дублируется).
+		return helper.Result{}, &PhaseError{Phase: "operation", Err: err}
+	}
+	return res, nil
 }
 
 // ElevatedLauncher — запуск хэлпера elevated для делегирования (продакшн:

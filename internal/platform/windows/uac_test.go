@@ -5,7 +5,9 @@ package windows
 import "testing"
 
 // TestLaunchHelperElevatedParams — UAC-запуск передаёт "runas" + путь хэлпера
-// + аргументы канала (-socket/-token); успех при коде > 32.
+// + аргументы роли helper и канала (helper -socket/-token); успех при коде > 32.
+// Роль первична: общий диспетчер cmd/bypass-manager переключается по args[0];
+// старый набор без роли давал код 2 (см. TestOldHelperParamsExit2 в cmd).
 func TestLaunchHelperElevatedParams(t *testing.T) {
 	orig := shellExecuteW
 	defer func() { shellExecuteW = orig }()
@@ -23,8 +25,30 @@ func TestLaunchHelperElevatedParams(t *testing.T) {
 	if gotFile != `C:\kit\bypass-manager.exe` {
 		t.Errorf("file = %q", gotFile)
 	}
-	if gotParams != "-socket 127.0.0.1:9 -token tok123" {
+	if gotParams != "helper -socket 127.0.0.1:9 -token tok123" {
 		t.Errorf("params = %q", gotParams)
+	}
+}
+
+// TestHelperParamsQuoting — значения с пробелами/кавычками экранируются;
+// роль остаётся первым элементом.
+func TestHelperParamsQuoting(t *testing.T) {
+	params, err := HelperParams("127.0.0.1:9", "tok with space")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if params != `helper -socket 127.0.0.1:9 -token "tok with space"` {
+		t.Errorf("params = %q", params)
+	}
+	params, err = HelperParams("host name:9", `tok"q`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if params != `helper -socket "host name:9" -token "tok\"q"` {
+		t.Errorf("params = %q", params)
+	}
+	if _, err := HelperParams("", "tok"); err == nil {
+		t.Error("пустой адрес — ошибка")
 	}
 }
 

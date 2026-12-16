@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
@@ -132,6 +133,17 @@ func (s *Server) SetPlatformProbe(fn PlatformProbe) { s.platformProbe = fn }
 // не подключается (nil → system.elevated возвращает FEATURE_UNAVAILABLE).
 // Произвольные команды не выполняются — только фиксированные операции.
 type ElevatedOpExecutor func(operation, name string) error
+
+// ElevatedError — типизированная причина отказа elevated-операции (R07.4):
+// фаза (launch | connect | operation) и причина. Проводка cmd маппит в неё
+// платформенные фазовые ошибки; простая ошибка сохраняет совместимый
+// PERMISSION_DENIED.
+type ElevatedError struct {
+	Phase  string
+	Reason string
+}
+
+func (e *ElevatedError) Error() string { return "фаза " + e.Phase + ": " + e.Reason }
 
 // SetElevatedOpExecutor задаёт источник elevated-операций (вызывается cmd до Start).
 func (s *Server) SetElevatedOpExecutor(fn ElevatedOpExecutor) { s.elevatedOpExecutor = fn }
@@ -346,6 +358,20 @@ func (s *Server) handleSystemElevated(params map[string]any) (map[string]any, *p
 		return nil, protocol.NewError(protocol.KindFeatureUnavailable, "elevated-операции не поддерживаются на этой платформе")
 	}
 	if err := s.elevatedOpExecutor(op, name); err != nil {
+		// R07.4: фазы различимы — отказ запуска (в т.ч. UAC) совместимо
+		// PERMISSION_DENIED; утрата подключения — INTERNAL_ERROR; неопределённый
+		// исход операции — OUTCOME_UNKNOWN (сверка состояния до повтора).
+		var ee *ElevatedError
+		if errors.As(err, &ee) {
+			switch ee.Phase {
+			case "launch":
+				return nil, protocol.NewError(protocol.KindPermissionDenied, err.Error())
+			case "connect":
+				return nil, protocol.NewError(protocol.KindInternalError, err.Error())
+			case "operation":
+				return nil, protocol.NewError(protocol.KindOutcomeUnknown, err.Error())
+			}
+		}
 		return nil, protocol.NewError(protocol.KindPermissionDenied, err.Error())
 	}
 	return map[string]any{"ok": true, "operation": op}, nil

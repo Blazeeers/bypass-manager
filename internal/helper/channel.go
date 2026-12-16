@@ -33,6 +33,12 @@ func randomToken() (string, error) {
 // authTimeout — предел аутентификации подключения.
 const authTimeout = 5 * time.Second
 
+// opTimeout — предел ожидания результата операции после аутентификации
+// (R07.3): зависший хэлпер не держит запрос демона бесконечно. Бюджет
+// покрывает фиксированные операции (TUN/служба); время на решение
+// пользователя (UAC-prompt) расходуется до подключения и здесь не учитывается.
+const opTimeout = 30 * time.Second
+
 // ChannelServer — сторона демона: сокет-слушатель + токен + запросы операций.
 type ChannelServer struct {
 	ln     net.Listener
@@ -94,6 +100,7 @@ func (s *ChannelServer) Accept() error {
 }
 
 // Request отправляет запрос операции и читает результат (после Accept).
+// Ожидание результата ограничено opTimeout (R07.3).
 func (s *ChannelServer) Request(req Request) (Result, error) {
 	if s.conn == nil {
 		return Result{}, errors.New("канал не подключён")
@@ -105,6 +112,8 @@ func (s *ChannelServer) Request(req Request) (Result, error) {
 	if err := s.bw.Flush(); err != nil {
 		return Result{}, err
 	}
+	s.conn.SetDeadline(time.Now().Add(opTimeout))
+	defer s.conn.SetDeadline(time.Time{})
 	var res Result
 	if err := json.NewDecoder(s.br).Decode(&res); err != nil {
 		return Result{}, err

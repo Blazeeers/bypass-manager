@@ -175,6 +175,24 @@ go test -tags system -count=1 -timeout 5m -v -run '^TestHosted$' ./tests/system
 | 2026-12-16 | R01 | Windows-часть: windows.ps1 переработан (backend-абстракция, независимый сторож, живой сервис прокси, защита чужого прокси); selftest зелёный на временном backend | см. ниже |
 | 2026-12-16 | R02/R03 | Координатор транзакций комплекта (kit.Coordinator): единый путь IPC+CLI; TestAuditRollback repeat/partial/permissions — PASS | см. ниже |
 | 2026-12-16 | R04/R05 | Сеанс: отказ без ложного running, видимость выхода исполнителя, типизированный итог остановки, гашение engine в Server.Stop; все шесть аудита PASS ×3 | см. ниже |
+| 2026-12-16 | R07 | Роль helper первой в аргументах UAC-запуска; типизированные фазы отказа; предел ожидания операции; тесты диспетчера | см. ниже |
+
+### R07 · Роль helper и фазы отказа (2026-12-16)
+
+Корневая причина живого сбоя W2 (W2-ELEVATED-STATUS.md): `LaunchHelperElevated` отправлял `-socket/-token` без роли `helper`; диспетчер ролей `cmd/bypass-manager/main.go` уходил в default → код 2 → хэлпер не подключался → Accept-тайм-аут.
+
+Исправления:
+
+- `uac.go`: `HelperParams(socketAddr, token)` — роль helper первой, экранирование Windows (пробелы/кавычки); `LaunchHelperElevated` использует формирователь; токен в сообщениях об ошибках не фигурирует.
+- `uac_test.go`: `TestLaunchHelperElevatedParams` ожидает исправленный формат; `TestHelperParamsQuoting` — экранирование.
+- `main_test.go`: `TestOldHelperParamsExit2` — воспроизведение старого набора (код 2 диспетчера).
+- `helper_windows_test.go`: `TestHelperRoleRoundTrip` — реальный формирователь + общий диспетчер ролей в одном тесте; безопасная операция фиктивного Backend через тестовую оболочку (DI-шов `newHelperBackend`, без UAC/драйверов/служб).
+- `delegate.go`: типизированные фазы `PhaseError` (launch | connect | operation); `channel.go`: предел ожидания результата операции после аутентификации (`opTimeout` 30s).
+- `server.go` + `platform_probe_windows.go`: `daemon.ElevatedError` — маппинг фаз в коды контракта: launch → PERMISSION_DENIED (совместимо), connect → INTERNAL_ERROR, operation → OUTCOME_UNKNOWN (сверка до повтора); простая ошибка сохраняет PERMISSION_DENIED.
+
+Проверки: ./internal/platform/windows, ./internal/helper, ./cmd/bypass-manager, ./internal/daemon — ok; ./... — ALL OK; integration ok.
+
+Остаётся (честно): живой UAC-прогон `system.elevated {tun_create}` — W2, требует отдельного согласия владельца (R09); полные бюджеты фаз CLI/IPC/помощник; явные тесты «тайм-аут после авторизации» и «отсутствие DLL» в новом наборе (частично покрыты существующими channel/helper_backend тестами).
 
 ### R04/R05 · Состояние сеанса (2026-12-16)
 
