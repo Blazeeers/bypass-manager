@@ -5,9 +5,10 @@
 ## Журнал QWEN-RECOVERY (R00–R12) — текущее состояние
 
 - План — [QWEN-RECOVERY.md](QWEN-RECOVERY.md); регрессионные тесты аудита — [internal/daemon/qr_review_20474fe_test.go](../../internal/daemon/qr_review_20474fe_test.go) (хеш `97d14fb7…` сверен). База `20474fe` = origin/Go-migration (2026-12-16), ancestry подтверждён, неотслеживаемые файлы владельца сохранены.
-- R00 DONE: шесть нарушений воспроизведены до правок (TestAuditRollback/repeat+partial, NoEndpoint, StopTimeout, EngineExited, Shutdown — FAIL; permissions — PASS); TestDS×10 ok; helper/platform-windows/update ok. Карточки R00–R12 в [tasks.tsv](tasks.tsv).
-- Точка возобновления: R02/R03 (резерв и транзакция установки) и R04–R06 (сеанс). Команда проверки: `go test -count=1 -run '^TestAudit' ./internal/daemon` из корня.
-- Публикация новых коммитов — только с разрешения владельца на эту серию, в Go-migration без force; до этого — локальные коммиты и патчи. W1/W2 и живой tun_create — закрыты до R01/R06–R09.
+- R00–R08 (код) закрыты: все шесть регрессионных сценариев аудита PASS; ./internal/daemon, ./..., integration, devcheck green (Windows-ПК, локально). Коммиты: f2b39c8 (R00), ce1f308 (R01-win), e3e57cc (R02/R03), 2efd366 (R04/R05), 9b7da9d (R06), 40e3624 (R07), 9c2eeb3 (R08), b22aea7 (R01-omarchy). Публикации нет (локальные коммиты; разрешение владельца не запрашивалось).
+- Контроллеры испытаний: windows.ps1 selftest PASS на ПК; omarchy.sh selftest PASS в Git Bash (backend-режим). Реальный режим gsettings/.desktop — гостевой Omarchy (R09).
+- Точка возобновления: R09 (стенды), R10 (parity/рабочий сеанс), R11 (выпускные испытания), R12 (журнал/решение). Команды проверки: `go test -count=1 -run '^TestAudit' ./internal/daemon`; `pwsh -File tools/lab/windows.ps1 selftest`; `bash tools/lab/omarchy.sh selftest`.
+- W1/W2 и живой tun_create — закрыты до R01/R06–R09 и отдельного согласия владельца.
 
 ## Журнал Qwen Release (QR) — текущее состояние
 

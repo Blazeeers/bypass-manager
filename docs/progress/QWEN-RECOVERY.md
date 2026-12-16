@@ -301,4 +301,6 @@ go test -tags system -count=1 -timeout 5m -v -run '^TestHosted$' ./tests/system
 
 ## Точка возобновления
 
-R01 Windows, R02/R03 координатор, R04/R05 сеанс — DONE (коммиты f2b39c8, ce1f308, e3e57cc, следующий). Все шесть аудита PASS. Далее: остаток R05 (cmd/bypass-manager/executor.go, Server.Stop детали), R06 (владение), omarchy.sh (R01, guest-проверка), R07/R08 (Windows helper/Wintun). Команда проверки: `go test -count=1 -run '^TestAudit' ./internal/daemon`.
+R00–R08 (код) закрыты: все шесть аудита PASS; контроллеры испытаний на обеих ОС (selftest PASS в доступных средах: windows.ps1 на ПК, omarchy.sh в Git Bash/backend). Коммиты: f2b39c8 (R00), ce1f308 (R01-win), e3e57cc (R02/R03), 2efd366 (R04/R05), 9b7da9d (R06), 40e3624 (R07), 9c2eeb3 (R08), b22aea7 (R01-omarchy).
+
+Далее: R09 (стенды: гостевой Omarchy — реальный режим gsettings/.desktop; W0-лаборатория), R10 (parity/рабочий сеанс), R11 (выпускные испытания), R12 (журнал/решение QR17). Команда проверки: `go test -count=1 -run '^TestAudit' ./internal/daemon`; selftest контроллеров: `pwsh -File tools/lab/windows.ps1 selftest`, `bash tools/lab/omarchy.sh selftest`.
