@@ -171,7 +171,8 @@ go test -tags system -count=1 -timeout 5m -v -run '^TestHosted$' ./tests/system
 
 | Дата | Карточка | Событие | Доказательство |
 |---|---|---|---|
-| 2026-12-16 | R00 | Синхронизация: HEAD=20474fe=origin/Go-migration; ancestry OK; untracked владельца сохранены | см. ниже |
+| 2026-12-16 | R00 | Синхронизация: HEAD=20474fe=origin/Go-migration; ancestry OK; untracked владельца сохранены | коммит R00 |
+| 2026-12-16 | R01 | Windows-часть: windows.ps1 переработан (backend-абстракция, независимый сторож, живой сервис прокси, защита чужого прокси); selftest зелёный на временном backend | см. ниже |
 
 ### R00 · Результаты прогона (до правок)
 
@@ -193,6 +194,20 @@ go test -tags system -count=1 -timeout 5m -v -run '^TestHosted$' ./tests/system
 
 Хеш тестового файла: `97d14fb7735a8144f4bc0e6903e71962d338b2f1809327ba5c4368fdeeab3517` (совпадает с приложением A).
 
+### R01 · Windows (2026-12-16)
+
+Переработка `tools/lab/windows.ps1` по дефектам аудита:
+
+- arm запускает независимый процесс сторожа (`_watchdog`) с крайним сроком; сторож ждёт `verify.flag` с тем же run-id, по истечении срока сам возвращает только однозначно свои изменения (журнал: current==plan → restore; current==original → пропуск; иначе конфликт).
+- Снимок хранит тип/отсутствие/точное значение/область; реестр — через .NET API (Get-Item открывал ключ только для чтения; GetValueKind бросает на отсутствующем значении — absence определяется через GetValue==null).
+- run: проверка живого сторожа и срока до записи; живой контролируемый сервис (TcpListener-процесс) держит тестовый порт весь опыт; активный чужой прокси → отказ; намерение (run-id, владелец, before, planned) до эффекта; стоп при неожиданном эффекте.
+- selftest: временный backend-каталог (файлы `<Ключ>.val`), без записи в ОС; 8 сценариев: сухой прогон; падение контроллера после confirmed → сторож вернул сам; двойной restore; чужое значение сохранено (конфликт); сторож с чужим run-id отказал; run при мёртвом стороже отклонён; сбой до подтверждения → сторож вернул однозначно своё.
+- Найденная среда: `Start-Process -Wait` блокируется до завершения внуков (сторожа) — в selftest используется `-PassThru` + `WaitForExit()`; ConvertFrom-Json приводит ISO-строку к `[DateTime]` — срок сторожа читается через `ConvertTo-Deadline`.
+
+Прогон selftest: PASS (`%LocalAppData%\bypass-manager-lab\selftest\qr-lab-20261216-133852`): основной журнал — intent/effect (без confirmed — контроллер убит) + watchdog deadline-pass/restored; журнал шагов 1–7 — confirmed + restored; foreign-журнал — restore-conflict. Запись в системные ресурсы не выполнялась; активный прокси владельца (ProxyEnable=1) не тронут, run-проверка его защищает.
+
+Омarchy-часть (omarchy.sh) — следующая: та же архитектура в bash; проверка в гостевом Omarchy (R09).
+
 ## Точка возобновления
 
-R00 завершена (коммит R00). Далее — R02/R03 (резерв и транзакция установки, пути `internal/daemon/updater_kit.go`, `internal/update/*`, `cmd/bypass-updater/main.go`) и R04–R06 (сеанс). Команда проверки: `go test -count=1 -run '^TestAudit' ./internal/daemon`.
+R01 Windows DONE (коммит R01-windows). Далее: omarchy.sh (R01, guest-проверка) и R02/R03 (резерв и транзакция установки, пути `internal/daemon/updater_kit.go`, `internal/update/*`, `cmd/bypass-updater/main.go`). Команда проверки: `go test -count=1 -run '^TestAudit' ./internal/daemon`.
