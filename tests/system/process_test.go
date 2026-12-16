@@ -407,12 +407,6 @@ func updater(l lab) {
 
 func load(l lab) {
 	t := l.t
-	if runtime.GOOS == "windows" {
-		// Порог роста дескрипторов подстроен под Linux (CI); на Windows рост
-		// handle count присутствует и на базе 20474fe (проверено worktree),
-		// причина не исследована. Утечка детектируется в CI Linux.
-		t.Skip("Load: рост дескрипторов Windows не исследован до базы; порог Linux")
-	}
 	cmd, c := l.launch("manager")
 	pid := cmd.Process.Pid
 	_, before, h := observe(t, pid)
