@@ -7,12 +7,22 @@ import (
 )
 
 // helperBackend — elevated-бэкенд хэлпера (W2). Процесс хэлпера уже повышен
-// (UAC), поэтому операции SCM выполняются напрямую. TUN-адаптер (wintun) —
-// честная заглушка до реализации wintun (сообщение явно, без ложного успеха).
-type helperBackend struct{}
+// (UAC), поэтому операции SCM выполняются напрямую. TUN-адаптер — wintun-бэкенд
+// (wintun.dll из каталога бинарника; DLL нет — честный отказ, без ложного успеха).
+type helperBackend struct {
+	tun wintunBackend
+}
 
 // NewHelperBackend — бэкенд хэлпера для роли helper (доверенный бинарник).
-func NewHelperBackend() helperBackend { return helperBackend{} }
+// wintun.dll загружается из каталога бинарника; отсутствие — честный отказ TUN.
+func NewHelperBackend() helperBackend {
+	return helperBackend{tun: loadWintunExeDir()}
+}
+
+// newHelperBackendWithTUN — бэкенд хэлпера с заданным wintun-бэкендом (тесты).
+func newHelperBackendWithTUN(w wintunBackend) helperBackend {
+	return helperBackend{tun: w}
+}
 
 var (
 	procStartServiceW  = advapi32.NewProc("StartServiceW")
@@ -28,15 +38,16 @@ const (
 	svcControlStop   = 1    // SERVICE_CONTROL_STOP
 )
 
-// TUNCreate — создание TUN-адаптера (wintun): не реализовано (честный отказ,
-// без ложного успеха). Реализация wintun — отдельный шаг.
-func (helperBackend) TUNCreate(name string) error {
-	return syscall.EWINDOWS
+// TUNCreate — создание TUN-адаптера через wintun (имя — с маркером владельца;
+// wintun.dll нет / адаптер не создан — ошибка, без ложного успеха).
+func (b helperBackend) TUNCreate(name string) error {
+	return b.tun.CreateTUNAdapter(name)
 }
 
-// TUNRemove — удаление TUN-адаптера (wintun): не реализовано (честный отказ).
-func (helperBackend) TUNRemove(name string) error {
-	return syscall.EWINDOWS
+// TUNRemove — удаление TUN-адаптера: честный отказ (в API wintun нет удаления
+// одного адаптера; удаление устройства — высокий риск, исключён владельцем).
+func (b helperBackend) TUNRemove(name string) error {
+	return b.tun.RemoveTUNAdapter(name)
 }
 
 // ServiceControl — управление службой через SCM (процесс хэлпера повышен):

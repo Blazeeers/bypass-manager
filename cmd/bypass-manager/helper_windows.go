@@ -17,7 +17,8 @@ import (
 // демона (-socket/-token): хэлпер подключается, аутентифицируется токеном и
 // обслуживает операции (запрос демона → результат). Fallback — stdin/stdout
 // (запуск дочерним процессом с каналами, например в тестах). Процесс уже
-// повышен; TUN (wintun) — честная заглушка.
+// повышен; TUN — wintun-бэкенд (создание адаптера реально; удаление — честный
+// отказ: в API wintun нет удаления одного адаптера).
 func runHelper(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("helper", flag.ContinueOnError)
 	fs.SetOutput(stderr)
