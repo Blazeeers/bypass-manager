@@ -26,6 +26,8 @@ const usageText = `bypass-manager — ядро на Go (сборка разра�
                               (запускается демоном, не для ручного вызова)
   engine                      внутренняя роль: исполнитель сеанса
                               (запускается демоном, не для ручного вызова)
+  helper                      внутренняя роль: повышенный хэлпер W2
+                              (запускается демоном через UAC, не для ручного вызова)
 
 Коды выхода:
   0  успех
@@ -78,6 +80,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runWorker(stdout)
 	case "engine":
 		return runEngine(args[1:], stdout, stderr)
+	case "helper":
+		return runHelper(args[1:], stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "bypass-manager: неизвестная команда %q\n\n", args[0])
 		fmt.Fprint(stderr, usageText)
