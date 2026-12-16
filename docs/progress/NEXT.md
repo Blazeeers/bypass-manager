@@ -11,7 +11,9 @@
 - QR08 — `e0e97ea` (владение исполнителем: маркер владельца, порт reaper, согласование при старте, краш-инъекции по фазам).
 - QR11 — `032fb82` (CheckPlatform + тест A/C с тестовой цепочкой ключей). QR12/QR13 — `fb6edaa` (журнал A→B→A с компенсацией, совпадение версий, персистентность политики).
 - QR14 — `02057ad` (исполняемая матрица parity). QR15 — `e11fbda` (перф-прогон в ориентирах GO-PLAN). QR16 — `e80ffb0` (артефакты выпуска + INSTALL). QR17 — матрица решения [QWEN-RELEASE-DECISION.md](QWEN-RELEASE-DECISION.md): Разработка клиента PASS; Рабочая интеграция / Кандидат ядра / Публичная поставка — BLOCKED (W1/W2 без подтверждения, фаза H, постоянный диск Omarchy, GUI вне репозитория, CI не проверен).
-- Точка возобновления: QR09 (доступная часть на live ISO; полная приёмка — постоянный диск, BLOCKED), QR10 — только после подтверждения владельца (QR02-план показан). Команда проверки: `go test -count=1 -tags integration ./tests/integration` из корня. Демо QR07: `pwsh -File %LocalAppData%\bypass-manager-lab\qr-20261216-002239-9\demo\demo.ps1`. Перф: `go test -tags perf ./tests/system`.
+- QR10 W0/W1 — `5001626`/`a9e3ee2` (продакшн-бэкенд HKCU + probe; W0 read-only и W1 live на ПК: автозапуск additive+чистый возврат, чужой прокси защищён). W2 (повышенные права/TUN/службы/драйверы/DNS/перезагрузка) — отдельное согласование.
+- Фаза H — `508b8d3`/`f165bb5` (ядро kit: backup→switch→verify с откатом + Rollback; интеграция в bypass-updater cmdInstallReal/cmdRollbackReal; e2e A→B→A на временном комплекте).IPC updater.install/rollback пока FEATURE_UNAVAILABLE — связка требует изменения контракта (kit/candidate dirs в параметрах) и quiesce-координации (остановка демона до смены).
+- Точка возобновления: фаза H IPC-связка (контракт + quiesce), QR10 W2 (отдельное согласование), QR09 постоянный диск (ресурс), публикация (CI). Команда проверки: `go test -count=1 -tags integration ./tests/integration` из корня. Демо QR07: `pwsh -File %LocalAppData%\bypass-manager-lab\qr-20261216-002239-9\demo\demo.ps1`. Перф: `go test -tags perf ./tests/system`. W1 live: `go test -tags w1live ./internal/platform/windows`.
 
 ## Журнал DeepSeek (рабочее состояние)
 
