@@ -208,17 +208,18 @@ func (s *Server) stopSessionExecutor() error {
 	if ex == nil {
 		return nil
 	}
-	if !ex.Status().Running && ex.Status().Engine == "" {
+	status := ex.Status()
+	if !status.Running && status.Engine == "" {
 		return nil // уже завершившийся процесс: повтор идемпотентен
 	}
 	budget := sessionConfirmTimeout
-	if ex.Status().TUN {
+	if status.TUN {
 		budget = 35 * time.Second
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), budget)
 	defer cancel()
 	_, serr := ex.Stop(ctx)
-	if serr != nil && ex.Status().Engine != "" {
+	if serr != nil && status.Engine != "" {
 		return serr
 	}
 	if ex.Status().Running {

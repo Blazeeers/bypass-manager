@@ -23,7 +23,13 @@ type externalSession struct {
 func (s *externalSession) health() daemon.ExecutorStatus {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.state
+	st := s.state
+	if !s.child.Alive() {
+		st.Running = false
+		st.Path = "unavailable"
+		st.Reason = "внешний компонент завершился"
+	}
+	return st
 }
 
 func startExternal(ctx context.Context, dir, alias string, gen int64) (*externalSession, error) {
@@ -49,7 +55,7 @@ func startExternal(ctx context.Context, dir, alias string, gen int64) (*external
 		return nil, err
 	}
 	if node.TUN {
-		s.release, err = openTunnel(node.Target(), port)
+		s.release, err = openTunnel(node.Target(), port, node.Routes)
 		if err == nil {
 			err = s.waitPath(ctx, "")
 		}

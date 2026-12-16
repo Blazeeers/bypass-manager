@@ -637,7 +637,7 @@ func runPanic(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	dataDir := fs.String("data-dir", "", "каталог данных профиля (обязательно)")
 	opID := fs.String("operation-id", "", "ключ операции (обязательно)")
-	timeout := fs.Duration("timeout", 15*time.Second, "предел на чтение/запись")
+	timeout := fs.Duration("timeout", 45*time.Second, "предел на чтение/запись")
 	if err := fs.Parse(args); err != nil {
 		return exitArgs
 	}

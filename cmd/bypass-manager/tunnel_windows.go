@@ -11,7 +11,7 @@ import (
 
 // Keep a private channel for the session. Elevated code receives only the
 // validated target address, local port and disposable interface name.
-func openTunnel(target string, port int) (func() error, error) {
+func openTunnel(target string, port int, routes []string) (func() error, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return nil, err
@@ -22,7 +22,7 @@ func openTunnel(target string, port int) (func() error, error) {
 	}
 	name := fmt.Sprintf("bypass-tun-%x", id)
 	var owner helper.TUNOwner
-	result, err := owner.Request(helper.Request{Type: helper.OpTUNCreate, Name: name, Target: target, Port: port}, func() (*helper.ChannelServer, error) {
+	result, err := owner.Request(helper.Request{Type: helper.OpTUNCreate, Name: name, Target: target, Port: port, Routes: routes}, func() (*helper.ChannelServer, error) {
 		return windows.OpenChannel(exe, windows.ElevatedLauncher(exe))
 	})
 	if err != nil {

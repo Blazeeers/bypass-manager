@@ -390,8 +390,7 @@ func (s *Server) handlePanicDisableAll(params map[string]any) (map[string]any, *
 	// 1a. Собственный исполнитель сеанса: ждёт выхода процесса (QR07).
 	// R05: неопределённый исход — uncertain; маркер владельца сохранён.
 	if s.currentExecutor() != nil {
-		_ = s.stopSessionExecutor()
-		if s.currentExecutor().Status().Running {
+		if err := s.stopSessionExecutor(); err != nil || s.currentExecutor().Status().Running {
 			uncertain = append(uncertain, "session_executor")
 		} else {
 			completed = append(completed, "session_executor")

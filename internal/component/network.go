@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/netip"
@@ -20,6 +21,7 @@ type Node struct {
 	Engine   string          `json:"engine"`
 	Outbound json.RawMessage `json:"outbound"`
 	Probe    string          `json:"probe"`
+	Routes   []string        `json:"routes,omitempty"`
 	TUN      bool            `json:"tun"`
 }
 
@@ -33,9 +35,12 @@ func Load(dir, alias string) (Node, error) {
 		return Node{}, err
 	}
 	defer f.Close()
+	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() || info.Size() > 1<<20 {
+		return Node{}, errors.New("invalid nodes.json file or size")
+	}
 	dec := json.NewDecoder(f)
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&nodes); err != nil {
+	if err := dec.Decode(&nodes); err != nil || dec.Decode(new(any)) != io.EOF {
 		return Node{}, errors.New("неверный nodes.json")
 	}
 	n, ok := nodes[alias]
@@ -48,6 +53,14 @@ func Load(dir, alias string) (Node, error) {
 	}
 	if n.TUN && !ValidTarget(u.Hostname()) {
 		return Node{}, errors.New("для TUN укажите IPv4 назначения в URL проверки")
+	}
+	if !n.TUN && len(n.Routes) > 0 {
+		return Node{}, errors.New("routes require tun=true")
+	}
+	if n.TUN {
+		if _, err := hostRoutes(n.Target(), n.Routes); err != nil {
+			return Node{}, err
+		}
 	}
 	var out map[string]any
 	if json.Unmarshal(n.Outbound, &out) != nil || len(out) == 0 {
@@ -69,7 +82,13 @@ func (n Node) Config(port int) any {
 	return map[string]any{"inbounds": []any{in}, "outbounds": []any{n.Outbound}}
 }
 
-func (n Node) Target() string { u, _ := url.Parse(n.Probe); return u.Hostname() }
+func (n Node) Target() string {
+	u, err := url.Parse(n.Probe)
+	if err != nil {
+		return ""
+	}
+	return u.Hostname()
+}
 
 func (n Node) ProbePath(ctx context.Context, socks string) error {
 	ctx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
@@ -104,14 +123,37 @@ func ValidTarget(s string) bool {
 	return err == nil && ip.Is4() && ip.IsGlobalUnicast() && !strings.HasPrefix(s, "198.18.0.") && !strings.HasPrefix(s, "0.")
 }
 
+func hostRoutes(target string, extra []string) ([]string, error) {
+	if len(extra) > 63 {
+		return nil, errors.New("too many TUN hosts")
+	}
+	seen := map[string]bool{}
+	var routes []string
+	for _, host := range append([]string{target}, extra...) {
+		if !ValidTarget(host) {
+			return nil, errors.New("invalid TUN destination")
+		}
+		if seen[host] {
+			continue
+		}
+		seen[host] = true
+		routes = append(routes, host+"/32")
+	}
+	return routes, nil
+}
+
 // BridgeConfig is the only configuration accepted by the elevated TUN bridge.
-// One explicitly selected host route, no default route, no DNS changes.
-func BridgeConfig(name, target string, port int) (any, error) {
+// Only explicit host routes. Do not change the default route.
+func BridgeConfig(name, target string, port int, extra []string) (any, error) {
+	routes, err := hostRoutes(target, extra)
+	if err != nil {
+		return nil, err
+	}
 	if !ValidTarget(target) || port < 1024 || port > 65535 || !strings.HasPrefix(name, "bypass-tun-") || len(name) > 40 || strings.Trim(name, "abcdefghijklmnopqrstuvwxyz0123456789-") != "" {
 		return nil, errors.New("invalid TUN parameters")
 	}
 	return map[string]any{
-		"inbounds":  []any{map[string]any{"type": "tun", "interface_name": name, "address": []string{TunnelIP + "/30"}, "mtu": 1400, "stack": "gvisor", "auto_route": true, "route_address": []string{target + "/32"}}},
+		"inbounds":  []any{map[string]any{"type": "tun", "interface_name": name, "address": []string{TunnelIP + "/30"}, "mtu": 1400, "stack": "gvisor", "auto_route": true, "route_address": routes}},
 		"outbounds": []any{map[string]any{"type": "socks", "tag": "local", "server": "127.0.0.1", "server_port": port, "version": "5"}},
 		"route":     map[string]any{"final": "local"},
 	}, nil

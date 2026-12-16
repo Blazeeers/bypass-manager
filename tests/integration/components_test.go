@@ -69,7 +69,11 @@ func exerciseExternal(t *testing.T, manager, ctl, components, engine string, tun
 		outbound = map[string]any{"protocol": "freedom", "settings": map[string]any{"redirect": srv.Listener.Addr().String()}}
 		probe = "http://192.0.2.1:18080/probe"
 	}
-	writeJSON(t, filepath.Join(components, "nodes.json"), map[string]any{"lab": map[string]any{"engine": engine, "outbound": outbound, "probe": probe, "tun": tun}})
+	node := map[string]any{"engine": engine, "outbound": outbound, "probe": probe, "tun": tun}
+	if tun {
+		node["routes"] = []string{"192.0.2.2"}
+	}
+	writeJSON(t, filepath.Join(components, "nodes.json"), map[string]any{"lab": node})
 	dir := t.TempDir()
 	daemon := exec.Command(manager, "serve", "-data-dir", dir, "-components", components)
 	if err := daemon.Start(); err != nil {
@@ -121,16 +125,22 @@ func exerciseExternal(t *testing.T, manager, ctl, components, engine string, tun
 		}
 	}
 	client := http.Client{Transport: tr, Timeout: 5 * time.Second}
-	resp, err := client.Get(probe)
-	if err != nil {
-		t.Fatal(err)
+	targets := []string{probe}
+	if tun {
+		targets = append(targets, "http://192.0.2.2:18080/probe")
 	}
-	raw, err := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	if err != nil || string(raw) != "component-round-trip" {
-		t.Fatal("unexpected response", err)
+	for _, target := range targets {
+		resp, err := client.Get(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil || string(raw) != "component-round-trip" {
+			t.Fatal("unexpected response", err)
+		}
+		t.Logf("HTTP payload verified: %s tun=%v target=%s", engine, tun, target)
 	}
-	t.Logf("HTTP payload verified: %s tun=%v", engine, tun)
 	stop := ctlRun(t, ctl, "stop", "-data-dir", dir, "-expected-rev", fmt.Sprint(intFromJSON(start["config_rev"])), "-operation-id", "live-stop")
 	if stop["status"] != "stopped" {
 		t.Fatal(stop)
@@ -143,6 +153,17 @@ func exerciseExternal(t *testing.T, manager, ctl, components, engine string, tun
 		t.Fatal("TUN still present")
 	}
 	t.Log("stopped, listener and owned TUN absent")
+	if tun {
+		again := ctlRun(t, ctl, "start", "-data-dir", dir, "-expected-rev", fmt.Sprint(intFromJSON(stop["config_rev"])), "-operation-id", "live-restart")
+		if again["status"] != "running" || !tunnelPresent(t) {
+			t.Fatal("TUN restart failed", again)
+		}
+		result := ctlRun(t, ctl, "panic", "-data-dir", dir, "-operation-id", "live-panic", "-timeout", "45s")
+		if result["panic_disabled"] != true || tunnelPresent(t) {
+			t.Fatal("incomplete panic cleanup", result)
+		}
+		t.Log("PASS restarted TUN and panic cleanup")
+	}
 }
 func tunnelPresent(t *testing.T) bool {
 	ifs, e := net.Interfaces()

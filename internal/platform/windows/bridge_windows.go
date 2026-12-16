@@ -17,8 +17,8 @@ type bridge struct {
 	name  string
 }
 
-func (b helperBackend) StartBridge(name, target string, port int) error {
-	cfg, err := component.BridgeConfig(name, target, port)
+func (b helperBackend) StartBridge(name, target string, port int, routes []string) error {
+	cfg, err := component.BridgeConfig(name, target, port, routes)
 	if err != nil {
 		return err
 	}
@@ -35,7 +35,14 @@ func (b helperBackend) StartBridge(name, target string, port int) error {
 	if err != nil {
 		return err
 	}
-	child, err := component.Start(filepath.Dir(exe), "sing-box", cfg)
+	dir := filepath.Dir(exe)
+	// A managed package owns active/bin; components are siblings of active.
+	if filepath.Base(dir) == "bin" {
+		if _, err := os.Stat(filepath.Join(filepath.Dir(dir), "manifest.json")); err == nil {
+			dir = filepath.Join(filepath.Dir(filepath.Dir(dir)), "components")
+		}
+	}
+	child, err := component.Start(dir, "sing-box", cfg)
 	if err != nil {
 		return err
 	}
