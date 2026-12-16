@@ -41,13 +41,20 @@ func platformProbe() daemon.PlatformProbe {
 // хэлперу через UAC (DelegateElevatedOp). Путь хэлпера — доверенный бинарник
 // комплекта (тот же исполняемый файл, роль helper). Отказ UAC/бэкенда —
 // ошибка (без ложного успеха); произвольные команды не выполняются.
-func elevatedOpExecutor() daemon.ElevatedOpExecutor {
+func elevatedOpExecutor() (daemon.ElevatedOpExecutor, func() error) {
+	var owner helper.TUNOwner
 	return func(operation, name string) error {
 		exe, err := os.Executable()
 		if err != nil {
 			return err
 		}
-		res, err := windows.DelegateElevatedOp(exe, helper.Request{Type: operation, Name: name}, windows.ElevatedLauncher(exe))
+		req := helper.Request{Type: operation, Name: name}
+		var res helper.Result
+		if operation == helper.OpTUNCreate || operation == helper.OpTUNRemove {
+			res, err = owner.Request(req, func() (*helper.ChannelServer, error) { return windows.OpenChannel(exe, windows.ElevatedLauncher(exe)) })
+		} else {
+			res, err = windows.DelegateElevatedOp(exe, req, windows.ElevatedLauncher(exe))
+		}
 		if err != nil {
 			// R07.4: фазовые ошибки Windows маппит в типизированную причину
 			// демона (launch/connect/operation); простая ошибка сохраняет
@@ -56,11 +63,11 @@ func elevatedOpExecutor() daemon.ElevatedOpExecutor {
 			if errors.As(err, &pe) {
 				return &daemon.ElevatedError{Phase: pe.Phase, Reason: pe.Err.Error()}
 			}
-			return err
+			return &daemon.ElevatedError{Phase: "operation", Reason: err.Error()}
 		}
 		if !res.OK {
 			return errors.New(res.Error)
 		}
 		return nil
-	}
+	}, owner.ReleaseAll
 }

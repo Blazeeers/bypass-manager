@@ -20,7 +20,7 @@
 | system-component | 8 | ядро | supervisor/worker/transport/jobs — unit+integration | компоненты на стенде (служба, автозапуск) — W1/W2 |
 | background-scenario | 5 | ядро | сценарии worker/jobs — integration | длительные прогоны (8h-соак, 100 циклов) — стенд/окно |
 | user-scenario | 7 | ядро | сценарии профиля/переноса — integration+system | полный путь на стенде (см. ниже) |
-| gui-action/gui-api/gui-menu/gui-panel/agent-* | 170 | GUI/agent (вне ядра) | не работа ядра; приёмка GUI — отдельное решение владельца | — |
+| gui-action/gui-api/gui-menu/gui-panel/agent-* | 169 | GUI/agent (вне ядра) | не работа ядра; приёмка GUI — отдельное решение владельца | — |
 
 ## Рабочий сеанс (цепочка engine)
 

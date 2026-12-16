@@ -81,6 +81,16 @@ func (s *Server) handleUpdaterStatus(params map[string]any) (map[string]any, *pr
 	if last := s.updateScheduler.LastCheck(); !last.IsZero() {
 		out["last_check"] = last.UTC().Format(time.RFC3339Nano)
 	}
+	state, readErr := s.kitCoordinator().Status()
+	if readErr != nil {
+		return nil, kitError("журнал комплекта", readErr)
+	}
+	if state != nil {
+		for k, v := range state {
+			out[k] = v
+		}
+		return out, nil
+	}
 	if s.updateJournal == nil {
 		return nil, protocol.InternalError("журнал недоступен")
 	}
@@ -111,7 +121,7 @@ func (s *Server) handleUpdaterCheck(params map[string]any) (map[string]any, *pro
 	if err != nil {
 		return map[string]any{"checked": false, "reason": "локальные метаданные отсутствуют или не прошли проверку"}, nil
 	}
-	return map[string]any{"checked": true, "version": md.Version}, nil
+	return map[string]any{"checked": true, "version": md.Version, "release_id": md.Nonce}, nil
 }
 
 func (s *Server) runSchedule() {

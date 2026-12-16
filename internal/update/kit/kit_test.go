@@ -31,11 +31,12 @@ func readKit(t *testing.T, dir string) map[string]string {
 // TestKitReplaceHappy — замена комплекта кандидатом: хэши совпадают,
 // резерв сохранён.
 func TestKitReplaceHappy(t *testing.T) {
-	kitDir, candDir, backupDir := t.TempDir(), t.TempDir(), t.TempDir()
+	kitDir, candDir, updates := t.TempDir(), t.TempDir(), t.TempDir()
+	c := NewCoordinator(updates, "linux")
 	writeKit(t, kitDir, map[string]string{"bypass-manager": "old-mgr", "bypass-ctl": "old-ctl", "bypass-updater": "old-upd"})
 	writeKit(t, candDir, map[string]string{"bypass-manager": "new-mgr", "bypass-ctl": "new-ctl", "bypass-updater": "new-upd"})
 
-	hashes, err := Replace(kitDir, candDir, backupDir, "linux")
+	hashes, err := c.Install("install", "release", "", kitDir, candDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,7 +44,7 @@ func TestKitReplaceHappy(t *testing.T) {
 	if got["bypass-manager"] != "new-mgr" || got["bypass-ctl"] != "new-ctl" || got["bypass-updater"] != "new-upd" {
 		t.Fatalf("комплект не заменён: %v", got)
 	}
-	backup := readKit(t, backupDir)
+	backup := readKit(t, c.backupDir)
 	if backup["bypass-manager"] != "old-mgr" {
 		t.Fatalf("резерв не сохранён: %v", backup)
 	}
@@ -57,12 +58,13 @@ func TestKitReplaceHappy(t *testing.T) {
 // TestKitReplaceRollbackOnVerifyFail — неполный кандидат (отказ на хэшах
 // до любых изменений): комплект не тронут, резерв не нужен.
 func TestKitReplaceRollbackOnVerifyFail(t *testing.T) {
-	kitDir, candDir, backupDir := t.TempDir(), t.TempDir(), t.TempDir()
+	kitDir, candDir, updates := t.TempDir(), t.TempDir(), t.TempDir()
+	c := NewCoordinator(updates, "linux")
 	writeKit(t, kitDir, map[string]string{"bypass-manager": "old-mgr", "bypass-ctl": "old-ctl", "bypass-updater": "old-upd"})
 	// Кандидат без bypass-updater → Hashes(кандидат) ошибка → Replace отказ до switch.
 	writeKit(t, candDir, map[string]string{"bypass-manager": "new-mgr", "bypass-ctl": "new-ctl"})
 
-	if _, err := Replace(kitDir, candDir, backupDir, "linux"); err == nil {
+	if _, err := c.Install("install", "release", "", kitDir, candDir); err == nil {
 		t.Fatal("ожидался отказ (кандидат неполон)")
 	}
 	got := readKit(t, kitDir)
@@ -73,13 +75,14 @@ func TestKitReplaceRollbackOnVerifyFail(t *testing.T) {
 
 // TestKitRollback — возврат комплекта из резерва.
 func TestKitRollback(t *testing.T) {
-	kitDir, candDir, backupDir := t.TempDir(), t.TempDir(), t.TempDir()
+	kitDir, candDir, updates := t.TempDir(), t.TempDir(), t.TempDir()
+	c := NewCoordinator(updates, "linux")
 	writeKit(t, kitDir, map[string]string{"bypass-manager": "old-mgr", "bypass-ctl": "old-ctl", "bypass-updater": "old-upd"})
 	writeKit(t, candDir, map[string]string{"bypass-manager": "new-mgr", "bypass-ctl": "new-ctl", "bypass-updater": "new-upd"})
-	if _, err := Replace(kitDir, candDir, backupDir, "linux"); err != nil {
+	if _, err := c.Install("install", "release", "", kitDir, candDir); err != nil {
 		t.Fatal(err)
 	}
-	if err := Rollback(kitDir, backupDir, "linux"); err != nil {
+	if err := c.Rollback("undo", kitDir); err != nil {
 		t.Fatal(err)
 	}
 	got := readKit(t, kitDir)

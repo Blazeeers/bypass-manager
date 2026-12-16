@@ -8,7 +8,6 @@ package kit
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -39,89 +38,20 @@ func Hashes(dir, goos string) (map[string]string, error) {
 	return out, nil
 }
 
-// Replace — установка кандидата в комплект с резервом и откатом при сбое:
-// backup (резерв текущих в backupDir) → switch (замена кандидатом) →
-// verify (хэши кандидата сверены с комплектом). При сбое на switch/verify —
-// восстановление резерва. Возвращает хэши установленных бинарников.
-func Replace(kitDir, candidateDir, backupDir string, goos string) (map[string]string, error) {
-	want, err := Hashes(candidateDir, goos)
-	if err != nil {
-		return nil, fmt.Errorf("кандидат: %w", err)
-	}
-	// 1. Backup: резерв текущих бинарников комплекта.
-	if err := os.MkdirAll(backupDir, 0o755); err != nil {
-		return nil, err
-	}
-	_, haveErr := Hashes(kitDir, goos)
-	if haveErr == nil {
-		for _, name := range Programs {
-			if err := copyFile(filepath.Join(kitDir, name+Suffix(goos)), filepath.Join(backupDir, name+Suffix(goos))); err != nil {
-				return nil, fmt.Errorf("резерв %s: %w", name, err)
-			}
-		}
-	}
-	// 2. Switch: замена бинарников комплекта кандидатом.
-	switchErr := func() error {
-		for _, name := range Programs {
-			if err := copyFile(filepath.Join(candidateDir, name+Suffix(goos)), filepath.Join(kitDir, name+Suffix(goos))); err != nil {
-				return fmt.Errorf("замена %s: %w", name, err)
-			}
-		}
-		return nil
-	}()
-	// 3. Verify: хэши комплекта совпадают с кандидатом.
-	verifyErr := func() error {
-		got, err := Hashes(kitDir, goos)
-		if err != nil {
-			return err
-		}
-		for _, name := range Programs {
-			if got[name] != want[name] {
-				return fmt.Errorf("хэш %s не совпал после замены", name)
-			}
-		}
-		return nil
-	}()
-	if switchErr != nil || verifyErr != nil {
-		// Откат: восстановление резерва (если есть).
-		if haveErr == nil {
-			for _, name := range Programs {
-				_ = copyFile(filepath.Join(backupDir, name+Suffix(goos)), filepath.Join(kitDir, name+Suffix(goos)))
-			}
-		}
-		if switchErr != nil {
-			return nil, switchErr
-		}
-		return nil, verifyErr
-	}
-	return want, nil
-}
-
-// Rollback — возврат комплекта из резерва (обратная операция Replace).
-func Rollback(kitDir, backupDir string, goos string) error {
-	for _, name := range Programs {
-		src := filepath.Join(backupDir, name+Suffix(goos))
-		if _, err := os.Stat(src); err != nil {
-			return fmt.Errorf("резерв %s отсутствует: %w", name, err)
-		}
-		if err := copyFile(src, filepath.Join(kitDir, name+Suffix(goos))); err != nil {
-			return fmt.Errorf("возврат %s: %w", name, err)
-		}
-	}
-	return nil
-}
-
 func copyFile(src, dst string) error {
-	info, err := os.Stat(src)
+	info, err := os.Lstat(src)
 	if err != nil {
 		return err
+	}
+	if !info.Mode().IsRegular() {
+		return os.ErrInvalid
 	}
 	in, err := os.Open(src)
 	if err != nil {
 		return err
 	}
 	defer in.Close()
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, info.Mode().Perm())
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_EXCL, info.Mode().Perm())
 	if err != nil {
 		return err
 	}

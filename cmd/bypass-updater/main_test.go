@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"github.com/Blazeeers/bypass-manager/internal/testkit"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -211,32 +212,7 @@ func TestPhaseHInstallRollback(t *testing.T) {
 	for _, name := range kit.Programs {
 		writeBin(candDir, name, "new-"+name)
 	}
-	// Тестовая цепочка ключей + подписанные метаданные.
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rootDir := filepath.Join(dataDir, "updates")
-	if err := os.MkdirAll(rootDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	rootRaw, _ := json.Marshal(map[string]string{verify.KeyID(pub): base64.StdEncoding.EncodeToString(pub)})
-	if err := os.WriteFile(filepath.Join(rootDir, "root.json"), rootRaw, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	md := verify.Metadata{
-		Version: "2.0.0", PayloadHash: "0000000000000000000000000000000000000000000000000000000000000000",
-		PayloadSize: 4, MinAPI: 1, Timestamp: time.Now().Unix(), Nonce: "nonce-h",
-		KeyID: verify.KeyID(pub), Files: []string{"bin/app"},
-	}
-	metaRaw, err := verify.Sign(priv, md)
-	if err != nil {
-		t.Fatal(err)
-	}
-	metaPath := filepath.Join(dataDir, "meta.json")
-	if err := os.WriteFile(metaPath, metaRaw, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	metaPath := testkit.SignedRelease(t, dataDir, kitDir, candDir, "nonce-h", "1.0.0", "2.0.0")
 	readBin := func(dir, name string) string {
 		data, err := os.ReadFile(filepath.Join(dir, name+suffix))
 		if err != nil {

@@ -32,6 +32,7 @@ type ExecutorCandidate struct {
 // ExecutorStatus — наблюдаемый статус исполнителя: запуск, поколение,
 // выбранный адрес, PID процесса и причина отказа/деградации.
 type ExecutorStatus struct {
+	Path       string // verified, unavailable or empty when no HTTP probe exists
 	Running    bool
 	Generation int64
 	ListenAddr string
@@ -219,13 +220,16 @@ func (s *Server) stopSessionExecutor() error {
 // executorHealth — наблюдаемое состояние исполнителя для health (QR07:
 // исполнитель отражается отдельно от API, worker'а и конфигурации).
 func executorHealth(e SessionExecutor, sessionRunning bool) map[string]any {
-	out := map[string]any{"ready": false}
+	out := map[string]any{"ready": false, "path": "unknown"}
 	if e == nil {
 		out["reason"] = "исполнитель не подключён для этой ОС"
 		return out
 	}
 	st := e.Status()
-	out["ready"] = st.Running && sessionRunning
+	if st.Path != "" {
+		out["path"] = st.Path
+	}
+	out["ready"] = st.Running && sessionRunning && st.Path != "unavailable"
 	out["generation"] = int(st.Generation)
 	if st.ListenAddr != "" {
 		out["listen"] = st.ListenAddr

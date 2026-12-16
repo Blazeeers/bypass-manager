@@ -35,12 +35,15 @@ type txPhase string
 const (
 	txIntent     txPhase = "intent"
 	txCommitted  txPhase = "committed"
-	txFailed     txPhase = "failed"
+	txRollback   txPhase = "rollback_pending"
 	txRolledBack txPhase = "rolled_back"
 )
 
 // txRecord — запись журнала транзакций (JSONL, одна строка — одна фаза).
 type txRecord struct {
+	Previous     string            `json:"previous,omitempty"`
+	Target       string            `json:"target,omitempty"`
+	Source       string            `json:"source,omitempty"`
 	OpID         string            `json:"op_id"`
 	ReleaseID    string            `json:"release_id,omitempty"`
 	Version      string            `json:"version,omitempty"`
@@ -126,14 +129,24 @@ func (c *Coordinator) lockDir() error {
 	return nil
 }
 
-// Install — установка кандидата в комплект: журнал намерения до эффекта,
-// резерв текущего комплекта, замена, сверка хэшей, фиксация. Повтор того же
-// operation_id с тем же намерением возвращает сохранённый результат без нового
-// копирования; тот же ID с другим намерением — ErrOperationConflict;
-// незавершённая операция сверяется с журналом и доводится или отклоняется.
-func (c *Coordinator) Install(opID, releaseID, version, kitDir, candDir string) (map[string]string, error) {
-	if opID == "" || kitDir == "" || candDir == "" {
-		return nil, fmt.Errorf("нужны operation_id, kit_dir и candidate_dir")
+func (c *Coordinator) install(opID, releaseID, version, kitDir, candDir string, verified map[string]string) (map[string]string, error) {
+	if opID == "" {
+		return nil, errors.New("empty operation_id")
+	}
+	dst, err := rootPath(kitDir)
+	if err != nil {
+		return nil, err
+	}
+	src, err := rootPath(candDir)
+	if err != nil {
+		return nil, err
+	}
+	state, err := filepath.Abs(c.dir)
+	if err != nil {
+		return nil, err
+	}
+	if !disjoint(dst, src) || !disjoint(dst, state) || !disjoint(src, state) {
+		return nil, errors.New("overlapping package directories")
 	}
 	if err := c.lockDir(); err != nil {
 		return nil, err
@@ -143,104 +156,161 @@ func (c *Coordinator) Install(opID, releaseID, version, kitDir, candDir string) 
 	if err != nil {
 		return nil, err
 	}
-	candHashes, candErr := Hashes(candDir, c.goos)
-	var last *txRecord
-	for i := range records {
-		if records[i].OpID == opID {
-			last = &records[i]
-		}
-	}
-	if last != nil {
-		switch last.Phase {
-		case txCommitted:
-			if candErr != nil {
-				return nil, fmt.Errorf("кандидат: %w", candErr)
-			}
-			if last.Intent == intentOf(kitDir, candHashes, version, releaseID) {
-				return last.Hashes, nil
-			}
-			return nil, fmt.Errorf("%w: operation_id %s уже зафиксирован с другим намерением", ErrOperationConflict, opID)
-		case txIntent:
-			return c.reconcile(*last, kitDir, candDir, candHashes, candErr)
-		}
-		// txFailed/txRolledBack — повтор того же ID запускает новую попытку.
-	}
-	if candErr != nil {
-		return nil, fmt.Errorf("кандидат: %w", candErr)
-	}
-	kitHashes, err := Hashes(kitDir, c.goos)
+	want, err := snapshot(src, c.goos)
 	if err != nil {
-		return nil, fmt.Errorf("комплект: %w", err)
-	}
-	if err := checkActiveVersion(kitDir, version); err != nil {
 		return nil, err
 	}
-	intent := intentOf(kitDir, candHashes, version, releaseID)
-	if err := c.append(txRecord{OpID: opID, ReleaseID: releaseID, Version: version, Intent: intent, Phase: txIntent, KitDir: kitDir, BackupHashes: kitHashes}); err != nil {
-		return nil, err
+	if verified != nil && !hashesEqual(verified, want) {
+		return nil, errors.New("candidate changed after verification")
 	}
-	if err := c.backupKit(kitDir); err != nil {
-		_ = c.append(txRecord{OpID: opID, Phase: txFailed, Error: err.Error()})
-		return nil, err
-	}
-	if err := c.switchTo(candDir, kitDir); err != nil {
-		_ = c.restoreKit(kitDir)
-		_ = c.append(txRecord{OpID: opID, Phase: txFailed, Error: err.Error()})
-		return nil, fmt.Errorf("замена: %w", err)
-	}
-	got, verr := Hashes(kitDir, c.goos)
-	if verr != nil || !hashesEqual(got, candHashes) {
-		_ = c.restoreKit(kitDir)
-		emsg := "хэш комплекта не совпал с кандидатом после замены"
-		if verr != nil {
-			emsg = verr.Error()
+	intent := intentOf(dst, want, version, releaseID)
+	var pending *txRecord
+	for i := len(records) - 1; i >= 0; i-- {
+		r := records[i]
+		if r.OpID != opID {
+			continue
 		}
-		_ = c.append(txRecord{OpID: opID, Phase: txFailed, Error: emsg})
-		return nil, fmt.Errorf("%s", emsg)
+		if r.Intent != intent || r.KitDir != dst || r.Phase == txRollback || r.Phase == txRolledBack {
+			return nil, ErrOperationConflict
+		}
+		if r.Phase == txCommitted {
+			if i != len(records)-1 {
+				return nil, ErrOperationConflict
+			}
+			got, e := snapshot(dst, c.goos)
+			if e != nil || !hashesEqual(got, r.Hashes) {
+				return nil, ErrOutcomeUnknown
+			}
+			return r.Hashes, nil
+		}
+		if r.Phase != txIntent || i != len(records)-1 {
+			return nil, ErrOperationConflict
+		}
+		pending = &r
+		break
 	}
-	if err := c.append(txRecord{OpID: opID, ReleaseID: releaseID, Version: version, Intent: intent, Phase: txCommitted, KitDir: kitDir, BackupHashes: kitHashes, Hashes: candHashes}); err != nil {
-		return nil, err
-	}
-	return candHashes, nil
-}
-
-// reconcile — незавершённая операция: сначала сверка диска с журналом.
-// Комплект равен кандидату — доводится фиксация; комплект равен резерву —
-// переключение возобновляется; иначе — явный неопределённый исход без изменений.
-func (c *Coordinator) reconcile(last txRecord, kitDir, candDir string, candHashes map[string]string, candErr error) (map[string]string, error) {
-	if candErr != nil {
-		return nil, fmt.Errorf("кандидат: %w", candErr)
-	}
-	kitHashes, kitErr := Hashes(kitDir, c.goos)
-	if kitErr == nil && hashesEqual(kitHashes, candHashes) {
-		if err := c.append(txRecord{OpID: last.OpID, ReleaseID: last.ReleaseID, Version: last.Version, Intent: last.Intent, Phase: txCommitted, KitDir: kitDir, BackupHashes: last.BackupHashes, Hashes: candHashes}); err != nil {
+	if pending == nil {
+		if unresolved(records) {
+			return nil, ErrBusy
+		}
+		before, err := snapshot(dst, c.goos)
+		if err != nil {
 			return nil, err
 		}
-		return candHashes, nil
-	}
-	if kitErr == nil && last.BackupHashes != nil && hashesEqual(kitHashes, last.BackupHashes) {
-		if err := c.switchTo(candDir, kitDir); err != nil {
-			return nil, fmt.Errorf("замена: %w", err)
+		var previous, target string
+		if verified != nil {
+			previous, err = packageVersion(dst)
+			if err != nil {
+				return nil, err
+			}
+			target, err = packageVersion(src)
+			if err != nil {
+				return nil, err
+			}
 		}
-		got, verr := Hashes(kitDir, c.goos)
-		if verr != nil || !hashesEqual(got, candHashes) {
-			_ = c.restoreKit(kitDir)
-			return nil, fmt.Errorf("возобновление: хэш комплекта не совпал с кандидатом")
-		}
-		if err := c.append(txRecord{OpID: last.OpID, ReleaseID: last.ReleaseID, Version: last.Version, Intent: last.Intent, Phase: txCommitted, KitDir: kitDir, BackupHashes: last.BackupHashes, Hashes: candHashes}); err != nil {
+		if err := checkActiveVersion(dst, version); err != nil {
 			return nil, err
 		}
-		return candHashes, nil
+		if before["@layout"] != want["@layout"] || (before["manifest.json"] != "" && want["manifest.json"] == "") {
+			return nil, errors.New("incompatible package layout")
+		}
+		r := txRecord{Previous: previous, Target: target, OpID: opID, KitDir: dst, ReleaseID: releaseID, Version: version, Intent: intent, Phase: txIntent, BackupHashes: before, Hashes: want}
+		if err := c.append(r); err != nil {
+			return nil, err
+		}
+		pending = &r
+	} else if err := c.recoverRename(dst, pending.BackupHashes, want); err != nil {
+		return nil, err
 	}
-	return nil, fmt.Errorf("%w: незавершённая операция %s: состояние диска не совпадает с журналом", ErrOutcomeUnknown, last.OpID)
+	current, err := snapshot(dst, c.goos)
+	if err != nil {
+		return nil, err
+	}
+	if hashesEqual(current, pending.BackupHashes) {
+		if err := c.backupKit(dst); err != nil {
+			return nil, err
+		}
+	} else if !hashesEqual(current, want) {
+		return nil, ErrOutcomeUnknown
+	}
+	if err := c.checkBackup(pending.BackupHashes); err != nil {
+		return nil, err
+	}
+	if !hashesEqual(current, want) {
+		if err := c.publish(src, dst, want, current); err != nil {
+			return nil, err
+		}
+	}
+	got, err := snapshot(dst, c.goos)
+	if err != nil || !hashesEqual(got, want) {
+		return nil, ErrOutcomeUnknown
+	}
+	pending.Phase = txCommitted
+	pending.Hashes = want
+	if err := c.append(*pending); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrOutcomeUnknown, err)
+	}
+	return want, nil
 }
 
-// Rollback — возврат комплекта из резерва последней зафиксированной
-// установки: сначала проверка состава и хэшей резерва по журналу (отказ до
-// переключения при неполном резерве), затем замена и сверка.
-func (c *Coordinator) Rollback(opID, kitDir string) error {
-	if opID == "" || kitDir == "" {
-		return fmt.Errorf("нужны operation_id и kit_dir")
+func unresolved(records []txRecord) bool {
+	if len(records) == 0 {
+		return false
+	}
+	phase := records[len(records)-1].Phase
+	return phase == txIntent || phase == txRollback
+}
+
+func (c *Coordinator) checkBackup(want map[string]string) error {
+	got, err := snapshot(c.backupDir, c.goos)
+	if err != nil || !hashesEqual(got, want) {
+		return fmt.Errorf("%w: incomplete or mismatched backup", ErrOutcomeUnknown)
+	}
+	return nil
+}
+
+func (c *Coordinator) backupKit(src string) error {
+	want, err := snapshot(src, c.goos)
+	if err != nil {
+		return err
+	}
+	if c.checkBackup(want) == nil {
+		return nil
+	}
+	// The active generation is still intact. Replace only a managed backup.
+	if _, err := os.Lstat(c.backupDir); err == nil {
+		if _, err := layout(c.backupDir, c.goos); err != nil {
+			return err
+		}
+		tmp, err := stage(src, c.backupDir, c.goos, want)
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(tmp)
+		if err := os.RemoveAll(c.backupDir); err != nil {
+			return err
+		}
+		return os.Rename(tmp, c.backupDir)
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	return c.publish(src, c.backupDir, want, nil)
+}
+
+func (c *Coordinator) Rollback(opID, kitDir string) error { return c.rollback(opID, kitDir, "") }
+
+// RollbackInstall binds the CLI -install-id to the exact committed install.
+func (c *Coordinator) RollbackInstall(id, kitDir string) error {
+	return c.rollback("rollback:"+id, kitDir, id)
+}
+
+func (c *Coordinator) rollback(opID, kitDir, installID string) error {
+	if opID == "" {
+		return errors.New("empty operation_id")
+	}
+	dst, err := rootPath(kitDir)
+	if err != nil {
+		return err
 	}
 	if err := c.lockDir(); err != nil {
 		return err
@@ -250,74 +320,76 @@ func (c *Coordinator) Rollback(opID, kitDir string) error {
 	if err != nil {
 		return err
 	}
-	var last *txRecord
-	for i := range records {
-		if records[i].Phase == txCommitted {
-			last = &records[i]
+	if len(records) == 0 {
+		return ErrOperationConflict
+	}
+	for i := len(records) - 1; i >= 0; i-- {
+		r := records[i]
+		if r.OpID != opID {
+			continue
 		}
+		if r.KitDir != dst || (installID != "" && r.Source != installID) {
+			return ErrOperationConflict
+		}
+		if r.Phase == txRolledBack {
+			if i != len(records)-1 {
+				return ErrOperationConflict
+			}
+			return nil
+		}
+		if r.Phase != txRollback || i != len(records)-1 {
+			return ErrOperationConflict
+		}
+		break
 	}
-	if last == nil {
-		return fmt.Errorf("в журнале нет зафиксированной установки")
+	r := records[len(records)-1]
+	if r.KitDir != dst {
+		return ErrOperationConflict
 	}
-	backupHashes, err := Hashes(c.backupDir, c.goos)
+	if r.Phase == txCommitted {
+		if installID != "" && r.OpID != installID {
+			return ErrOperationConflict
+		}
+		got, err := snapshot(dst, c.goos)
+		if err != nil || !hashesEqual(got, r.Hashes) {
+			return fmt.Errorf("%w: active generation changed", ErrOperationConflict)
+		}
+		if err := c.checkBackup(r.BackupHashes); err != nil {
+			return err
+		}
+		r.Source = r.OpID
+		r.OpID = opID
+		r.Phase = txRollback
+		if err := c.append(r); err != nil {
+			return err
+		}
+	} else if r.Phase == txRollback && r.OpID == opID {
+		if err := c.recoverRename(dst, r.Hashes, r.BackupHashes); err != nil {
+			return err
+		}
+	} else {
+		return ErrOperationConflict
+	}
+	got, err := snapshot(dst, c.goos)
 	if err != nil {
-		return fmt.Errorf("резерв неполон или нечитаем: %w", err)
-	}
-	if !hashesEqual(backupHashes, last.BackupHashes) {
-		return fmt.Errorf("резерв не совпадает с журналом установки %s", last.OpID)
-	}
-	for _, name := range Programs {
-		if err := copyFile(filepath.Join(c.backupDir, name+Suffix(c.goos)), filepath.Join(kitDir, name+Suffix(c.goos))); err != nil {
-			return fmt.Errorf("возврат %s: %w", name, err)
-		}
-	}
-	got, verr := Hashes(kitDir, c.goos)
-	if verr != nil || !hashesEqual(got, last.BackupHashes) {
-		return fmt.Errorf("возврат: хэши комплекта не совпали с резервом")
-	}
-	return c.append(txRecord{OpID: opID, Phase: txRolledBack, KitDir: kitDir})
-}
-
-// backupKit — резерв текущего комплекта: во временный файл с переименованием
-// (файл резерва не остаётся полузаписанным при сбое).
-func (c *Coordinator) backupKit(kitDir string) error {
-	if err := os.MkdirAll(c.backupDir, 0o755); err != nil {
 		return err
 	}
-	for _, name := range Programs {
-		src := filepath.Join(kitDir, name+Suffix(c.goos))
-		tmp := filepath.Join(c.backupDir, name+Suffix(c.goos)+".tmp")
-		dst := filepath.Join(c.backupDir, name+Suffix(c.goos))
-		if err := copyFile(src, tmp); err != nil {
-			_ = os.Remove(tmp)
-			return fmt.Errorf("резерв %s: %w", name, err)
+	if !hashesEqual(got, r.BackupHashes) {
+		if !hashesEqual(got, r.Hashes) {
+			return ErrOutcomeUnknown
 		}
-		if err := os.Rename(tmp, dst); err != nil {
-			_ = os.Remove(tmp)
-			return fmt.Errorf("резерв %s: %w", name, err)
+		if err := c.checkBackup(r.BackupHashes); err != nil {
+			return err
+		}
+		if err := c.publish(c.backupDir, dst, r.BackupHashes, r.Hashes); err != nil {
+			return err
 		}
 	}
-	return nil
-}
-
-func (c *Coordinator) switchTo(candDir, kitDir string) error {
-	for _, name := range Programs {
-		if err := copyFile(filepath.Join(candDir, name+Suffix(c.goos)), filepath.Join(kitDir, name+Suffix(c.goos))); err != nil {
-			return fmt.Errorf("замена %s: %w", name, err)
-		}
+	if got, err := snapshot(dst, c.goos); err != nil || !hashesEqual(got, r.BackupHashes) {
+		return ErrOutcomeUnknown
 	}
-	return nil
-}
-
-func (c *Coordinator) restoreKit(kitDir string) error {
-	var firstErr error
-	for _, name := range Programs {
-		src := filepath.Join(c.backupDir, name+Suffix(c.goos))
-		if err := copyFile(src, filepath.Join(kitDir, name+Suffix(c.goos))); err != nil && firstErr == nil {
-			firstErr = err
-		}
-	}
-	return firstErr
+	r.Phase = txRolledBack
+	return c.append(r)
 }
 
 // checkActiveVersion — expected_active_version по фактической активной
@@ -339,7 +411,7 @@ func checkActiveVersion(kitDir, expected string) error {
 	if err := json.Unmarshal(raw, &m); err != nil {
 		return fmt.Errorf("манифест комплекта: %w", err)
 	}
-	if m.Version != "" && m.Version != expected {
+	if m.Version != expected {
 		return fmt.Errorf("expected_active_version %s не совпадает с фактической версией комплекта %s", expected, m.Version)
 	}
 	return nil
@@ -369,4 +441,48 @@ func hashesEqual(a, b map[string]string) bool {
 		}
 	}
 	return true
+}
+
+// Status returns the durable phase for both the standalone updater and IPC.
+func (c *Coordinator) Status() (map[string]any, error) {
+	if err := c.lockDir(); err != nil {
+		return nil, err
+	}
+	defer c.lock.Release()
+	records, err := c.readJournal()
+	if err != nil || len(records) == 0 {
+		return nil, err
+	}
+	last := records[len(records)-1]
+	id := last.OpID
+	if last.Source != "" {
+		id = last.Source
+	}
+	out := map[string]any{"journal_empty": false, "phase": string(last.Phase), "install_id": id}
+	switch last.Phase {
+	case txCommitted:
+		out["version"] = last.Target
+	case txRolledBack:
+		out["version"] = last.Previous
+	default:
+		out["in_flight"] = true
+	}
+	return out, nil
+}
+
+func packageVersion(dir string) (string, error) {
+	raw, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
+	if err != nil {
+		return "", err
+	}
+	var m struct {
+		Version string `json:"version"`
+	}
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return "", err
+	}
+	if m.Version == "" {
+		return "", errors.New("package version required")
+	}
+	return m.Version, nil
 }

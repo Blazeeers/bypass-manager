@@ -11,4 +11,4 @@ func platformProbe() daemon.PlatformProbe { return nil }
 
 // elevatedOpExecutor для ОС без elevated-помощника: elevated-операции
 // недоступны (system.elevated → FEATURE_UNAVAILABLE).
-func elevatedOpExecutor() daemon.ElevatedOpExecutor { return nil }
+func elevatedOpExecutor() (daemon.ElevatedOpExecutor, func() error) { return nil, nil }

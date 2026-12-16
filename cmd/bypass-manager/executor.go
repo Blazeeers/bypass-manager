@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"strconv"
 	"sync"
+	"time"
 
 	"github.com/Blazeeers/bypass-manager/internal/buildinfo"
 	"github.com/Blazeeers/bypass-manager/internal/daemon"
@@ -82,29 +84,75 @@ func (e *processExecutor) Start(ctx context.Context, cand daemon.ExecutorCandida
 		e.mu.Unlock()
 	}()
 	ready, rerr := readReadyFrame(ctx, stdout)
+	if rerr == nil && (ready.Version != buildinfo.Version() || ready.Gen != cand.Generation) {
+		rerr = errors.New("не совпала версия или поколение исполнителя")
+	}
+	if rerr == nil {
+		rerr = probePath(ctx, ready.Listen)
+	}
 	if rerr != nil {
 		cmd.Process.Kill()
 		<-done
-		e.mu.Lock()
+		// Start already holds e.mu. Wait closes done before acquiring it.
 		e.cmd = nil
-		e.status = daemon.ExecutorStatus{Reason: "исполнитель не подтвердил готовность"}
-		e.mu.Unlock()
+		e.status = daemon.ExecutorStatus{Reason: "контрольный HTTP-путь не подтверждён", Path: "unavailable"}
+		if cand.OwnedFile != "" {
+			_ = os.Remove(cand.OwnedFile)
+		}
 		return e.status, rerr
 	}
-	if ready.Version != buildinfo.Version() {
-		cmd.Process.Kill()
-		<-done
-		e.mu.Lock()
-		e.cmd = nil
-		e.status = daemon.ExecutorStatus{Reason: "версия исполнителя не совпадает с комплектом"}
-		e.mu.Unlock()
-		return e.status, fmt.Errorf("версия исполнителя %q не совпадает с %q", ready.Version, buildinfo.Version())
-	}
 	e.status = daemon.ExecutorStatus{
-		Running: true, Generation: cand.Generation, ListenAddr: ready.Listen,
+		Running: true, Path: "verified", Generation: cand.Generation, ListenAddr: ready.Listen,
 		PID: cmd.Process.Pid,
 	}
+	go e.monitorPath(cmd, done, ready.Listen)
 	return e.status, nil
+}
+
+// probePath uses the same local forwarding process as the client. A redirect
+// must never let a probe leave the selected path.
+func probePath(ctx context.Context, addr string) error {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, "http://"+addr+"/probe", nil)
+	if err != nil {
+		return err
+	}
+	tr := &http.Transport{DisableKeepAlives: true}
+	resp, err := tr.RoundTrip(req)
+	if err != nil {
+		return errors.New("контрольный запрос не выполнен")
+	}
+	resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("контрольный запрос: HTTP %d", resp.StatusCode)
+	}
+	return nil
+}
+
+func (e *processExecutor) monitorPath(cmd *exec.Cmd, done <-chan struct{}, addr string) {
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-done:
+			return
+		case <-ticker.C:
+			err := probePath(context.Background(), addr)
+			e.mu.Lock()
+			if e.cmd != cmd {
+				e.mu.Unlock()
+				return
+			}
+			e.status.Path = "verified"
+			e.status.Reason = ""
+			if err != nil {
+				e.status.Path = "unavailable"
+				e.status.Reason = err.Error()
+			}
+			e.mu.Unlock()
+		}
+	}
 }
 
 // Stop ждёт выхода собственного процесса исполнителя в пределах контекста.
@@ -128,8 +176,11 @@ func (e *processExecutor) Stop(ctx context.Context) (daemon.ExecutorStatus, erro
 		return daemon.ExecutorStatus{Running: true, Reason: "процесс исполнителя не вышел в срок"}, ctx.Err()
 	}
 	e.mu.Lock()
+	if e.cmd == cmd {
+		e.cmd = nil
+		e.status = daemon.ExecutorStatus{}
+	}
 	st := e.status
-	st.Running = false
 	e.mu.Unlock()
 	return st, nil
 }

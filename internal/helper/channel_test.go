@@ -56,3 +56,51 @@ func TestChannelRequestWithoutAccept(t *testing.T) {
 		t.Error("запрос без подключения хэлпера должен отклоняться")
 	}
 }
+
+// Real channel and two distinct requests. Waiting for EOF synchronizes reads
+// of the fake backend with the helper goroutine.
+func TestTUNOwnerLifecycle(t *testing.T) {
+	for _, cleanup := range []bool{false, true} {
+		var owner TUNOwner
+		b := &fakeBackend{}
+		done := make(chan error, 1)
+		launches := 0
+		open := func() (*ChannelServer, error) {
+			launches++
+			srv, err := NewChannelServer()
+			if err != nil {
+				return nil, err
+			}
+			go func() { done <- ChannelClient(srv.Addr(), srv.Token(), b) }()
+			if err := srv.Accept(); err != nil {
+				srv.Close()
+				return nil, err
+			}
+			return srv, nil
+		}
+		req := Request{Type: OpTUNCreate, Name: "bypass-tun"}
+		if res, err := owner.Request(req, open); err != nil || !res.OK {
+			t.Fatal(res, err)
+		}
+		if _, err := owner.Request(req, open); err == nil {
+			t.Fatal("duplicate create")
+		}
+		req.Type = OpTUNRemove
+		if cleanup {
+			if err := owner.ReleaseAll(); err != nil {
+				t.Fatal(err)
+			}
+		} else if res, err := owner.Request(req, open); err != nil || !res.OK {
+			t.Fatal(res, err)
+		}
+		if _, err := owner.Request(req, open); err == nil {
+			t.Fatal("duplicate release")
+		}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if launches != 1 || len(b.tunCreated) != 1 || len(b.tunRemoved) != 1 {
+			t.Fatal(launches, b)
+		}
+	}
+}

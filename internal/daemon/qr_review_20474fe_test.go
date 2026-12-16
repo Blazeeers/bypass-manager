@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"github.com/Blazeeers/bypass-manager/internal/testkit"
 	"github.com/Blazeeers/bypass-manager/internal/update/kit"
 	"os"
 	"path/filepath"
@@ -86,6 +87,7 @@ func TestAuditRollback(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			testkit.SignedRelease(t, s.profileDir, a, b, "test", "2.0.0", "3.0.0")
 			req := map[string]any{"operation_id": "audit-install", "release_id": "test", "expected_active_version": "2.0.0", "kit_dir": a, "candidate_dir": b}
 			if _, e := s.dispatch("updater.install", req); e != nil {
 				t.Fatal(e)

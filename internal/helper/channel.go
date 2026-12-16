@@ -105,6 +105,8 @@ func (s *ChannelServer) Request(req Request) (Result, error) {
 	if s.conn == nil {
 		return Result{}, errors.New("канал не подключён")
 	}
+	s.conn.SetDeadline(time.Now().Add(opTimeout))
+	defer s.conn.SetDeadline(time.Time{})
 	req.V = ProtocolVersion
 	if err := json.NewEncoder(s.bw).Encode(req); err != nil {
 		return Result{}, err
@@ -112,8 +114,6 @@ func (s *ChannelServer) Request(req Request) (Result, error) {
 	if err := s.bw.Flush(); err != nil {
 		return Result{}, err
 	}
-	s.conn.SetDeadline(time.Now().Add(opTimeout))
-	defer s.conn.SetDeadline(time.Time{})
 	var res Result
 	if err := json.NewDecoder(s.br).Decode(&res); err != nil {
 		return Result{}, err

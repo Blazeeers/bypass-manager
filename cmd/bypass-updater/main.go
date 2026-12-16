@@ -151,6 +151,18 @@ func runCommand(name string, args []string, stdout, stderr io.Writer) int {
 	}
 	switch name {
 	case "status":
+		if !*simulate {
+			state, err := kit.NewCoordinator(updDir, runtime.GOOS).Status()
+			if err != nil {
+				fmt.Fprintln(stderr, err)
+				return 1
+			}
+			if state != nil {
+				state["simulation"] = false
+				json.NewEncoder(stdout).Encode(state)
+				return 0
+			}
+		}
 		return cmdStatus(j, stdout, stderr, *simulate)
 	case "install":
 		if *installID == "" || *version == "" {
@@ -160,7 +172,7 @@ func runCommand(name string, args []string, stdout, stderr io.Writer) int {
 		if *simulate {
 			return cmdInstall(j, updDir, filepath.Join(updDir, "confirmations"), *installID, *version, stdout, stderr)
 		}
-		return cmdInstallReal(j, *kitDir, *candidateDir, filepath.Join(updDir, "backup"), *installID, *version, stdout, stderr)
+		return cmdInstallReal(updDir, *metaPath, *kitDir, *candidateDir, *installID, *version, stdout, stderr)
 	case "rollback":
 		if *installID == "" {
 			fmt.Fprintln(stderr, "bypass-updater: нужен -install-id")
@@ -169,7 +181,7 @@ func runCommand(name string, args []string, stdout, stderr io.Writer) int {
 		if *simulate {
 			return cmdRollback(j, updDir, *installID, stdout, stderr)
 		}
-		return cmdRollbackReal(j, *kitDir, filepath.Join(updDir, "backup"), *installID, stdout, stderr)
+		return cmdRollbackReal(updDir, *kitDir, *installID, stdout, stderr)
 	}
 	return 2
 }
@@ -239,79 +251,33 @@ func cmdInstall(j *install.Journal, updDir, dataDir, installID, version string, 
 	return 0
 }
 
-// cmdInstallReal — фаза H: реальная смена бинарников комплекта (kit.Replace:
-// backup→switch→verify с откатом) под блокировкой, идемпотентно по install_id,
-// с записью журнала. Демон должен быть остановлен (quiesce) до вызова.
-func cmdInstallReal(j *install.Journal, kitDir, candidateDir, backupDir, installID, version string, stdout, stderr io.Writer) int {
-	unlock, err := acquireLock(filepath.Dir(kitDir))
+// Production writes use only the coordinator journal. The legacy journal
+// remains readable for old installations and isolated simulations.
+func cmdInstallReal(updDir, metaPath, kitDir, candidateDir, installID, version string, stdout, stderr io.Writer) int {
+	unlock, err := acquireLock(filepath.Dir(updDir))
 	if err != nil {
-		fmt.Fprintln(stderr, "bypass-updater: установка уже выполняется (блокировка):", err)
+		fmt.Fprintln(stderr, "остановите демон перед обновлением:", err)
 		return 1
 	}
 	defer unlock()
-	records, err := j.Read()
+	hashes, installed, err := kit.NewCoordinator(updDir, runtime.GOOS).InstallSigned(installID, "", "", version, kitDir, candidateDir, metaPath)
 	if err != nil {
-		fmt.Fprintln(stderr, "bypass-updater: журнал:", err)
+		fmt.Fprintln(stderr, "bypass-updater: установка:", err)
 		return 1
 	}
-	for i := len(records) - 1; i >= 0; i-- {
-		rec := records[i]
-		if rec.InstallID == installID {
-			if rec.Version != version {
-				fmt.Fprintln(stderr, "конфликт версии")
-				return 1
-			}
-			fmt.Fprintf(stderr, "bypass-updater: установка %s уже в журнале (фаза %s)\n", installID, rec.Phase.String())
-			json.NewEncoder(stdout).Encode(map[string]any{"install_id": installID, "phase": rec.Phase.String(), "replayed": true, "version": rec.Version})
-			if rec.Phase != install.PhaseCommitted {
-				return 1
-			}
-			return 0
-		}
-	}
-	hashes, rerr := kit.NewCoordinator(filepath.Dir(backupDir), runtime.GOOS).
-		Install(installID, "", "", kitDir, candidateDir)
-	if rerr != nil {
-		fmt.Fprintln(stderr, "bypass-updater: замена комплекта:", rerr)
-		return 1
-	}
-	tx := install.NewTransaction(installID, version, kitDir, j)
-	for _, phase := range install.SortedPhases() {
-		if err := tx.Advance(phase); err != nil {
-			fmt.Fprintln(stderr, "bypass-updater: установка:", err)
-			return 1
-		}
-	}
-	json.NewEncoder(stdout).Encode(map[string]any{"install_id": installID, "phase": install.PhaseCommitted.String(), "version": version, "hashes": hashes})
+	json.NewEncoder(stdout).Encode(map[string]any{"install_id": installID, "phase": "committed", "version": installed, "hashes": hashes})
 	return 0
 }
 
-// cmdRollbackReal — фаза H: возврат комплекта из резерва (kit.Rollback).
-func cmdRollbackReal(j *install.Journal, kitDir, backupDir, installID string, stdout, stderr io.Writer) int {
-	unlock, err := acquireLock(filepath.Dir(kitDir))
+func cmdRollbackReal(updDir, kitDir, installID string, stdout, stderr io.Writer) int {
+	unlock, err := acquireLock(filepath.Dir(updDir))
 	if err != nil {
-		fmt.Fprintln(stderr, "bypass-updater: возврат уже выполняется (блокировка):", err)
+		fmt.Fprintln(stderr, "остановите демон перед откатом:", err)
 		return 1
 	}
 	defer unlock()
-	records, err := j.Read()
-	if err != nil {
-		fmt.Fprintln(stderr, "bypass-updater: журнал:", err)
-		return 1
-	}
-	found := false
-	for _, rec := range records {
-		if rec.InstallID == installID {
-			found = true
-			break
-		}
-	}
-	if !found {
-		fmt.Fprintf(stderr, "bypass-updater: установка %s не найдена в журнале\n", installID)
-		return 1
-	}
-	if rerr := kit.NewCoordinator(filepath.Dir(backupDir), runtime.GOOS).Rollback(installID, kitDir); rerr != nil {
-		fmt.Fprintln(stderr, "bypass-updater: возврат комплекта:", rerr)
+	if err := kit.NewCoordinator(updDir, runtime.GOOS).RollbackInstall(installID, kitDir); err != nil {
+		fmt.Fprintln(stderr, "bypass-updater: возврат комплекта:", err)
 		return 1
 	}
 	json.NewEncoder(stdout).Encode(map[string]any{"install_id": installID, "rolled_back": true})

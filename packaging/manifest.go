@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"github.com/Blazeeers/bypass-manager/internal/protocol"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -28,6 +29,7 @@ type Manifest struct {
 	Arch           string      `json:"arch"`
 	Version        string      `json:"version"`
 	APIVersions    []int       `json:"api_versions"`
+	SnapshotSchema int         `json:"snapshot_schema"`
 	SchemaVersions []int       `json:"schema_versions"`
 	Files          []FileEntry `json:"files"`
 	Dependencies   []string    `json:"dependencies"`
@@ -39,7 +41,7 @@ type Manifest struct {
 func BuildManifest(platform, arch, version, buildID string, apiVersions, schemaVersions []int, files map[string][]byte) Manifest {
 	m := Manifest{
 		Platform: platform, Arch: arch, Version: version,
-		APIVersions: apiVersions, SchemaVersions: schemaVersions,
+		SnapshotSchema: protocol.SnapshotSchema, APIVersions: apiVersions, SchemaVersions: schemaVersions,
 		Dependencies: []string{}, BuildID: buildID,
 	}
 	paths := make([]string, 0, len(files))
@@ -66,7 +68,7 @@ func (m Manifest) Encode() ([]byte, error) { return json.Marshal(m) }
 // релиз не создаётся: вызывающий решает, куда класть артефакты.
 func WritePackage(outDir, version, buildID string, files map[string][]byte) (Manifest, error) {
 	m := BuildManifest(runtime.GOOS, runtime.GOARCH, version, buildID,
-		[]int{1}, []int{1}, files)
+		[]int{protocol.APIVersion}, []int{protocol.DataSchema}, files)
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
 		return m, err
 	}

@@ -7,16 +7,12 @@ import (
 	"strings"
 
 	"github.com/Blazeeers/bypass-manager/internal/protocol"
+	"github.com/Blazeeers/bypass-manager/internal/transport"
 	"github.com/Blazeeers/bypass-manager/internal/update/kit"
 )
 
-// QR17/фаза H + R02/R03: IPC-связка updater.install/rollback через единый
-// координатор комплекта (kit.Coordinator) — тот же путь, что и у CLI
-// обновлятора. kit_dir/candidate_dir задаёт доверенный локальный оператор
-// (установщик), не GUI-клиент; пути проверяются на локальность (без выхода
-// через ..). Quiesce: вызывающий обязан остановить демон и обновлятор до
-// замены — на Windows перезапись запущенного бинарника невозможна, замена
-// при блокировке откатится и вернёт ошибку (без ложного успеха).
+// Production writes run from the standalone updater after the daemon
+// releases its profile lock. The transaction log is shared with the CLI.
 
 // localDir проверяет каталог на локальность (без path traversal): сырой путь
 // не должен содержать .. (выход за каталог); результат — чистый локальный путь.
@@ -38,7 +34,7 @@ func localDir(p string) (string, *protocol.Error) {
 
 // kitCoordinator — координатор транзакций комплекта в каталоге updates.
 func (s *Server) kitCoordinator() *kit.Coordinator {
-	return kit.NewCoordinator(filepath.Join(s.dataDir, "updates"), runtime.GOOS)
+	return kit.NewCoordinator(filepath.Join(s.profileDir, "updates"), runtime.GOOS)
 }
 
 // kitError — маппинг типизированных причин координатора в коды контракта.
@@ -72,14 +68,17 @@ func (s *Server) handleUpdaterInstall(params map[string]any) (map[string]any, *p
 	if perr != nil {
 		return nil, perr
 	}
-	hashes, rerr := s.kitCoordinator().Install(opID, releaseID, version, kitDir, candDir)
+	lock := transport.NewProfileLock(s.profileDir)
+	if err := lock.Acquire(); err != nil {
+		return nil, kitError("остановите демон", kit.ErrBusy)
+	}
+	defer lock.Release()
+	hashes, installed, rerr := s.kitCoordinator().InstallSigned(opID, releaseID, version, "", kitDir, candDir, filepath.Join(s.profileDir, "updates", "metadata.json"))
 	if rerr != nil {
-		// Отказ замены (в т.ч. блокировка запущенного бинарника при отсутствии
-		// quiesce) — координатор уже вернул комплект из резерва; ложного успеха нет.
 		return nil, kitError("смена комплекта", rerr)
 	}
 	return map[string]any{
-		"operation_id": opID, "release_id": releaseID, "version": version,
+		"operation_id": opID, "release_id": releaseID, "version": installed,
 		"installed": true, "hashes": hashes,
 	}, nil
 }
@@ -94,6 +93,11 @@ func (s *Server) handleUpdaterRollback(params map[string]any) (map[string]any, *
 	if perr != nil {
 		return nil, perr
 	}
+	lock := transport.NewProfileLock(s.profileDir)
+	if err := lock.Acquire(); err != nil {
+		return nil, kitError("остановите демон", kit.ErrBusy)
+	}
+	defer lock.Release()
 	if rerr := s.kitCoordinator().Rollback(opID, kitDir); rerr != nil {
 		return nil, kitError("возврат комплекта", rerr)
 	}

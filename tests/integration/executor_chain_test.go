@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -21,6 +22,7 @@ import (
 // исполнителя (маркер цепочки X-Bypass-Engine). Прямой запрос без маркера
 // отклоняется — это отдельное наблюдение «прямой путь не удовлетворяет проверке».
 type controlPoint struct {
+	offline  atomic.Bool
 	server   *http.Server
 	listener net.Listener
 	url      string
@@ -35,6 +37,10 @@ func newControlPoint(t *testing.T) *controlPoint {
 	cp := &controlPoint{listener: ln, url: "http://" + ln.Addr().String()}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/probe", func(w http.ResponseWriter, r *http.Request) {
+		if cp.offline.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
 		marker := r.Header.Get("X-Bypass-Engine")
 		if marker == "" {
 			w.WriteHeader(http.StatusUnauthorized)
@@ -141,6 +147,28 @@ func TestExecutorChainQR07(t *testing.T) {
 	if resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("прямой запрос: код %d, хотим 401", resp.StatusCode)
 	}
+
+	// Only health probes observe a mid-session outage. A retry of start must
+	// not create a new generation to recover a healthy process.
+	if health["readiness"].(map[string]any)["http_path"] != true {
+		t.Fatal(health)
+	}
+	waitPath := func(want bool, state string) {
+		t.Helper()
+		deadline := time.Now().Add(14 * time.Second)
+		for time.Now().Before(deadline) {
+			h := ctlRun(t, ctl, "status", "-data-dir", dir)["health"].(map[string]any)
+			if h["readiness"].(map[string]any)["http_path"] == want && h["session"].(map[string]any)["state"] == state {
+				return
+			}
+			time.Sleep(250 * time.Millisecond)
+		}
+		t.Fatalf("path did not transition to %s", state)
+	}
+	cp.offline.Store(true)
+	waitPath(false, "degraded")
+	cp.offline.Store(false)
+	waitPath(true, "running")
 
 	// Остановка: тестовый путь перестаёт работать, состояние сохранено.
 	stop := ctlRun(t, ctl, "stop", "-data-dir", dir, "-expected-rev", fmt.Sprint(intFromJSON(start["config_rev"])), "-operation-id", "qr07-stop")

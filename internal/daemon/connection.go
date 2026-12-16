@@ -100,6 +100,12 @@ func (s *Server) handleConnectionStart(params map[string]any) (map[string]any, *
 	}
 	// Двойной старт: сеанс уже запущен — второй сеанс не создаётся.
 	if normalizeSessionState(connStatus(st)) == SessionRunning {
+		if ex := s.currentExecutor(); ex != nil {
+			status := ex.Status()
+			if !status.Running || status.Path == "unavailable" {
+				return nil, protocol.NewError(protocol.KindBusy, "сеанс не подтверждён, требуется restart")
+			}
+		}
 		return s.recordUnchanged(id, "connection.start", digest, SessionRunning, st.Revision)
 	}
 	// DS4-01: неполный профиль не создаёт ложный сеанс — отказ до записи.
@@ -389,6 +395,13 @@ func (s *Server) handlePanicDisableAll(params map[string]any) (map[string]any, *
 			uncertain = append(uncertain, "session_executor")
 		} else {
 			completed = append(completed, "session_executor")
+		}
+	}
+	if s.releaseTUN != nil {
+		if err := s.releaseTUN(); err != nil {
+			uncertain = append(uncertain, "tun")
+		} else {
+			completed = append(completed, "tun")
 		}
 	}
 	// 2. Собственные фоновые задания: отменить всё необратимое/активное.

@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -327,7 +329,9 @@ func lifecycle(l lab) {
 	})
 	l.call(c, "profiles.apply", object{"operation_id": "seed-profile", "profile_id": "default", "expected_config_rev": 1})
 	srcPath := filepath.Join(l.dir, "catalog-src.json")
-	if err := os.WriteFile(srcPath, []byte(`{"rev":2,"nodes":[{"id":"node-a","name":"Node A","endpoint":"127.0.0.1:9"}]}`), 0o600); err != nil {
+	point := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) }))
+	defer point.Close()
+	if err := os.WriteFile(srcPath, []byte(fmt.Sprintf(`{"rev":2,"nodes":[{"id":"node-a","name":"Node A","endpoint":"%s"}]}`, point.Listener.Addr())), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	upd := l.call(c, "catalog.update", object{

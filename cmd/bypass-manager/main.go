@@ -57,7 +57,8 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 	// W2: elevated-исполнитель (делегирование помощнику через UAC) — только
 	// Windows; на других ОС nil → system.elevated возвращает FEATURE_UNAVAILABLE.
 	exec := newProcessExecutor()
-	if err := daemon.RunWithExecutor(*dataDir, log, platformProbe(), exec, executorReaper(*dataDir, exec.liveChild), elevatedOpExecutor()); err != nil {
+	elevated, release := elevatedOpExecutor()
+	if err := daemon.RunWithExecutor(*dataDir, log, platformProbe(), exec, executorReaper(*dataDir, exec.liveChild), elevated, release); err != nil {
 		fmt.Fprintln(stderr, "bypass-manager serve:", err)
 		return 1
 	}

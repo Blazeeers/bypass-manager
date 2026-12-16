@@ -37,20 +37,11 @@ type LaunchFunc func(socketAddr, token string) error
 // канал → UAC-запуск → подключение → операция → результат. helperPath —
 // доверенный бинарник хэлпера (не от GUI).
 func DelegateElevatedOp(helperPath string, op helper.Request, launch LaunchFunc) (helper.Result, error) {
-	if helperPath == "" {
-		return helper.Result{}, errEmptyHelperPath
-	}
-	srv, err := helper.NewChannelServer()
+	srv, err := OpenChannel(helperPath, launch)
 	if err != nil {
 		return helper.Result{}, err
 	}
 	defer srv.Close()
-	if err := launch(srv.Addr(), srv.Token()); err != nil {
-		return helper.Result{}, &PhaseError{Phase: "launch", Err: err}
-	}
-	if err := srv.Accept(); err != nil {
-		return helper.Result{}, &PhaseError{Phase: "connect", Err: err}
-	}
 	res, err := srv.Request(op)
 	if err != nil {
 		// Результат операции не получен: исход неопределённый (R07.4 —
@@ -66,4 +57,25 @@ func ElevatedLauncher(helperPath string) LaunchFunc {
 	return func(socketAddr, token string) error {
 		return LaunchHelperElevated(helperPath, socketAddr, token)
 	}
+}
+
+// OpenChannel transfers ownership of a connected helper to the caller.
+func OpenChannel(helperPath string, launch LaunchFunc) (*helper.ChannelServer, error) {
+	if helperPath == "" {
+		return nil, errEmptyHelperPath
+	}
+	srv, err := helper.NewChannelServer()
+	if err != nil {
+		return nil, err
+	}
+
+	if err := launch(srv.Addr(), srv.Token()); err != nil {
+		srv.Close()
+		return nil, &PhaseError{Phase: "launch", Err: err}
+	}
+	if err := srv.Accept(); err != nil {
+		srv.Close()
+		return nil, &PhaseError{Phase: "connect", Err: err}
+	}
+	return srv, nil
 }

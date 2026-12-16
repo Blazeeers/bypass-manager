@@ -189,3 +189,8 @@ func TestCoordinatorPreservesExecMode(t *testing.T) {
 		}
 	}
 }
+
+// Unsigned fixtures exercise the transaction layer in isolation.
+func (c *Coordinator) Install(opID, releaseID, version, kitDir, candDir string) (map[string]string, error) {
+	return c.install(opID, releaseID, version, kitDir, candDir, nil)
+}

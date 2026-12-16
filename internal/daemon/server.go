@@ -100,6 +100,7 @@ type Server struct {
 	// подключается cmd до Start; nil — elevated-операции не поддерживаются
 	// (system.elevated → FEATURE_UNAVAILABLE).
 	elevatedOpExecutor ElevatedOpExecutor
+	releaseTUN         func() error
 
 	// sessionExecutor — DI-точка исполнительного процесса сеанса (QR07):
 	// подключается cmd до Start; nil — исполнитель не подключён.
@@ -552,6 +553,9 @@ func (s *Server) Stop() {
 		// R05: собственный исполнитель сеанса гасится при остановке демона;
 		// при неподтверждённом выходе маркер владельца сохраняется.
 		_ = s.stopSessionExecutor()
+		if s.releaseTUN != nil {
+			_ = s.releaseTUN()
+		}
 	})
 }
 
@@ -1003,7 +1007,13 @@ func (s *Server) handleHealth() (map[string]any, *protocol.Error) {
 	// QR07: исполнитель сеанса отражается отдельно от API, worker'а,
 	// конфигурации и платформы; причина деградации видна в reason.
 	executorState := executorHealth(s.currentExecutor(), sessionRunning)
+	if sessionRunning && executorState["path"] == "unavailable" {
+		session["state"] = SessionDegraded
+		session["reason"] = executorState["reason"]
+		sessionRunning = false
+	}
 	readiness := map[string]any{
+		"http_path":          sessionRunning && executorState["path"] == "verified",
 		"api":                apiReady,
 		"storage":            storageReady,
 		"worker":             workerReady,
@@ -1079,25 +1089,25 @@ func join(items []string) string {
 // Журнал (observability.Logger) строится в main и передаётся явно (B04.1);
 // nil допустим — событийная запись тогда отключена.
 func Run(dataDir string, log *observability.Logger) error {
-	return runService(dataDir, log, false, nil, nil, nil, nil)
+	return runService(dataDir, log, false, nil, nil, nil, nil, nil)
 }
 
 // RunWithProbe запускает демон с подключённым ОС-адаптером (DI из cmd).
 func RunWithProbe(dataDir string, log *observability.Logger, probe PlatformProbe) error {
-	return runService(dataDir, log, false, probe, nil, nil, nil)
+	return runService(dataDir, log, false, probe, nil, nil, nil, nil)
 }
 
 // RunWithExecutor запускает демон с ОС-адаптером, исполнительным процессом
 // сеанса, портом возврата owned-ресурса и elevated-исполнителем (DI из cmd,
 // QR07/QR08/W2). elevated — делегирование elevated-операций помощнику;
 // nil — elevated-операции не поддерживаются (platform-dependent).
-func RunWithExecutor(dataDir string, log *observability.Logger, probe PlatformProbe, executor SessionExecutor, reaper ExecutorReaper, elevated ElevatedOpExecutor) error {
-	return runService(dataDir, log, false, probe, executor, reaper, elevated)
+func RunWithExecutor(dataDir string, log *observability.Logger, probe PlatformProbe, executor SessionExecutor, reaper ExecutorReaper, elevated ElevatedOpExecutor, release func() error) error {
+	return runService(dataDir, log, false, probe, executor, reaper, elevated, release)
 }
 
-func RunUpdater(dir string) error { return runService(dir, nil, true, nil, nil, nil, nil) }
+func RunUpdater(dir string) error { return runService(dir, nil, true, nil, nil, nil, nil, nil) }
 
-func runService(dataDir string, log *observability.Logger, updaterOnly bool, probe PlatformProbe, executor SessionExecutor, reaper ExecutorReaper, elevated ElevatedOpExecutor) error {
+func runService(dataDir string, log *observability.Logger, updaterOnly bool, probe PlatformProbe, executor SessionExecutor, reaper ExecutorReaper, elevated ElevatedOpExecutor, release func() error) error {
 	server, err := NewServer(dataDir)
 	if err != nil {
 		return err
@@ -1108,6 +1118,7 @@ func runService(dataDir string, log *observability.Logger, updaterOnly bool, pro
 		server.journal = storage.NewJournal(server.dataDir)
 		server.rpcRegistry = server.buildRPCRegistry()
 	}
+	server.releaseTUN = release
 	server.SetLogger(log)
 	if probe != nil {
 		server.SetPlatformProbe(probe)

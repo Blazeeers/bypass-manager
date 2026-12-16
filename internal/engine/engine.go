@@ -105,10 +105,15 @@ func Run(ctx context.Context, opts Options, stdout io.Writer) (string, error) {
 		ln.Close()
 		return "", err
 	}
+	// Do not inherit system proxy settings for the selected upstream.
+	transport := &http.Transport{ResponseHeaderTimeout: 10 * time.Second}
+	defer transport.CloseIdleConnections()
 	proxy := &httputil.ReverseProxy{
+		Transport: transport,
 		Director: func(r *http.Request) {
 			r.URL.Scheme = "http"
 			r.URL.Host = opts.UpstreamAddr
+			r.Host = opts.UpstreamAddr
 			r.Header.Set(MarkerHeader, fmt.Sprintf("%d:%s", opts.Generation, opts.Token))
 		},
 	}
