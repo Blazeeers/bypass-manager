@@ -54,7 +54,7 @@ func TestReleaseResume(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if e := c.append(txRecord{OpID: "i", Phase: txIntent, KitDir: a, ReleaseID: "b", Version: "A", BackupHashes: ah, Intent: intentOf(a, bh, "A", "b")}); e != nil {
+	if e := c.append(pendingInstallRecord(t, a, "i", "b", "A", ah, bh)); e != nil {
 		t.Fatal(e)
 	}
 	if _, e := c.Install("i", "b", "A", a, b); e != nil {
@@ -91,7 +91,7 @@ func TestReleaseChangedIntent(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if e := c.append(txRecord{OpID: "i", Phase: txIntent, KitDir: a, ReleaseID: "b", Version: "A", BackupHashes: ah, Intent: intentOf(a, bh, "A", "b")}); e != nil {
+	if e := c.append(pendingInstallRecord(t, a, "i", "b", "A", ah, bh)); e != nil {
 		t.Fatal(e)
 	}
 	_, e = c.Install("i", "d", "A", a, sampleRelease(t, "D"))

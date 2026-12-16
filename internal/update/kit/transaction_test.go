@@ -92,6 +92,21 @@ func TestCoordinatorIntentConflict(t *testing.T) {
 	}
 }
 
+// Match the installer's journal even when the temp directory uses a
+// symlink or a Windows short name. Retry via the original caller path.
+func pendingInstallRecord(t *testing.T, dir, opID, releaseID, version string, before, want map[string]string) txRecord {
+	t.Helper()
+	dst, err := rootPath(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return txRecord{
+		OpID: opID, ReleaseID: releaseID, Version: version, Phase: txIntent,
+		KitDir: dst, Intent: intentOf(dst, want, version, releaseID),
+		BackupHashes: before, Hashes: want,
+	}
+}
+
 // TestCoordinatorReconcileIncomplete — незавершённая операция (журнал есть,
 // комплект уже равен кандидату): повтор доводит фиксацию без повторной замены.
 func TestCoordinatorReconcileIncomplete(t *testing.T) {
@@ -112,7 +127,7 @@ func TestCoordinatorReconcileIncomplete(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeCoordKit(t, kitDir, map[string]string{"bypass-manager": "B", "bypass-ctl": "B", "bypass-updater": "B"})
-	rec := txRecord{OpID: "op-1", ReleaseID: "rel", Version: "2.0.0", Intent: intentOf(kitDir, candHashes, "2.0.0", "rel"), Phase: txIntent, KitDir: kitDir, BackupHashes: kitHashes}
+	rec := pendingInstallRecord(t, kitDir, "op-1", "rel", "2.0.0", kitHashes, candHashes)
 	if err := c.append(rec); err != nil {
 		t.Fatal(err)
 	}
