@@ -180,6 +180,16 @@ go test -tags system -count=1 -timeout 5m -v -run '^TestHosted$' ./tests/system
 | 2026-12-16 | R06 | Владение при восстановлении: идентичность процесса в маркере, сигнал только при доказанном владении, маркер не удаляется при недоступном порту | см. ниже |
 | 2026-12-16 | R01 | Omarchy-часть: omarchy.sh переработан (зеркало windows.ps1); selftest PASS в Git Bash (backend-режим) | см. ниже |
 | 2026-12-16 | R09 | Гость Omarchy (OMARCHY 4.6.1 live, QEMU TCG): selftest backend PASS + реальный цикл snapshot→arm→run→restore→verify PASS; состояние гостя возвращено | см. ниже |
+| 2026-12-16 | R10 | Карта parity и рабочего сеанса: [R10-PARITY-MAP.md](R10-PARITY-MAP.md); названные тесты зелёные | см. ниже |
+
+### R10 · Карта parity (2026-12-16)
+
+`docs/progress/R10-PARITY-MAP.md`: строки `contracts/parity.tsv` (355: TESTED 31, GOLDEN 7,
+NOT_TESTED 317) разложены по ролям (ядро/GUI/agent), фактическому исполнению (тесты) и
+пробелам. Ключевые решения карты: GUI/agent-строки не считаются работой ядра; цепочка
+engine (TestExecutorChainQR07) подтверждает только свою цепочку; цельный e2e полного
+пути на стенде не собран (составляющие зелёны по отдельности); статусы матрицы не
+менялись. Прогон названных тестов (chain, QR05 transfer, node-switch, events) — ok.
 
 ### R09 · Гостевой Omarchy (2026-12-16)
 
@@ -315,4 +325,4 @@ go test -tags system -count=1 -timeout 5m -v -run '^TestHosted$' ./tests/system
 
 R00–R08 (код) закрыты: все шесть аудита PASS; контроллеры испытаний на обеих ОС (selftest PASS: windows.ps1 на ПК, omarchy.sh в Git Bash и в гостевом Omarchy; реальный цикл gsettings/.desktop в госте PASS, возврат подтверждён). Коммиты: f2b39c8 (R00), ce1f308 (R01-win), e3e57cc (R02/R03), 2efd366 (R04/R05), 9b7da9d (R06), 40e3624 (R07), 9c2eeb3 (R08), b22aea7 (R01-omarchy), 0cdfb0d (R12 журнал), 92eefbb (R12 документы/контракт), d78f7e4 (R12 точка), 9a83775 (R01/R09 правки по гостю). Финальная верификация (Windows-ПК, локально, без публикации): build+vet+./... — ALL OK; integration ok; TestAudit×3 ok; TestDS×10 ok; devcheck arch/contracts/parity/smoke pass.
 
-Далее: R09 остаток (W0-лаборатория длительные прогоны; W1/W2 и живой tun_create — согласие владельца; постоянный диск Omarchy — решение владельца), R10 (parity/рабочий сеанс), R11 (выпускные испытания: 8h-соак, 100 циклов — стенд/окно владельца; race — CI), R12 (CORE-ACCEPTANCE.md — повторная приёмка). Команды проверки: `go test -count=1 -run '^TestAudit' ./internal/daemon`; `pwsh -File tools/lab/windows.ps1 selftest`; `bash tools/lab/omarchy.sh selftest`.
+Далее: R09 остаток (W0-лаборатория длительные прогоны; W1/W2 и живой tun_create — согласие владельца; постоянный диск Omarchy — решение владельца), R11 (выпускные испытания: 8h-соак, 100 циклов — стенд/окно владельца; race — CI), R12 (CORE-ACCEPTANCE.md — повторная приёмка после R09/R11). Карта parity — [R10-PARITY-MAP.md](R10-PARITY-MAP.md). Команды проверки: `go test -count=1 -run '^TestAudit' ./internal/daemon`; `pwsh -File tools/lab/windows.ps1 selftest`; `bash tools/lab/omarchy.sh selftest`.
