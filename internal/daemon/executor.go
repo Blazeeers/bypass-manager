@@ -162,10 +162,10 @@ func (s *Server) confirmSessionExecutor() *protocol.Error {
 	applied, _ := st.Data["applied_node"].(string)
 	upstream, uerr := nodeEndpoint(st.Data, applied)
 	if uerr != nil {
-		// Узел без адреса подключения: исполнитель не запускается, сеанс
-		// подтверждается worker'ом диагностики (readiness.executor=false,
-		// причина видна в health). Это не отказ старта.
-		return nil
+		// R04: рабочий сеанс требует адреса узла. Исполнитель подключён —
+		// запускать нечего: понятная причина отказа без ложного running
+		// (неполный узел можно хранить и редактировать, но не запускать).
+		return protocol.NewError(protocol.KindBusy, "рабочий сеанс не подтверждается: "+uerr.Error())
 	}
 	token, terr := newSessionToken()
 	if terr != nil {
@@ -189,18 +189,31 @@ func (s *Server) confirmSessionExecutor() *protocol.Error {
 }
 
 // stopSessionExecutor — остановка исполнительного процесса (stop/restart/
-// panic): ждёт выхода процесса в пределах бюджета подтверждения. Без
-// запущенного процесса остановка не вызывается (повтор идемпотентен).
-// После выхода ресурса реестр владельца удаляется (QR08).
-func (s *Server) stopSessionExecutor() {
+// panic): ждёт выхода процесса в пределах бюджета подтверждения. R05:
+// возвращает подтверждённый результат и ошибку; различает уже завершившийся
+// процесс (идемпотентный повтор) и неопределённый исход (тайм-аут или процесс
+// жив после команды) — при неопределённом исходе маркер владельца и сведения
+// для сверки сохраняются, stopped не публикуется.
+func (s *Server) stopSessionExecutor() error {
 	ex := s.currentExecutor()
-	if ex == nil || !ex.Status().Running {
-		return
+	if ex == nil {
+		return nil
+	}
+	if !ex.Status().Running {
+		return nil // уже завершившийся процесс: повтор идемпотентен
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), sessionConfirmTimeout)
 	defer cancel()
-	_, _ = ex.Stop(ctx)
+	_, serr := ex.Stop(ctx)
+	if ex.Status().Running {
+		if serr != nil {
+			return fmt.Errorf("исполнитель не вышел после остановки: %v", serr)
+		}
+		return fmt.Errorf("исполнитель не вышел после остановки")
+	}
+	// Выход подтверждён наблюдением: ресурс возвращён, реестр владельца удалён.
 	_ = os.Remove(s.ownedMarkerFile())
+	return nil
 }
 
 // executorHealth — наблюдаемое состояние исполнителя для health (QR07:

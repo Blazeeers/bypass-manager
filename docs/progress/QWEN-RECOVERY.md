@@ -174,6 +174,22 @@ go test -tags system -count=1 -timeout 5m -v -run '^TestHosted$' ./tests/system
 | 2026-12-16 | R00 | Синхронизация: HEAD=20474fe=origin/Go-migration; ancestry OK; untracked владельца сохранены | коммит R00 |
 | 2026-12-16 | R01 | Windows-часть: windows.ps1 переработан (backend-абстракция, независимый сторож, живой сервис прокси, защита чужого прокси); selftest зелёный на временном backend | см. ниже |
 | 2026-12-16 | R02/R03 | Координатор транзакций комплекта (kit.Coordinator): единый путь IPC+CLI; TestAuditRollback repeat/partial/permissions — PASS | см. ниже |
+| 2026-12-16 | R04/R05 | Сеанс: отказ без ложного running, видимость выхода исполнителя, типизированный итог остановки, гашение engine в Server.Stop; все шесть аудита PASS ×3 | см. ниже |
+
+### R04/R05 · Состояние сеанса (2026-12-16)
+
+Дефекты на базе (все четыре воспроизведены до правок): ложный running при нуле вызовов Start; session=true при мёртвом исполнителе; stopped при тайм-ауте Stop с удалённым маркером; Server.Stop оставлял исполнитель работающим.
+
+Исправления:
+
+- `executor.go` confirmSessionExecutor: узел без адреса при подключённом исполнителе — отказ KindBusy с понятной причиной до эффекта; worker-only путь (исполнитель не подключён) сохранён.
+- `executor.go` stopSessionExecutor: типизированный результат + ошибка; неопределённый исход (тайм-аут/процесс жив) — маркер владельца сохраняется, stopped не публикуется.
+- `connection.go` stop: неопределённый итог — stopping → degraded, OUTCOME_UNKNOWN через контракт; restart: при неподтверждённом выходе прежнего поколения новое не запускается; panic: uncertain-список сохранён.
+- `server.go` handleHealth: сеанс running при мёртвом исполнителе показывается degraded с причиной (readiness.session=false); `server.go` Stop: гасит собственный исполнитель сеанса.
+
+Тесты: все шесть TestAudit* PASS ×3; TestAuditEndpointMissingThenFixed (отказ → исправление адреса → запуск; чтение статуса ревизию не меняет); ./internal/daemon ok; TestDS ×10 ok; integration ok.
+
+Остаётся объём R04–R06 (честно): ревизия положительных фикстур под явный исполнитель (R04.3), активное наблюдение выхода engine с сверкой поколения (R04.2), порядок очистки в cmd/bypass-manager/executor.go и детали Server.Stop (ProfileLock, повторный Stop, зависший исполнитель) (R05.2–05.3), владение при восстановлении: идентичность процесса, варианты маркера, reaper (R06).
 
 ### R02/R03 · Координатор установки (2026-12-16)
 
@@ -226,4 +242,4 @@ go test -tags system -count=1 -timeout 5m -v -run '^TestHosted$' ./tests/system
 
 ## Точка возобновления
 
-R01 Windows DONE, R02/R03 координатор DONE (коммиты R01-windows, R02/R03). Далее: R04–R06 (состояние сеанса: TestAuditNoEndpoint/EngineExited/StopTimeout/Shutdown — четыре аудита-дефекта открыты) и omarchy.sh (R01, guest-проверка). Команда проверки: `go test -count=1 -run '^TestAudit' ./internal/daemon`.
+R01 Windows, R02/R03 координатор, R04/R05 сеанс — DONE (коммиты f2b39c8, ce1f308, e3e57cc, следующий). Все шесть аудита PASS. Далее: остаток R05 (cmd/bypass-manager/executor.go, Server.Stop детали), R06 (владение), omarchy.sh (R01, guest-проверка), R07/R08 (Windows helper/Wintun). Команда проверки: `go test -count=1 -run '^TestAudit' ./internal/daemon`.

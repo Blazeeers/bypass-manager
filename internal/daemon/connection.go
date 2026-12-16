@@ -197,7 +197,21 @@ func (s *Server) handleConnectionStop(params map[string]any) (map[string]any, *p
 		return nil, protocol.InternalError("запись остановки")
 	}
 	// QR07: остановка ждёт выхода собственного процесса исполнителя.
-	s.stopSessionExecutor()
+	// R05: неопределённый итог — stopping -> degraded; stopped и удаление
+	// маркера не публикуются, неопределённость передана контрактом.
+	if serr := s.stopSessionExecutor(); serr != nil {
+		degraded, derr := s.saveSessionTransition(SessionDegraded, ObsWorkerUnavailable)
+		if derr != nil {
+			return nil, protocol.NewError(protocol.KindOutcomeUnknown, "итог остановки требует сверки")
+		}
+		entry["status"] = "failed"
+		entry["result"] = map[string]any{
+			"operation_id": id, "status": SessionDegraded, "config_rev": degraded.Revision,
+			"generation": connGeneration(degraded), "reason": serr.Error(),
+		}
+		_ = s.journal.Append(entry)
+		return nil, protocol.NewError(protocol.KindOutcomeUnknown, "остановка: "+serr.Error())
+	}
 	saved, err := s.saveSessionTransition(SessionStopped, ObsClientStop)
 	if err != nil {
 		return nil, protocol.NewError(protocol.KindOutcomeUnknown, "итог остановки требует сверки")
@@ -250,8 +264,21 @@ func (s *Server) handleConnectionRestart(params map[string]any) (map[string]any,
 	}
 	before := s.workerGen.Load()
 	// QR07: прежнее поколение исполнителя выходит до запуска нового —
-	// два активных поколения не допускаются.
-	s.stopSessionExecutor()
+	// два активных поколения не допускаются. R05: при неподтверждённом
+	// выходе первого новое поколение не запускается.
+	if serr := s.stopSessionExecutor(); serr != nil {
+		degraded, derr := s.saveSessionTransition(SessionDegraded, ObsWorkerUnavailable)
+		if derr != nil {
+			return nil, protocol.NewError(protocol.KindOutcomeUnknown, "итог перезапуска требует сверки")
+		}
+		entry["status"] = "failed"
+		entry["result"] = map[string]any{
+			"operation_id": id, "status": SessionDegraded, "config_rev": degraded.Revision,
+			"generation": connGeneration(degraded), "reason": serr.Error(),
+		}
+		_ = s.journal.Append(entry)
+		return nil, protocol.NewError(protocol.KindOutcomeUnknown, "перезапуск: прежний исполнитель не подтвердил выход: "+serr.Error())
+	}
 	if _, err := s.saveSessionStart(); err != nil {
 		return nil, protocol.InternalError("запись перезапуска")
 	}
@@ -355,8 +382,9 @@ func (s *Server) handlePanicDisableAll(params map[string]any) (map[string]any, *
 		}
 	}
 	// 1a. Собственный исполнитель сеанса: ждёт выхода процесса (QR07).
+	// R05: неопределённый исход — uncertain; маркер владельца сохранён.
 	if s.currentExecutor() != nil {
-		s.stopSessionExecutor()
+		_ = s.stopSessionExecutor()
 		if s.currentExecutor().Status().Running {
 			uncertain = append(uncertain, "session_executor")
 		} else {

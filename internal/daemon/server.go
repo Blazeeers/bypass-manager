@@ -523,6 +523,9 @@ func (s *Server) Stop() {
 				// Надзор завис — не держим остановку вечно.
 			}
 		}
+		// R05: собственный исполнитель сеанса гасится при остановке демона;
+		// при неподтверждённом выходе маркер владельца сохраняется.
+		_ = s.stopSessionExecutor()
 	})
 }
 
@@ -954,6 +957,19 @@ func (s *Server) handleHealth() (map[string]any, *protocol.Error) {
 		session = effectiveSession(st, workerReady)
 	}
 	sessionRunning := session["state"] == SessionRunning
+	// R04: утрата обязательного процесса видна клиенту — сеанс running при
+	// мёртвом исполнителе не подтверждается (деградация с причиной).
+	if sessionRunning {
+		if ex := s.currentExecutor(); ex != nil && !ex.Status().Running {
+			session = map[string]any{
+				"state":       SessionDegraded,
+				"generation":  session["generation"],
+				"observation": session["observation"],
+				"reason":      "исполнитель сеанса завершился: подтверждённого сеанса нет",
+			}
+			sessionRunning = false
+		}
+	}
 	status := "ok"
 	if !storageReady || !workerReady {
 		status = "degraded"
