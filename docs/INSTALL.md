@@ -11,6 +11,16 @@
 - Внешние сетевые компоненты (Xray, sing-box) — отдельный комплект клиента;
   ядро только генерирует конфигурацию (ADR-017) и не поставляет бинарники.
   Обезличенные образцы, версии и условия распространения запрашиваются у владельца.
+- Windows TUN (W2): `wintun.dll` (WireGuard LLC, Prebuilt Binaries License) — вход
+  сборки, в Git не коммитится (`bin/` игнорируется). Скачайте wintun 0.14.1
+  (`https://www.wintun.net/builds/wintun-0.14.1.zip`, sha256 zip
+  `07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51`), файл
+  `bin/amd64/wintun.dll` положите как `bin/wintun.dll`: `cmd/pack` на Windows кладёт
+  его в комплект рядом с бинарником хэлпера (загрузка — из каталога исполняемого
+  файла). Драйвер wintun должен быть в системе (его приносит Tailscale). Лицензия
+  (п.3.d) разрешает распространение вместе с ПО, использующим wintun только через
+  Permitted API (`wintun.h`); `LICENSE.txt` хранится в `third_party/wintun/` и
+  включается в комплект (`bin/wintun.LICENSE.txt`).
 
 ## Пакет и контрольные суммы
 
@@ -21,9 +31,10 @@ go build -trimpath -o bin/ ./cmd/...
 go run ./cmd/pack -src bin -out dist
 ```
 
-Артефакты в `dist/`: бинарники `bypass-manager`, `bypass-ctl`, `bypass-updater`,
-`manifest.json` (платформа, архитектура, версия, API/схемы, длина и sha256 каждого
-файла) и `checksums.txt` (sha256 на файл). Публичный релиз не создаётся — каталог
+Артефакты в `dist/`: бинарники `bypass-manager`, `bypass-ctl`, `bypass-updater`
+(на Windows также `bin/wintun.dll` и `bin/wintun.LICENSE.txt`), `manifest.json`
+(платформа, архитектура, версия, API/схемы, длина и sha256 каждого файла) и
+`checksums.txt` (sha256 на файл). Публичный релиз не создаётся — каталог
 назначения выбирает вызывающая сторона. Проверка пакета: `go run ./cmd/devcheck parity`
 (матрица) и сверка `checksums.txt` с `manifest.json`.
 
