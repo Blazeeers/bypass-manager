@@ -60,6 +60,42 @@ func BuildManifest(platform, arch, version, buildID string, apiVersions, schemaV
 // Encode — JSON манифеста (детерминированный порядок полей — struct tags).
 func (m Manifest) Encode() ([]byte, error) { return json.Marshal(m) }
 
+// WritePackage — артефакты выпуска (QR16): файлы комплекта, манифест
+// (manifest.json) и контрольные суммы (checksums.txt, sha256 на файл) в
+// outDir. Платформа/архитектура — текущие (пакет для ОС сборки). Публичный
+// релиз не создаётся: вызывающий решает, куда класть артефакты.
+func WritePackage(outDir, version, buildID string, files map[string][]byte) (Manifest, error) {
+	m := BuildManifest(runtime.GOOS, runtime.GOARCH, version, buildID,
+		[]int{1}, []int{1}, files)
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		return m, err
+	}
+	for _, entry := range m.Files {
+		full := filepath.Join(outDir, filepath.FromSlash(entry.Path))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			return m, err
+		}
+		if err := os.WriteFile(full, files[entry.Path], 0o755); err != nil {
+			return m, err
+		}
+	}
+	raw, err := m.Encode()
+	if err != nil {
+		return m, err
+	}
+	if err := os.WriteFile(filepath.Join(outDir, "manifest.json"), raw, 0o644); err != nil {
+		return m, err
+	}
+	var sums string
+	for _, entry := range m.Files {
+		sums += fmt.Sprintf("%s  %s\n", entry.SHA256, entry.Path)
+	}
+	if err := os.WriteFile(filepath.Join(outDir, "checksums.txt"), []byte(sums), 0o644); err != nil {
+		return m, err
+	}
+	return m, nil
+}
+
 // Decode — разбор манифеста.
 func Decode(raw []byte) (Manifest, error) {
 	var m Manifest
