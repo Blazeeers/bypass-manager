@@ -711,7 +711,9 @@
       },
       "errors": [
         "FEATURE_UNAVAILABLE",
-        "PERMISSION_DENIED"
+        "PERMISSION_DENIED",
+        "INTERNAL_ERROR",
+        "OUTCOME_UNKNOWN"
       ],
       "masking": []
     },
