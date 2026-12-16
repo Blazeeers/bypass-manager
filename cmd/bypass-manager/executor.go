@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -24,10 +25,12 @@ import (
 // ролью engine (путь — сам бинарник, не из запроса), подтверждает Ready
 // кадром с проверкой версии, останавливает ждя выхода процесса.
 type processExecutor struct {
-	mu     sync.Mutex
-	cmd    *exec.Cmd
-	done   chan struct{}
-	status daemon.ExecutorStatus
+	components string
+	external   *externalSession
+	mu         sync.Mutex
+	cmd        *exec.Cmd
+	done       chan struct{}
+	status     daemon.ExecutorStatus
 }
 
 func newProcessExecutor() *processExecutor {
@@ -40,8 +43,27 @@ func newProcessExecutor() *processExecutor {
 func (e *processExecutor) Start(ctx context.Context, cand daemon.ExecutorCandidate) (daemon.ExecutorStatus, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if e.external != nil {
+		select {
+		case <-e.external.finished:
+			if e.external.cleanupErr != nil {
+				return e.external.health(), e.external.cleanupErr
+			}
+			e.external = nil
+		default:
+			return e.external.health(), errors.New("предыдущий внешний сеанс ещё активен")
+		}
+	}
 	if e.cmd != nil {
 		return e.status, errors.New("исполнитель уже запущен")
+	}
+	if alias, ok := strings.CutPrefix(cand.UpstreamAddr, "external:"); ok {
+		ext, err := startExternal(ctx, e.components, alias, cand.Generation)
+		if err != nil {
+			return daemon.ExecutorStatus{}, err
+		}
+		e.external = ext
+		return ext.health(), nil
 	}
 	bin, err := os.Executable()
 	if err != nil {
@@ -158,6 +180,17 @@ func (e *processExecutor) monitorPath(cmd *exec.Cmd, done <-chan struct{}, addr 
 // Stop ждёт выхода собственного процесса исполнителя в пределах контекста.
 func (e *processExecutor) Stop(ctx context.Context) (daemon.ExecutorStatus, error) {
 	e.mu.Lock()
+	if ext := e.external; ext != nil {
+		e.mu.Unlock()
+		err := ext.stop(ctx)
+		e.mu.Lock()
+		if err == nil && e.external == ext {
+			e.external = nil
+			e.status = daemon.ExecutorStatus{}
+		}
+		e.mu.Unlock()
+		return ext.health(), err
+	}
 	cmd := e.cmd
 	done := e.done
 	e.mu.Unlock()
@@ -189,6 +222,9 @@ func (e *processExecutor) Stop(ctx context.Context) (daemon.ExecutorStatus, erro
 func (e *processExecutor) Status() daemon.ExecutorStatus {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if e.external != nil {
+		return e.external.health()
+	}
 	return e.status
 }
 

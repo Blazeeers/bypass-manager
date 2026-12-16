@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
+	"time"
 
 	"github.com/Blazeeers/bypass-manager/internal/protocol"
 )
@@ -32,6 +34,8 @@ type ExecutorCandidate struct {
 // ExecutorStatus — наблюдаемый статус исполнителя: запуск, поколение,
 // выбранный адрес, PID процесса и причина отказа/деградации.
 type ExecutorStatus struct {
+	Engine     string
+	TUN        bool
 	Path       string // verified, unavailable or empty when no HTTP probe exists
 	Running    bool
 	Generation int64
@@ -172,7 +176,11 @@ func (s *Server) confirmSessionExecutor() *protocol.Error {
 	if terr != nil {
 		return protocol.NewError(protocol.KindOutcomeUnknown, "токен сеанса не сгенерирован")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), sessionConfirmTimeout)
+	budget := sessionConfirmTimeout
+	if strings.HasPrefix(upstream, "external:") {
+		budget = 100 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), budget)
 	defer cancel()
 	est, serr := ex.Start(ctx, ExecutorCandidate{
 		Generation: int64(gen), ListenAddr: "127.0.0.1:0", UpstreamAddr: upstream, Token: token,
@@ -200,12 +208,19 @@ func (s *Server) stopSessionExecutor() error {
 	if ex == nil {
 		return nil
 	}
-	if !ex.Status().Running {
+	if !ex.Status().Running && ex.Status().Engine == "" {
 		return nil // уже завершившийся процесс: повтор идемпотентен
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), sessionConfirmTimeout)
+	budget := sessionConfirmTimeout
+	if ex.Status().TUN {
+		budget = 35 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), budget)
 	defer cancel()
 	_, serr := ex.Stop(ctx)
+	if serr != nil && ex.Status().Engine != "" {
+		return serr
+	}
 	if ex.Status().Running {
 		if serr != nil {
 			return fmt.Errorf("исполнитель не вышел после остановки: %v", serr)
@@ -226,6 +241,11 @@ func executorHealth(e SessionExecutor, sessionRunning bool) map[string]any {
 		return out
 	}
 	st := e.Status()
+	if st.Engine != "" {
+		out["engine"] = st.Engine
+		out["protocol"] = "socks5"
+		out["tun"] = st.TUN
+	}
 	if st.Path != "" {
 		out["path"] = st.Path
 	}

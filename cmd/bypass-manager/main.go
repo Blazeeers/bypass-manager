@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 
 	"github.com/Blazeeers/bypass-manager/internal/buildinfo"
 	"github.com/Blazeeers/bypass-manager/internal/daemon"
@@ -21,7 +22,7 @@ const usageText = `bypass-manager — ядро на Go (сборка разра�
 Команды:
   version                     версия и сведения о сборке
   help                        эта справка
-  serve -data-dir <каталог>   запустить демон (JSON-RPC API v1)
+  serve -data-dir <каталог> [-components <каталог>]   запустить демон (JSON-RPC API v1)
   worker                      внутренняя роль: дочерний процесс диагностики
                               (запускается демоном, не для ручного вызова)
   engine                      внутренняя роль: исполнитель сеанса
@@ -42,6 +43,7 @@ func main() {
 func runServe(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	components := fs.String("components", "", "каталог внешних движков и nodes.json")
 	dataDir := fs.String("data-dir", "", "каталог данных профиля (обязательно)")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -57,6 +59,14 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 	// W2: elevated-исполнитель (делегирование помощнику через UAC) — только
 	// Windows; на других ОС nil → system.elevated возвращает FEATURE_UNAVAILABLE.
 	exec := newProcessExecutor()
+	if *components != "" {
+		dir, err := filepath.Abs(*components)
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return 2
+		}
+		exec.components = dir
+	}
 	elevated, release := elevatedOpExecutor()
 	if err := daemon.RunWithExecutor(*dataDir, log, platformProbe(), exec, executorReaper(*dataDir, exec.liveChild), elevated, release); err != nil {
 		fmt.Fprintln(stderr, "bypass-manager serve:", err)

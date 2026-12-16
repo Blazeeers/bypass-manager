@@ -614,7 +614,7 @@ func runConnectionControl(args []string, method, name string, stdout, stderr io.
 	dataDir := fs.String("data-dir", "", "каталог данных профиля (обязательно)")
 	expectedRev := fs.Int("expected-rev", -1, "ожидаемая ревизия конфигурации (обязательно)")
 	opID := fs.String("operation-id", "", "ключ операции (обязательно)")
-	timeout := fs.Duration("timeout", 15*time.Second, "предел на чтение/запись")
+	timeout := fs.Duration("timeout", 120*time.Second, "предел на чтение/запись")
 	if err := fs.Parse(args); err != nil {
 		return exitArgs
 	}

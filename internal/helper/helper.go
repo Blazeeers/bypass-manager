@@ -36,9 +36,11 @@ type Backend interface {
 
 // Request — запрос операции (кадр stdin хэлпера).
 type Request struct {
-	Type string `json:"type"`
-	Name string `json:"name,omitempty"`
-	V    int    `json:"v,omitempty"`
+	Target string `json:"target,omitempty"`
+	Port   int    `json:"port,omitempty"`
+	Type   string `json:"type"`
+	Name   string `json:"name,omitempty"`
+	V      int    `json:"v,omitempty"`
 }
 
 // Result — результат операции (кадр stdout хэлпера).
@@ -57,7 +59,21 @@ func Execute(b Backend, req Request) Result {
 	switch req.Type {
 	case OpTUNCreate:
 		res.OK = true
-		if err := b.TUNCreate(req.Name); err != nil {
+		var err error
+		if req.Target != "" || req.Port != 0 {
+			bridge, ok := b.(interface {
+				StartBridge(string, string, int) error
+			})
+			if !ok {
+				res.OK = false
+				res.Error = "TUN bridge unavailable"
+				return res
+			}
+			err = bridge.StartBridge(req.Name, req.Target, req.Port)
+		} else {
+			err = b.TUNCreate(req.Name)
+		}
+		if err != nil {
 			res.OK, res.Error = false, err.Error()
 		}
 	case OpTUNRemove:

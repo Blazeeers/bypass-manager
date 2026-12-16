@@ -10,13 +10,14 @@ import (
 // (UAC), поэтому операции SCM выполняются напрямую. TUN-адаптер — wintun-бэкенд
 // (wintun.dll из каталога бинарника; DLL нет — честный отказ, без ложного успеха).
 type helperBackend struct {
-	tun wintunBackend
+	tun    wintunBackend
+	bridge *bridge
 }
 
 // NewHelperBackend — бэкенд хэлпера для роли helper (доверенный бинарник).
 // wintun.dll загружается из каталога бинарника; отсутствие — честный отказ TUN.
 func NewHelperBackend() helperBackend {
-	return helperBackend{tun: loadWintunExeDir()}
+	return helperBackend{tun: loadWintunExeDir(), bridge: &bridge{}}
 }
 
 // newHelperBackendWithTUN — бэкенд хэлпера с заданным wintun-бэкендом (тесты).
@@ -48,6 +49,9 @@ func (b helperBackend) TUNCreate(name string) error {
 // удерживаемого дескриптора владельца (удаляет этот адаптер; общий драйвер
 // WintunDeleteDriver не используется — чужие TUN не затрагиваются).
 func (b helperBackend) TUNRemove(name string) error {
+	if b.bridge != nil && b.bridge.name == name && b.bridge.child != nil {
+		return b.bridge.close()
+	}
 	return b.tun.RemoveTUNAdapter(name)
 }
 
@@ -82,6 +86,7 @@ func (helperBackend) ServiceControl(name, cmd string) error {
 
 // Close also runs on EOF when the daemon exits unexpectedly.
 func (b helperBackend) Close() {
+	_ = b.bridge.close()
 	if b.tun.owner != nil && b.tun.close != nil {
 		b.tun.owner.forceRelease(b.tun.close)
 	}

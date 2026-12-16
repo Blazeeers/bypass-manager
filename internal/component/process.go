@@ -1,0 +1,113 @@
+// Package component starts only known, pinned components. The daemon passes
+// configuration on stdin. The elevated bridge never reads node files.
+package component
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"time"
+)
+
+// Official release binaries, amd64. Verify the archive separately on install.
+var digests = map[string]string{
+	"xray":         "e87bce586acdb9136aa5b1f1d9c8db9f1ea1d145b6d86368c7f6f662f9f6a66d",
+	"xray.exe":     "1ca7a2cf61ba2c5d20b21a80d405b57933939751081cb289f07bd8ddf7cc3185",
+	"sing-box":     "82b7f19e7e5b381d317d4396c1e5d7849ac123ba2719ca4feb9cf1a627befc0f",
+	"sing-box.exe": "3b05bed4dcbfcaf2cea3de786486d8bcc0354582b104a31db67c3a7c27ff9b2c",
+}
+
+type Child struct {
+	cmd  *exec.Cmd
+	Done chan struct{}
+}
+
+func Start(dir, engine string, config any) (*Child, error) {
+	if runtime.GOARCH != "amd64" || !filepath.IsAbs(dir) || (engine != "xray" && engine != "sing-box") {
+		return nil, errors.New("unsupported component or directory")
+	}
+	file := engine
+	if runtime.GOOS == "windows" {
+		file += ".exe"
+	}
+	path := filepath.Join(dir, file)
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s missing or not a regular file", file)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return nil, err
+	}
+	if fmt.Sprintf("%x", h.Sum(nil)) != digests[file] {
+		return nil, fmt.Errorf("%s: SHA-256 mismatch", file)
+	}
+	payload, err := json.Marshal(config)
+	if err != nil {
+		return nil, err
+	}
+	input := "stdin"
+	if engine == "xray" {
+		input = "stdin:"
+	}
+	cmd := exec.Command(path, "run", "-c", input)
+	cmd.Dir = dir
+	// Never inherit proxy, optional config, or plugin settings from the parent.
+	cmd.Env = []string{}
+	if runtime.GOOS == "windows" {
+		for _, k := range []string{"SystemRoot", "WINDIR", "TEMP", "TMP"} {
+			cmd.Env = append(cmd.Env, k+"="+os.Getenv(k))
+		}
+	}
+	pipe, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	defer pipe.Close()
+	release, err := startBound(cmd)
+	if err != nil {
+		return nil, err
+	}
+	c := &Child{cmd: cmd, Done: make(chan struct{})}
+	go func() { _ = cmd.Wait(); release(); close(c.Done) }()
+	if _, err := pipe.Write(payload); err != nil {
+		_ = c.Stop()
+		return nil, errors.New("component configuration rejected")
+	}
+	return c, nil
+}
+
+func (c *Child) PID() int { return c.cmd.Process.Pid }
+func (c *Child) Alive() bool {
+	select {
+	case <-c.Done:
+		return false
+	default:
+		return true
+	}
+}
+func (c *Child) Stop() error {
+	if !c.Alive() {
+		return nil
+	}
+	if err := c.cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+		return err
+	}
+	select {
+	case <-c.Done:
+		return nil
+	case <-time.After(3 * time.Second):
+		return errors.New("component exit not confirmed")
+	}
+}
