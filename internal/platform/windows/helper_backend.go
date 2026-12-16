@@ -44,8 +44,9 @@ func (b helperBackend) TUNCreate(name string) error {
 	return b.tun.CreateTUNAdapter(name)
 }
 
-// TUNRemove — удаление TUN-адаптера: честный отказ (в API wintun нет удаления
-// одного адаптера; удаление устройства — высокий риск, исключён владельцем).
+// TUNRemove — подтверждённая остановка TUN-адаптера (R08): ровно одно закрытие
+// удерживаемого дескриптора владельца (удаляет этот адаптер; общий драйвер
+// WintunDeleteDriver не используется — чужие TUN не затрагиваются).
 func (b helperBackend) TUNRemove(name string) error {
 	return b.tun.RemoveTUNAdapter(name)
 }

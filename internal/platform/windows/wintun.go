@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"unsafe"
 )
@@ -38,6 +39,58 @@ var errWintunMissing = errors.New("wintun.dll недоступен: TUN-адап
 type wintunBackend struct {
 	create func(name, tunnelType string) (uintptr, error)
 	close  func(handle uintptr)
+	owner  *tunRegistry
+}
+
+// tunRegistry — владелец TUN-ресурса (R08): дескриптор создателя удерживается
+// до подтверждённой остановки. Закрытие дескриптора удаляет созданный адаптер
+// (wintun.h 0.14.1, WINTUN_CLOSE_ADAPTER_FUNC), поэтому раннее закрытие —
+// дефект: адаптер не доживает до конца сеанса. При выходе процесса-владельца
+// ОС закрывает дескриптор — адаптер возвращается автоматически (ограниченное
+// восстановление без привилегированного процесса без механизма завершения).
+type tunRegistry struct {
+	mu      sync.Mutex
+	handles map[string]uintptr
+}
+
+func newTUNRegistry() *tunRegistry { return &tunRegistry{handles: map[string]uintptr{}} }
+
+func (r *tunRegistry) set(name string, h uintptr) {
+	r.mu.Lock()
+	r.handles[name] = h
+	r.mu.Unlock()
+}
+
+// take — забрать дескриптор владельца (подтверждённая остановка); повторный
+// вызов для того же имени дескриптор не возвращает (закрытие не повторяется).
+func (r *tunRegistry) take(name string) (uintptr, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	h, ok := r.handles[name]
+	if ok {
+		delete(r.handles, name)
+	}
+	return h, ok
+}
+
+func (r *tunRegistry) held(name string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	_, ok := r.handles[name]
+	return ok
+}
+
+// forceRelease — симуляция преждевременного выхода владельца (тесты): все
+// удерживаемые дескрипторы закрываются ровно по одному разу.
+func (r *tunRegistry) forceRelease(closeFn func(uintptr)) int {
+	r.mu.Lock()
+	hs := r.handles
+	r.handles = map[string]uintptr{}
+	r.mu.Unlock()
+	for _, h := range hs {
+		closeFn(h)
+	}
+	return len(hs)
 }
 
 // loadWintunExeDir загружает wintun.dll из каталога бинарника хэлпера
@@ -72,6 +125,7 @@ func loadWintun(path string) wintunBackend {
 		return wintunBackend{}
 	}
 	return wintunBackend{
+		owner: newTUNRegistry(),
 		create: func(name, tunnelType string) (uintptr, error) {
 			np, err := syscall.UTF16PtrFromString(name)
 			if err != nil {
@@ -96,8 +150,9 @@ func loadWintun(path string) wintunBackend {
 
 // CreateTUNAdapter создаёт TUN-адаптер wintun с именем name. Имя должно содержать
 // маркер владельца "bypass-tun" (isOurTUN) — посторонние имена не создаём. Тип
-// туннеля — wintunTunnelType. После создания закрываем наш дескриптор (адаптер
-// остаётся устройством). Ошибка — если адаптер не создан (без ложного успеха).
+// туннеля — wintunTunnelType. R08: дескриптор создателя удерживается владельцем
+// до подтверждённой остановки (раннее закрытие удалило бы адаптер). Ошибка —
+// если адаптер не создан (без ложного успеха); при ошибке удерживать нечего.
 func (w wintunBackend) CreateTUNAdapter(name string) error {
 	if !isOurTUN(name) {
 		return fmt.Errorf("создание TUN: имя %q без маркера владельца %q — отказ", name, tunOwnerMarker)
@@ -109,19 +164,29 @@ func (w wintunBackend) CreateTUNAdapter(name string) error {
 	if err != nil {
 		return err
 	}
-	if w.close != nil {
-		w.close(h)
+	if w.owner == nil {
+		return errors.New("создание TUN: реестр владельца не подключён")
 	}
+	w.owner.set(name, h)
 	return nil
 }
 
-// RemoveTUNAdapter — честный отказ: в публичном API wintun нет удаления одного
-// адаптера (только WintunDeleteDriver — удаление всего драйвера, что задело бы
-// чужие TUN, например рабочий Tailscale, и является высоким риском, исключённым
-// владельцем). Удаление устройства — отдельное решение владельца.
+// RemoveTUNAdapter — подтверждённая остановка: ровно одно закрытие удерживаемого
+// дескриптора (удаляет этот адаптер; WintunDeleteDriver не используется — он
+// задел бы чужие TUN). Повторный вызов для того же имени закрытие не повторяет.
 func (w wintunBackend) RemoveTUNAdapter(name string) error {
 	if !isOurTUN(name) {
 		return fmt.Errorf("удаление TUN: имя %q без маркера владельца %q — отказ", name, tunOwnerMarker)
 	}
-	return errors.New("удаление TUN-адаптера wintun недоступно: в API wintun нет удаления одного адаптера; удаление устройства — высокий риск (исключён владельцем)")
+	if w.owner == nil {
+		return errors.New("удаление TUN: реестр владельца не подключён")
+	}
+	h, ok := w.owner.take(name)
+	if !ok {
+		return fmt.Errorf("удаление TUN: адаптер %q не удерживается владельцем (уже возвращён или не создавался)", name)
+	}
+	if w.close != nil {
+		w.close(h)
+	}
+	return nil
 }
