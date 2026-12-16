@@ -45,7 +45,8 @@ TestLive (`81b694d`) — выводы TestLive переносимы на кан�
 | W1 (прокси/PAC/автозапуск) | `5001626` | продуктовый путь: автозапуск apply→verify→restore чистый; чужой прокси владельца защищён (Foreign, не тронут); TUN — отказ сессии | реестр чист (прокси нетронут, метки/автозапуска нет) | `go test -tags w1live ./internal/platform/windows`; независимая проверка reg query |
 | W2 (A) Service-порт + TUN-интерфейс | `363be06` | Windows Service-порт (ServiceState read-only syscall; ServiceControl elevated — отказ без помощника); офлайн-тест TestServicePortPrivileges | — | CI green на 363be06 |
 | W2 (B) read-only inspect W2-ресурсов | `363be06` | **Найдён активный Tailscale TUN-адаптер (рабочее подключение — не тронут)**; служба bypass-manager не установлена; прокси владельца активен (не тронут) | — | read-only запросы на ПК |
-| **W2 (C) elevated-исполнение (TUN/служба)** | — | **BLOCKED**: (1) нет механизма повышения (helper/UAC) в кодовой базе; (2) риск для рабочего Tailscale TUN (план: не отключать рабочие подключения); (3) соотнесение имён TUN в адаптере матчит "tun" в "Tunnel" (ложное срабатывание на Tailscale) — требует ownership-соотнесения до исполнения | — | требует владельца (helper + подтверждение) |
+| W2 TUN ownership-соотнесение | `601dab2` | соотнесение по маркеру "bypass-tun" вместо общего "tun" — чужие рабочие TUN (Tailscale Tunnel) не ложное срабатывание и не удаляются; тест TestTUNOwnershipNoFalsePositive | — | CI green на 601dab2 |
+| **W2 (C) elevated-исполнение (TUN/служба)** | — | **BLOCKED**: нет механизма повышения (helper/UAC) в кодовой базе (демон непривилегирован). Риск для Tailscale снят (наши TUN-операции трогают только "bypass-tun"). Высокий риск (маршруты/DNS/драйверы/перезагрузка) не выполнялся (решение владельца) | — | требует helper/UAC + явного подтверждения каждой elevated-операции |
 
 ### Omarchy QEMU (существующий стенд `D:\bypass-vm-stand`, live ISO)
 
