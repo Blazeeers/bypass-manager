@@ -269,7 +269,8 @@ func cmdInstallReal(j *install.Journal, kitDir, candidateDir, backupDir, install
 			return 0
 		}
 	}
-	hashes, rerr := kit.Replace(kitDir, candidateDir, backupDir, runtime.GOOS)
+	hashes, rerr := kit.NewCoordinator(filepath.Dir(backupDir), runtime.GOOS).
+		Install(installID, "", "", kitDir, candidateDir)
 	if rerr != nil {
 		fmt.Fprintln(stderr, "bypass-updater: замена комплекта:", rerr)
 		return 1
@@ -309,7 +310,7 @@ func cmdRollbackReal(j *install.Journal, kitDir, backupDir, installID string, st
 		fmt.Fprintf(stderr, "bypass-updater: установка %s не найдена в журнале\n", installID)
 		return 1
 	}
-	if rerr := kit.Rollback(kitDir, backupDir, runtime.GOOS); rerr != nil {
+	if rerr := kit.NewCoordinator(filepath.Dir(backupDir), runtime.GOOS).Rollback(installID, kitDir); rerr != nil {
 		fmt.Fprintln(stderr, "bypass-updater: возврат комплекта:", rerr)
 		return 1
 	}

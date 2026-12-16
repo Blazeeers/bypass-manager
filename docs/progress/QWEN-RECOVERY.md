@@ -173,6 +173,22 @@ go test -tags system -count=1 -timeout 5m -v -run '^TestHosted$' ./tests/system
 |---|---|---|---|
 | 2026-12-16 | R00 | Синхронизация: HEAD=20474fe=origin/Go-migration; ancestry OK; untracked владельца сохранены | коммит R00 |
 | 2026-12-16 | R01 | Windows-часть: windows.ps1 переработан (backend-абстракция, независимый сторож, живой сервис прокси, защита чужого прокси); selftest зелёный на временном backend | см. ниже |
+| 2026-12-16 | R02/R03 | Координатор транзакций комплекта (kit.Coordinator): единый путь IPC+CLI; TestAuditRollback repeat/partial/permissions — PASS | см. ниже |
+
+### R02/R03 · Координатор установки (2026-12-16)
+
+Дефекты на базе: повтор install перетирал резерв (rollback возвращал B); частичный rollback заменял файлы до проверки резерва.
+
+Исправление — `internal/update/kit/transaction.go` (kit.Coordinator):
+
+- Единый координатор для IPC демона (`updater_kit.go`) и CLI (`cmdInstallReal`/`cmdRollbackReal`); один писатель на каталог updates (блокировка ProfileLock).
+- Журнал намерения до эффекта (`updates/transaction.jsonl`: op_id, отпечаток намерения, плановые хэши резерва); повтор того же operation_id с тем же намерением — сохранённый результат без копирования; другое намерение — ErrOperationConflict → OPERATION_CONFLICT; незавершённая операция — сверка диска с журналом (доведение или явный OUTCOME_UNKNOWN).
+- Rollback: проверка состава и хэшей резерва по журналу до переключения (неполный резерв — отказ, комплект не тронут); замена с последующей сверкой хэшей; копирование с сохранение прав (permissions-случай на Linux).
+- expected_active_version сверяется с манифестом комплекта (если есть); кандидат проверяется на полноту и хэши до первой записи.
+
+Тесты: TestCoordinator{RepeatReturnsSavedResult,IntentConflict,ReconcileIncomplete,RollbackRefusesIncompleteBackup,PreservesExecMode(Linux)}, TestUpdaterInstallIntentConflictIPC; TestAuditRollback repeat/partial/permissions PASS ×3; ./internal/update/... и cmd/bypass-updater ok; ./... — ok, кроме четырёх аудита-дефектов R04–R06 (не тронуты); devcheck arch/contracts/parity/smoke pass.
+
+Остаётся объём R03 (отмечено честно): привязка установки к зарегистрированному расположению, версионная раскладка/независимый процесс переключения на Windows, полная интеграция проверки доверия в IPC-путь, A→B→A с настоящими бинарниками и отрицательными кандидатами на стенде.
 
 ### R00 · Результаты прогона (до правок)
 
@@ -210,4 +226,4 @@ go test -tags system -count=1 -timeout 5m -v -run '^TestHosted$' ./tests/system
 
 ## Точка возобновления
 
-R01 Windows DONE (коммит R01-windows). Далее: omarchy.sh (R01, guest-проверка) и R02/R03 (резерв и транзакция установки, пути `internal/daemon/updater_kit.go`, `internal/update/*`, `cmd/bypass-updater/main.go`). Команда проверки: `go test -count=1 -run '^TestAudit' ./internal/daemon`.
+R01 Windows DONE, R02/R03 координатор DONE (коммиты R01-windows, R02/R03). Далее: R04–R06 (состояние сеанса: TestAuditNoEndpoint/EngineExited/StopTimeout/Shutdown — четыре аудита-дефекта открыты) и omarchy.sh (R01, guest-проверка). Команда проверки: `go test -count=1 -run '^TestAudit' ./internal/daemon`.

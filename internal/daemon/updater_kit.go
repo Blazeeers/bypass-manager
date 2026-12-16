@@ -1,7 +1,7 @@
 package daemon
 
 import (
-	"fmt"
+	"errors"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -10,12 +10,13 @@ import (
 	"github.com/Blazeeers/bypass-manager/internal/update/kit"
 )
 
-// QR17/фаза H: IPC-связка updater.install/rollback с kit-адаптером реальной
-// смены бинарников. kit_dir/candidate_dir задаёт доверенный локальный оператор
+// QR17/фаза H + R02/R03: IPC-связка updater.install/rollback через единый
+// координатор комплекта (kit.Coordinator) — тот же путь, что и у CLI
+// обновлятора. kit_dir/candidate_dir задаёт доверенный локальный оператор
 // (установщик), не GUI-клиент; пути проверяются на локальность (без выхода
 // через ..). Quiesce: вызывающий обязан остановить демон и обновлятор до
-// замены — на Windows перезапись запущенного бинарника невозможна, kit.Replace
-// при блокировке откатится и вернет ошибку (без ложного успеха).
+// замены — на Windows перезапись запущенного бинарника невозможна, замена
+// при блокировке откатится и вернёт ошибку (без ложного успеха).
 
 // localDir проверяет каталог на локальность (без path traversal): сырой путь
 // не должен содержать .. (выход за каталог); результат — чистый локальный путь.
@@ -35,6 +36,25 @@ func localDir(p string) (string, *protocol.Error) {
 	return clean, nil
 }
 
+// kitCoordinator — координатор транзакций комплекта в каталоге updates.
+func (s *Server) kitCoordinator() *kit.Coordinator {
+	return kit.NewCoordinator(filepath.Join(s.dataDir, "updates"), runtime.GOOS)
+}
+
+// kitError — маппинг типизированных причин координатора в коды контракта.
+func kitError(context string, err error) *protocol.Error {
+	switch {
+	case errors.Is(err, kit.ErrOperationConflict):
+		return protocol.NewError(protocol.KindOperationConflict, context+": "+err.Error())
+	case errors.Is(err, kit.ErrBusy):
+		return protocol.NewError(protocol.KindBusy, context+": "+err.Error())
+	case errors.Is(err, kit.ErrOutcomeUnknown):
+		return protocol.NewError(protocol.KindOutcomeUnknown, context+": "+err.Error())
+	default:
+		return protocol.NewError(protocol.KindVerifyFailed, context+": "+err.Error())
+	}
+}
+
 func (s *Server) handleUpdaterInstall(params map[string]any) (map[string]any, *protocol.Error) {
 	opID, _ := params["operation_id"].(string)
 	releaseID, _ := params["release_id"].(string)
@@ -52,12 +72,11 @@ func (s *Server) handleUpdaterInstall(params map[string]any) (map[string]any, *p
 	if perr != nil {
 		return nil, perr
 	}
-	backupDir := filepath.Join(s.dataDir, "updates", "backup")
-	hashes, rerr := kit.Replace(kitDir, candDir, backupDir, runtime.GOOS)
+	hashes, rerr := s.kitCoordinator().Install(opID, releaseID, version, kitDir, candDir)
 	if rerr != nil {
 		// Отказ замены (в т.ч. блокировка запущенного бинарника при отсутствии
-		// quiesce) — kit.Replace уже откатил резерв; ложного успеха нет.
-		return nil, protocol.NewError(protocol.KindVerifyFailed, "смена комплекта: "+rerr.Error())
+		// quiesce) — координатор уже вернул комплект из резерва; ложного успеха нет.
+		return nil, kitError("смена комплекта", rerr)
 	}
 	return map[string]any{
 		"operation_id": opID, "release_id": releaseID, "version": version,
@@ -75,9 +94,8 @@ func (s *Server) handleUpdaterRollback(params map[string]any) (map[string]any, *
 	if perr != nil {
 		return nil, perr
 	}
-	backupDir := filepath.Join(s.dataDir, "updates", "backup")
-	if rerr := kit.Rollback(kitDir, backupDir, runtime.GOOS); rerr != nil {
-		return nil, protocol.NewError(protocol.KindVerifyFailed, "возврат комплекта: "+fmt.Sprintf("%v", rerr))
+	if rerr := s.kitCoordinator().Rollback(opID, kitDir); rerr != nil {
+		return nil, kitError("возврат комплекта", rerr)
 	}
 	return map[string]any{"operation_id": opID, "rolled_back": true}, nil
 }
