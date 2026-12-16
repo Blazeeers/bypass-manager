@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -107,7 +108,24 @@ func (l lab) call(c *client.Client, m string, p object) object {
 
 // Read only the test daemon and its immediate children. No process names
 // or PID values supplied by the RPC service are used for process control.
+// observe повторяет замер на транзиентном состоянии: после restart/отказа
+// worker'а старый процесс может временно оставаться в списке дочерних
+// процессов демона; повтор ждёт его исчезновения.
 func observe(t *testing.T, pid int) (worker, rss, handles int) {
+	var lastErr error
+	for attempt := 0; attempt < 10; attempt++ {
+		w, r, h, err := observeOnce(pid)
+		if err == nil {
+			return w, r, h
+		}
+		lastErr = err
+		time.Sleep(200 * time.Millisecond)
+	}
+	t.Fatal(lastErr)
+	return 0, 0, 0
+}
+
+func observeOnce(pid int) (worker, rss, handles int, err error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
 	if runtime.GOOS == "windows" {
@@ -116,31 +134,31 @@ func observe(t *testing.T, pid int) (worker, rss, handles int) {
 		script := fmt.Sprintf("$ErrorActionPreference='Stop'; $p=Get-Process -Id %d; $w=@(Get-CimInstance Win32_Process -Filter 'ParentProcessId=%d' | Where-Object { $_.CommandLine -notmatch 'engine' }); if($w.Count -gt 1){exit 2}; $child=0; if($w.Count){$child=$w[0].ProcessId}; Write-Output \"$child $($p.WorkingSet64) $($p.HandleCount)\"", pid, pid)
 		out, err := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script).Output()
 		if err != nil {
-			t.Fatal(err)
+			return 0, 0, 0, err
 		}
 		if _, err = fmt.Sscan(string(out), &worker, &rss, &handles); err != nil {
-			t.Fatal(err)
+			return 0, 0, 0, err
 		}
-		return
+		return worker, rss, handles, nil
 	}
 	base := fmt.Sprintf("/proc/%d", pid)
 	entries, err := os.ReadDir(base + "/fd")
 	if err != nil {
-		t.Fatal(err)
+		return 0, 0, 0, err
 	}
 	handles = len(entries)
 	stats, err := os.ReadFile(base + "/statm")
 	if err != nil {
-		t.Fatal(err)
+		return 0, 0, 0, err
 	}
 	var pages int
 	if _, err = fmt.Sscan(string(stats), &pages, &rss); err != nil {
-		t.Fatal(err)
+		return 0, 0, 0, err
 	}
 	rss *= os.Getpagesize()
 	files, err := filepath.Glob("/proc/[0-9]*/stat")
 	if err != nil || len(files) == 0 {
-		t.Fatal("cannot read process tree")
+		return 0, 0, 0, errors.New("cannot read process tree")
 	}
 	for _, file := range files {
 		b, err := os.ReadFile(file)
@@ -161,14 +179,14 @@ func observe(t *testing.T, pid int) (worker, rss, handles int) {
 			continue
 		}
 		if worker != 0 {
-			t.Fatal("unexpected additional worker")
+			return 0, 0, 0, errors.New("unexpected additional worker")
 		}
 		worker, err = strconv.Atoi(filepath.Base(filepath.Dir(file)))
 		if err != nil {
-			t.Fatal(err)
+			return 0, 0, 0, err
 		}
 	}
-	return
+	return worker, rss, handles, nil
 }
 
 func TestHosted(t *testing.T) {
