@@ -200,6 +200,8 @@ p99=553.1µs, max=235.5ms (ориентир p95 ≤ 5ms выполнен; max �
 
 Остаётся R11: race — CI (локально CGO_ENABLED=0); Linux-длительный — решение владельца: ПРОПУСТИТЬ (16.12.2026); публикация/CI на SHA — разрешение владельца.
 
+**Публикация и CI (16.12.2026, разрешение владельца):** серия опубликована в `Go-migration` (20474fe..db5bbb9, без force). CI green на db5bbb9: Go CI (включая `go test -race -tags integration`) и Process tests (ubuntu + windows). Путь к зелёному CI: gofmt-переводы строк (339986d), fixture hosted-Lifecycle под R04 + observe без engine-детей (9df33ef), observe-retry на транзиентном состоянии (adab357), Load без skip на Windows (db5bbb9 — workflow требует PASS всех сценариев; на GH runner Load проходит и на базе; рост дескрипторов Load на локальном ПК специфичен для машины, проверено worktree-ом на базе).
+
 Решение владельца (16.12.2026): Linux-длительный прогон пропущен; постоянный Linux-диск на D не создавать. Попытка постоянной Omarchy-VM (диск 12G qcow2 на D) заблокирована: меню live-ISO Omarchy 4.6.1 не приняло ввод клавиш ни через monitor sendkey, ни через VNC RFB (space/return/стрелки/удержание); ctrl-alt-delete сработал — ввод на уровне VM жив, меню игнорирует прикладные клавиши. Артефакты VM удалены.
 
 ### R10 · Карта parity (2026-12-16)
@@ -343,6 +345,6 @@ engine (TestExecutorChainQR07) подтверждает только свою ц
 
 ## Точка возобновления
 
-R00–R10 закрыты; R11-частично: локальный набор зелёный + TestPerfQR15 PASS + SOAK 2h PASS (согласовано владельцем; run-id `soak-20261216-145405`, результаты в лаборатории вне репозитория); Linux-длительный пропущен решением владельца (16.12); R12-журналы обновлены. Остаток требует владельца/стендов: race — CI; W1/W2 и живой tun_create — согласие; публикация/CI на SHA — разрешение; итоговое решение QR17 — после полного набора. Коммиты: f2b39c8 … 369f4a9 (soak-инфраструктура), следующий (решение по Linux-долгому).
+R00–R11 закрыты (R11: локальный набор + 2h-soak + CI green на db5bbb9, включая race; Linux-длительный пропущен решением владельца); R12-журналы обновлены. Остаток требует владельца: W1/W2 и живой tun_create — согласие; итоговое решение QR17. Серия опубликована (20474fe..db5bbb9, без force). Коммиты: f2b39c8 … db5bbb9 + следующий (журнал).
 
 Команды проверки: `go test -count=1 -run '^TestAudit' ./internal/daemon`; `pwsh -File tools/lab/windows.ps1 selftest`; `bash tools/lab/omarchy.sh selftest`; `set BYPASS_SOAK_DURATION=2h && go test -tags soak -count=1 -timeout 150m -run TestSoakQR15 ./tests/system`.
