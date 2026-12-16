@@ -16,12 +16,14 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"time"
 
 	"github.com/Blazeeers/bypass-manager/internal/buildinfo"
 	"github.com/Blazeeers/bypass-manager/internal/daemon"
 	"github.com/Blazeeers/bypass-manager/internal/transport"
 	"github.com/Blazeeers/bypass-manager/internal/update/install"
+	"github.com/Blazeeers/bypass-manager/internal/update/kit"
 	"github.com/Blazeeers/bypass-manager/internal/update/verify"
 )
 
@@ -44,13 +46,18 @@ const usageText = `bypass-updater — независимый updater ядра (�
   serve -data-dir <каталог>                отдельный локальный API обновлений
   status [-simulate] -data-dir <каталог>               состояние установки (журнал фаз)
   install -data-dir <каталог> -install-id <id> -version <v>
-                                           только с -simulate, запись в тестовый журнал
+      -simulate                            изолированная запись в тестовый журнал
+      -kit-dir <каталог> -candidate-dir <каталог> -meta <путь>
+                                           фаза H: реальная смена бинарников
+                                           (демон остановлен; backup→switch→verify,
+                                           откат при сбое; метаданные проверены)
   rollback -data-dir <каталог> -install-id <id>
-                                           только с -simulate, проверка записи без отката
+      -simulate                            проверка записи без отката
+      -kit-dir <каталог>                   фаза H: возврат комплекта из резерва
 
 Коды выхода:
   0  успех
-  1  отказ установки (конфликт, блокировка)
+  1  отказ установки (конфликт, блокировка, смена комплекта)
   2  неверные аргументы
 `
 
@@ -97,6 +104,8 @@ func runCommand(name string, args []string, stdout, stderr io.Writer) int {
 	version := fs.String("version", "", "ожидаемая версия")
 	simulate := fs.Bool("simulate", false, "изолированная проверка журнала без установки")
 	metaPath := fs.String("meta", "", "путь к подписанным метаданным пакета (проверка до установки)")
+	kitDir := fs.String("kit-dir", "", "каталог установленного комплекта (фаза H, без -simulate)")
+	candidateDir := fs.String("candidate-dir", "", "каталог кандидата с новыми бинарниками (фаза H)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -111,8 +120,17 @@ func runCommand(name string, args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 		if !*simulate {
-			fmt.Fprintln(stderr, "смена бинарника не реализована, доступен только -simulate")
-			return 1
+			// Фаза H: реальная смена бинарников. Демон должен быть остановлен
+			// (quiesce) до switch — Windows блокирует файл запущенного бинарника;
+			// при активной блокировке замена откатится.
+			if *kitDir == "" {
+				fmt.Fprintln(stderr, "bypass-updater: без -simulate нужны -kit-dir (и для установки -candidate-dir, -meta)")
+				return 2
+			}
+			if name == "install" && (*candidateDir == "" || *metaPath == "") {
+				fmt.Fprintln(stderr, "bypass-updater: установка требует -candidate-dir и -meta (проверка доверия)")
+				return 2
+			}
 		}
 	}
 	// Проверка доверия до любых изменений (Q4-U02): отказ оставляет
@@ -139,13 +157,19 @@ func runCommand(name string, args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "bypass-updater: нужны -install-id и -version")
 			return 2
 		}
-		return cmdInstall(j, updDir, filepath.Join(updDir, "confirmations"), *installID, *version, stdout, stderr)
+		if *simulate {
+			return cmdInstall(j, updDir, filepath.Join(updDir, "confirmations"), *installID, *version, stdout, stderr)
+		}
+		return cmdInstallReal(j, *kitDir, *candidateDir, filepath.Join(updDir, "backup"), *installID, *version, stdout, stderr)
 	case "rollback":
 		if *installID == "" {
 			fmt.Fprintln(stderr, "bypass-updater: нужен -install-id")
 			return 2
 		}
-		return cmdRollback(j, updDir, *installID, stdout, stderr)
+		if *simulate {
+			return cmdRollback(j, updDir, *installID, stdout, stderr)
+		}
+		return cmdRollbackReal(j, *kitDir, filepath.Join(updDir, "backup"), *installID, stdout, stderr)
 	}
 	return 2
 }
@@ -212,6 +236,84 @@ func cmdInstall(j *install.Journal, updDir, dataDir, installID, version string, 
 		}
 	}
 	json.NewEncoder(stdout).Encode(map[string]any{"simulation": true, "install_id": installID, "phase": install.PhaseCommitted.String(), "version": version})
+	return 0
+}
+
+// cmdInstallReal — фаза H: реальная смена бинарников комплекта (kit.Replace:
+// backup→switch→verify с откатом) под блокировкой, идемпотентно по install_id,
+// с записью журнала. Демон должен быть остановлен (quiesce) до вызова.
+func cmdInstallReal(j *install.Journal, kitDir, candidateDir, backupDir, installID, version string, stdout, stderr io.Writer) int {
+	unlock, err := acquireLock(filepath.Dir(kitDir))
+	if err != nil {
+		fmt.Fprintln(stderr, "bypass-updater: установка уже выполняется (блокировка):", err)
+		return 1
+	}
+	defer unlock()
+	records, err := j.Read()
+	if err != nil {
+		fmt.Fprintln(stderr, "bypass-updater: журнал:", err)
+		return 1
+	}
+	for i := len(records) - 1; i >= 0; i-- {
+		rec := records[i]
+		if rec.InstallID == installID {
+			if rec.Version != version {
+				fmt.Fprintln(stderr, "конфликт версии")
+				return 1
+			}
+			fmt.Fprintf(stderr, "bypass-updater: установка %s уже в журнале (фаза %s)\n", installID, rec.Phase.String())
+			json.NewEncoder(stdout).Encode(map[string]any{"install_id": installID, "phase": rec.Phase.String(), "replayed": true, "version": rec.Version})
+			if rec.Phase != install.PhaseCommitted {
+				return 1
+			}
+			return 0
+		}
+	}
+	hashes, rerr := kit.Replace(kitDir, candidateDir, backupDir, runtime.GOOS)
+	if rerr != nil {
+		fmt.Fprintln(stderr, "bypass-updater: замена комплекта:", rerr)
+		return 1
+	}
+	tx := install.NewTransaction(installID, version, kitDir, j)
+	for _, phase := range install.SortedPhases() {
+		if err := tx.Advance(phase); err != nil {
+			fmt.Fprintln(stderr, "bypass-updater: установка:", err)
+			return 1
+		}
+	}
+	json.NewEncoder(stdout).Encode(map[string]any{"install_id": installID, "phase": install.PhaseCommitted.String(), "version": version, "hashes": hashes})
+	return 0
+}
+
+// cmdRollbackReal — фаза H: возврат комплекта из резерва (kit.Rollback).
+func cmdRollbackReal(j *install.Journal, kitDir, backupDir, installID string, stdout, stderr io.Writer) int {
+	unlock, err := acquireLock(filepath.Dir(kitDir))
+	if err != nil {
+		fmt.Fprintln(stderr, "bypass-updater: возврат уже выполняется (блокировка):", err)
+		return 1
+	}
+	defer unlock()
+	records, err := j.Read()
+	if err != nil {
+		fmt.Fprintln(stderr, "bypass-updater: журнал:", err)
+		return 1
+	}
+	found := false
+	for _, rec := range records {
+		if rec.InstallID == installID {
+			found = true
+			break
+		}
+	}
+	if !found {
+		fmt.Fprintf(stderr, "bypass-updater: установка %s не найдена в журнале\n", installID)
+		return 1
+	}
+	if rerr := kit.Rollback(kitDir, backupDir, runtime.GOOS); rerr != nil {
+		fmt.Fprintln(stderr, "bypass-updater: возврат комплекта:", rerr)
+		return 1
+	}
+	json.NewEncoder(stdout).Encode(map[string]any{"install_id": installID, "rolled_back": true})
 	return 0
 }
 

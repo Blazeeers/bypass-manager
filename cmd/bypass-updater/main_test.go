@@ -8,10 +8,12 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/Blazeeers/bypass-manager/internal/update/kit"
 	"github.com/Blazeeers/bypass-manager/internal/update/verify"
 )
 
@@ -188,11 +190,96 @@ func TestUpdaterInstallVerifyMeta(t *testing.T) {
 	}
 }
 
+// TestPhaseHInstallRollback — фаза H end-to-end: реальная смена бинарников
+// комплекта (cmdInstallReal: backup→switch→verify) и возврат (cmdRollbackReal)
+// на временном каталоге; A → B → A.
+func TestPhaseHInstallRollback(t *testing.T) {
+	suffix := kit.Suffix(runtime.GOOS)
+	kitDir := t.TempDir()
+	candDir := t.TempDir()
+	dataDir := t.TempDir()
+	writeBin := func(dir, name, content string) {
+		if err := os.WriteFile(filepath.Join(dir, name+suffix), []byte(content), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A: текущий комплект.
+	for _, name := range kit.Programs {
+		writeBin(kitDir, name, "old-"+name)
+	}
+	// B: кандидат.
+	for _, name := range kit.Programs {
+		writeBin(candDir, name, "new-"+name)
+	}
+	// Тестовая цепочка ключей + подписанные метаданные.
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootDir := filepath.Join(dataDir, "updates")
+	if err := os.MkdirAll(rootDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rootRaw, _ := json.Marshal(map[string]string{verify.KeyID(pub): base64.StdEncoding.EncodeToString(pub)})
+	if err := os.WriteFile(filepath.Join(rootDir, "root.json"), rootRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	md := verify.Metadata{
+		Version: "2.0.0", PayloadHash: "0000000000000000000000000000000000000000000000000000000000000000",
+		PayloadSize: 4, MinAPI: 1, Timestamp: time.Now().Unix(), Nonce: "nonce-h",
+		KeyID: verify.KeyID(pub), Files: []string{"bin/app"},
+	}
+	metaRaw, err := verify.Sign(priv, md)
+	if err != nil {
+		t.Fatal(err)
+	}
+	metaPath := filepath.Join(dataDir, "meta.json")
+	if err := os.WriteFile(metaPath, metaRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	readBin := func(dir, name string) string {
+		data, err := os.ReadFile(filepath.Join(dir, name+suffix))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	// Установка B (фаза H, не simulate).
+	var out, errb bytes.Buffer
+	code := run([]string{"install", "-data-dir", dataDir, "-install-id", "inst-h", "-version", "2.0.0",
+		"-kit-dir", kitDir, "-candidate-dir", candDir, "-meta", metaPath}, &out, &errb)
+	if code != 0 {
+		t.Fatalf("install (фаза H): код = %d, stderr = %s", code, errb.String())
+	}
+	if !strings.Contains(out.String(), `"phase":"committed"`) {
+		t.Fatalf("install = %s", out.String())
+	}
+	for _, name := range kit.Programs {
+		if got := readBin(kitDir, name); got != "new-"+name {
+			t.Errorf("комплект %s = %q, хотим new-%s", name, got, name)
+		}
+	}
+	// Возврат к A (фаза H).
+	out.Reset()
+	errb.Reset()
+	code = run([]string{"rollback", "-data-dir", dataDir, "-install-id", "inst-h", "-kit-dir", kitDir}, &out, &errb)
+	if code != 0 || !strings.Contains(out.String(), `"rolled_back":true`) {
+		t.Fatalf("rollback (фаза H): код = %d, out = %s, stderr = %s", code, out.String(), errb.String())
+	}
+	for _, name := range kit.Programs {
+		if got := readBin(kitDir, name); got != "old-"+name {
+			t.Errorf("после возврата %s = %q, хотим old-%s", name, got, name)
+		}
+	}
+}
+
 func TestNoFalseInstallation(t *testing.T) {
+	// Фаза H: install/rollback без -kit-dir — ошибка аргументов (код 2),
+	// без ложной установки и без изменений профиля.
 	d := t.TempDir()
 	for _, verb := range []string{"install", "rollback"} {
 		var out, err bytes.Buffer
-		if run([]string{verb, "-data-dir", d, "-install-id", "a", "-version", "1"}, &out, &err) != 1 || out.Len() != 0 {
+		if run([]string{verb, "-data-dir", d, "-install-id", "a", "-version", "1"}, &out, &err) != 2 || out.Len() != 0 {
 			t.Fatalf("unexpected success: %s", out.String())
 		}
 	}
