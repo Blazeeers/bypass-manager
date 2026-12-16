@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 )
 
@@ -66,6 +67,19 @@ func Decode(raw []byte) (Manifest, error) {
 		return Manifest{}, err
 	}
 	return m, nil
+}
+
+// CheckPlatform — платформа и архитектура пакета должны совпадать с ОС
+// установки (QR11): чужой пакет отвергается до записи. ValidateManifest
+// остаётся независимым от хоста (кросс-сборочные тесты).
+func CheckPlatform(m Manifest) error {
+	if m.Platform != runtime.GOOS {
+		return fmt.Errorf("платформа пакета %q не совпадает с %q", m.Platform, runtime.GOOS)
+	}
+	if m.Arch != runtime.GOARCH {
+		return fmt.Errorf("архитектура пакета %q не совпадает с %q", m.Arch, runtime.GOARCH)
+	}
+	return nil
 }
 
 // ValidateManifest — полнота манифеста (платформа, архитектура, версия,
