@@ -776,6 +776,14 @@
         "allow_interrupt": {
           "type": "boolean",
           "required": false
+        },
+        "kit_dir": {
+          "type": "string",
+          "required": true
+        },
+        "candidate_dir": {
+          "type": "string",
+          "required": true
         }
       },
       "errors": [
@@ -842,6 +850,10 @@
         "transaction_id": {
           "type": "string",
           "required": false
+        },
+        "kit_dir": {
+          "type": "string",
+          "required": true
         }
       },
       "errors": [

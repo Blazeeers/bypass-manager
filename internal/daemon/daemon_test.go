@@ -85,8 +85,9 @@ func TestCapabilitiesFor(t *testing.T) {
 	}
 }
 
-// Методы, требующие системных адаптеров (фаза обновления), отвечают
-// FEATURE_UNAVAILABLE. Управление сеансом подключено в Q4-H04/H05.
+// Фаза H: updater.install/rollback подключены к kit-адаптеру (больше не
+// FEATURE_UNAVAILABLE). Пустые параметры — валидация контракта (INVALID_PARAMS),
+// метод доступен. Управление сеансом подключено в Q4-H04/H05.
 func TestFeatureUnavailable(t *testing.T) {
 	s, err := NewServer(t.TempDir())
 	if err != nil {
@@ -94,8 +95,8 @@ func TestFeatureUnavailable(t *testing.T) {
 	}
 	for _, m := range []string{"updater.install", "updater.rollback"} {
 		_, perr := s.dispatch(m, map[string]any{})
-		if perr == nil || perr.Kind != protocol.KindFeatureUnavailable {
-			t.Errorf("%s = %v, хотим FEATURE_UNAVAILABLE", m, perr)
+		if perr == nil || perr.Kind != protocol.KindInvalidParams {
+			t.Errorf("%s с пустыми параметрами = %v, хотим INVALID_PARAMS (метод доступен)", m, perr)
 		}
 	}
 }

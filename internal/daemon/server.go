@@ -301,6 +301,10 @@ func (s *Server) handlerFor(name string) func(params map[string]any) (map[string
 		return s.handleUpdaterPolicyGet
 	case "updater.policy.set":
 		return s.handleUpdaterPolicySet
+	case "updater.install":
+		return s.handleUpdaterInstall
+	case "updater.rollback":
+		return s.handleUpdaterRollback
 	case "core.prepare_update":
 		return s.handlePrepareUpdate
 	case "core.abort_update":

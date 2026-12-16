@@ -126,9 +126,10 @@ func TestDaemonEndToEnd(t *testing.T) {
 	if perr == nil || perr.Kind != protocol.KindMethodNotFound {
 		t.Errorf("неизвестный метод: %v", perr)
 	}
-	// Метод без исполнителя (реальная подмена бинарников — фаза H/VM).
+	// Фаза H: updater.install подключён к kit-адаптеру — без параметров
+	// INVALID_PARAMS (метод доступен, не FEATURE_UNAVAILABLE).
 	_, perr = c.Call("updater.install", nil)
-	if perr == nil || perr.Kind != protocol.KindFeatureUnavailable {
+	if perr == nil || perr.Kind != protocol.KindInvalidParams {
 		t.Errorf("updater.install: %v", perr)
 	}
 	// Управление сеансом подключено (Q4-H04): без параметров — INVALID_PARAMS.

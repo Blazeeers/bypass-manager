@@ -32,7 +32,7 @@ JSON. Источник истины — [contracts/ipc/v1/](../contracts/ipc/v1/
 
 ## Доступность в Go
 
-Демон встраивает схемы 34 методов из contracts/ipc/v1/registry.json. Go встраивает этот файл при сборке через `go:embed`. Для проверки выполните `go test ./internal/daemon -run TestContractV1`. Исполняются тридцать два метода. `updater.install`/`updater.rollback` (реальная подмена бинарников) возвращают FEATURE_UNAVAILABLE до адаптера фазы H и VM.
+Демон встраивает схемы 34 методов из contracts/ipc/v1/registry.json. Go встраивает этот файл при сборке через `go:embed`. Для проверки выполните `go test ./internal/daemon -run TestContractV1`. Исполняются тридцать четыре метода. `updater.install`/`updater.rollback` (фаза H) подключены к kit-адаптеру реальной смены бинарников (backup→switch→verify, откат при сбое); quiesce — демон и обновлятор должны быть остановлены до замены (на Windows перезапись запущенного бинарника невозможна, при блокировке kit откатится и вернёт ошибку).
 
 - core.health содержит platform {available, resources:[{resource, enabled, owner?, error?}], reason?}: в Linux-сборке через DI из cmd подключён реальный ExecBackend/linux.Adapter (чтение system_proxy, autostart, tun, service), в сборках без продакшн-адаптера platform.available=false с причиной (DS3-02).
 - core.hello открывает канал. core.health разделяет виды готовности (DS4-01): readiness.api (демон отвечает), readiness.storage, readiness.worker и readiness.diagnostics_worker (надзор worker в состоянии running), readiness.config (профиль настроен: mode, активный профиль из списка, непустой каталог и выбранный узел) и readiness.session (сеанс подтверждён живым worker). status=ok означает готовность диагностики и не требует настроенного профиля; top-level session {state, generation, observation, reason?} и config_missing показывают состояние сеанса и чего не хватает.
@@ -120,7 +120,7 @@ JSON. Источник истины — [contracts/ipc/v1/](../contracts/ipc/v1/
 | Health-проверка / проверка цели | checks.run | checks | job_id | задание | BUSY, OUTCOME_UNKNOWN | operations.get, jobs.cancel |
 | Аварийная остановка | panic.disable_all | panic | надзор остановлен | сессия | — | повтор безопасен |
 | Проверка обновлений | updater.check | update | checked/version | — | VERIFY_FAILED | перенос по расписанию |
-| Обновление приложения | updater.install | update | — | — | FEATURE_UNAVAILABLE | будущий backend (фаза H/VM) |
+| Обновление приложения | updater.install / updater.rollback | update | kit_dir, candidate_dir (install) / kit_dir (rollback) | замена бинарников комплекта | VERIFY_FAILED | фаза H: kit-адаптер (backup→switch→verify, откат при сбое); quiesce — демон и обновлятор остановлены до замены |
 | Системный прокси / автозапуск / TUN / zapret / Telegram | settings.patch (ключи конфигурации) / платформенный адаптер | settings / platform | изменение конфигурации | конфигурация | STALE_REVISION | повтор |
 | Мастер онбординга | transfer wizard FSM (библиотека) | — | шаг мастера | — | — | будущий API-путь |
 

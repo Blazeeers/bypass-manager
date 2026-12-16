@@ -7,25 +7,24 @@ import (
 )
 
 // TestExecutionMapGap фиксирует состояние карты исполнения (Q4-R01,
-// обновлено в Q4-R03, Q4-H04/H05 и Q4-U03/U04): checks.run, управление
-// сеансом и транзакции обновления подключены; реальная подмена
-// бинарников (updater.install/rollback) не имеет исполнителя
-// (FEATURE_UNAVAILABLE — адаптер фазы H и VM). Очередь пуста, пока работа
-// не принята: чтение и отмена используют ту же очередь.
+// обновлено в Q4-R03, Q4-H04/H05, Q4-U03/U04 и фазе H): checks.run, управление
+// сеансом, транзакции обновления и реальная смена бинарников
+// (updater.install/rollback → kit-адаптер) подключены. Очередь пуста, пока
+// работа не принята: чтение и отмена используют ту же очередь.
 func TestExecutionMapGap(t *testing.T) {
 	s, err := NewServer(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	// Методы без исполнителя (реальная подмена бинарников — фаза H/VM).
-	workCreators := []string{"updater.install", "updater.rollback"}
-	for _, name := range workCreators {
+	// Фаза H: updater.install/rollback подключены к kit-адаптеру — без
+	// параметров INVALID_PARAMS (метод доступен, не FEATURE_UNAVAILABLE).
+	for _, name := range []string{"updater.install", "updater.rollback"} {
 		if _, ok := GetMethod(name); !ok {
 			t.Fatalf("%s отсутствует в реестре контракта", name)
 		}
-		if _, e := s.dispatch(name, map[string]any{}); e == nil || e.Kind != protocol.KindFeatureUnavailable {
-			t.Errorf("%s: ожидался FEATURE_UNAVAILABLE, получено %v", name, e)
+		if _, e := s.dispatch(name, map[string]any{}); e == nil || e.Kind != protocol.KindInvalidParams {
+			t.Errorf("%s без параметров: %v (хотим INVALID_PARAMS)", name, e)
 		}
 	}
 
