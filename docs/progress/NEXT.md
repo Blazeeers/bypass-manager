@@ -10,7 +10,8 @@
 - Базовый прогон Windows (qr-20261216-002239-9): git/devcheck/unit/integration/TestDS×10 exit=0; TestHosted Load FAIL на этом хосте — warmup дескрипторов выше бюджета (плато 209, утечки нет, сбой существовал на d90c254, CI green на 807ae98); race пропущен (нет gcc).
 - QR08 — `e0e97ea` (владение исполнителем: маркер владельца, порт reaper, согласование при старте, краш-инъекции по фазам).
 - QR11 — `032fb82` (CheckPlatform + тест A/C с тестовой цепочкой ключей). QR12/QR13 — `fb6edaa` (журнал A→B→A с компенсацией, совпадение версий, персистентность политики).
-- Точка возобновления: QR14 (исполняемая матрица parity), QR09 (Omarchy через установленный демон), QR15–QR17; W1/W2 — только после подтверждения владельца (QR02-план показан). Команда проверки: `go test -count=1 -tags integration ./tests/integration` из корня. Демо QR07: `pwsh -File %LocalAppData%\bypass-manager-lab\qr-20261216-002239-9\demo\demo.ps1`.
+- QR14 — `02057ad` (исполняемая матрица parity). QR15 — `e11fbda` (перф-прогон в ориентирах GO-PLAN). QR16 — `e80ffb0` (артефакты выпуска + INSTALL). QR17 — матрица решения [QWEN-RELEASE-DECISION.md](QWEN-RELEASE-DECISION.md): Разработка клиента PASS; Рабочая интеграция / Кандидат ядра / Публичная поставка — BLOCKED (W1/W2 без подтверждения, фаза H, постоянный диск Omarchy, GUI вне репозитория, CI не проверен).
+- Точка возобновления: QR09 (доступная часть на live ISO; полная приёмка — постоянный диск, BLOCKED), QR10 — только после подтверждения владельца (QR02-план показан). Команда проверки: `go test -count=1 -tags integration ./tests/integration` из корня. Демо QR07: `pwsh -File %LocalAppData%\bypass-manager-lab\qr-20261216-002239-9\demo\demo.ps1`. Перф: `go test -tags perf ./tests/system`.
 
 ## Журнал DeepSeek (рабочее состояние)
 
