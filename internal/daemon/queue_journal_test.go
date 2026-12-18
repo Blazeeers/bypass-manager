@@ -101,8 +101,9 @@ func TestChecksRunRestartOldJobID(t *testing.T) {
 	if rec["status"] != "completed" {
 		t.Errorf("operations.get status = %v, хотим completed", rec["status"])
 	}
-	// Очистка журнала по сроку хранения: старая завершённая запись удаляется,
-	// намерение без итога сохраняется.
+	// Очистка журнала по сроку хранения (A3): известный финал сохраняется до
+	// утверждения политики идемпотентности; намерение без итога сохраняется;
+	// у истёкшей подтверждённой цепочки удаляется намерение, итог остаётся.
 	older := time.Now().Add(-8 * 24 * time.Hour).UnixNano()
 	if err := s2.journal.Append(map[string]any{"operation_id": "op-old", "method": "settings.patch", "status": "completed", "ts": older}); err != nil {
 		t.Fatal(err)
@@ -110,13 +111,35 @@ func TestChecksRunRestartOldJobID(t *testing.T) {
 	if err := s2.journal.Append(map[string]any{"operation_id": "op-pending", "method": "settings.patch", "status": "pending"}); err != nil {
 		t.Fatal(err)
 	}
+	if err := s2.journal.Append(map[string]any{"operation_id": "op-chain", "method": "settings.patch", "status": "pending", "ts": older}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s2.journal.Append(map[string]any{"operation_id": "op-chain", "method": "settings.patch", "status": "completed", "ts": older}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := s2.journal.Compact(journalRetention); err != nil {
 		t.Fatal(err)
 	}
-	if rec, err := s2.journal.FindOperation("op-old"); err != nil || rec != nil {
-		t.Errorf("старая запись не удалена: %v, %v", rec, err)
+	if rec, err := s2.journal.FindOperation("op-old"); err != nil || rec == nil {
+		t.Errorf("известный финал удалён: %v, %v", rec, err)
 	}
 	if rec, err := s2.journal.FindOperation("op-pending"); err != nil || rec == nil {
 		t.Errorf("намерение без итога удалено: %v, %v", rec, err)
+	}
+	if rec, err := s2.journal.FindOperation("op-chain"); err != nil || rec == nil || rec["status"] != "completed" {
+		t.Errorf("итог истёкшей цепочки: %v, %v (хотим completed)", rec, err)
+	}
+	entries, err := s2.journal.ReadLast(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chainRecords := 0
+	for _, e := range entries {
+		if id, _ := e["operation_id"].(string); id == "op-chain" {
+			chainRecords++
+		}
+	}
+	if chainRecords != 1 {
+		t.Errorf("op-chain: записей = %d, хотим 1 (только итог)", chainRecords)
 	}
 }

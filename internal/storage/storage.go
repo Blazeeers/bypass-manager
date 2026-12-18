@@ -22,8 +22,10 @@ type State struct {
 
 // Store — хранилище состояния (один файл state.json).
 type Store struct {
-	path string
-	mu   sync.Mutex
+	path     string
+	mu       sync.Mutex
+	syncFn   func(f *os.File) error      // шов тестов: сбой синхронизации (nil — f.Sync)
+	renameFn func(src, dst string) error // шов тестов: сбой замены файла (nil — os.Rename)
 }
 
 // NewStore создаёт хранилище в каталоге dir.
@@ -121,14 +123,22 @@ func (s *Store) Update(prepare func(*State) (bool, error)) (*State, error) {
 		tmp.Close()
 		return nil, err
 	}
-	if err := tmp.Sync(); err != nil {
+	sync := tmp.Sync
+	if s.syncFn != nil {
+		sync = func() error { return s.syncFn(tmp) }
+	}
+	if err := sync(); err != nil {
 		tmp.Close()
 		return nil, err
 	}
 	if err := tmp.Close(); err != nil {
 		return nil, err
 	}
-	if err := os.Rename(tmpName, s.path); err != nil {
+	rename := os.Rename
+	if s.renameFn != nil {
+		rename = s.renameFn
+	}
+	if err := rename(tmpName, s.path); err != nil {
 		return nil, err
 	}
 	return st, nil
@@ -136,8 +146,10 @@ func (s *Store) Update(prepare func(*State) (bool, error)) (*State, error) {
 
 // Journal хранит записи операций в формате JSONL.
 type Journal struct {
-	path string
-	mu   sync.Mutex
+	path     string
+	mu       sync.Mutex
+	syncFn   func(f *os.File) error      // шов тестов: сбой синхронизации (nil — f.Sync)
+	renameFn func(src, dst string) error // шов тестов: сбой замены файла (nil — os.Rename)
 }
 
 // NewJournal создаёт журнал в каталоге dir.
@@ -147,14 +159,21 @@ func NewJournal(dir string) *Journal {
 
 // Append добавляет запись журнала (JSONL, одна строка). Записям без
 // метки времени добавляется ts (unix-наносекунды) — для очистки по сроку
-// хранения (Compact).
+// хранения (Compact). Метка ставится при записи и не мутирует карту
+// вызывающей стороны: повторное использование записи не переносит время
+// намерения на итог (срок хранения исчисляется от времени записи).
 func (j *Journal) Append(entry map[string]any) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	rec := entry
 	if _, ok := entry["ts"]; !ok {
-		entry["ts"] = time.Now().UnixNano()
+		rec = make(map[string]any, len(entry)+1)
+		for k, v := range entry {
+			rec[k] = v
+		}
+		rec["ts"] = time.Now().UnixNano()
 	}
-	data, err := json.Marshal(entry)
+	data, err := json.Marshal(rec)
 	if err != nil {
 		return err
 	}
@@ -202,12 +221,21 @@ func (j *Journal) FindOperation(id string) (map[string]any, error) {
 	return found, err
 }
 
-// Compact переписывает журнал, оставляя записи в пределах срока хранения
-// (retention), намерения без итога (status=pending — активные операции не
-// удаляются) и записи без метки времени (легаси — срок не оценить).
-// Замена атомарна (временный файл, синхронизация, rename): при сбое журнал
-// остаётся прежним. Битая запись — ошибка без перезаписи. Возвращает число
-// удалённых записей. Вызывается под блокировкой журнала.
+// Compact переписывает журнал, определяя судьбу цепочки по operation_id
+// и последней достоверной записи:
+//   - реальные pending (итог не зафиксирован), легаси без метки времени и
+//     конфликтные цепочки (разные digest для одного ID) сохраняются целиком;
+//   - известный финал (completed/failed/conflict) сохраняется до утверждения
+//     политики идемпотентности — удаление итога допускало молчаливый повтор
+//     старого эффекта;
+//   - у намерений (pending) подтверждённых цепочек с истёкшим сроком
+//     хранения удаляется намерение, итог остаётся.
+//
+// Оборванный хвост изолируется при перезаписи; чтение при оборванном хвосте
+// и при битой записи в середине даёт явный отказ (эффекты с ненадёжной
+// историей блокируются). Замена атомарна (временный файл, синхронизация,
+// rename): при сбое исходник сохраняется, журнал остаётся прежним и
+// читаемым. Возвращает число удалённых записей.
 func (j *Journal) Compact(retention time.Duration) (int, error) {
 	data, err := os.ReadFile(j.path)
 	if err != nil {
@@ -216,45 +244,81 @@ func (j *Journal) Compact(retention time.Duration) (int, error) {
 		}
 		return 0, err
 	}
+	records, tailIsolated, err := parseJournal(data)
+	if err != nil {
+		return 0, err
+	}
 	now := time.Now().UnixNano()
-	var buf []byte
+	type chain struct {
+		idx     []int
+		digests map[string]bool
+	}
+	chains := map[string]*chain{}
+	var order []string
+	for i, rec := range records {
+		id, _ := rec["operation_id"].(string)
+		c, ok := chains[id]
+		if !ok {
+			c = &chain{digests: map[string]bool{}}
+			chains[id] = c
+			order = append(order, id)
+		}
+		c.idx = append(c.idx, i)
+		if d, _ := rec["digest"].(string); d != "" {
+			c.digests[d] = true
+		}
+	}
+	drop := map[int]bool{}
 	removed := 0
-	sc := bufio.NewScanner(bytes.NewReader(data))
-	sc.Buffer(make([]byte, 64*1024), 1024*1024)
-	for sc.Scan() {
-		line := sc.Bytes()
-		if len(line) == 0 {
+	for _, id := range order {
+		c := chains[id]
+		last := records[c.idx[len(c.idx)-1]]
+		lastStatus, _ := last["status"].(string)
+		decided := lastStatus == "completed" || lastStatus == "failed" || lastStatus == "conflict"
+		legacy := false
+		for _, i := range c.idx {
+			if records[i]["ts"] == nil {
+				legacy = true
+			}
+		}
+		// Реальный pending, легаси и конфликт digest — сохраняются целиком.
+		if !decided || legacy || len(c.digests) > 1 {
 			continue
 		}
-		var entry map[string]any
-		if err := json.Unmarshal(line, &entry); err != nil {
-			return 0, fmt.Errorf("битая запись журнала: %w", err)
+		// Подтверждённая цепочка: финал сохраняется всегда; намерение
+		// удаляется только по истечении срока хранения (от времени записи
+		// финала — точка отсчёта зафиксирована).
+		var ts int64
+		switch v := last["ts"].(type) {
+		case float64:
+			ts = int64(v)
+		case json.Number:
+			ts, _ = v.Int64()
 		}
-		// Метка времени: json.Unmarshal без UseNumber даёт float64;
-		// точность до наносекунд не критична для срока в сутки.
-		if entry["status"] != "pending" {
-			var n int64
-			switch v := entry["ts"].(type) {
-			case float64:
-				n = int64(v)
-			case json.Number:
-				n, _ = v.Int64()
-			default:
-				n = 0 // нет метки — легаси, не удаляем
-			}
-			if entry["ts"] != nil && now-n > int64(retention) {
+		if now-ts <= int64(retention) {
+			continue
+		}
+		for _, i := range c.idx {
+			if st, _ := records[i]["status"].(string); st == "pending" {
+				drop[i] = true
 				removed++
-				continue
 			}
+		}
+	}
+	if removed == 0 && !tailIsolated {
+		return 0, nil
+	}
+	var buf []byte
+	for i, rec := range records {
+		if drop[i] {
+			continue
+		}
+		line, err := json.Marshal(rec)
+		if err != nil {
+			return 0, err
 		}
 		buf = append(buf, line...)
 		buf = append(buf, '\n')
-	}
-	if err := sc.Err(); err != nil {
-		return 0, err
-	}
-	if removed == 0 {
-		return 0, nil
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(j.path), "operations.jsonl.tmp-*")
 	if err != nil {
@@ -266,17 +330,51 @@ func (j *Journal) Compact(retention time.Duration) (int, error) {
 		tmp.Close()
 		return 0, err
 	}
-	if err := tmp.Sync(); err != nil {
+	sync := tmp.Sync
+	if j.syncFn != nil {
+		sync = func() error { return j.syncFn(tmp) }
+	}
+	if err := sync(); err != nil {
 		tmp.Close()
 		return 0, err
 	}
 	if err := tmp.Close(); err != nil {
 		return 0, err
 	}
-	if err := os.Rename(tmpName, j.path); err != nil {
+	rename := os.Rename
+	if j.renameFn != nil {
+		rename = j.renameFn
+	}
+	if err := rename(tmpName, j.path); err != nil {
 		return 0, err
 	}
 	return removed, nil
+}
+
+// parseJournal разбирает JSONL целиком для перезаписи (Compact): оборванный
+// хвост (последняя неполная строка без завершающего перевода строки)
+// изолируется, битая запись в середине — ошибка. Путь чтения (scan) хвост
+// не изолирует: при оборванном хвосте чтение даёт явный отказ.
+func parseJournal(data []byte) ([]map[string]any, bool, error) {
+	lines := bytes.Split(data, []byte{'\n'})
+	truncated := len(data) > 0 && data[len(data)-1] != '\n'
+	var records []map[string]any
+	tailIsolated := false
+	for i, line := range lines {
+		if len(line) == 0 {
+			continue
+		}
+		var entry map[string]any
+		if err := json.Unmarshal(line, &entry); err != nil {
+			if truncated && i == len(lines)-1 {
+				tailIsolated = true // оборванный хвост изолирован при перезаписи
+				continue
+			}
+			return nil, false, fmt.Errorf("битая запись журнала: %w", err)
+		}
+		records = append(records, entry)
+	}
+	return records, tailIsolated, nil
 }
 
 func (j *Journal) scan(visit func(map[string]any)) error {

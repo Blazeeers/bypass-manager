@@ -99,9 +99,12 @@ func TestJournalAppendRead(t *testing.T) {
 	}
 }
 
-// TestJournalCompact — очистка по сроку хранения (Q4-D05): старые
-// завершённые записи удаляются; намерения без итога, свежие записи и
-// легаси без метки времени сохраняются.
+// TestJournalCompact — судьба цепочки по operation_id и последней
+// достоверной записи (A3): известный финал сохраняется до утверждения
+// политики идемпотентности (удаление итога допускало молчаливый повтор
+// старого эффекта); реальные pending, легаси без метки времени и свежие
+// цепочки сохраняются целиком; у истёкших подтверждённых цепочек удаляется
+// намерение, итог остаётся.
 func TestJournalCompact(t *testing.T) {
 	dir := t.TempDir()
 	j := NewJournal(dir)
@@ -113,6 +116,15 @@ func TestJournalCompact(t *testing.T) {
 		{"operation_id": "old-pending", "status": "pending", "ts": old},
 		{"operation_id": "fresh-done", "status": "completed", "ts": fresh},
 		{"operation_id": "legacy"},
+		// Подтверждённая истёкшая цепочка: намерение удаляется, итог остаётся.
+		{"operation_id": "old-chain", "status": "pending", "digest": "d1", "ts": old},
+		{"operation_id": "old-chain", "status": "failed", "digest": "d1", "ts": old},
+		// Свежая подтверждённая цепочка сохраняется целиком.
+		{"operation_id": "fresh-chain", "status": "pending", "digest": "d2", "ts": fresh},
+		{"operation_id": "fresh-chain", "status": "completed", "digest": "d2", "ts": fresh},
+		// Конфликт digest для одного ID — цепочка сохраняется целиком.
+		{"operation_id": "conflict", "status": "pending", "digest": "d3", "ts": old},
+		{"operation_id": "conflict", "status": "completed", "digest": "d4", "ts": old},
 	} {
 		if err := j.Append(e); err != nil {
 			t.Fatal(err)
@@ -123,27 +135,39 @@ func TestJournalCompact(t *testing.T) {
 		t.Fatal(err)
 	}
 	if removed != 1 {
-		t.Errorf("удалено = %d, хотим 1 (old-done)", removed)
+		t.Errorf("удалено = %d, хотим 1 (намерение истёкшей подтверждённой цепочки)", removed)
 	}
-	entries, err := j.ReadLast(10)
+	entries, err := j.ReadLast(20)
 	if err != nil {
 		t.Fatal(err)
 	}
-	kept := map[string]bool{}
+	kept := map[string]int{}
 	for _, e := range entries {
 		id, _ := e["operation_id"].(string)
-		kept[id] = true
+		kept[id]++
 	}
-	for _, want := range []string{"old-pending", "fresh-done", "legacy"} {
-		if !kept[want] {
+	for _, want := range []string{"old-done", "old-pending", "fresh-done", "legacy"} {
+		if kept[want] == 0 {
 			t.Errorf("%s должна остаться: %v", want, kept)
 		}
 	}
-	if kept["old-done"] {
-		t.Error("старая завершённая запись должна быть удалена")
+	if kept["old-chain"] != 1 {
+		t.Errorf("old-chain: записей = %d, хотим 1 (только итог)", kept["old-chain"])
 	}
-	if rec, err := j.FindOperation("old-done"); err != nil || rec != nil {
-		t.Errorf("old-done после очистки: %v, %v", rec, err)
+	if kept["fresh-chain"] != 2 {
+		t.Errorf("fresh-chain: записей = %d, хотим 2 (свежая цепочка целиком)", kept["fresh-chain"])
+	}
+	if kept["conflict"] != 2 {
+		t.Errorf("conflict: записей = %d, хотим 2 (конфликт digest)", kept["conflict"])
+	}
+	// Итог истёкшей цепочки доступен: повтор не переигрывает операцию.
+	if rec, err := j.FindOperation("old-chain"); err != nil || rec == nil || rec["status"] != "failed" {
+		t.Errorf("old-chain после очистки: %v, %v", rec, err)
+	}
+	// Второй Compact идемпотентен: удалять нечего.
+	removed2, err := j.Compact(7 * 24 * time.Hour)
+	if err != nil || removed2 != 0 {
+		t.Errorf("второй Compact: removed=%d err=%v", removed2, err)
 	}
 }
 
