@@ -27,6 +27,6 @@ git diff --check
 - Новый метод остаётся недоступным, пока у него нет обработчика и проверок. Изменение совместимости оформите в [архитектурных решениях](docs/adr).
 - В [материалах для тестов](testdata) используйте только синтетические профили. Проверяйте миграцию повторно на уже преобразованных данных.
 - В [матрице](contracts/parity.tsv) отмечайте реализованные сценарии по результатам тестов. `devcheck parity` проверяет структуру таблицы, уникальность ID и согласованность статусов. Он не подтверждает выполнение всех сценариев.
-- Изменение поведения сеанса (состояния, переходы, события) обновляйте в [contracts/behavior/session.json](contracts/behavior/session.json) и [session.mmd](contracts/behavior/session.mmd); `TestSessionBehavior` проверяет полноту 24 пар state×action и актуальность Mermaid-графа.
+- Изменение поведения сеанса (состояния, переходы, события) обновляйте в [contracts/behavior/session.json](contracts/behavior/session.json) и [session.mmd](contracts/behavior/session.mmd); `TestSessionBehavior` проверяет полноту 24 пар state×action и актуальность Mermaid-графа, а `TestSessionSequenceInvariants` — детерминированные последовательности с фиксированными seed (1, 2, 3, 42) и инварианты revision/generation.
 
 Список приоритетов находится в [NEXT.md](docs/progress/NEXT.md).
