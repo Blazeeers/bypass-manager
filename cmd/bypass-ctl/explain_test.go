@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -155,10 +156,24 @@ func TestExplainNoSecretsInTexts(t *testing.T) {
 	if strings.Contains(exp, secret) || strings.Contains(next, secret) {
 		t.Errorf("секрет попал в тексты: explanation=%q next_action=%q", exp, next)
 	}
-	// result возвращается как есть из безопасного журнала.
+	// A4: result формируется по списку полей метода — системные строки и
+	// вложенные произвольные объекты не копируются.
 	res, _ := out["result"].(map[string]any)
-	if res["raw_error"] != "spawn failed: "+secret {
-		t.Errorf("result изменён: %v", out["result"])
+	if _, has := res["raw_error"]; has {
+		t.Errorf("raw_error скопирован в result: %v", out["result"])
+	}
+	if _, has := res["nested"]; has {
+		t.Errorf("nested скопирован в result: %v", out["result"])
+	}
+	if res["reason_code"] != "WORKER_RESTART_FAILED" {
+		t.Errorf("в result нет безопасного поля reason_code: %v", out["result"])
+	}
+	raw, err := json.Marshal(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), secret) {
+		t.Errorf("секрет попал в вывод: %s", raw)
 	}
 }
 

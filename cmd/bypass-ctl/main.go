@@ -471,9 +471,67 @@ func safeRecString(m map[string]any, key string) string {
 	return s
 }
 
+// publicResultFields — список публичных полей result для метода (A4/INV-005):
+// публичный result формируется по списку; системные строки (raw_error) и
+// вложенные произвольные объекты не копируются.
+var publicResultFields = map[string][]string{
+	"connection.start":   {"operation_id", "status", "config_rev", "generation", "observation", "reason_code", "reason", "already"},
+	"connection.restart": {"operation_id", "status", "config_rev", "generation", "observation", "reason_code", "reason", "already"},
+	"connection.stop":    {"operation_id", "status", "config_rev", "generation", "observation", "reason_code", "reason", "already"},
+	"connection.select":  {"operation_id", "node_id", "config_rev", "catalog_rev", "deferred", "previous_node", "applied_node", "pending_node"},
+	"profiles.apply":     {"operation_id", "profile_id", "config_rev", "deferred", "previous_profile", "applied_profile", "pending_profile"},
+	"settings.patch":     {"operation_id", "config_rev"},
+	"panic.disable_all":  {"operation_id", "supervisor", "session", "panic_disabled", "config_rev", "completed", "skipped", "uncertain", "failed"},
+	"panic.resume":       {"operation_id", "panic_disabled", "resumed", "already", "supervisor", "config_rev"},
+	"checks.run":         {"operation_id", "job_id", "state"},
+	"catalog.update":     {"operation_id", "job_id", "state"},
+	"jobs.cancel":        {"job_id", "cancel_requested"},
+}
+
+// safePublicValue — скаляр или список скаляров; вложенные произвольные
+// объекты не копируются.
+func safePublicValue(v any) (any, bool) {
+	switch t := v.(type) {
+	case string, bool, float64, int, int64:
+		return t, true
+	case []string:
+		return t, true
+	case []any:
+		out := make([]any, 0, len(t))
+		for _, item := range t {
+			sv, ok := safePublicValue(item)
+			if !ok {
+				return nil, false
+			}
+			out = append(out, sv)
+		}
+		return out, true
+	}
+	return nil, false
+}
+
+// publicResult — публичный result по списку полей метода; для неизвестного
+// метода result не копируется (ID, итог и безопасное пояснение).
+func publicResult(method string, result map[string]any) map[string]any {
+	fields, ok := publicResultFields[method]
+	if !ok || result == nil {
+		return nil
+	}
+	out := make(map[string]any, len(fields))
+	for _, f := range fields {
+		if v, exists := result[f]; exists {
+			if sv, ok := safePublicValue(v); ok {
+				out[f] = sv
+			}
+		}
+	}
+	return out
+}
+
 // explainOperation — чистое объяснение записи operations.get: что известно,
 // что неизвестно и какое безопасное действие предлагать (auto_retry всегда
-// false). В тексты попадают только безопасные поля журнала, без сырых ошибок.
+// false). Публичный result формируется по списку полей метода; в тексты
+// попадают только безопасные поля журнала, без сырых ошибок.
 func explainOperation(rec map[string]any) map[string]any {
 	opID := safeRecString(rec, "operation_id")
 	method := safeRecString(rec, "method")
@@ -482,8 +540,10 @@ func explainOperation(rec map[string]any) map[string]any {
 	out := map[string]any{
 		"operation_id": opID,
 		"status":       status,
-		"result":       rec["result"],
 		"auto_retry":   false,
+	}
+	if pub := publicResult(method, result); pub != nil {
+		out["result"] = pub
 	}
 	if method != "" {
 		out["method"] = method
@@ -710,13 +770,22 @@ func doctorReport(health, state map[string]any) map[string]any {
 		add("panic_disabled", "ok", "panic_disabled=false")
 	}
 
+	// Сверка instance_id и ревизии при наличии: снимки разных экземпляров
+	// несогласованны — готовность не определена.
+	hid, sid := safeRecString(health, "instance_id"), safeRecString(state, "instance_id")
+	instanceMismatch := hid != "" && sid != "" && hid != sid
+	if instanceMismatch {
+		add("instance", "bad", "instance_id снимков не совпал (health="+hid+", state="+sid+
+			"; revision="+recText(state["revision"])+"); готовность не определена, повторите doctor")
+	}
+
 	status := "ok"
 	switch {
 	case !daemonOK:
 		status = "degraded"
 	case panicDisabled || !storageOK:
 		status = "blocked"
-	case !workerOK || !configOK || !sessionOK || !execOK || healthStatus != "ok":
+	case !workerOK || !configOK || !sessionOK || !execOK || healthStatus != "ok" || instanceMismatch:
 		status = "degraded"
 	}
 
@@ -724,6 +793,8 @@ func doctorReport(health, state map[string]any) map[string]any {
 	switch {
 	case panicDisabled:
 		next = "выполните bypass-ctl resume с новым operation_id; автоматический повтор не выполняется"
+	case instanceMismatch:
+		next = "снимки получены от разных экземпляров демона; повторите doctor"
 	case !storageOK:
 		next = "проверьте хранилище и каталог профиля (права/целостность), затем повторите doctor"
 	case !configOK:
@@ -768,6 +839,19 @@ func runDoctor(args []string, stdout, stderr io.Writer) int {
 	state, code := callMethodResult(*dataDir, *timeout, "state.get", nil, stderr)
 	if code != exitOK {
 		return code
+	}
+	// Сверка instance_id: снимки разных экземпляров несогласованны; при
+	// смене экземпляра повторить чтение один раз, иначе — неопределённость.
+	hid, sid := safeRecString(health, "instance_id"), safeRecString(state, "instance_id")
+	if hid != "" && sid != "" && hid != sid {
+		health, code = callMethodResult(*dataDir, *timeout, "core.health", nil, stderr)
+		if code != exitOK {
+			return code
+		}
+		state, code = callMethodResult(*dataDir, *timeout, "state.get", nil, stderr)
+		if code != exitOK {
+			return code
+		}
 	}
 	enc := json.NewEncoder(stdout)
 	enc.SetIndent("", "  ")
