@@ -18,6 +18,7 @@ import (
 
 	"github.com/Blazeeers/bypass-manager/internal/kernel"
 	"github.com/Blazeeers/bypass-manager/internal/kernel/jobs"
+	"github.com/Blazeeers/bypass-manager/internal/kernel/session"
 	"github.com/Blazeeers/bypass-manager/internal/observability"
 	"github.com/Blazeeers/bypass-manager/internal/protocol"
 	"github.com/Blazeeers/bypass-manager/internal/rpc"
@@ -593,21 +594,15 @@ func (s *Server) Start() error {
 func (s *Server) reconcileConnectionStatus() error {
 	changed := false
 	_, err := s.store.Update(func(st *storage.State) (bool, error) {
-		switch connStatus(st) {
-		case SessionRunning:
-			if terr := transitionSession(st, SessionStopped, ObsStartupReconcile); terr != nil {
+		// Ветка решения — чистая модель (M02): running устарел → stopped;
+		// незавершённый переход → recovery; прочие состояния без изменений.
+		if target := session.DecideRecover(connStatus(st)); target != "" {
+			if terr := transitionSession(st, target, ObsStartupReconcile); terr != nil {
 				return false, terr
 			}
 			changed = true
-			return true, nil
-		case SessionStarting, SessionStopping:
-			if terr := transitionSession(st, SessionRecovery, ObsStartupReconcile); terr != nil {
-				return false, terr
-			}
-			changed = true
-			return true, nil
 		}
-		return false, nil
+		return changed, nil
 	})
 	if err != nil {
 		return err

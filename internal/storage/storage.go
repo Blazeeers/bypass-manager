@@ -150,6 +150,7 @@ type Journal struct {
 	mu       sync.Mutex
 	syncFn   func(f *os.File) error      // шов тестов: сбой синхронизации (nil — f.Sync)
 	renameFn func(src, dst string) error // шов тестов: сбой замены файла (nil — os.Rename)
+	closeFn  func(f *os.File) error      // шов тестов: сбой закрытия файла (nil — f.Close)
 }
 
 // NewJournal создаёт журнал в каталоге dir.
@@ -192,9 +193,18 @@ func (j *Journal) Append(entry map[string]any) error {
 		return err
 	}
 	if _, err = f.Write(append(data, '\n')); err == nil {
-		err = f.Sync()
+		if j.syncFn != nil {
+			err = j.syncFn(f)
+		} else {
+			err = f.Sync()
+		}
 	}
-	closeErr := f.Close()
+	// Швы Sync/Close (J01): управляемые отказы точки записи журнала.
+	doClose := f.Close
+	if j.closeFn != nil {
+		doClose = func() error { return j.closeFn(f) }
+	}
+	closeErr := doClose()
 	if err != nil {
 		return err
 	}

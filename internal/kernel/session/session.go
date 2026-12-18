@@ -203,3 +203,59 @@ func DecideStart(snap Snapshot, cmd StartCommand, now time.Time) Decision {
 	}
 	return Decision{}
 }
+
+// Ветки решения connection.stop (M02): чистая модель выбирает ветку по
+// текущему состоянию; эффекты (журнал, состояние, исполнитель) выполняет демон.
+const (
+	// StopUnknown — остановка ещё выполняется: незавершённый переход не
+	// завершённый результат, в журнал не пишем, ответ OUTCOME_UNKNOWN.
+	StopUnknown = "unknown"
+	// StopAlready — сеанс уже остановлен: повтор идемпотентен (already),
+	// состояние и generation не меняются.
+	StopAlready = "already"
+	// StopProceed — остановка продолжается: running/degraded/starting/
+	// recovery → stopping → stopped (отказ исполнителя → degraded).
+	StopProceed = "proceed"
+)
+
+// StopDecision — чистое решение ветки connection.stop.
+type StopDecision struct {
+	Branch   string // StopUnknown | StopAlready | StopProceed
+	Response protocol.ErrorKind
+	Status   string // статус для ответа ветки unknown
+}
+
+// DecideStop — чистая модель ветки connection.stop по текущему состоянию
+// (контракт поведения: stopping → OUTCOME_UNKNOWN/status=stopping; stopped →
+// already; прочие состояния → остановка продолжается).
+func DecideStop(state string) StopDecision {
+	switch NormalizeState(state) {
+	case Stopping:
+		return StopDecision{Branch: StopUnknown, Response: protocol.KindOutcomeUnknown, Status: Stopping}
+	case Stopped:
+		return StopDecision{Branch: StopAlready}
+	}
+	return StopDecision{Branch: StopProceed}
+}
+
+// DecidePanic — panic.disable_all доступен из любого состояния: прямой Save
+// обходит таблицу переходов, цель — stopped с observation=panic и
+// panic_disabled=true. Итог очистки (completed/uncertain) определяется
+// исполнением, не моделью.
+func DecidePanic(state string) (target string, observation string) {
+	return Stopped, ObsPanic
+}
+
+// DecideRecover — startup-сверка после перезапуска демона: сохранённый
+// running устарел (сеанс не пережил перезапуск) → stopped; незавершённый
+// переход (starting/stopping) → recovery; прочие состояния — без изменений
+// (пустая строка). Сироты прежнего поколения модель не трогает.
+func DecideRecover(state string) string {
+	switch NormalizeState(state) {
+	case Running:
+		return Stopped
+	case Starting, Stopping:
+		return Recovery
+	}
+	return ""
+}

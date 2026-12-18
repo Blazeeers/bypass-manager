@@ -53,6 +53,72 @@ func TestNormalizeState(t *testing.T) {
 	}
 }
 
+// TestDecideStopBranches — ветки connection.stop (M02): stopping → unknown
+// (OUTCOME_UNKNOWN, status=stopping); stopped → already; прочие состояния →
+// proceed. Негативный контроль: пустое состояние — stopped (already),
+// неизвестное — degraded (proceed).
+func TestDecideStopBranches(t *testing.T) {
+	cases := []struct {
+		state  string
+		branch string
+	}{
+		{Stopping, StopUnknown},
+		{Stopped, StopAlready},
+		{"", StopAlready}, // пустое = stopped
+		{Running, StopProceed},
+		{Degraded, StopProceed},
+		{Starting, StopProceed},
+		{Recovery, StopProceed},
+		{"мусор", StopProceed}, // неизвестное = degraded
+	}
+	for _, c := range cases {
+		d := DecideStop(c.state)
+		if d.Branch != c.branch {
+			t.Errorf("DecideStop(%q).Branch = %q, хотим %q", c.state, d.Branch, c.branch)
+		}
+	}
+	unk := DecideStop(Stopping)
+	if unk.Response != protocol.KindOutcomeUnknown || unk.Status != Stopping {
+		t.Errorf("unknown-ветка: Response=%q Status=%q, хотим OUTCOME_UNKNOWN/stopping", unk.Response, unk.Status)
+	}
+	// Негативный контроль: proceed-ветка не несёт кода ответа.
+	if d := DecideStop(Running); d.Response != "" || d.Status != "" {
+		t.Errorf("proceed-ветка: Response=%q Status=%q, хотим пустые", d.Response, d.Status)
+	}
+}
+
+// TestDecidePanic — panic доступен из любого состояния: цель stopped,
+// наблюдение panic (прямой Save обходит таблицу переходов).
+func TestDecidePanic(t *testing.T) {
+	for _, state := range []string{Stopped, Starting, Running, Stopping, Degraded, Recovery, "", "мусор"} {
+		target, obs := DecidePanic(state)
+		if target != Stopped || obs != ObsPanic {
+			t.Errorf("DecidePanic(%q) = (%q, %q), хотим (%q, %q)", state, target, obs, Stopped, ObsPanic)
+		}
+	}
+}
+
+// TestDecideRecover — startup-сверка (M02): running устарел → stopped;
+// незавершённый переход → recovery; прочие состояния без изменений.
+// Негативный контроль: stopped/degraded/recovery не меняются.
+func TestDecideRecover(t *testing.T) {
+	cases := map[string]string{
+		Running:  Stopped,
+		Starting: Recovery,
+		Stopping: Recovery,
+		Stopped:  "",
+		Degraded: "",
+		Recovery: "",
+		"":       "", // пустое = stopped
+		"мусор":  "", // неизвестное = degraded
+	}
+	for in, want := range cases {
+		if got := DecideRecover(in); got != want {
+			t.Errorf("DecideRecover(%q) = %q, хотим %q", in, got, want)
+		}
+	}
+}
+
 // TestStartOutcomes — чистые исходы Start (PR 07): потерянный ответ фиксируется
 // только журналом (pending, состояние без изменения); отказ до эффекта —
 // причиной отказа (failed, degraded, BUSY).

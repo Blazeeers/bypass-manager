@@ -472,15 +472,17 @@ func (s *Server) handleConnectionStop(params map[string]any) (map[string]any, *p
 		}
 	}
 	current := normalizeSessionState(connStatus(st))
-	if current == SessionStopping {
-		// Незаконченная остановка — не завершённый результат: в журнал не пишем.
+	// Ветка решения — чистая модель (M02): stopping → OUTCOME_UNKNOWN
+	// (незавершённая остановка не завершённый результат, в журнал не пишем);
+	// stopped → already; прочие состояния — остановка продолжается.
+	switch session.DecideStop(current).Branch {
+	case session.StopUnknown:
 		return nil, &protocol.Error{
 			Kind:    protocol.KindOutcomeUnknown,
 			Message: "остановка ещё выполняется",
 			Data:    map[string]any{"operation_id": id, "status": SessionStopping},
 		}
-	}
-	if current == SessionStopped {
+	case session.StopAlready:
 		// Повторная команда не завершает незаконченный переход.
 		return s.recordUnchanged(id, "connection.stop", digest, current, st.Revision)
 	}
