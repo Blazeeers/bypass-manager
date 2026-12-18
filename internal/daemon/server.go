@@ -168,16 +168,17 @@ func (s *Server) beginSessionOp() (context.Context, func()) {
 }
 
 // preemptSession — неблокирующе отменить активную операцию start/restart;
-// возвращает, была ли активная операция.
+// возвращает, была ли активная операция. Отмена выполняется под sessionMu:
+// упорядочена с проверкой отмены перед публикацией running
+// (sessionCancelledOrdered) — ADR-022.
 func (s *Server) preemptSession() bool {
 	s.sessionMu.Lock()
 	op := s.sessionCurrent
-	s.sessionMu.Unlock()
-	if op == nil {
-		return false
+	if op != nil {
+		op.cancel()
 	}
-	op.cancel()
-	return true
+	s.sessionMu.Unlock()
+	return op != nil
 }
 
 // PlatformResource — наблюдаемое состояние ресурса ОС (без импорта platform в daemon).

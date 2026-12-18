@@ -113,6 +113,47 @@ func (s *Server) sessionCancelled(ctx context.Context) bool {
 	return s.supervisor != nil && s.supervisor.Halted()
 }
 
+// sessionCancelledOrdered — проверка отмены под владельцем состояния
+// (sessionMu): упорядочена с preemptSession (отмена под той же блокировкой).
+// Используется непосредственно перед публикацией running (ADR-022).
+func (s *Server) sessionCancelledOrdered(ctx context.Context) bool {
+	s.sessionMu.Lock()
+	defer s.sessionMu.Unlock()
+	return ctx != nil && ctx.Err() != nil
+}
+
+// failCancelledBeforeStart — отмена принятого Stop до записи намерения
+// starting: состояние сеанса не менялось (ложный degraded не создаётся);
+// итог фиксируется в журнале как failed с WORKER_START_CANCELLED, ответ —
+// BUSY с той же причиной.
+func (s *Server) failCancelledBeforeStart(entry map[string]any, id, outcomeMsg string) *protocol.Error {
+	reason := sessionFailureMessage(ReasonWorkerStartCancelled)
+	status := SessionStopped
+	if cur, err := s.store.Load(); err == nil {
+		status = normalizeSessionState(connStatus(cur))
+	}
+	entry["status"] = "failed"
+	entry["result"] = map[string]any{
+		"operation_id": id, "status": status,
+		"reason_code": ReasonWorkerStartCancelled, "reason": reason,
+	}
+	if err := s.appendJournal(entry); err != nil {
+		return &protocol.Error{
+			Kind:    protocol.KindOutcomeUnknown,
+			Message: outcomeMsg,
+			Data: map[string]any{
+				"operation_id": id, "reason_code": ReasonWorkerStartCancelled,
+				"journal_error": "не удалось записать итог операции",
+			},
+		}
+	}
+	return &protocol.Error{
+		Kind:    protocol.KindBusy,
+		Message: reason,
+		Data:    map[string]any{"operation_id": id, "reason_code": ReasonWorkerStartCancelled, "reason": reason},
+	}
+}
+
 // waitWorkerReady ждёт наблюдённой готовности worker'а: надзор running и
 // счётчик подтверждённых Ready не ниже minGen. Отмена — ctx операции или
 // остановка сервера; при одновременном истечении тайм-аута и отмене
@@ -317,17 +358,26 @@ func (s *Server) handleConnectionStart(params map[string]any) (map[string]any, *
 		return nil, protocol.InternalError("фиксация намерения старта")
 	}
 	before := s.workerGen.Load()
+	// Попытка регистрируется до видимого starting: принятый Stop может
+	// отменить попытку с момента регистрации (ADR-022).
+	ctx, cleanup := s.beginSessionOp()
+	defer cleanup()
+	if s.sessionCancelled(ctx) {
+		return nil, s.failCancelledBeforeStart(entry, id, "итог старта требует сверки")
+	}
 	// Намерение: starting с новым поколением сеанса.
 	if _, err := s.saveSessionStart(); err != nil {
 		return nil, protocol.InternalError("запись старта")
 	}
-	ctx, cleanup := s.beginSessionOp()
-	defer cleanup()
 	// Подтверждение: единое преобразование start/restart; ошибка рестарта,
 	// тайм-аут Ready, отказ остановки старого процесса и отмена различаются
 	// кодами причины; сырой текст ошибки не попадает ни в ответ, ни в журнал.
 	if perr := s.confirmSessionAttempt(ctx, entry, id, before, "итог старта требует сверки"); perr != nil {
 		return nil, perr
+	}
+	// Публикация running упорядочена с отменой владельцем состояния (ADR-022).
+	if s.sessionCancelledOrdered(ctx) {
+		return nil, s.failSessionAttempt(ctx, entry, id, ReasonWorkerStartCancelled, "итог старта требует сверки")
 	}
 	running, err := s.saveSessionTransition(SessionRunning, ObsSupervisorWorker)
 	if err != nil {
@@ -499,16 +549,24 @@ func (s *Server) handleConnectionRestart(params map[string]any) (map[string]any,
 	if err := s.stopSessionExecutor(); err != nil {
 		return nil, s.recordSessionFailure(entry, id, ReasonExecutorStopFailed, "итог перезапуска требует сверки", protocol.KindOutcomeUnknown)
 	}
+	// Попытка регистрируется до видимого starting (ADR-022).
+	ctx, cleanup := s.beginSessionOp()
+	defer cleanup()
+	if s.sessionCancelled(ctx) {
+		return nil, s.failCancelledBeforeStart(entry, id, "итог перезапуска требует сверки")
+	}
 	if _, err := s.saveSessionStart(); err != nil {
 		return nil, protocol.InternalError("запись перезапуска")
 	}
-	ctx, cleanup := s.beginSessionOp()
-	defer cleanup()
 	// Новая генерация: единое преобразование start/restart; ошибка рестарта,
 	// тайм-аут Ready, отказ остановки старого процесса и отмена различаются
 	// кодами причины; сырой текст ошибки не попадает ни в ответ, ни в журнал.
 	if perr := s.confirmSessionAttempt(ctx, entry, id, before, "итог перезапуска требует сверки"); perr != nil {
 		return nil, perr
+	}
+	// Публикация running упорядочена с отменой владельцем состояния (ADR-022).
+	if s.sessionCancelledOrdered(ctx) {
+		return nil, s.failSessionAttempt(ctx, entry, id, ReasonWorkerStartCancelled, "итог перезапуска требует сверки")
 	}
 	saved, err := s.saveSessionTransition(SessionRunning, ObsSupervisorWorker)
 	if err != nil {
