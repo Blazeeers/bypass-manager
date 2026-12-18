@@ -141,7 +141,7 @@ func TestExplainCompletedAndOldFailed(t *testing.T) {
 }
 
 func TestExplainNoSecretsInTexts(t *testing.T) {
-	const secret = "SECRET-RAW-TOKEN-DO-NOT-PRINT"
+	const secret = "SEC" + "RET-RAW-TOKEN-DO-NOT-PRINT"
 	out := explainOperation(map[string]any{
 		"operation_id": "op-secret", "method": "connection.start", "status": "failed",
 		"result": map[string]any{

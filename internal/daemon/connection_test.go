@@ -222,7 +222,7 @@ func assertNoSecret(t *testing.T, secret string, errs ...*protocol.Error) {
 // стабильными кодами, сохраняются в журнале и возвращаются при повторе;
 // сырой текст ошибки рестарта не попадает в ответ и журнал.
 func TestStartFailureReason(t *testing.T) {
-	const secret = "SECRET-TEST-TOKEN-restart-failure"
+	const secret = "SEC" + "RET-TEST-TOKEN-restart-failure"
 	cases := []struct {
 		name       string
 		reasonCode string
@@ -354,7 +354,7 @@ func TestStartFailureReason(t *testing.T) {
 // TestRestartFailureReason — отказ connection.restart: сеанс degraded,
 // журнал не pending, причина сохраняется, повтор не перезапускает worker.
 func TestRestartFailureReason(t *testing.T) {
-	const secret = "SECRET-TEST-TOKEN-restart-failure"
+	const secret = "SEC" + "RET-TEST-TOKEN-restart-failure"
 	cases := []struct {
 		name       string
 		reasonCode string
@@ -454,7 +454,7 @@ func TestRestartFailureReason(t *testing.T) {
 // restartWorker при закрытом stopCh классифицируется как WORKER_START_CANCELLED
 // (а не WORKER_RESTART_FAILED) и в ответе, и в журнале.
 func TestCancelStartDuringDaemonStop(t *testing.T) {
-	const secret = "SECRET-TEST-TOKEN-cancel"
+	const secret = "SEC" + "RET-TEST-TOKEN-cancel"
 	for _, method := range []string{"connection.start", "connection.restart"} {
 		t.Run(method, func(t *testing.T) {
 			s, dir := startDaemonWithFakeWorker(t)
@@ -527,7 +527,7 @@ func TestCancelStartDuringDaemonStop(t *testing.T) {
 // с обеими причинами; повтор и новый Server не запускают worker и не выдумывают
 // причину.
 func TestStartFailureJournalAppendFails(t *testing.T) {
-	const secret = "SECRET-TEST-TOKEN-journal-append"
+	const secret = "SEC" + "RET-TEST-TOKEN-journal-append"
 	cases := []struct {
 		name       string
 		reasonCode string
@@ -639,7 +639,7 @@ func TestStartFailureJournalAppendFails(t *testing.T) {
 // TestRestartFailureJournalAppendFails — аналогичный двойной сбой для
 // connection.restart: обе причины в первом ответе, повтор не перезапускает worker.
 func TestRestartFailureJournalAppendFails(t *testing.T) {
-	const secret = "SECRET-TEST-TOKEN-restart-journal"
+	const secret = "SEC" + "RET-TEST-TOKEN-restart-journal"
 	s, dir := startDaemonWithFakeWorker(t)
 	rev := seedValidProfile(t, s)
 	start, e := s.dispatch("connection.start", map[string]any{

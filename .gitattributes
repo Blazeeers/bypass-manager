@@ -1,0 +1,3 @@
+# Mermaid-граф сверяется с генерацией побайтово; на Windows с core.autocrlf=true
+# выгрузка CRLF ломала TestSessionBehavior.
+contracts/behavior/session.mmd text eol=lf

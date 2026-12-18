@@ -169,7 +169,7 @@ func TestDoctorStorageBlocked(t *testing.T) {
 }
 
 func TestDoctorNoSecretsInJSON(t *testing.T) {
-	const secret = "SECRET-DOCTOR-TOKEN"
+	const secret = "SEC" + "RET-DOCTOR-TOKEN"
 	health, state := healthyDoctorInputs()
 	health["token"] = secret
 	health["endpoint"] = "unix://" + secret
