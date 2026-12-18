@@ -105,10 +105,17 @@ PARTIAL, NA. PASS требует реализации и выполнения п
   `EntryFor`/`SelectVersion` (числовая сортировка). Тестовые ключи генерируются в тестах
   (в коде нет зашитых секретов). Тесты: валидный/неизвестный издатель/битая подпись/схема/
   replay/skew/битые записи/дубли/digest/SelectVersion.
+- Жизненный цикл (M04.4): `contracts/modules/v1/lifecycle.go` — состояния установки
+  (absent/staged/installed/rollback_pending) и рантайма (disabled/idle/starting/ready/
+  stopping/failed) разделены, таблицы переходов (`AllowedInstall`/`AllowedRuntime`),
+  draining (новые вызовы отклоняются `ErrDraining`), попытки (owner/generation/deadline/
+  причина; поздний вызов `ErrStaleGeneration`), контракты адаптера `Module`
+  (Describe/Validate/Start/Health/Stop/Reconcile) и `OneShot` (Run/Cancel) — не смешиваются
+  со старым `kernel.Module`. Тесты: пути/негатив переходы, draining, поколения, таблицы.
 - depguard: `internal/kernel/modules → contracts/modules/v1` допустимо (arch 122 ребра, 0 нарушений).
-- Осталось (M04.4, M04.6, M05, M06): интерфейсы жизненного цикла (Describe/Validate/Start/
-  Health/Stop/Reconcile; Run/Cancel) и состояния установки vs рантайма, вертикальный пример
-  CLI, изоляция/запуск по требованию, публичные API modules.*/updater.modules.* — отдельная работа.
+- Осталось (M04.6, M05, M06): вертикальный пример CLI (тест-адаптер + реальная диагностика),
+  изоляция/запуск по требованию/ресурсные лимиты, публичные API modules.*/updater.modules.* —
+  отдельная работа (требует интеграции с демоном/CLI).
 
 ## M05–M08, M10–M15 · Аудит базы (без новых правок в этом прогоне)
 
