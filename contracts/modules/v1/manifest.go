@@ -128,6 +128,30 @@ func (m Manifest) Validate() error {
 	return nil
 }
 
+// ValidName — экспортируемый предикат имени (id/возможность/полномочие).
+func ValidName(s string) bool { return validName(s) }
+
+// ValidVersion — экспортируемый предикат версии (major.minor.patch).
+func ValidVersion(s string) bool { return validVersion(s) }
+
+// ValidOS / ValidArch — экспортируемые предикаты заявленных платформ.
+func ValidOS(s string) bool   { return validOS[s] }
+func ValidArch(s string) bool { return validArch[s] }
+
+// ValidDigest — sha256 в нижнем hex (64 символа).
+func ValidDigest(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
 // validName — имя модуля/возможности/полномочия: строчные буквы, цифры,
 // точка/дефис/подчёркивание; не начинается и не заканчивается разделителем.
 func validName(s string) bool {
