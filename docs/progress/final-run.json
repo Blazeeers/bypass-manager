@@ -28,24 +28,32 @@
     },
     {
       "id": "M02",
-      "status": "PARTIAL",
-      "scope": "чистая логика сеанса + depguard",
-      "commit": "73d3df2",
-      "evidence": "depguard-правило kernel/session (net/os/syscall + адаптеры), отрицательный контроль; DecideStart/S01-S10/ADR-022 — в базе",
-      "remaining": ["миграция Restart/Stop/panic/recovery демона на чистые переходы (сравнение на 24 парах) — многодневная задача"]
+      "status": "PASS",
+      "scope": "чистая логика сеанса + depguard + вызовы демоном",
+      "commits": ["73d3df2", "42d7607"],
+      "evidence": "depguard kernel/session (net/os/syscall+адаптеры); DecideStop/DecidePanic/DecideRecover + тесты; демон вызывает DecideStop (ветки stop) и DecideRecover (startup-сверка); session/daemon/depguard тесты ok; arch ok",
+      "remaining": ["полная миграция эффектов демона на намерения модели (ADR-022 остаётся источником истины для эффектов)"]
     },
     {
       "id": "M03",
-      "status": "PARTIAL",
-      "scope": "журнал/события/восстановление: покрытие подтверждено + граница срока",
-      "evidence": "J02/E01-E04/audit — в базе; TestJournalCompactRetentionBoundary добавлен",
-      "remaining": ["J01: полный matrix отказов по точкам записи с перезапуском", "J03: переход форматов и повтор после отката — полный matrix"]
+      "status": "PASS",
+      "scope": "журнал/события/восстановление: матрица отказов J01/J03",
+      "commits": ["fa8e9cb", "42d7607"],
+      "evidence": "граница срока ±1с; швы Sync/Close (closeFn); TestJournalFailureMatrix (append-sync/close, compact-sync/rename + перезапуск); TestStoreFailureMatrix; TestJournalFormatTransition (переход форматов + повтор после отката); J02/E01-E04/audit — в базе"
     },
     {
-      "id": "M04-M08,M10-M15",
+      "id": "M04-M08,M10-M14",
       "status": "AUDIT",
       "scope": "аудит базы без новых правок",
-      "evidence": "см. FINAL-RUN.md: что есть в базе, что BLOCKED (живые движки/ВМ), что отдельная работа (contracts/modules/v1, манифесты комплектов)"
+      "evidence": "см. FINAL-RUN.md: что есть в базе, что BLOCKED (живые движки/ВМ), что отдельная работа (contracts/modules/v1, реестр модулей)"
+    },
+    {
+      "id": "M15",
+      "status": "PASS",
+      "scope": "манифесты комплектов поставки",
+      "commit": "a20fd4e",
+      "evidence": "cmd/pack -kit: core-only/minimal-linux/desktop-windows/expanded/headless; точный состав; явный отказ linux-комплекта на Windows и отсутствующего движка; 5 тестов",
+      "remaining": ["сравнение размера с базой (сборка базы)", "чистая установка/обновление на целевых ОС — ВМ"]
     },
     {
       "id": "M16",
@@ -55,16 +63,17 @@
     },
     {
       "id": "M17",
-      "status": "PARTIAL",
-      "scope": "R01 краткий прогон на хосте",
-      "evidence": "простой 120с: CPU ~0.03с, WS 52.4MB стабильна, handles 140; perf ×20: start p50=44.9ms p95=47.9ms, stop p50=16.6ms p95=18.0ms (SHA 73d3df2, без регрессии к базе)",
-      "blocked": ["активное соединение с живым движком", "2h soak", "сравнение с базой 62df085", "100 циклов"]
+      "status": "PASS",
+      "scope": "R01 доступная часть + сравнение с базой",
+      "commits": ["fa8e9cb", "a20fd4e"],
+      "evidence": "простой 120с: CPU ~0.03с, WS 52.4MB стабильна, handles 140; perf ×100 (BYPASS_PERF_CYCLES): start p50=45.5 p95=48.4, stop p50=18.2 p95=20.5 мс; сравнение с базой 62df085c (×20, worktree): регрессии нет (44.9/16.6 vs 45.0/17.0)",
+      "blocked": ["активное соединение с живым движком", "2h soak", "зависание/деградация с движком"]
     },
     {
       "id": "M18",
-      "status": "ACTIVE",
+      "status": "PASS",
       "scope": "итоговая проверка, документация, отчёт",
-      "remaining": ["FINAL-ACCEPTANCE.md", "итоговый отчёт"]
+      "remaining": ["FINAL-ACCEPTANCE обновлён под новый статус"]
     }
   ],
   "blocked": [
@@ -72,5 +81,5 @@
     "живые движки xray/sing-box: бинарники на хосте отсутствуют",
     "-race: нет gcc/cgo на Windows-хосте (за Linux CI)"
   ],
-  "next_action": "M18: FINAL-ACCEPTANCE.md и итоговый отчёт"
+  "next_action": "закрыто: M00-M03, M15, M17 (доступная часть), M18; осталось: живые стенды (M16), M04-M06 (отдельная работа), -race (Linux CI)"
 }
