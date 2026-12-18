@@ -189,6 +189,58 @@ func TestJournalCompactCorrupt(t *testing.T) {
 	}
 }
 
+// TestJournalCompactRetentionBoundary — J03: срок хранения 7 суток ±1 с.
+// Запись на границе (retention∓1с) классифицируется однозначно: до срока —
+// намерение сохраняется, после срока — намерение истёкшей подтверждённой
+// цепочки удаляется (итог остаётся). Запас 1 с покрывает время между
+// записью и Compact.
+func TestJournalCompactRetentionBoundary(t *testing.T) {
+	const retention = 7 * 24 * time.Hour
+	now := time.Now()
+	// Внутри срока: ts = now - (retention - 1s) → на момент Compact
+	// now2-ts = retention-1s+ε ≤ retention → намерение сохраняется.
+	// После срока: ts = now - (retention + 1s) → намерение удаляется.
+	dir := t.TempDir()
+	j := NewJournal(dir)
+	auditWriteBoundary(t, j,
+		map[string]any{"operation_id": "in", "status": "pending", "ts": now.Add(-(retention - time.Second)).UnixNano()},
+		map[string]any{"operation_id": "in", "status": "completed", "ts": now.Add(-(retention - time.Second)).UnixNano()},
+		map[string]any{"operation_id": "out", "status": "pending", "ts": now.Add(-(retention + time.Second)).UnixNano()},
+		map[string]any{"operation_id": "out", "status": "completed", "ts": now.Add(-(retention + time.Second)).UnixNano()},
+	)
+	removed, err := j.Compact(retention)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if removed != 1 {
+		t.Errorf("удалено = %d, хотим 1 (только намерение за пределами срока)", removed)
+	}
+	entries, err := j.ReadLast(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept := map[string]int{}
+	for _, e := range entries {
+		id, _ := e["operation_id"].(string)
+		kept[id]++
+	}
+	if kept["in"] != 2 {
+		t.Errorf("in: записей = %d, хотим 2 (в пределах срока)", kept["in"])
+	}
+	if kept["out"] != 1 {
+		t.Errorf("out: записей = %d, хотим 1 (итог, намерение истекло)", kept["out"])
+	}
+}
+
+func auditWriteBoundary(t *testing.T, j *Journal, entries ...map[string]any) {
+	t.Helper()
+	for _, e := range entries {
+		if err := j.Append(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestJournalBrokenLine(t *testing.T) {
 	dir := t.TempDir()
 	j := NewJournal(dir)
