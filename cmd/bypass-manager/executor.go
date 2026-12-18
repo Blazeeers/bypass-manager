@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Blazeeers/bypass-manager/internal/buildinfo"
+	"github.com/Blazeeers/bypass-manager/internal/component/pathquality"
 	"github.com/Blazeeers/bypass-manager/internal/daemon"
 	"github.com/Blazeeers/bypass-manager/internal/engine"
 )
@@ -153,24 +154,40 @@ func probePath(ctx context.Context, addr string) error {
 }
 
 func (e *processExecutor) monitorPath(cmd *exec.Cmd, done <-chan struct{}, addr string) {
-	ticker := time.NewTicker(5 * time.Second)
+	// Единая оценка пути (pathquality): внутреннему наблюдателю доступна одна
+	// локальная цель (адрес пересылки) — одиночный режим. Поток данных не
+	// ожидается — простой допустим.
+	mon := newPathMonitor(
+		func(ctx context.Context) error { return probePath(ctx, addr) },
+		nil,
+		func() pathquality.DataState { return pathquality.DataNoDemand },
+		pathquality.CurrentObserver,
+	)
+	ticker := time.NewTicker(mon.interval)
 	defer ticker.Stop()
+	suspect := false
 	for {
 		select {
 		case <-done:
 			return
 		case <-ticker.C:
-			err := probePath(context.Background(), addr)
+			ctx := context.Background()
+			state := mon.tick(ctx, time.Now())
+			if suspect && state == "suspect" {
+				state = mon.recheck(ctx, time.Now())
+			}
+			suspect = state == "suspect"
 			e.mu.Lock()
 			if e.cmd != cmd {
 				e.mu.Unlock()
 				return
 			}
-			e.status.Path = "verified"
+			e.status.Path = state
 			e.status.Reason = ""
-			if err != nil {
-				e.status.Path = "unavailable"
-				e.status.Reason = err.Error()
+			if state == "unavailable" {
+				e.status.Reason = "путь не подтверждён перепроверкой"
+			} else if state == "suspect" {
+				e.status.Reason = "путь под вопросом: цель недоступна или данные не подтверждены"
 			}
 			e.mu.Unlock()
 		}

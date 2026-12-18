@@ -3,11 +3,13 @@ package main
 import (
 	"context"
 	"errors"
-	"github.com/Blazeeers/bypass-manager/internal/component"
-	"github.com/Blazeeers/bypass-manager/internal/daemon"
 	"net"
 	"sync"
 	"time"
+
+	"github.com/Blazeeers/bypass-manager/internal/component"
+	"github.com/Blazeeers/bypass-manager/internal/component/pathquality"
+	"github.com/Blazeeers/bypass-manager/internal/daemon"
 )
 
 type externalSession struct {
@@ -18,6 +20,9 @@ type externalSession struct {
 	state      daemon.ExecutorStatus
 	finished   chan struct{}
 	cleanupErr error
+	// path — единая оценка пути наблюдателя (pathquality): две цели и
+	// критерий данных; состояние пути отдельно от сеанса и процесса.
+	path *pathMonitor
 }
 
 func (s *externalSession) health() daemon.ExecutorStatus {
@@ -67,6 +72,21 @@ func startExternal(ctx context.Context, dir, alias string, gen int64) (*external
 		}
 		s.state.TUN = true
 	}
+	// Единая оценка пути наблюдателя: цель 0 — путь SOCKS, цель 1 — путь TUN
+	// (при TUN). Без второй привязки — одиночный режим (проба не отправляется).
+	var tunProbe pathProbe
+	if node.TUN {
+		tunProbe = func(ctx context.Context) error { return node.ProbePath(ctx, "") }
+	}
+	// Критерий данных наблюдателя: поток данных не ожидается (наблюдатель
+	// измеряет цели, не телеметрию передачи) — простой допустим. Обнаружение
+	// остановки передачи (INC-0001-B) требует привязки телеметрии потока.
+	s.path = newPathMonitor(
+		func(ctx context.Context) error { return node.ProbePath(ctx, addr) },
+		tunProbe,
+		func() pathquality.DataState { return pathquality.DataNoDemand },
+		pathquality.CurrentObserver,
+	)
 	s.state.Running = true
 	s.state.Path = "verified"
 	go s.watch()
@@ -95,12 +115,9 @@ func (s *externalSession) waitPath(ctx context.Context, addr string) error {
 
 func (s *externalSession) watch() {
 	defer close(s.finished)
-	t := time.NewTicker(5 * time.Second)
+	t := time.NewTicker(s.path.interval)
 	defer t.Stop()
-	addr := s.state.ListenAddr
-	if s.node.TUN {
-		addr = ""
-	}
+	suspect := false
 	for {
 		select {
 		case <-s.child.Done:
@@ -112,13 +129,20 @@ func (s *externalSession) watch() {
 			s.mu.Unlock()
 			return
 		case <-t.C:
-			err := s.node.ProbePath(context.Background(), addr)
+			ctx := context.Background()
+			state := s.path.tick(ctx, time.Now())
+			// Перепроверка suspect: подтверждение отказа пути отдельным наблюдением.
+			if suspect && state == "suspect" {
+				state = s.path.recheck(ctx, time.Now())
+			}
+			suspect = state == "suspect"
 			s.mu.Lock()
-			s.state.Path = "verified"
+			s.state.Path = state
 			s.state.Reason = ""
-			if err != nil {
-				s.state.Path = "unavailable"
-				s.state.Reason = err.Error()
+			if state == "unavailable" {
+				s.state.Reason = "путь не подтверждён перепроверкой"
+			} else if state == "suspect" {
+				s.state.Reason = "путь под вопросом: одна цель недоступна или данные не подтверждены"
 			}
 			s.mu.Unlock()
 		}
