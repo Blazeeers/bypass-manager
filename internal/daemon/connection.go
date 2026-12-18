@@ -43,13 +43,14 @@ func (s *Server) supervisorReady() bool {
 
 // Стабильные безопасные коды причин отказа запуска/перезапуска worker'а.
 const (
-	ReasonWorkerRestartFailed  = "WORKER_RESTART_FAILED"
-	ReasonWorkerReadyTimeout   = "WORKER_READY_TIMEOUT"
-	ReasonWorkerStartCancelled = "WORKER_START_CANCELLED"
-	ReasonPanicDisabled        = "PANIC_DISABLED"
-	ReasonExecutorStartFailed  = "EXECUTOR_START_FAILED"
-	ReasonExecutorStopFailed   = "EXECUTOR_STOP_FAILED"
-	ReasonUnknown              = "UNKNOWN"
+	ReasonWorkerRestartFailed   = "WORKER_RESTART_FAILED"
+	ReasonWorkerReadyTimeout    = "WORKER_READY_TIMEOUT"
+	ReasonWorkerExitBeforeReady = "WORKER_EXIT_BEFORE_READY"
+	ReasonWorkerStartCancelled  = "WORKER_START_CANCELLED"
+	ReasonPanicDisabled         = "PANIC_DISABLED"
+	ReasonExecutorStartFailed   = "EXECUTOR_START_FAILED"
+	ReasonExecutorStopFailed    = "EXECUTOR_STOP_FAILED"
+	ReasonUnknown               = "UNKNOWN"
 )
 
 // sessionFailureMessage — человекочитаемый безопасный текст причины (без
@@ -60,6 +61,8 @@ func sessionFailureMessage(code string) string {
 		return "не удалось перезапустить worker"
 	case ReasonWorkerReadyTimeout:
 		return "worker не подтвердил готовность за отведённое время"
+	case ReasonWorkerExitBeforeReady:
+		return "worker вышел до готовности"
 	case ReasonWorkerStartCancelled:
 		return "запуск отменён остановкой демона"
 	case ReasonExecutorStartFailed:
@@ -68,6 +71,24 @@ func sessionFailureMessage(code string) string {
 		return "исполнитель не подтвердил остановку"
 	}
 	return "сеанс не подтверждён"
+}
+
+// sessionFailureCode — единое преобразование отказа start/restart в код
+// причины: приоритет принятой отмены, затем типизированная причина надзора.
+// Текст системной ошибки не анализируется.
+func sessionFailureCode(ctx context.Context, s *Server, err error) string {
+	if s.sessionCancelled(ctx) {
+		return ReasonWorkerStartCancelled
+	}
+	switch {
+	case errors.Is(err, supervisor.ErrReadyTimeout):
+		return ReasonWorkerReadyTimeout
+	case errors.Is(err, supervisor.ErrExitedBeforeReady):
+		return ReasonWorkerExitBeforeReady
+	case errors.Is(err, supervisor.ErrStopOldFailed):
+		return ReasonExecutorStopFailed
+	}
+	return ReasonWorkerRestartFailed
 }
 
 // stopping — демон уже останавливается (stopCh закрыт).
@@ -176,6 +197,47 @@ func (s *Server) failSessionAttempt(ctx context.Context, entry map[string]any, i
 	return s.recordSessionFailure(entry, id, reasonCode, outcomeMsg, protocol.KindBusy)
 }
 
+// confirmSessionAttempt — единое подтверждение start/restart: перезапуск
+// worker'а, ожидание Ready нового поколения, подтверждение исполнителя и
+// отмена. Успех — nil; иначе отказ зафиксирован через failSessionAttempt
+// (BUSY для старого клиента, reason_code и безопасный reason для нового).
+func (s *Server) confirmSessionAttempt(ctx context.Context, entry map[string]any, id string, beforeGen int64, outcomeMsg string) *protocol.Error {
+	if err := s.restartWorker(ctx); err != nil {
+		return s.failSessionAttempt(ctx, entry, id, sessionFailureCode(ctx, s, err), outcomeMsg)
+	}
+	if ready, code := s.waitWorker(ctx, beforeGen+1, sessionConfirmTimeout); !ready {
+		if code == "" {
+			code = ReasonWorkerReadyTimeout
+		}
+		return s.failSessionAttempt(ctx, entry, id, code, outcomeMsg)
+	}
+	// QR07: исполнитель сеанса подтверждается до публикации running.
+	if perr := s.confirmSessionExecutor(ctx); perr != nil {
+		if s.sessionCancelled(ctx) {
+			return s.failSessionAttempt(ctx, entry, id, ReasonWorkerStartCancelled, outcomeMsg)
+		}
+		if perr.Kind == protocol.KindOutcomeUnknown {
+			if d, ok := perr.Data.(map[string]any); ok {
+				d["operation_id"] = id
+			} else {
+				perr.Data = map[string]any{"operation_id": id}
+			}
+			return perr
+		}
+		code := ReasonExecutorStartFailed
+		if d, ok := perr.Data.(map[string]any); ok {
+			if c, _ := d["reason_code"].(string); c != "" {
+				code = c
+			}
+		}
+		return s.failSessionAttempt(ctx, entry, id, code, outcomeMsg)
+	}
+	if s.sessionCancelled(ctx) {
+		return s.failSessionAttempt(ctx, entry, id, ReasonWorkerStartCancelled, outcomeMsg)
+	}
+	return nil
+}
+
 // missingConfigError — отказ до эффекта: профиль не настроен.
 func missingConfigError(missing []string) *protocol.Error {
 	return &protocol.Error{
@@ -261,44 +323,11 @@ func (s *Server) handleConnectionStart(params map[string]any) (map[string]any, *
 	}
 	ctx, cleanup := s.beginSessionOp()
 	defer cleanup()
-	// Подтверждение: worker наблюдаемо готов (Ready после намерения).
-	// Ошибка рестарта, тайм-аут Ready и отмена различаются кодами причины;
-	// сырой текст ошибки не попадает ни в ответ, ни в журнал.
-	if err := s.restartWorker(ctx); err != nil {
-		code := ReasonWorkerRestartFailed
-		if s.sessionCancelled(ctx) {
-			code = ReasonWorkerStartCancelled
-		}
-		return nil, s.failSessionAttempt(ctx, entry, id, code, "итог старта требует сверки")
-	} else if ready, code := s.waitWorker(ctx, before+1, sessionConfirmTimeout); !ready {
-		if code == "" {
-			code = ReasonWorkerReadyTimeout
-		}
-		return nil, s.failSessionAttempt(ctx, entry, id, code, "итог старта требует сверки")
-	}
-	// QR07: исполнитель сеанса подтверждается до публикации running.
-	if perr := s.confirmSessionExecutor(ctx); perr != nil {
-		if s.sessionCancelled(ctx) {
-			return nil, s.failSessionAttempt(ctx, entry, id, ReasonWorkerStartCancelled, "итог старта требует сверки")
-		}
-		if perr.Kind == protocol.KindOutcomeUnknown {
-			if d, ok := perr.Data.(map[string]any); ok {
-				d["operation_id"] = id
-			} else {
-				perr.Data = map[string]any{"operation_id": id}
-			}
-			return nil, perr
-		}
-		code := ReasonExecutorStartFailed
-		if d, ok := perr.Data.(map[string]any); ok {
-			if c, _ := d["reason_code"].(string); c != "" {
-				code = c
-			}
-		}
-		return nil, s.failSessionAttempt(ctx, entry, id, code, "итог старта требует сверки")
-	}
-	if s.sessionCancelled(ctx) {
-		return nil, s.failSessionAttempt(ctx, entry, id, ReasonWorkerStartCancelled, "итог старта требует сверки")
+	// Подтверждение: единое преобразование start/restart; ошибка рестарта,
+	// тайм-аут Ready, отказ остановки старого процесса и отмена различаются
+	// кодами причины; сырой текст ошибки не попадает ни в ответ, ни в журнал.
+	if perr := s.confirmSessionAttempt(ctx, entry, id, before, "итог старта требует сверки"); perr != nil {
+		return nil, perr
 	}
 	running, err := s.saveSessionTransition(SessionRunning, ObsSupervisorWorker)
 	if err != nil {
@@ -475,43 +504,11 @@ func (s *Server) handleConnectionRestart(params map[string]any) (map[string]any,
 	}
 	ctx, cleanup := s.beginSessionOp()
 	defer cleanup()
-	// Новая генерация: ошибка рестарта, тайм-аут Ready и отмена различаются
+	// Новая генерация: единое преобразование start/restart; ошибка рестарта,
+	// тайм-аут Ready, отказ остановки старого процесса и отмена различаются
 	// кодами причины; сырой текст ошибки не попадает ни в ответ, ни в журнал.
-	if err := s.restartWorker(ctx); err != nil {
-		code := ReasonWorkerRestartFailed
-		if s.sessionCancelled(ctx) {
-			code = ReasonWorkerStartCancelled
-		}
-		return nil, s.failSessionAttempt(ctx, entry, id, code, "итог перезапуска требует сверки")
-	} else if ready, code := s.waitWorker(ctx, before+1, sessionConfirmTimeout); !ready {
-		if code == "" {
-			code = ReasonWorkerReadyTimeout
-		}
-		return nil, s.failSessionAttempt(ctx, entry, id, code, "итог перезапуска требует сверки")
-	}
-	// QR07: новое поколение исполнителя подтверждается до публикации running.
-	if perr := s.confirmSessionExecutor(ctx); perr != nil {
-		if s.sessionCancelled(ctx) {
-			return nil, s.failSessionAttempt(ctx, entry, id, ReasonWorkerStartCancelled, "итог перезапуска требует сверки")
-		}
-		if perr.Kind == protocol.KindOutcomeUnknown {
-			if d, ok := perr.Data.(map[string]any); ok {
-				d["operation_id"] = id
-			} else {
-				perr.Data = map[string]any{"operation_id": id}
-			}
-			return nil, perr
-		}
-		code := ReasonExecutorStartFailed
-		if d, ok := perr.Data.(map[string]any); ok {
-			if c, _ := d["reason_code"].(string); c != "" {
-				code = c
-			}
-		}
-		return nil, s.failSessionAttempt(ctx, entry, id, code, "итог перезапуска требует сверки")
-	}
-	if s.sessionCancelled(ctx) {
-		return nil, s.failSessionAttempt(ctx, entry, id, ReasonWorkerStartCancelled, "итог перезапуска требует сверки")
+	if perr := s.confirmSessionAttempt(ctx, entry, id, before, "итог перезапуска требует сверки"); perr != nil {
+		return nil, perr
 	}
 	saved, err := s.saveSessionTransition(SessionRunning, ObsSupervisorWorker)
 	if err != nil {

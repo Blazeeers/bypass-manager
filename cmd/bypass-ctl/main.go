@@ -519,6 +519,9 @@ func explainOperation(rec map[string]any) map[string]any {
 		case "WORKER_READY_TIMEOUT":
 			explanation = "отказ: worker не подтвердил Ready за отведённое время (WORKER_READY_TIMEOUT)"
 			next = "проверьте worker, core.health и ресурсы; после устранения причины повторите с новым operation_id"
+		case "WORKER_EXIT_BEFORE_READY":
+			explanation = "отказ: worker вышел до подтверждения готовности (WORKER_EXIT_BEFORE_READY)"
+			next = "проверьте worker и core.health; после устранения причины повторите с новым operation_id"
 		case "WORKER_START_CANCELLED":
 			explanation = "запуск отменён (stop, panic или остановка демона; WORKER_START_CANCELLED)"
 			next = "если сеанс нужен, повторите connection.start с новым operation_id"

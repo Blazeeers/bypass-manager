@@ -90,15 +90,33 @@ type Supervisor struct {
 	mu          sync.Mutex
 	state       State
 	attempts    int
+	attemptSeq  uint64 // идентификаторы запросов перезапуска
 	windowStart time.Time
 	lastReady   time.Time
 	halt        chan struct{} // ручная остановка (Halt): автоперезапуск исключён
 	halted      bool
-	restart     chan chan error
+	restart     chan restartRequest
 }
 
 // errHalt — внутренняя причина выхода: ручная остановка (штатный итог).
 var errHalt = errors.New("supervisor: ручная остановка")
+
+// Типизированные причины отказа цикла перезапуска: возвращаются через канал
+// ответа запроса. Текст системной ошибки не анализируется и не оборачивается.
+var (
+	ErrSpawnFailed       = errors.New("supervisor: отказ запуска worker")
+	ErrExitedBeforeReady = errors.New("supervisor: worker вышел до готовности")
+	ErrReadyTimeout      = errors.New("supervisor: готовность worker не подтверждена")
+	ErrStopOldFailed     = errors.New("supervisor: остановка старого worker не подтверждена")
+	ErrNotAccepted       = errors.New("supervisor: запрос перезапуска не принят")
+)
+
+// restartRequest — запрос перезапуска с идентификатором попытки; запоздалый
+// результат устаревшей попытки отсекается по идентификатору.
+type restartRequest struct {
+	id   uint64
+	done chan error
+}
 
 // Halt — ручная остановка надзора: автоматический перезапуск исключён
 // (конфликт ручной остановки и автоперезапуска снят; Q4-H05). Повтор
@@ -134,7 +152,7 @@ func (s *Supervisor) isHalted() bool {
 // New создаёт надзор с инъекцией spawn (тесты — помощник) и конфигом.
 func New(cfg Config, spawn func(context.Context) (Handle, error)) *Supervisor {
 	cfg.withDefaults()
-	return &Supervisor{cfg: cfg, spawn: spawn, state: StateStopped, halt: make(chan struct{}), restart: make(chan chan error)}
+	return &Supervisor{cfg: cfg, spawn: spawn, state: StateStopped, halt: make(chan struct{}), restart: make(chan restartRequest)}
 }
 
 // State — текущее состояние (для health).
@@ -179,11 +197,27 @@ func (s *Supervisor) withinBudget(now time.Time) bool {
 // Run надзор за worker'ом: запуск, готовность, наблюдение; перезапуск с
 // backoff при падении; исчерпание бюджета → degraded (штатный выход с
 // ErrBudget); отмена ctx → штатная остановка (без перезапуска).
+// Принятый запрос перезапуска получает типизированную причину через канал
+// ответа: приоритет принятой отмены, затем последняя подтверждённая причина
+// цикла; запоздалый результат устаревшей попытки отсекается по идентификатору.
 func (s *Supervisor) Run(ctx context.Context) error {
-	var restarting chan error
+	var cur restartRequest // принятый запрос перезапуска (zero — не принят)
+	var cycleCause error   // последняя подтверждённая причина текущего цикла
 	defer func() {
-		if restarting != nil {
-			restarting <- errors.New("worker не запущен")
+		if cur.done == nil {
+			return
+		}
+		switch {
+		case ctx.Err() != nil:
+			cur.done <- ctx.Err() // приоритет принятой отмены
+		case s.isHalted():
+			cur.done <- errHalt
+		default:
+			if cycleCause != nil {
+				cur.done <- cycleCause
+			}
+			// Без подтверждённой причины успех не сигнализируется:
+			// запрос ответит собственным тайм-аутом.
 		}
 	}()
 	for {
@@ -195,7 +229,8 @@ func (s *Supervisor) Run(ctx context.Context) error {
 		s.setState(StateStarting)
 		h, err := s.spawn(ctx)
 		if err != nil {
-			// Сбой запуска: бюджет и backoff.
+			// Сбой запуска: бюджет и backoff; причина цикла — отказ spawn.
+			cycleCause = ErrSpawnFailed
 			if !s.registerAttempt() {
 				s.setState(StateDegraded)
 				return ErrBudget
@@ -222,28 +257,34 @@ func (s *Supervisor) Run(ctx context.Context) error {
 			s.setState(StateStopped)
 			return nil
 		case <-waitCh: // вышел до Ready
+			cycleCause = ErrExitedBeforeReady
 		case <-time.After(s.cfg.ReadyTimeout):
 			stopWorker(h, waitCh)
+			cycleCause = ErrReadyTimeout
 		case <-h.Ready():
 			s.markReady()
 			if s.cfg.OnReady != nil {
 				s.cfg.OnReady()
 			}
 			s.setState(StateRunning)
-			if restarting != nil {
-				restarting <- nil
-				restarting = nil
+			if cur.done != nil {
+				if cur.id == s.latestAttemptID() {
+					cur.done <- nil
+				}
+				cur = restartRequest{}
 			}
 			select {
-			case restarting = <-s.restart:
+			case cur = <-s.restart:
 				s.setState(StateStarting)
+				cycleCause = nil
 				_ = h.Kill()
 				select {
 				case <-waitCh:
 					continue
 				case <-time.After(2 * time.Second):
 					s.setState(StateDegraded)
-					return errors.New("не подтверждена остановка worker")
+					cycleCause = ErrStopOldFailed
+					return ErrStopOldFailed
 				}
 			case <-waitCh:
 			case <-ctx.Done():
@@ -268,6 +309,19 @@ func (s *Supervisor) Run(ctx context.Context) error {
 			return err
 		}
 	}
+}
+
+func (s *Supervisor) nextAttemptID() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.attemptSeq++
+	return s.attemptSeq
+}
+
+func (s *Supervisor) latestAttemptID() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.attemptSeq
 }
 
 func stopWorker(h Handle, done <-chan error) {
@@ -353,31 +407,32 @@ func (s *Supervisor) Restart() error {
 }
 
 // RestartContext — Restart с отменой ожидания по ctx: отмена возвращает
-// ctx.Err() (не дожидаясь готовности worker'а).
+// ctx.Err() (не дожидаясь готовности worker'а). Истечение ожидания без
+// подтверждения принятия запроса — ErrNotAccepted, не тайм-аут Ready.
 func (s *Supervisor) RestartContext(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	done := make(chan error, 1)
+	req := restartRequest{id: s.nextAttemptID(), done: make(chan error, 1)}
 	timer := time.NewTimer(s.cfg.ReadyTimeout + 3*time.Second)
 	defer timer.Stop()
 	select {
-	case s.restart <- done:
+	case s.restart <- req:
 	case <-s.haltCh():
 		return errHalt
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-timer.C:
-		return errors.New("worker не принимает перезапуск")
+		return ErrNotAccepted
 	}
 	select {
-	case err := <-done:
+	case err := <-req.done:
 		return err
 	case <-s.haltCh():
 		return errHalt
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-timer.C:
-		return errors.New("нет подтверждения готовности worker")
+		return ErrReadyTimeout
 	}
 }

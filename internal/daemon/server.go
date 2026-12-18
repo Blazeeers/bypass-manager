@@ -65,6 +65,9 @@ type Server struct {
 	supCancel   context.CancelFunc
 	supDone     chan struct{}
 	spawnWorker func(context.Context) (supervisor.Handle, error)
+	// supervisorConfig — шов конфига надзора для тестов (нулевые поля —
+	// значения по умолчанию); до создания надзора.
+	supervisorConfig *supervisor.Config
 	// Узкие швы для тестов причин отказа start/restart: по умолчанию —
 	// реальные supervisor.RestartContext и waitWorkerReady.
 	restartWorkerFn func(context.Context) error
@@ -601,10 +604,19 @@ func (s *Server) ensureSupervisor() error {
 			return spawnWorkerProcess(ctx, exe)
 		}
 	}
-	s.supervisor = supervisor.New(supervisor.Config{
+	cfg := supervisor.Config{
 		ModuleID: "worker",
 		OnReady:  func() { s.workerGen.Add(1) },
-	}, spawn)
+	}
+	if s.supervisorConfig != nil {
+		cfg.ReadyTimeout = s.supervisorConfig.ReadyTimeout
+		cfg.MaxRestarts = s.supervisorConfig.MaxRestarts
+		cfg.Window = s.supervisorConfig.Window
+		cfg.BaseDelay = s.supervisorConfig.BaseDelay
+		cfg.MaxDelay = s.supervisorConfig.MaxDelay
+		cfg.StablePeriod = s.supervisorConfig.StablePeriod
+	}
+	s.supervisor = supervisor.New(cfg, spawn)
 	return nil
 }
 

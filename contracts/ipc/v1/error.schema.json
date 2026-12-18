@@ -52,7 +52,7 @@
             },
             "reason_code": {
               "type": "string",
-              "description": "Стабильный безопасный код причины отказа операции (additive; например WORKER_RESTART_FAILED, WORKER_READY_TIMEOUT, WORKER_START_CANCELLED, EXECUTOR_START_FAILED, EXECUTOR_STOP_FAILED, UNKNOWN)."
+              "description": "Стабильный безопасный код причины отказа операции (additive; например WORKER_RESTART_FAILED, WORKER_READY_TIMEOUT, WORKER_EXIT_BEFORE_READY, WORKER_START_CANCELLED, EXECUTOR_START_FAILED, EXECUTOR_STOP_FAILED, UNKNOWN)."
             },
             "journal_error": {
               "type": "string",
