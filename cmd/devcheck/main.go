@@ -34,6 +34,51 @@ var testGroups = map[string][]string{
 	"acceptance": {"./..."},
 }
 
+// incScenarios — агент INC-регрессий: ID инцидента → тест сценария пути
+// (internal/component/pathquality). Сценарии детерминированы (управляемые
+// часы и цели); seed фиксируется для воспроизводимости.
+var incScenarios = map[string]string{
+	"INC-0001-A": "^TestVariantA$",
+	"INC-0001-B": "^TestVariantB$",
+}
+
+// cmdInc — агент INC-регрессий: сценарий по ID инцидента, seed и сравнение
+// версий (платформа, версия Go и SHA в отчёте — результаты сопоставимы между
+// версиями). Стенд изолирован от рабочего профиля: сценарии пути чистые (без
+// профиля и ОС-эффектов).
+func cmdInc(args []string, stdout io.Writer) (report, error) {
+	rep := newReport("inc")
+	fs := flag.NewFlagSet("inc", flag.ContinueOnError)
+	fs.SetOutput(stdout)
+	dir := fs.String("C", ".", "каталог Go-модуля")
+	id := fs.String("id", "", "ID инцидента (INC-0001-A | INC-0001-B)")
+	seed := fs.Int64("seed", 0, "seed сценария (детерминизм)")
+	if err := fs.Parse(args); err != nil {
+		return rep, err
+	}
+	runExpr, ok := incScenarios[*id]
+	if !ok {
+		rep.Expected = "известный ID инцидента"
+		rep.Actual = fmt.Sprintf("неизвестный ID %q (доступны: INC-0001-A, INC-0001-B)", *id)
+		rep.Result = "fail"
+		return rep, nil
+	}
+	cmd := exec.Command(goBinary(), "test", "-count=1", "-run", runExpr, "./internal/component/pathquality")
+	cmd.Dir = *dir
+	out, err := cmd.CombinedOutput()
+	text := strings.TrimSpace(string(out))
+	meta := fmt.Sprintf("platform=%s go=%s sha=%s seed=%d",
+		runtime.GOOS+"/"+runtime.GOARCH, buildinfo.GoVersion(), buildinfo.Commit(), *seed)
+	rep.Expected = fmt.Sprintf("сценарий %s пройден (%s)", *id, meta)
+	rep.Actual = firstLines(text, 2)
+	if err != nil {
+		rep.Result = "fail"
+		return rep, nil
+	}
+	rep.Result = "pass"
+	return rep, nil
+}
+
 // cmdGoTest выполняет группу тестов и формирует отчёт; полный вывод —
 // в очищенном логе (путь в отчёте).
 func cmdGoTest(id string, args []string, stdout io.Writer) (report, error) {
@@ -138,7 +183,7 @@ func cmdArch(args []string, stdout io.Writer) (report, error) {
 // run разбирает аргументы и выполняет подкоманду; возвращает код выхода.
 func run(args []string, stdout io.Writer, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "devcheck: укажите подкоманду (arch | contracts | smoke | bench | recovery | parity | package | acceptance)")
+		fmt.Fprintln(stderr, "devcheck: укажите подкоманду (arch | contracts | smoke | bench | recovery | parity | package | acceptance | inc)")
 		return 2
 	}
 	name, rest := args[0], args[1:]
@@ -166,6 +211,18 @@ func run(args []string, stdout io.Writer, stderr io.Writer) int {
 		rep, err := cmdGoTest(name, rest, stdout)
 		if err != nil {
 			fmt.Fprintln(stderr, "devcheck", name+":", err)
+			return 2
+		}
+		rep.Duration = time.Since(start).Round(time.Millisecond).String()
+		fmt.Fprintln(stdout, rep.String())
+		if rep.Result != "pass" {
+			return 1
+		}
+		return 0
+	case "inc":
+		rep, err := cmdInc(rest, stdout)
+		if err != nil {
+			fmt.Fprintln(stderr, "devcheck inc:", err)
 			return 2
 		}
 		rep.Duration = time.Since(start).Round(time.Millisecond).String()

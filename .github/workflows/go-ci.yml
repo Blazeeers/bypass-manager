@@ -88,6 +88,19 @@ jobs:
           go-version-file: go.mod
           cache-dependency-path: go.mod
       - run: go test -race -tags integration -count=1 -timeout 180s ./...
+  inc:
+    name: INC-регрессии (фокус на PR)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.mod
+      - name: INC-0001-A/B
+        run: |
+          go run ./cmd/devcheck inc -id INC-0001-A
+          go run ./cmd/devcheck inc -id INC-0001-B
   build:
     name: Сборка (${{ matrix.os }})
     strategy:

@@ -1,0 +1,64 @@
+name: INC matrix (scheduled)
+
+# Полная матрица по расписанию (PR 10): фокус-набор INC на каждый PR — в
+# go-ci.yml; здесь — полная матрица платформ и наборов по расписанию.
+# Записываются платформа, версия Go и SHA (отчёты devcheck и тестов).
+
+on:
+  schedule:
+    - cron: "0 3 * * 1" # понедельник, 03:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: inc-matrix-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  matrix:
+    name: Матрица (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.mod
+      - name: Метаданные прогона
+        run: |
+          echo "platform=$(go env GOOS)/$(go env GOARCH)"
+          echo "go=$(go version)"
+          echo "sha=$(git rev-parse HEAD)"
+      - name: INC-регрессии (полный набор)
+        run: |
+          go run ./cmd/devcheck inc -id INC-0001-A
+          go run ./cmd/devcheck inc -id INC-0001-B
+      - name: devcheck-группы
+        run: |
+          go run ./cmd/devcheck arch
+          go run ./cmd/devcheck parity
+          go run ./cmd/devcheck contracts
+          go run ./cmd/devcheck recovery
+          go run ./cmd/devcheck smoke
+      - name: Тесты ядра и интеграции
+        run: |
+          go test -count=1 -timeout 180s ./... 2>&1 | tee unit.log
+          go test -tags integration -count=1 -timeout 180s ./tests/integration 2>&1 | tee integration.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: inc-matrix-${{ matrix.os }}
+          path: |
+            unit.log
+            integration.log
+          if-no-files-found: ignore
