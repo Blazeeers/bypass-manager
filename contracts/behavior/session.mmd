@@ -16,6 +16,7 @@ stateDiagram-v2
     starting --> degraded : connection.start/restart: failure
     starting --> recovery : daemon_restart
     starting --> running : worker_ready
+    starting --> starting : connection.start/restart: BUSY
     starting --> stopped : panic.disable_all
     starting --> stopping : connection.stop
     stopped --> starting : connection.start
@@ -24,4 +25,5 @@ stateDiagram-v2
     stopping --> recovery : daemon_restart
     stopping --> stopped : connection.stop
     stopping --> stopped : panic.disable_all
+    stopping --> stopping : connection.start/restart: BUSY
     stopping --> stopping : connection.stop: OUTCOME_UNKNOWN

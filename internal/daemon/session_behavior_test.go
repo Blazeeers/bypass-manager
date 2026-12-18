@@ -283,70 +283,52 @@ func TestSessionBehavior(t *testing.T) {
 // -> starting, stop из degraded/recovery, restart из degraded/recovery и panic
 // из переходных/деградированных состояний.
 func TestSessionBehaviorStateTransitions(t *testing.T) {
-	t.Run("start_from_starting_and_stopping", func(t *testing.T) {
-		for _, state := range []string{SessionStarting, SessionStopping} {
-			t.Run(state, func(t *testing.T) {
-				s, _ := startDaemonWithFakeWorker(t)
-				seedValidProfile(t, s)
-				st, err := s.store.Save(func(st *storage.State) { setConnStatus(st, state) })
-				if err != nil {
-					t.Fatal(err)
-				}
-				params := map[string]any{
-					"operation_id":        "behavior-start-" + state,
-					"expected_config_rev": json.Number(fmtRev(st.Revision)),
-				}
-				out, e := s.dispatch("connection.start", params)
-				if out != nil || e == nil || e.Kind != protocol.KindInternalError {
-					t.Fatalf("start из %s: out=%v err=%v, хотим INTERNAL_ERROR", state, out, e)
-				}
-				loaded, err := s.store.Load()
-				if err != nil {
-					t.Fatal(err)
-				}
-				if connStatus(loaded) != state {
-					t.Errorf("состояние изменилось: %q -> %q", state, connStatus(loaded))
-				}
-				if rec, _ := s.journal.FindOperation(params["operation_id"].(string)); rec == nil || rec["status"] != "pending" {
-					t.Errorf("журнал после ошибки перехода = %v, хотим pending", rec)
-				}
-				if _, e2 := s.dispatch("connection.start", params); e2 == nil || e2.Kind != protocol.KindOutcomeUnknown {
-					t.Errorf("повтор pending = %v, хотим OUTCOME_UNKNOWN", e2)
-				}
-			})
-		}
-	})
-
-	t.Run("restart_from_starting_and_stopping", func(t *testing.T) {
-		for _, state := range []string{SessionStarting, SessionStopping} {
-			t.Run(state, func(t *testing.T) {
-				s, _ := startDaemonWithFakeWorker(t)
-				seedValidProfile(t, s)
-				st, err := s.store.Save(func(st *storage.State) { setConnStatus(st, state) })
-				if err != nil {
-					t.Fatal(err)
-				}
-				params := map[string]any{
-					"operation_id":        "behavior-restart-" + state,
-					"expected_config_rev": json.Number(fmtRev(st.Revision)),
-				}
-				out, e := s.dispatch("connection.restart", params)
-				if out != nil || e == nil || e.Kind != protocol.KindInternalError {
-					t.Fatalf("restart из %s: out=%v err=%v, хотим INTERNAL_ERROR", state, out, e)
-				}
-				loaded, err := s.store.Load()
-				if err != nil {
-					t.Fatal(err)
-				}
-				if connStatus(loaded) != state {
-					t.Errorf("состояние изменилось: %q -> %q", state, connStatus(loaded))
-				}
-				if rec, _ := s.journal.FindOperation(params["operation_id"].(string)); rec == nil || rec["status"] != "pending" {
-					t.Errorf("журнал после ошибки перехода = %v, хотим pending", rec)
-				}
-			})
-		}
-	})
+	for _, action := range []string{"connection.start", "connection.restart"} {
+		t.Run(action+"_from_starting_and_stopping", func(t *testing.T) {
+			for _, state := range []string{SessionStarting, SessionStopping} {
+				t.Run(state, func(t *testing.T) {
+					s, _ := startDaemonWithFakeWorker(t)
+					seedValidProfile(t, s)
+					st, err := s.store.Save(func(st *storage.State) { setConnStatus(st, state) })
+					if err != nil {
+						t.Fatal(err)
+					}
+					calls := 0
+					s.restartWorkerFn = func(context.Context) error { calls++; return nil }
+					s.waitWorkerFn = func(context.Context, int64, time.Duration) (bool, string) {
+						calls++
+						return false, ReasonWorkerReadyTimeout
+					}
+					params := map[string]any{
+						"operation_id":        "behavior-" + action + "-" + state,
+						"expected_config_rev": json.Number(fmtRev(st.Revision)),
+					}
+					for attempt := range 2 {
+						out, e := s.dispatch(action, params)
+						if out != nil || e == nil || e.Kind != protocol.KindBusy {
+							t.Fatalf("%s из %s (попытка %d): out=%v err=%v, хотим BUSY", action, state, attempt+1, out, e)
+						}
+						if got := failureData(e); got["status"] != state || got["operation_id"] != params["operation_id"] {
+							t.Errorf("%s data = %v, хотим status=%s/operation_id", action, got, state)
+						}
+					}
+					loaded, err := s.store.Load()
+					if err != nil {
+						t.Fatal(err)
+					}
+					if connStatus(loaded) != state || loaded.Revision != st.Revision {
+						t.Errorf("состояние/ревизия изменились: %q rev %d -> %q rev %d", state, st.Revision, connStatus(loaded), loaded.Revision)
+					}
+					if rec, _ := s.journal.FindOperation(params["operation_id"].(string)); rec != nil {
+						t.Errorf("отказ записал журнал: %v", rec)
+					}
+					if calls != 0 {
+						t.Errorf("worker/ожидание вызывались: calls=%d", calls)
+					}
+				})
+			}
+		})
+	}
 
 	t.Run("stop_from_degraded_and_recovery", func(t *testing.T) {
 		for _, state := range []string{SessionDegraded, SessionRecovery} {

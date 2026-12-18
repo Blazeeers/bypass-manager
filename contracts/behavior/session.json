@@ -149,13 +149,13 @@
       "state": "starting",
       "action": "connection.start",
       "conditions": [
-        "валидные operation_id/expected_config_rev; нет чужой записи journal; revision и update_transaction проверены",
-        "panic_disabled != true, надзор running, профиль полон",
-        "текущее состояние starting (не running); journal pending записан до saveSessionStart",
-        "saveSessionStart пытается transitionSession starting -> starting, который запрещён sessionTransitions"
+        "валидные operation_id и expected_config_rev; нет чужой записи journal (completed-повтор идемпотентен)",
+        "нет активной update_transaction; revision совпадает с expected_config_rev",
+        "panic_disabled != true",
+        "текущее состояние сеанса starting; проверка выполняется до supervisorReady/записи journal/состояния",
+        "ответ BUSY с data {operation_id, status: \"starting\"}; повтор того же ID снова BUSY (записи в журнале нет)"
       ],
       "outcomes": [
-        "INTERNAL_ERROR",
         "BUSY",
         "STALE_REVISION",
         "UPDATE_IN_PROGRESS",
@@ -164,14 +164,14 @@
         "OUTCOME_UNKNOWN"
       ],
       "effects": [
-        "journal: pending остаётся (append намерения выполнен до ошибки перехода)",
-        "store не меняется (transitionSession отклоняет starting -> starting)",
-        "worker и исполнитель не перезапускаются: ошибка до restartWorker"
+        "journal не пополняется (ни pending, ни completed/failed)",
+        "store и revision не меняются",
+        "worker и исполнитель не затрагиваются (проверка до restartWorker/waitWorker/confirmSessionExecutor)"
       ],
       "tests": [
         "TestSessionBehaviorStateTransitions"
       ],
-      "notes": "saveSessionStart возвращает ошибку -> INTERNAL_ERROR «запись старта»; повтор того же ID видит pending и даёт OUTCOME_UNKNOWN/UNKNOWN."
+      "notes": "сеанс уже выполняется: отказ до записи намерения и без побочных эффектов; connection.stop при stopping по-прежнему даёт OUTCOME_UNKNOWN/status=stopping."
     },
     {
       "state": "starting",
@@ -206,28 +206,29 @@
       "state": "starting",
       "action": "connection.restart",
       "conditions": [
-        "валидные operation_id/expected_config_rev; нет чужой записи journal; revision и update_transaction проверены",
-        "panic_disabled != true, надзор running, профиль полон",
-        "journal pending записан; stopSessionExecutor обычно nil; saveSessionStart пытается starting -> starting"
+        "валидные operation_id и expected_config_rev; нет чужой записи journal (completed-повтор идемпотентен)",
+        "нет активной update_transaction; revision совпадает с expected_config_rev",
+        "panic_disabled != true",
+        "текущее состояние сеанса starting; проверка выполняется до supervisorReady/записи journal/состояния",
+        "ответ BUSY с data {operation_id, status: \"starting\"}; повтор того же ID снова BUSY (записи в журнале нет)"
       ],
       "outcomes": [
-        "INTERNAL_ERROR",
-        "OUTCOME_UNKNOWN",
         "BUSY",
         "STALE_REVISION",
         "UPDATE_IN_PROGRESS",
         "PANIC_DISABLED",
-        "OPERATION_CONFLICT"
+        "OPERATION_CONFLICT",
+        "OUTCOME_UNKNOWN"
       ],
       "effects": [
-        "journal: pending остаётся при запрещённом переходе (или failed при ошибке stopSessionExecutor)",
-        "store не меняется при запрещённом переходе; при ошибке stopSessionExecutor starting -> degraded",
-        "worker не перезапускается"
+        "journal не пополняется (ни pending, ни completed/failed)",
+        "store и revision не меняются",
+        "worker и исполнитель не затрагиваются (проверка до restartWorker/waitWorker/confirmSessionExecutor)"
       ],
       "tests": [
         "TestSessionBehaviorStateTransitions"
       ],
-      "notes": "Переход starting -> starting запрещён: INTERNAL_ERROR «запись перезапуска», pending остаётся."
+      "notes": "сеанс уже выполняется: отказ до записи намерения и без побочных эффектов; connection.stop при stopping по-прежнему даёт OUTCOME_UNKNOWN/status=stopping."
     },
     {
       "state": "starting",
@@ -384,12 +385,13 @@
       "state": "stopping",
       "action": "connection.start",
       "conditions": [
-        "валидные operation_id/expected_config_rev; нет чужой записи journal; revision и update_transaction проверены",
-        "panic_disabled != true, надзор running, профиль полон",
-        "journal pending записан; saveSessionStart пытается transitionSession stopping -> starting"
+        "валидные operation_id и expected_config_rev; нет чужой записи journal (completed-повтор идемпотентен)",
+        "нет активной update_transaction; revision совпадает с expected_config_rev",
+        "panic_disabled != true",
+        "текущее состояние сеанса stopping; проверка выполняется до supervisorReady/записи journal/состояния",
+        "ответ BUSY с data {operation_id, status: \"stopping\"}; повтор того же ID снова BUSY (записи в журнале нет)"
       ],
       "outcomes": [
-        "INTERNAL_ERROR",
         "BUSY",
         "STALE_REVISION",
         "UPDATE_IN_PROGRESS",
@@ -398,14 +400,14 @@
         "OUTCOME_UNKNOWN"
       ],
       "effects": [
-        "journal: pending остаётся",
-        "store не меняется (stopping -> starting запрещён)",
-        "worker не перезапускается"
+        "journal не пополняется (ни pending, ни completed/failed)",
+        "store и revision не меняются",
+        "worker и исполнитель не затрагиваются (проверка до restartWorker/waitWorker/confirmSessionExecutor)"
       ],
       "tests": [
         "TestSessionBehaviorStateTransitions"
       ],
-      "notes": "Ошибка saveSessionStart -> INTERNAL_ERROR «запись старта»."
+      "notes": "остановка уже выполняется: отказ до записи намерения и без побочных эффектов; connection.stop при stopping по-прежнему даёт OUTCOME_UNKNOWN/status=stopping."
     },
     {
       "state": "stopping",
@@ -438,28 +440,29 @@
       "state": "stopping",
       "action": "connection.restart",
       "conditions": [
-        "валидные operation_id/expected_config_rev; нет чужой записи journal; revision и update_transaction проверены",
-        "panic_disabled != true, надзор running, профиль полон",
-        "journal pending записан; stopSessionExecutor (обычно nil); saveSessionStart пытается stopping -> starting"
+        "валидные operation_id и expected_config_rev; нет чужой записи journal (completed-повтор идемпотентен)",
+        "нет активной update_transaction; revision совпадает с expected_config_rev",
+        "panic_disabled != true",
+        "текущее состояние сеанса stopping; проверка выполняется до supervisorReady/записи journal/состояния",
+        "ответ BUSY с data {operation_id, status: \"stopping\"}; повтор того же ID снова BUSY (записи в журнале нет)"
       ],
       "outcomes": [
-        "INTERNAL_ERROR",
-        "OUTCOME_UNKNOWN",
         "BUSY",
         "STALE_REVISION",
         "UPDATE_IN_PROGRESS",
         "PANIC_DISABLED",
-        "OPERATION_CONFLICT"
+        "OPERATION_CONFLICT",
+        "OUTCOME_UNKNOWN"
       ],
       "effects": [
-        "journal: pending остаётся при запрещённом переходе (или failed при ошибке stopSessionExecutor)",
-        "store не меняется при запрещённом переходе; при ошибке stopSessionExecutor stopping -> degraded",
-        "worker не перезапускается"
+        "journal не пополняется (ни pending, ни completed/failed)",
+        "store и revision не меняются",
+        "worker и исполнитель не затрагиваются (проверка до restartWorker/waitWorker/confirmSessionExecutor)"
       ],
       "tests": [
         "TestSessionBehaviorStateTransitions"
       ],
-      "notes": "stopping -> starting запрещён: INTERNAL_ERROR «запись перезапуска»."
+      "notes": "остановка уже выполняется: отказ до записи намерения и без побочных эффектов; connection.stop при stopping по-прежнему даёт OUTCOME_UNKNOWN/status=stopping."
     },
     {
       "state": "stopping",
@@ -800,6 +803,8 @@
     {"from": "degraded", "to": "stopped", "label": "panic.disable_all"},
     {"from": "recovery", "to": "starting", "label": "connection.start/restart"},
     {"from": "recovery", "to": "stopping", "label": "connection.stop"},
-    {"from": "recovery", "to": "stopped", "label": "panic.disable_all"}
+    {"from": "recovery", "to": "stopped", "label": "panic.disable_all"},
+    {"from": "starting", "to": "starting", "label": "connection.start/restart: BUSY"},
+    {"from": "stopping", "to": "stopping", "label": "connection.start/restart: BUSY"}
   ]
 }

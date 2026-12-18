@@ -217,6 +217,21 @@ func (s *Server) handleConnectionStart(params map[string]any) (map[string]any, *
 			Data:    map[string]any{"reason_code": ReasonPanicDisabled, "operation_id": id},
 		}
 	}
+	// Переходный сеанс отклоняется до записи журнала/состояния и без эффектов.
+	switch current := normalizeSessionState(connStatus(st)); current {
+	case SessionStarting:
+		return nil, &protocol.Error{
+			Kind:    protocol.KindBusy,
+			Message: "сеанс уже выполняется",
+			Data:    map[string]any{"operation_id": id, "status": SessionStarting},
+		}
+	case SessionStopping:
+		return nil, &protocol.Error{
+			Kind:    protocol.KindBusy,
+			Message: "остановка уже выполняется",
+			Data:    map[string]any{"operation_id": id, "status": SessionStopping},
+		}
+	}
 	// Фактическая готовность исполнителя: надзор running.
 	if !s.supervisorReady() {
 		return nil, protocol.NewError(protocol.KindBusy, "исполнитель не готов")
@@ -421,6 +436,21 @@ func (s *Server) handleConnectionRestart(params map[string]any) (map[string]any,
 			Kind:    protocol.KindBusy,
 			Message: "аварийная остановка активна; требуется panic.resume",
 			Data:    map[string]any{"reason_code": ReasonPanicDisabled, "operation_id": id},
+		}
+	}
+	// Переходный сеанс отклоняется до записи журнала/состояния и без эффектов.
+	switch current := normalizeSessionState(connStatus(st)); current {
+	case SessionStarting:
+		return nil, &protocol.Error{
+			Kind:    protocol.KindBusy,
+			Message: "сеанс уже выполняется",
+			Data:    map[string]any{"operation_id": id, "status": SessionStarting},
+		}
+	case SessionStopping:
+		return nil, &protocol.Error{
+			Kind:    protocol.KindBusy,
+			Message: "остановка уже выполняется",
+			Data:    map[string]any{"operation_id": id, "status": SessionStopping},
 		}
 	}
 	if !s.supervisorReady() {
