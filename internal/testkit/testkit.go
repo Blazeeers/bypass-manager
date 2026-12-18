@@ -6,6 +6,8 @@
 package testkit
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -81,6 +83,54 @@ func (c *FakeClock) Advance(d time.Duration) {
 	defer c.mu.Unlock()
 	c.now = c.now.Add(d)
 }
+
+// TargetPair — две локальные контрольные цели с управляемой доступностью
+// пробы (PR 09, INC-0001). Probe(i) структурно совместима с
+// pathquality.Probe: nil при доступности цели, ошибка — при недоступности.
+// Один недоступный адрес не доказывает общий отказ: цели независимы.
+type TargetPair struct {
+	mu   sync.Mutex
+	opts [2]bool
+}
+
+// NewTargetPair создаёт пару целей: обе доступны по умолчанию.
+func NewTargetPair() *TargetPair { return &TargetPair{opts: [2]bool{true, true}} }
+
+// SetTarget задаёт доступность цели (0 или 1).
+func (p *TargetPair) SetTarget(i int, available bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if i >= 0 && i < 2 {
+		p.opts[i] = available
+	}
+}
+
+// Probe — проба цели i: nil при доступности, ошибка — при недоступности.
+func (p *TargetPair) Probe(i int) func(context.Context, string) error {
+	return func(context.Context, string) error {
+		p.mu.Lock()
+		ok := p.opts[i]
+		p.mu.Unlock()
+		if !ok {
+			return errors.New("цель недоступна")
+		}
+		return nil
+	}
+}
+
+// DataFlow — управляемый поток данных (критерий данных, вариант B: HEAD
+// успешен, но ожидаемые данные перестают поступать). Check структурно
+// совместима с pathquality.DataCriterion.
+type DataFlow struct{ ok atomic.Bool }
+
+// NewDataFlow создаёт поток: данные поступают по умолчанию.
+func NewDataFlow() *DataFlow { d := &DataFlow{}; d.ok.Store(true); return d }
+
+// Set задаёт поступание данных.
+func (d *DataFlow) Set(ok bool) { d.ok.Store(ok) }
+
+// Check — критерий данных: поступают ли данные.
+func (d *DataFlow) Check() bool { return d.ok.Load() }
 
 // BeforeLogWrite — хук перед записью журнала; тестовые сборки устанавливают
 // хук, чтобы остановиться до записи (B03.2).
