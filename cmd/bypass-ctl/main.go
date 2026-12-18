@@ -488,6 +488,31 @@ var publicResultFields = map[string][]string{
 	"jobs.cancel":        {"job_id", "cancel_requested"},
 }
 
+// safeReasonMessages — локальный словарь безопасных текстов причин по кодам
+// (совпадает с sessionFailureMessage демона). Текст объяснения формируется
+// из словаря: произвольная строка reason недоверенной/старой записи в вывод
+// не попадает (INV-005).
+var safeReasonMessages = map[string]string{
+	"WORKER_RESTART_FAILED":    "не удалось перезапустить worker",
+	"WORKER_READY_TIMEOUT":     "worker не подтвердил готовность за отведённое время",
+	"WORKER_EXIT_BEFORE_READY": "worker вышел до готовности",
+	"WORKER_START_CANCELLED":   "запуск отменён остановкой демона",
+	"EXECUTOR_START_FAILED":    "исполнитель не подтвердил запуск",
+	"EXECUTOR_STOP_FAILED":     "исполнитель не подтвердил остановку",
+}
+
+// safeReasonForCode — безопасный текст причины: из словаря по коду; строка
+// записи сохраняется только если совпадает со словарём.
+func safeReasonForCode(code, reason string) string {
+	if reason == "" {
+		return ""
+	}
+	if safeReasonMessages[code] == reason {
+		return reason
+	}
+	return ""
+}
+
 // safePublicValue — скаляр или список скаляров; вложенные произвольные
 // объекты не копируются.
 func safePublicValue(v any) (any, bool) {
@@ -511,15 +536,26 @@ func safePublicValue(v any) (any, bool) {
 }
 
 // publicResult — публичный result по списку полей метода; для неизвестного
-// метода result не копируется (ID, итог и безопасное пояснение).
+// метода result не копируется (ID, итог и безопасное пояснение). Поле
+// reason ограничено словарём кодов: произвольная строка записи не копируется
+// (INV-005).
 func publicResult(method string, result map[string]any) map[string]any {
 	fields, ok := publicResultFields[method]
 	if !ok || result == nil {
 		return nil
 	}
+	code := safeRecString(result, "reason_code")
 	out := make(map[string]any, len(fields))
 	for _, f := range fields {
 		if v, exists := result[f]; exists {
+			if f == "reason" {
+				if s, isStr := v.(string); isStr {
+					if safe := safeReasonForCode(code, s); safe != "" {
+						out[f] = safe
+					}
+				}
+				continue
+			}
 			if sv, ok := safePublicValue(v); ok {
 				out[f] = sv
 			}
@@ -569,9 +605,16 @@ func explainOperation(rec map[string]any) map[string]any {
 		}
 	case "failed":
 		code := safeRecString(result, "reason_code")
-		reason := safeRecString(result, "reason")
-		journalErr := safeRecString(result, "journal_error")
-		stateErr := safeRecString(result, "state_error")
+		reason := safeReasonForCode(code, safeRecString(result, "reason"))
+		// journal_error/state_error — безопасные категории: сырые строки
+		// записи (недоверенные/старые) в вывод не попадают (INV-005).
+		journalErr, stateErr := "", ""
+		if safeRecString(result, "journal_error") != "" {
+			journalErr = "отказ записи журнала"
+		}
+		if safeRecString(result, "state_error") != "" {
+			stateErr = "отказ записи состояния"
+		}
 		switch code {
 		case "WORKER_RESTART_FAILED":
 			explanation = "отказ: worker не удалось перезапустить (WORKER_RESTART_FAILED)"

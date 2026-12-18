@@ -57,7 +57,8 @@ func TestExplainFailedReasons(t *testing.T) {
 			"status":       "failed",
 			"result": map[string]any{
 				"reason_code": tc.code,
-				"reason":      "безопасная причина " + tc.code,
+				// Сырая строка записи не должна попадать в вывод (INV-005).
+				"reason": "безопасная причина " + tc.code,
 			},
 		}
 		out := explainOperation(rec)
@@ -71,8 +72,8 @@ func TestExplainFailedReasons(t *testing.T) {
 		if !strings.Contains(next, tc.nextPart) {
 			t.Errorf("%s: next_action=%q", tc.code, next)
 		}
-		if !strings.Contains(exp, "безопасная причина "+tc.code) {
-			t.Errorf("%s: reason не отражён: %q", tc.code, exp)
+		if strings.Contains(exp, "безопасная причина "+tc.code) {
+			t.Errorf("%s: сырой reason попал в пояснение: %q", tc.code, exp)
 		}
 		nextByCode[tc.code] = next
 	}
@@ -85,30 +86,33 @@ func TestExplainFailedReasons(t *testing.T) {
 }
 
 func TestExplainDoubleFailure(t *testing.T) {
-	const jerr = "не удалось записать итог операции"
-	const serr = "не удалось сохранить итог состояния"
+	// journal_error/state_error — безопасные категории; сырые строки записи
+	// (включая недоверенные) в вывод не попадают (INV-005).
 	out := explainOperation(map[string]any{
 		"operation_id": "op-double", "method": "connection.start", "status": "failed",
 		"result": map[string]any{
 			"reason_code":   "WORKER_RESTART_FAILED",
 			"reason":        "не удалось перезапустить worker",
-			"journal_error": jerr,
-			"state_error":   serr,
+			"journal_error": "сырой текст журнала: SECRET",
+			"state_error":   "сырой текст состояния: SECRET",
 		},
 	})
 	if out["auto_retry"] != false {
 		t.Errorf("auto_retry = %v", out["auto_retry"])
 	}
 	exp, next := explainText(out)
-	for _, want := range []string{"двойной сбой", "WORKER_RESTART_FAILED", jerr, serr} {
+	for _, want := range []string{"двойной сбой", "WORKER_RESTART_FAILED", "отказ записи журнала", "отказ записи состояния"} {
 		if !strings.Contains(exp, want) {
 			t.Errorf("explanation не содержит %q: %q", want, exp)
 		}
 	}
-	for _, want := range []string{jerr, serr, "OUTCOME_UNKNOWN", "новый operation_id"} {
+	for _, want := range []string{"отказ записи журнала", "отказ записи состояния", "OUTCOME_UNKNOWN", "новый operation_id"} {
 		if !strings.Contains(next, want) {
 			t.Errorf("next_action не содержит %q: %q", want, next)
 		}
+	}
+	if strings.Contains(exp, "SECRET") || strings.Contains(next, "SECRET") {
+		t.Errorf("сырые строки журнала/состояния в текстах: %q %q", exp, next)
 	}
 	if !strings.Contains(next, "после сверки") {
 		t.Errorf("next_action без указания сверки: %q", next)
