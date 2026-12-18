@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -56,7 +57,14 @@ func TestPerfStartStopLatency(t *testing.T) {
 	// операций — в демоне.
 	c.SetDeadline(time.Now().Add(5 * time.Minute))
 
-	const cycles = 20
+	// Число циклов: по умолчанию 20; BYPASS_PERF_CYCLES — для прогона M17
+	// (100 циклов Start/Stop).
+	cycles := 20
+	if v := os.Getenv("BYPASS_PERF_CYCLES"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			cycles = n
+		}
+	}
 	startSamples := make([]time.Duration, 0, cycles)
 	stopSamples := make([]time.Duration, 0, cycles)
 	rev := 4 // после seed: patch->1, apply->2, catalog->3, select->4
