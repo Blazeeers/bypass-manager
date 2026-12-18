@@ -202,29 +202,51 @@ func (j *Journal) Append(entry map[string]any) error {
 }
 
 // ensureSeparatorLocked добавляет разделитель строк, если хвост журнала не
-// завершается переводом строки (вызывается под j.mu). Валидный хвост без LF
-// получает разделитель; невалидный хвост (обрыв JSON) — исходные байты
-// сохраняются отдельно (operations.jsonl.corrupt-*) и хвост изолируется
-// перезаписью; повреждение середины — явный отказ без изменения журнала.
+// завершается переводом строки (вызывается под j.mu). Обычный случай (хвост
+// завершён LF) проверяется за O(1) — чтение последнего байта; полный разбор
+// хвоста только когда разделителя нет. Валидный хвост без LF получает
+// разделитель; невалидный хвост (обрыв JSON) — исходные байты сохраняются
+// отдельно (operations.jsonl.corrupt-*) и хвост изолируется перезаписью.
+// Повреждение середины с завершающим LF на Append не-detектируется (это не
+// склейка); явный отказ при повреждении даёт путь чтения (scan) — эффекты с
+// ненадёжной историей блокируются на чтении.
 func (j *Journal) ensureSeparatorLocked() error {
-	data, err := os.ReadFile(j.path)
+	f, err := os.Open(j.path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil
 		}
 		return err
 	}
-	if len(data) == 0 {
+	st, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return err
+	}
+	if st.Size() == 0 {
+		f.Close()
 		return nil
+	}
+	// O(1): последний байт. Завершён разделителем — обычный случай.
+	last := make([]byte, 1)
+	if _, err := f.ReadAt(last, st.Size()-1); err != nil {
+		f.Close()
+		return err
+	}
+	if last[0] == '\n' {
+		f.Close()
+		return nil
+	}
+	f.Close()
+	// Разделителя нет: полный разбор хвоста.
+	data, err := os.ReadFile(j.path)
+	if err != nil {
+		return err
 	}
 	records, tailIsolated, perr := parseJournal(data)
 	if perr != nil {
-		// Повреждение середины: запись не подтверждается, журнал не меняется.
+		// Повреждение середины (хвост без LF): запись не подтверждается.
 		return perr
-	}
-	if data[len(data)-1] == '\n' {
-		// Хвост валиден и завершён разделителем.
-		return nil
 	}
 	if tailIsolated {
 		// Невалидный хвост: исходные байты сохраняются отдельно до
@@ -236,19 +258,19 @@ func (j *Journal) ensureSeparatorLocked() error {
 		return j.rewriteLocked(records)
 	}
 	// Валидный хвост без LF: добавить разделитель.
-	f, err := os.OpenFile(j.path, os.O_WRONLY|os.O_APPEND, 0o600)
+	af, err := os.OpenFile(j.path, os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return err
 	}
-	if _, err := f.Write([]byte{'\n'}); err != nil {
-		f.Close()
+	if _, err := af.Write([]byte{'\n'}); err != nil {
+		af.Close()
 		return err
 	}
-	if err := f.Sync(); err != nil {
-		f.Close()
+	if err := af.Sync(); err != nil {
+		af.Close()
 		return err
 	}
-	return f.Close()
+	return af.Close()
 }
 
 // ReadLast читает последние n записей журнала (новые в конце файла).

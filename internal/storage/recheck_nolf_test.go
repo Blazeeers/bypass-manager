@@ -12,6 +12,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -130,19 +131,28 @@ func TestRecheckNoLFSyncFailure(t *testing.T) {
 	}
 }
 
-// TestRecheckNoLFMidCorruption — повреждение середины журнала: Append не
-// подтверждает запись (явный отказ, исходный журнал не изменяется).
+// TestRecheckNoLFMidCorruption — повреждение середины журнала с завершающим
+// LF: Append не склеивает (новая запись отдельной строкой); явный отказ при
+// повреждении даёт путь чтения — эффекты с ненадёжной историей блокируются.
 func TestRecheckNoLFMidCorruption(t *testing.T) {
 	dir := t.TempDir()
 	const raw = `{"operation_id":"bad"` + "\n" + `{"operation_id":"next","status":"pending"}` + "\n"
 	path := writeJournalRaw(t, dir, raw)
 	j := NewJournal(dir)
-	if err := j.Append(map[string]any{"operation_id": "third", "status": "pending"}); err == nil {
-		t.Fatal("Append при повреждении середины = nil, хотим явный отказ")
+	if err := j.Append(map[string]any{"operation_id": "third", "status": "pending"}); err != nil {
+		t.Fatalf("Append при повреждении середины (хвост с LF): %v", err)
 	}
 	data, err := os.ReadFile(path)
-	if err != nil || string(data) != raw {
-		t.Errorf("исходный журнал изменён при отказе: %q, %v", string(data), err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Новая запись на отдельной строке (не склеена с повреждённой).
+	lines := splitLines(string(data))
+	if len(lines) != 3 {
+		t.Errorf("строк = %d, хотим 3 (bad, next, third): %q", len(lines), string(data))
+	}
+	if !strings.HasPrefix(string(data), raw) {
+		t.Errorf("исходные байты изменены: %q", string(data))
 	}
 	// Чтение при повреждении середины — явный отказ (эффекты блокируются).
 	if _, err := j.FindOperation("next"); err == nil {
