@@ -78,7 +78,7 @@ func TestUsageDocumentsExitCodes(t *testing.T) {
 // usageText (ловит drift справки при добавлении команды).
 func TestUsageDocumentsAllCommands(t *testing.T) {
 	commands := []string{
-		"version", "help", "status", "check", "jobs", "job", "cancel", "operation", "explain",
+		"version", "help", "status", "doctor", "check", "jobs", "job", "cancel", "operation", "explain",
 		"state", "settings", "set", "profiles", "apply", "nodes", "select",
 		"start", "stop", "restart", "panic", "resume", "elevated", "events",
 		"catalog", "transfer-analyze", "transfer-export", "transfer-import",

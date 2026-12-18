@@ -37,6 +37,8 @@ const usageText = `bypass-ctl — клиент публичного API ядра
 Состояние и диагностика:
   version                          локальная сборка (без сети и профиля)
   status -data-dir <каталог>       данные сервера: hello + health (JSON в stdout)
+  doctor -data-dir <каталог>       read-only проверка готовности: core.health + state.get
+    -timeout <предел>              по умолчанию 5s
   state -data-dir <каталог>        состояние профиля: state.get
   nodes -data-dir <каталог>        каталог узлов: connection.nodes
     -catalog-rev <n>               ожидаемая ревизия каталога (необязательно)
@@ -196,6 +198,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return exitOK
 	case "status":
 		return runStatus(args[1:], stdout, stderr)
+	case "doctor":
+		return runDoctor(args[1:], stdout, stderr)
 	case "check":
 		return runCheck(args[1:], stdout, stderr)
 	case "jobs":
@@ -557,6 +561,218 @@ func explainOperation(rec map[string]any) map[string]any {
 	out["explanation"] = explanation
 	out["next_action"] = next
 	return out
+}
+
+func recBool(m map[string]any, key string) bool {
+	if m == nil {
+		return false
+	}
+	v, _ := m[key].(bool)
+	return v
+}
+
+func recStringSlice(m map[string]any, key string) []string {
+	if m == nil {
+		return nil
+	}
+	switch v := m[key].(type) {
+	case []string:
+		return v
+	case []any:
+		out := make([]string, 0, len(v))
+		for _, item := range v {
+			if s, ok := item.(string); ok {
+				out = append(out, s)
+			}
+		}
+		return out
+	}
+	return nil
+}
+
+func recText(v any) string {
+	switch t := v.(type) {
+	case nil:
+		return ""
+	case string:
+		return t
+	default:
+		return fmt.Sprint(t)
+	}
+}
+
+// doctorReport — чистая read-only сводка по core.health и state.get. В отчёт
+// попадают только явно перечисленные безопасные поля; data/token/endpoint и
+// произвольные поля не копируются.
+func doctorReport(health, state map[string]any) map[string]any {
+	checks := make([]any, 0, 8)
+	add := func(name, status, detail string) {
+		checks = append(checks, map[string]any{"name": name, "status": status, "detail": detail})
+	}
+	healthStatus := safeRecString(health, "status")
+	readiness, _ := health["readiness"].(map[string]any)
+	session, _ := health["session"].(map[string]any)
+	executor, _ := health["executor"].(map[string]any)
+	stateData, _ := state["data"].(map[string]any)
+
+	daemonOK := health != nil
+	if daemonOK {
+		add("daemon", "ok", "core.health получен; health.status="+recText(healthStatus))
+	} else {
+		add("daemon", "bad", "core.health не получен")
+	}
+
+	storageOK := recBool(readiness, "storage")
+	if storageOK {
+		add("storage", "ok", "readiness.storage=true")
+	} else {
+		add("storage", "bad", "readiness.storage=false")
+	}
+
+	workerOK := recBool(readiness, "worker") || recBool(readiness, "diagnostics_worker")
+	if workerOK {
+		add("worker", "ok", "readiness.worker=true")
+	} else {
+		add("worker", "bad", "worker недоступен (readiness.worker=false, diagnostics_worker=false)")
+	}
+
+	configOK := recBool(readiness, "config")
+	missing := recStringSlice(health, "config_missing")
+	if configOK && len(missing) == 0 {
+		add("config", "ok", "readiness.config=true")
+	} else {
+		detail := "readiness.config=" + fmt.Sprint(configOK)
+		if len(missing) > 0 {
+			detail += "; missing: " + strings.Join(missing, ", ")
+		}
+		add("config", "bad", detail)
+	}
+
+	sessionState := safeRecString(session, "state")
+	if sessionState == "" {
+		sessionState = "unknown"
+	}
+	gen := recText(session["generation"])
+	if gen == "" {
+		gen = "0"
+	}
+	obs := safeRecString(session, "observation")
+	sessionReadiness := recBool(readiness, "session")
+	sessionOK := false
+	sessionDetail := "session=" + sessionState + " generation=" + gen
+	if obs != "" {
+		sessionDetail += " observation=" + obs
+	}
+	if reason := safeRecString(session, "reason"); reason != "" {
+		sessionDetail += " reason=" + reason
+	}
+	switch sessionState {
+	case "running":
+		sessionOK = sessionReadiness
+	case "stopped":
+		sessionOK = true
+	}
+	if !sessionOK {
+		sessionDetail += "; readiness.session=" + fmt.Sprint(sessionReadiness)
+		add("session", "bad", sessionDetail)
+	} else {
+		add("session", "ok", sessionDetail)
+	}
+
+	execReady := recBool(executor, "ready")
+	execPath := safeRecString(executor, "path")
+	if execPath == "" {
+		execPath = "unknown"
+	}
+	execOK := execReady && execPath != "unavailable"
+	execDetail := "executor.ready=" + fmt.Sprint(execReady) + " path=" + execPath
+	if reason := safeRecString(executor, "reason"); reason != "" {
+		execDetail += " reason=" + reason
+	}
+	if readiness != nil {
+		if hp, ok := readiness["http_path"].(bool); ok {
+			execDetail += " readiness.http_path=" + fmt.Sprint(hp)
+		}
+	}
+	if execOK {
+		add("executor", "ok", execDetail)
+	} else {
+		add("executor", "bad", execDetail)
+	}
+
+	panicDisabled := recBool(stateData, "panic_disabled")
+	if panicDisabled {
+		add("panic_disabled", "bad", "panic_disabled=true: аварийная остановка активна")
+	} else {
+		add("panic_disabled", "ok", "panic_disabled=false")
+	}
+
+	status := "ok"
+	switch {
+	case !daemonOK:
+		status = "degraded"
+	case panicDisabled || !storageOK:
+		status = "blocked"
+	case !workerOK || !configOK || !sessionOK || !execOK || healthStatus != "ok":
+		status = "degraded"
+	}
+
+	var next string
+	switch {
+	case panicDisabled:
+		next = "выполните bypass-ctl resume с новым operation_id; автоматический повтор не выполняется"
+	case !storageOK:
+		next = "проверьте хранилище и каталог профиля (права/целостность), затем повторите doctor"
+	case !configOK:
+		next = "настройте профиль (settings/profiles) и повторите doctor"
+	case !workerOK:
+		next = "проверьте демон и worker (core.health, процесс/логи), затем повторите doctor"
+	case !execOK:
+		next = "проверьте компоненты исполнителя (Xray/sing-box), путь и сессию, затем повторите doctor"
+	case !sessionOK:
+		next = "проверьте состояние сеанса (state.get; connection.start/stop) и повторите doctor"
+	case status != "ok":
+		next = "проверьте детали (core.health/state.get); health.status=" + recText(healthStatus)
+	default:
+		next = "готовность в порядке; действий не требуется"
+	}
+
+	return map[string]any{
+		"status":      status,
+		"checks":      checks,
+		"next_action": next,
+		"read_only":   true,
+	}
+}
+
+// runDoctor — read-only команда: core.health + state.get, без мутаций.
+func runDoctor(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dataDir := fs.String("data-dir", "", "каталог данных профиля (обязательно)")
+	timeout := fs.Duration("timeout", 5*time.Second, "предел на чтение/запись")
+	if err := fs.Parse(args); err != nil {
+		return exitArgs
+	}
+	if *dataDir == "" {
+		fmt.Fprintln(stderr, "bypass-ctl doctor: укажите -data-dir")
+		return exitArgs
+	}
+	health, code := callMethodResult(*dataDir, *timeout, "core.health", nil, stderr)
+	if code != exitOK {
+		return code
+	}
+	state, code := callMethodResult(*dataDir, *timeout, "state.get", nil, stderr)
+	if code != exitOK {
+		return code
+	}
+	enc := json.NewEncoder(stdout)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(doctorReport(health, state)); err != nil {
+		fmt.Fprintf(stderr, "bypass-ctl: вывод JSON: %v\n", err)
+		return exitIndet
+	}
+	return exitOK
 }
 
 // runExplain — read-only объяснение операции по operation_id (operations.get).
