@@ -42,10 +42,17 @@
       "evidence": "граница срока ±1с; швы Sync/Close (closeFn); TestJournalFailureMatrix (append-sync/close, compact-sync/rename + перезапуск); TestStoreFailureMatrix; TestJournalFormatTransition (переход форматов + повтор после отката); J02/E01-E04/audit — в базе"
     },
     {
-      "id": "M04-M08,M10-M14",
+      "id": "M04",
+      "status": "PARTIAL",
+      "scope": "контракт модулей + решатель зависимостей",
+      "evidence": "contracts/modules/v1: строгая схема, числовое сравнение версий (1.10>1.9), канонические байты, защита путей, пределы; internal/kernel/modules: детерминированный план (топология, конфликты, циклы, платформа/API); тесты с негативным контролем; arch 122 ребра 0 нарушений",
+      "remaining": ["доверенный индекс издателей (M04.3)", "интерфейсы жизненного цикла + состояния установки/рантайма (M04.4)", "вертикальный пример CLI (M04.6)", "изоляция/запуск по требованию (M05)", "публичные API modules.*/updater.modules.* (M06)"]
+    },
+    {
+      "id": "M05-M08,M10-M14",
       "status": "AUDIT",
       "scope": "аудит базы без новых правок",
-      "evidence": "см. FINAL-RUN.md: что есть в базе, что BLOCKED (живые движки/ВМ), что отдельная работа (contracts/modules/v1, реестр модулей)"
+      "evidence": "см. FINAL-RUN.md: что есть в базе, что BLOCKED (живые движки/ВМ), что отдельная работа (реестр устанавливаемых модулей, API modules.*)"
     },
     {
       "id": "M15",
@@ -87,5 +94,5 @@
     "sing-box": {"version": "1.14.9", "sha256": "3b05bed4dcbfcaf2cea3de786486d8bcc0354582b104a31db67c3a7c27ff9b2c", "digest_match": true},
     "wintun": {"note": "уже был в bin/, подпись Valid (WireGuard LLC)"}
   },
-  "next_action": "закрыто: M00-M03, M15, M17 (доступная часть), M18; осталось: живые стенды (M16), M04-M06 (отдельная работа), -race (Linux CI)"
+  "next_action": "закрыто: M00-M03, M15, M17 (доступная часть), M18; M04 частично (фундамент+решатель); осталось: живые стенды (M16), M04.3-M06/M05 (отдельная работа), -race (Linux CI)"
 }
