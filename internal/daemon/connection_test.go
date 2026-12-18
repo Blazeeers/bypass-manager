@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Blazeeers/bypass-manager/internal/protocol"
+	"github.com/Blazeeers/bypass-manager/internal/storage"
 	"github.com/Blazeeers/bypass-manager/internal/supervisor"
 )
 
@@ -518,6 +519,222 @@ func TestCancelStartDuringDaemonStop(t *testing.T) {
 				t.Errorf("секрет в файле журнала")
 			}
 		})
+	}
+}
+
+// TestStartFailureJournalAppendFails — двойной сбой: намерение записано, а
+// финальная запись failed в журнал не удалась. Первый ответ — OUTCOME_UNKNOWN
+// с обеими причинами; повтор и новый Server не запускают worker и не выдумывают
+// причину.
+func TestStartFailureJournalAppendFails(t *testing.T) {
+	const secret = "SECRET-TEST-TOKEN-journal-append"
+	cases := []struct {
+		name       string
+		reasonCode string
+		setup      func(s *Server, calls *int)
+	}{
+		{
+			name:       "restart_failed",
+			reasonCode: ReasonWorkerRestartFailed,
+			setup: func(s *Server, calls *int) {
+				s.restartWorkerFn = func(context.Context) error {
+					(*calls)++
+					return errors.New("worker spawn failed: " + secret)
+				}
+			},
+		},
+		{
+			name:       "ready_timeout",
+			reasonCode: ReasonWorkerReadyTimeout,
+			setup: func(s *Server, calls *int) {
+				s.restartWorkerFn = func(context.Context) error { (*calls)++; return nil }
+				s.waitWorkerFn = func(context.Context, int64, time.Duration) (bool, string) {
+					return false, ReasonWorkerReadyTimeout
+				}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s, dir := startDaemonWithFakeWorker(t)
+			rev := seedValidProfile(t, s)
+			calls := 0
+			tc.setup(s, &calls)
+			s.journalAppendFn = func(entry map[string]any) error {
+				if entry["status"] == "failed" {
+					return errors.New("journal disk full: " + secret)
+				}
+				return s.journal.Append(entry)
+			}
+			params := map[string]any{
+				"operation_id":        "append-fail-" + tc.name,
+				"expected_config_rev": json.Number(fmtRev(rev)),
+			}
+			out, e := s.dispatch("connection.start", params)
+			if out != nil || e == nil || e.Kind != protocol.KindOutcomeUnknown {
+				t.Fatalf("старт: out=%v err=%v, хотим OUTCOME_UNKNOWN", out, e)
+			}
+			data := failureData(e)
+			if data["reason_code"] != tc.reasonCode {
+				t.Errorf("reason_code = %v, хотим %s", data["reason_code"], tc.reasonCode)
+			}
+			if data["journal_error"] != "не удалось записать итог операции" {
+				t.Errorf("journal_error = %v", data["journal_error"])
+			}
+			if data["reason"] != sessionFailureMessage(tc.reasonCode) {
+				t.Errorf("reason = %v", data["reason"])
+			}
+			assertNoSecret(t, secret, e)
+			rec, perr := s.dispatch("operations.get", map[string]any{"operation_id": params["operation_id"]})
+			if perr != nil {
+				t.Fatal(perr)
+			}
+			if rec["status"] != "pending" || rec["result"] != nil {
+				t.Fatalf("operations.get = %v, хотим pending/nil", rec)
+			}
+			_, e2 := s.dispatch("connection.start", params)
+			if e2 == nil || e2.Kind != protocol.KindOutcomeUnknown {
+				t.Fatalf("повтор = %v, хотим OUTCOME_UNKNOWN", e2)
+			}
+			if got := failureData(e2); got["status"] != "pending" || got["reason_code"] != ReasonUnknown {
+				t.Errorf("повтор data = %v, хотим pending/UNKNOWN", got)
+			}
+			assertNoSecret(t, secret, e2)
+			if calls != 1 {
+				t.Fatalf("повтор вызвал запуск worker: calls=%d", calls)
+			}
+			s2, err := NewServer(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec2, perr := s2.dispatch("operations.get", map[string]any{"operation_id": params["operation_id"]})
+			if perr != nil {
+				t.Fatal(perr)
+			}
+			if rec2["status"] != "pending" || rec2["result"] != nil {
+				t.Fatalf("новый Server operations.get = %v, хотим pending/nil", rec2)
+			}
+			_, e3 := s2.dispatch("connection.start", params)
+			if e3 == nil || e3.Kind != protocol.KindOutcomeUnknown {
+				t.Fatalf("повтор на новом Server = %v, хотим OUTCOME_UNKNOWN", e3)
+			}
+			if got := failureData(e3); got["status"] != "pending" || got["reason_code"] != ReasonUnknown {
+				t.Errorf("новый Server data = %v, хотим pending/UNKNOWN", got)
+			}
+			assertNoSecret(t, secret, e3)
+			if calls != 1 {
+				t.Fatalf("повтор на новом Server вызвал запуск worker: calls=%d", calls)
+			}
+			raw, err := os.ReadFile(filepath.Join(dir, "operations.jsonl"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(raw), secret) {
+				t.Errorf("секрет в файле журнала")
+			}
+		})
+	}
+}
+
+// TestRestartFailureJournalAppendFails — аналогичный двойной сбой для
+// connection.restart: обе причины в первом ответе, повтор не перезапускает worker.
+func TestRestartFailureJournalAppendFails(t *testing.T) {
+	const secret = "SECRET-TEST-TOKEN-restart-journal"
+	s, dir := startDaemonWithFakeWorker(t)
+	rev := seedValidProfile(t, s)
+	start, e := s.dispatch("connection.start", map[string]any{
+		"operation_id":        "restart-append-prep",
+		"expected_config_rev": json.Number(fmtRev(rev)),
+	})
+	if e != nil {
+		t.Fatal(e)
+	}
+	calls := 0
+	s.restartWorkerFn = func(context.Context) error {
+		calls++
+		return errors.New("worker spawn failed: " + secret)
+	}
+	s.journalAppendFn = func(entry map[string]any) error {
+		if entry["status"] == "failed" {
+			return errors.New("journal disk full: " + secret)
+		}
+		return s.journal.Append(entry)
+	}
+	params := map[string]any{
+		"operation_id":        "restart-append-fail",
+		"expected_config_rev": json.Number(fmtRev(revOf(t, start))),
+	}
+	out, e := s.dispatch("connection.restart", params)
+	if out != nil || e == nil || e.Kind != protocol.KindOutcomeUnknown {
+		t.Fatalf("перезапуск: out=%v err=%v, хотим OUTCOME_UNKNOWN", out, e)
+	}
+	data := failureData(e)
+	if data["reason_code"] != ReasonWorkerRestartFailed || data["journal_error"] != "не удалось записать итог операции" {
+		t.Errorf("data = %v", data)
+	}
+	assertNoSecret(t, secret, e)
+	rec, perr := s.dispatch("operations.get", map[string]any{"operation_id": params["operation_id"]})
+	if perr != nil {
+		t.Fatal(perr)
+	}
+	if rec["status"] != "pending" || rec["result"] != nil {
+		t.Fatalf("operations.get = %v, хотим pending/nil", rec)
+	}
+	_, e2 := s.dispatch("connection.restart", params)
+	if e2 == nil || e2.Kind != protocol.KindOutcomeUnknown {
+		t.Fatalf("повтор = %v, хотим OUTCOME_UNKNOWN", e2)
+	}
+	if got := failureData(e2); got["status"] != "pending" || got["reason_code"] != ReasonUnknown {
+		t.Errorf("повтор data = %v, хотим pending/UNKNOWN", got)
+	}
+	if calls != 1 {
+		t.Fatalf("повтор перезапустил worker: calls=%d", calls)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "operations.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), secret) {
+		t.Errorf("секрет в файле журнала")
+	}
+}
+
+// TestStopDuringStoppingIsUnknown — stop при состоянии stopping не пишет
+// completed в журнал: OUTCOME_UNKNOWN с status=stopping; после stopped снова
+// работает штатный already.
+func TestStopDuringStoppingIsUnknown(t *testing.T) {
+	s, _ := startDaemonWithFakeWorker(t)
+	st, err := s.store.Save(func(st *storage.State) { setConnStatus(st, SessionStopping) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	params := map[string]any{
+		"operation_id":        "stop-while-stopping",
+		"expected_config_rev": json.Number(fmtRev(st.Revision)),
+	}
+	for _, opID := range []string{"stop-while-stopping", "stop-while-stopping-2"} {
+		params["operation_id"] = opID
+		out, e := s.dispatch("connection.stop", params)
+		if out != nil || e == nil || e.Kind != protocol.KindOutcomeUnknown {
+			t.Fatalf("%s: out=%v err=%v, хотим OUTCOME_UNKNOWN", opID, out, e)
+		}
+		if got := failureData(e); got["status"] != SessionStopping || got["operation_id"] != opID {
+			t.Errorf("%s data = %v", opID, got)
+		}
+		if rec, _ := s.journal.FindOperation(opID); rec != nil {
+			t.Errorf("%s записал журнал: %v", opID, rec)
+		}
+	}
+	st2, err := s.store.Save(func(st *storage.State) { setConnStatus(st, SessionStopped) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, e := s.dispatch("connection.stop", map[string]any{
+		"operation_id":        "stop-after-stopped",
+		"expected_config_rev": json.Number(fmtRev(st2.Revision)),
+	})
+	if e != nil || out["status"] != SessionStopped || out["already"] != true {
+		t.Fatalf("stop после stopped = %v %v, хотим stopped/already", out, e)
 	}
 }
 

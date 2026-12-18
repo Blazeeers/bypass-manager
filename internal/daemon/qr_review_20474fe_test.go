@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"github.com/Blazeeers/bypass-manager/internal/protocol"
 	"github.com/Blazeeers/bypass-manager/internal/testkit"
 	"github.com/Blazeeers/bypass-manager/internal/update/kit"
 	"os"
@@ -49,6 +50,11 @@ func TestAuditStopTimeout(t *testing.T) {
 	if e == nil || err != nil || stop["status"] == SessionStopped {
 		t.Fatalf("stop=%v error=%v stillRunning=%t markerLost=%t", stop, e, ex.Status().Running, os.IsNotExist(err))
 	}
+	pe, ok := protocol.AsError(e)
+	if !ok || pe.Kind != protocol.KindOutcomeUnknown || failureData(pe)["reason_code"] != ReasonExecutorStopFailed {
+		t.Fatalf("stop error = %v, хотим OUTCOME_UNKNOWN/%s", e, ReasonExecutorStopFailed)
+	}
+	assertNoSecret(t, "context deadline exceeded", pe)
 }
 func TestAuditEngineExited(t *testing.T) {
 	s, _ := startDaemonWithFakeWorker(t)

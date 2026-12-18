@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Blazeeers/bypass-manager/internal/protocol"
 	"github.com/Blazeeers/bypass-manager/internal/storage"
 )
 
@@ -39,12 +40,18 @@ func TestDSStopping(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, e := s.dispatch("connection.stop", map[string]any{"operation_id": "ds-stop", "expected_config_rev": json.Number(fmtRev(st.Revision))})
-	if e != nil {
-		t.Fatal(e)
+	if out != nil || e == nil || e.Kind != protocol.KindOutcomeUnknown {
+		t.Fatalf("stop во время stopping: out=%v err=%v, хотим OUTCOME_UNKNOWN", out, e)
+	}
+	if data, _ := e.Data.(map[string]any); data["status"] != SessionStopping {
+		t.Fatalf("data = %v, хотим status=stopping", e.Data)
+	}
+	if rec, _ := s.journal.FindOperation("ds-stop"); rec != nil {
+		t.Fatalf("stop во время stopping записал журнал: %v", rec)
 	}
 	b, _ := s.store.Load()
-	if out["status"] != connStatus(b) {
-		t.Fatalf("stop=%v stored=%v", out, connStatus(b))
+	if connStatus(b) != SessionStopping {
+		t.Fatalf("stopped=%v, хотим stopping", connStatus(b))
 	}
 }
 func TestDSRecoveryTwice(t *testing.T) {

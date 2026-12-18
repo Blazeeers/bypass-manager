@@ -52,7 +52,15 @@
             },
             "reason_code": {
               "type": "string",
-              "description": "Стабильный безопасный код причины отказа операции (additive; например WORKER_RESTART_FAILED, WORKER_READY_TIMEOUT, WORKER_START_CANCELLED)."
+              "description": "Стабильный безопасный код причины отказа операции (additive; например WORKER_RESTART_FAILED, WORKER_READY_TIMEOUT, WORKER_START_CANCELLED, EXECUTOR_START_FAILED, EXECUTOR_STOP_FAILED, UNKNOWN)."
+            },
+            "journal_error": {
+              "type": "string",
+              "description": "Безопасная причина сбоя записи итога в журнал (при двойном сбое операции)."
+            },
+            "state_error": {
+              "type": "string",
+              "description": "Безопасная причина сбоя сохранения состояния (при двойном сбое операции)."
             }
           }
         }

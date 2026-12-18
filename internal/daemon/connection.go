@@ -47,6 +47,9 @@ const (
 	ReasonWorkerReadyTimeout   = "WORKER_READY_TIMEOUT"
 	ReasonWorkerStartCancelled = "WORKER_START_CANCELLED"
 	ReasonPanicDisabled        = "PANIC_DISABLED"
+	ReasonExecutorStartFailed  = "EXECUTOR_START_FAILED"
+	ReasonExecutorStopFailed   = "EXECUTOR_STOP_FAILED"
+	ReasonUnknown              = "UNKNOWN"
 )
 
 // sessionFailureMessage — человекочитаемый безопасный текст причины (без
@@ -59,6 +62,10 @@ func sessionFailureMessage(code string) string {
 		return "worker не подтвердил готовность за отведённое время"
 	case ReasonWorkerStartCancelled:
 		return "запуск отменён остановкой демона"
+	case ReasonExecutorStartFailed:
+		return "исполнитель не подтвердил запуск"
+	case ReasonExecutorStopFailed:
+		return "исполнитель не подтвердил остановку"
 	}
 	return "сеанс не подтверждён"
 }
@@ -135,31 +142,38 @@ func (s *Server) waitWorker(ctx context.Context, minGen int64, timeout time.Dura
 	return s.waitWorkerReady(ctx, minGen, timeout)
 }
 
-// failSessionAttempt — общий отказ start/restart: сеанс в degraded, запись
-// итога failed с безопасной причиной. Неудачная запись итога — OUTCOME_UNKNOWN
-// с reason_code (состояние не подтверждено).
+// recordSessionFailure — общий отказ операции сеанса: degraded, итог failed
+// с безопасной причиной. При сбое сохранения состояния или журнала возвращает
+// OUTCOME_UNKNOWN с обеими причинами (исходная и сбой записи).
+func (s *Server) recordSessionFailure(entry map[string]any, id, reasonCode, outcomeMsg string, finalKind protocol.ErrorKind) *protocol.Error {
+	reason := sessionFailureMessage(reasonCode)
+	data := map[string]any{"operation_id": id, "reason_code": reasonCode, "reason": reason}
+	degraded, derr := s.saveSessionTransition(SessionDegraded, ObsWorkerUnavailable)
+	if derr != nil {
+		data["state_error"] = "не удалось сохранить итог состояния"
+		return &protocol.Error{Kind: protocol.KindOutcomeUnknown, Message: outcomeMsg, Data: data}
+	}
+	entry["status"] = "failed"
+	entry["result"] = map[string]any{
+		"operation_id": id, "status": SessionDegraded, "config_rev": degraded.Revision,
+		"generation": connGeneration(degraded), "reason_code": reasonCode, "reason": reason,
+	}
+	if err := s.appendJournal(entry); err != nil {
+		data["journal_error"] = "не удалось записать итог операции"
+		data["status"] = "pending"
+		return &protocol.Error{Kind: protocol.KindOutcomeUnknown, Message: outcomeMsg, Data: data}
+	}
+	return &protocol.Error{Kind: finalKind, Message: reason, Data: data}
+}
+
+// failSessionAttempt — общий отказ start/restart: BUSY с безопасной причиной.
 func (s *Server) failSessionAttempt(ctx context.Context, entry map[string]any, id, reasonCode, outcomeMsg string) *protocol.Error {
 	// Остановка демона или отмена операции сильнее любой ошибки
 	// рестарта/ожидания: код нормализуется здесь, чтобы ответ и журнал совпадали.
 	if s.sessionCancelled(ctx) {
 		reasonCode = ReasonWorkerStartCancelled
 	}
-	data := map[string]any{"reason_code": reasonCode, "operation_id": id}
-	degraded, derr := s.saveSessionTransition(SessionDegraded, ObsWorkerUnavailable)
-	if derr != nil {
-		return &protocol.Error{Kind: protocol.KindOutcomeUnknown, Message: outcomeMsg, Data: data}
-	}
-	reason := sessionFailureMessage(reasonCode)
-	entry["status"] = "failed"
-	entry["result"] = map[string]any{
-		"operation_id": id, "status": SessionDegraded, "config_rev": degraded.Revision,
-		"generation": connGeneration(degraded), "reason_code": reasonCode, "reason": reason,
-	}
-	if err := s.journal.Append(entry); err != nil {
-		return &protocol.Error{Kind: protocol.KindOutcomeUnknown, Message: outcomeMsg, Data: data}
-	}
-	data["reason"] = reason
-	return &protocol.Error{Kind: protocol.KindBusy, Message: reason, Data: data}
+	return s.recordSessionFailure(entry, id, reasonCode, outcomeMsg, protocol.KindBusy)
 }
 
 // missingConfigError — отказ до эффекта: профиль не настроен.
@@ -222,7 +236,7 @@ func (s *Server) handleConnectionStart(params map[string]any) (map[string]any, *
 		return nil, missingConfigError(missing)
 	}
 	entry := map[string]any{"operation_id": id, "method": "connection.start", "digest": digest, "status": "pending"}
-	if err := s.journal.Append(entry); err != nil {
+	if err := s.appendJournal(entry); err != nil {
 		return nil, protocol.InternalError("фиксация намерения старта")
 	}
 	before := s.workerGen.Load()
@@ -252,17 +266,21 @@ func (s *Server) handleConnectionStart(params map[string]any) (map[string]any, *
 		if s.sessionCancelled(ctx) {
 			return nil, s.failSessionAttempt(ctx, entry, id, ReasonWorkerStartCancelled, "итог старта требует сверки")
 		}
-		degraded, derr := s.saveSessionTransition(SessionDegraded, ObsWorkerUnavailable)
-		if derr != nil {
-			return nil, protocol.NewError(protocol.KindOutcomeUnknown, "итог старта требует сверки")
+		if perr.Kind == protocol.KindOutcomeUnknown {
+			if d, ok := perr.Data.(map[string]any); ok {
+				d["operation_id"] = id
+			} else {
+				perr.Data = map[string]any{"operation_id": id}
+			}
+			return nil, perr
 		}
-		entry["status"] = "failed"
-		entry["result"] = map[string]any{
-			"operation_id": id, "status": SessionDegraded, "config_rev": degraded.Revision,
-			"generation": connGeneration(degraded), "reason": perr.Message,
+		code := ReasonExecutorStartFailed
+		if d, ok := perr.Data.(map[string]any); ok {
+			if c, _ := d["reason_code"].(string); c != "" {
+				code = c
+			}
 		}
-		_ = s.journal.Append(entry)
-		return nil, perr
+		return nil, s.failSessionAttempt(ctx, entry, id, code, "итог старта требует сверки")
 	}
 	if s.sessionCancelled(ctx) {
 		return nil, s.failSessionAttempt(ctx, entry, id, ReasonWorkerStartCancelled, "итог старта требует сверки")
@@ -277,7 +295,7 @@ func (s *Server) handleConnectionStart(params map[string]any) (map[string]any, *
 	}
 	entry["status"] = "completed"
 	entry["result"] = result
-	if err := s.journal.Append(entry); err != nil {
+	if err := s.appendJournal(entry); err != nil {
 		return nil, protocol.NewError(protocol.KindOutcomeUnknown, "итог старта требует сверки")
 	}
 	return result, nil
@@ -332,12 +350,20 @@ func (s *Server) handleConnectionStop(params map[string]any) (map[string]any, *p
 		}
 	}
 	current := normalizeSessionState(connStatus(st))
-	if current == SessionStopped || current == SessionStopping {
+	if current == SessionStopping {
+		// Незаконченная остановка — не завершённый результат: в журнал не пишем.
+		return nil, &protocol.Error{
+			Kind:    protocol.KindOutcomeUnknown,
+			Message: "остановка ещё выполняется",
+			Data:    map[string]any{"operation_id": id, "status": SessionStopping},
+		}
+	}
+	if current == SessionStopped {
 		// Повторная команда не завершает незаконченный переход.
 		return s.recordUnchanged(id, "connection.stop", digest, current, st.Revision)
 	}
 	entry := map[string]any{"operation_id": id, "method": "connection.stop", "digest": digest, "status": "pending"}
-	if err := s.journal.Append(entry); err != nil {
+	if err := s.appendJournal(entry); err != nil {
 		return nil, protocol.InternalError("фиксация намерения остановки")
 	}
 	// Остановка: running/degraded/starting/recovery -> stopping -> stopped.
@@ -347,18 +373,8 @@ func (s *Server) handleConnectionStop(params map[string]any) (map[string]any, *p
 	// QR07: остановка ждёт выхода собственного процесса исполнителя.
 	// R05: неопределённый итог — stopping -> degraded; stopped и удаление
 	// маркера не публикуются, неопределённость передана контрактом.
-	if serr := s.stopSessionExecutor(); serr != nil {
-		degraded, derr := s.saveSessionTransition(SessionDegraded, ObsWorkerUnavailable)
-		if derr != nil {
-			return nil, protocol.NewError(protocol.KindOutcomeUnknown, "итог остановки требует сверки")
-		}
-		entry["status"] = "failed"
-		entry["result"] = map[string]any{
-			"operation_id": id, "status": SessionDegraded, "config_rev": degraded.Revision,
-			"generation": connGeneration(degraded), "reason": serr.Error(),
-		}
-		_ = s.journal.Append(entry)
-		return nil, protocol.NewError(protocol.KindOutcomeUnknown, "остановка: "+serr.Error())
+	if err := s.stopSessionExecutor(); err != nil {
+		return nil, s.recordSessionFailure(entry, id, ReasonExecutorStopFailed, "итог остановки требует сверки", protocol.KindOutcomeUnknown)
 	}
 	saved, err := s.saveSessionTransition(SessionStopped, ObsClientStop)
 	if err != nil {
@@ -370,7 +386,7 @@ func (s *Server) handleConnectionStop(params map[string]any) (map[string]any, *p
 	}
 	entry["status"] = "completed"
 	entry["result"] = result
-	if err := s.journal.Append(entry); err != nil {
+	if err := s.appendJournal(entry); err != nil {
 		return nil, protocol.NewError(protocol.KindOutcomeUnknown, "итог остановки требует сверки")
 	}
 	return result, nil
@@ -414,25 +430,15 @@ func (s *Server) handleConnectionRestart(params map[string]any) (map[string]any,
 		return nil, missingConfigError(missing)
 	}
 	entry := map[string]any{"operation_id": id, "method": "connection.restart", "digest": digest, "status": "pending"}
-	if err := s.journal.Append(entry); err != nil {
+	if err := s.appendJournal(entry); err != nil {
 		return nil, protocol.InternalError("фиксация намерения перезапуска")
 	}
 	before := s.workerGen.Load()
 	// QR07: прежнее поколение исполнителя выходит до запуска нового —
 	// два активных поколения не допускаются. R05: при неподтверждённом
 	// выходе первого новое поколение не запускается.
-	if serr := s.stopSessionExecutor(); serr != nil {
-		degraded, derr := s.saveSessionTransition(SessionDegraded, ObsWorkerUnavailable)
-		if derr != nil {
-			return nil, protocol.NewError(protocol.KindOutcomeUnknown, "итог перезапуска требует сверки")
-		}
-		entry["status"] = "failed"
-		entry["result"] = map[string]any{
-			"operation_id": id, "status": SessionDegraded, "config_rev": degraded.Revision,
-			"generation": connGeneration(degraded), "reason": serr.Error(),
-		}
-		_ = s.journal.Append(entry)
-		return nil, protocol.NewError(protocol.KindOutcomeUnknown, "перезапуск: прежний исполнитель не подтвердил выход: "+serr.Error())
+	if err := s.stopSessionExecutor(); err != nil {
+		return nil, s.recordSessionFailure(entry, id, ReasonExecutorStopFailed, "итог перезапуска требует сверки", protocol.KindOutcomeUnknown)
 	}
 	if _, err := s.saveSessionStart(); err != nil {
 		return nil, protocol.InternalError("запись перезапуска")
@@ -458,17 +464,21 @@ func (s *Server) handleConnectionRestart(params map[string]any) (map[string]any,
 		if s.sessionCancelled(ctx) {
 			return nil, s.failSessionAttempt(ctx, entry, id, ReasonWorkerStartCancelled, "итог перезапуска требует сверки")
 		}
-		degraded, derr := s.saveSessionTransition(SessionDegraded, ObsWorkerUnavailable)
-		if derr != nil {
-			return nil, protocol.NewError(protocol.KindOutcomeUnknown, "итог перезапуска требует сверки")
+		if perr.Kind == protocol.KindOutcomeUnknown {
+			if d, ok := perr.Data.(map[string]any); ok {
+				d["operation_id"] = id
+			} else {
+				perr.Data = map[string]any{"operation_id": id}
+			}
+			return nil, perr
 		}
-		entry["status"] = "failed"
-		entry["result"] = map[string]any{
-			"operation_id": id, "status": SessionDegraded, "config_rev": degraded.Revision,
-			"generation": connGeneration(degraded), "reason": perr.Message,
+		code := ReasonExecutorStartFailed
+		if d, ok := perr.Data.(map[string]any); ok {
+			if c, _ := d["reason_code"].(string); c != "" {
+				code = c
+			}
 		}
-		_ = s.journal.Append(entry)
-		return nil, perr
+		return nil, s.failSessionAttempt(ctx, entry, id, code, "итог перезапуска требует сверки")
 	}
 	if s.sessionCancelled(ctx) {
 		return nil, s.failSessionAttempt(ctx, entry, id, ReasonWorkerStartCancelled, "итог перезапуска требует сверки")
@@ -483,7 +493,7 @@ func (s *Server) handleConnectionRestart(params map[string]any) (map[string]any,
 	}
 	entry["status"] = "completed"
 	entry["result"] = result
-	if err := s.journal.Append(entry); err != nil {
+	if err := s.appendJournal(entry); err != nil {
 		return nil, protocol.NewError(protocol.KindOutcomeUnknown, "итог перезапуска требует сверки")
 	}
 	return result, nil
@@ -523,7 +533,7 @@ func (s *Server) handlePanicDisableAll(params map[string]any) (map[string]any, *
 		return result, nil
 	}
 	entry := map[string]any{"operation_id": id, "method": "panic.disable_all", "digest": digest, "status": "pending"}
-	if err := s.journal.Append(entry); err != nil {
+	if err := s.appendJournal(entry); err != nil {
 		return nil, protocol.InternalError("фиксация намерения аварийной остановки")
 	}
 	completed := []string{}
@@ -651,7 +661,7 @@ func (s *Server) handlePanicDisableAll(params map[string]any) (map[string]any, *
 	}
 	entry["status"] = "completed"
 	entry["result"] = result
-	if err := s.journal.Append(entry); err != nil {
+	if err := s.appendJournal(entry); err != nil {
 		return nil, protocol.NewError(protocol.KindOutcomeUnknown, "итог аварийной остановки требует сверки")
 	}
 	return result, nil
@@ -674,7 +684,7 @@ func (s *Server) handlePanicResume(params map[string]any) (map[string]any, *prot
 		return result, nil
 	}
 	entry := map[string]any{"operation_id": id, "method": "panic.resume", "digest": digest, "status": "pending"}
-	if err := s.journal.Append(entry); err != nil {
+	if err := s.appendJournal(entry); err != nil {
 		return nil, protocol.InternalError("фиксация намерения возобновления")
 	}
 	st, err := s.store.Load()
@@ -692,7 +702,7 @@ func (s *Server) handlePanicResume(params map[string]any) (map[string]any, *prot
 		}
 		entry["status"] = "completed"
 		entry["result"] = result
-		if err := s.journal.Append(entry); err != nil {
+		if err := s.appendJournal(entry); err != nil {
 			return nil, protocol.NewError(protocol.KindOutcomeUnknown, "итог panic.resume требует сверки")
 		}
 		return result, nil
@@ -774,7 +784,7 @@ func (s *Server) handlePanicResume(params map[string]any) (map[string]any, *prot
 	}
 	entry["status"] = "completed"
 	entry["result"] = result
-	if err := s.journal.Append(entry); err != nil {
+	if err := s.appendJournal(entry); err != nil {
 		return nil, protocol.NewError(protocol.KindOutcomeUnknown, "итог panic.resume требует сверки")
 	}
 	return result, nil
@@ -787,7 +797,7 @@ func staleRevisionMsg(expected int64, actual int) string {
 
 func (s *Server) recordUnchanged(id, method, digest, status string, rev int) (map[string]any, *protocol.Error) {
 	result := map[string]any{"operation_id": id, "status": status, "already": true, "config_rev": rev}
-	if err := s.journal.Append(map[string]any{"operation_id": id, "method": method, "digest": digest, "status": "completed", "result": result}); err != nil {
+	if err := s.appendJournal(map[string]any{"operation_id": id, "method": method, "digest": digest, "status": "completed", "result": result}); err != nil {
 		return nil, protocol.InternalError("запись результата операции")
 	}
 	return result, nil

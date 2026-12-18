@@ -46,9 +46,11 @@ type Server struct {
 	kernel      *kernel.Registry
 	jobsQueue   *jobs.Queue
 	operationMu sync.Mutex
-	token       string // токен локального сеанса (TCP-loopback)
-	instanceID  string
-	profileID   string
+	// journalAppendFn — шов записи журнала операций (тесты двойного сбоя).
+	journalAppendFn func(map[string]any) error
+	token           string // токен локального сеанса (TCP-loopback)
+	instanceID      string
+	profileID       string
 
 	mu         sync.Mutex
 	tr         transport.Transport
@@ -121,6 +123,14 @@ type Server struct {
 // SetLogger устанавливает журнал событий (B04.1: зависимости передаются
 // явно из main).
 func (s *Server) SetLogger(log *observability.Logger) { s.log = log }
+
+// appendJournal пишет запись в журнал операций (шов для тестов).
+func (s *Server) appendJournal(entry map[string]any) error {
+	if s.journalAppendFn != nil {
+		return s.journalAppendFn(entry)
+	}
+	return s.journal.Append(entry)
+}
 
 // sessionOp — отменяемый контекст текущей операции start/restart.
 type sessionOp struct {

@@ -200,10 +200,18 @@ func (s *Server) confirmSessionExecutor(ctx context.Context) *protocol.Error {
 		return protocol.NewError(protocol.KindBusy, "сеанс не подтверждён: запуск отменён")
 	}
 	if serr != nil {
-		return protocol.NewError(protocol.KindBusy, "сеанс не подтверждён: исполнитель: "+serr.Error())
+		return &protocol.Error{
+			Kind:    protocol.KindBusy,
+			Message: "сеанс не подтверждён: исполнитель не подтвердил запуск",
+			Data:    map[string]any{"reason_code": ReasonExecutorStartFailed},
+		}
 	}
 	if !est.Running || est.Generation != int64(gen) {
-		return protocol.NewError(protocol.KindBusy, "сеанс не подтверждён: исполнитель не готов")
+		return &protocol.Error{
+			Kind:    protocol.KindBusy,
+			Message: "сеанс не подтверждён: исполнитель не подтвердил запуск",
+			Data:    map[string]any{"reason_code": ReasonExecutorStartFailed},
+		}
 	}
 	// QR08: эффект запуска зафиксирован маркером владельца (пишет движок до
 	// кадра Ready); при аварии демон вернёт ресурс по маркеру и порту reaper.

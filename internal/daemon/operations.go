@@ -47,8 +47,13 @@ func (s *Server) checkPriorOperation(id, method, digest string) (map[string]any,
 		}
 		return nil, protocol.NewError(protocol.KindBusy, "операция завершилась неуспешно; нужен новый operation_id")
 	}
-	// Намерение зафиксировано, итог неизвестен (авария между записями).
-	return nil, protocol.NewError(protocol.KindOutcomeUnknown, "итог операции требует сверки")
+	// Намерение зафиксировано, итог неизвестен (авария между записями):
+	// отсутствующие сведения не выдумываем — причина UNKNOWN.
+	return nil, &protocol.Error{
+		Kind:    protocol.KindOutcomeUnknown,
+		Message: "итог операции требует сверки",
+		Data:    map[string]any{"operation_id": id, "status": "pending", "reason_code": ReasonUnknown},
+	}
 }
 
 // Операция отмены и её результат принадлежат профилю. Удерживаем блокировку
