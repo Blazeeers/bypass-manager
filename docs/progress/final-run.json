@@ -1,0 +1,29 @@
+{
+  "run": "final",
+  "plan": "bypass-manager-qwen4-final.md",
+  "base_sha": "62df085c38f7c470250adbe6e674a6a667661e73",
+  "branch": "Go-migration",
+  "environment": {
+    "host": "windows/amd64",
+    "go": "go1.27.4",
+    "stands": ["windows-pc-owner (рабочий, сетевые изменения запрещены)"],
+    "missing": ["linux-amd64 VM", "windows-amd64 VM (интерактивный UAC)", "omarchy-clean", "xray/sing-box binaries"]
+  },
+  "milestones": [
+    {
+      "id": "M00",
+      "status": "PASS",
+      "scope": "base-sha, baseline checks, journal, ADR/boundaries",
+      "evidence": "go test ./... ok (49 пакетов); devcheck arch/parity/contracts/recovery/smoke pass; vet/mod verify ok",
+      "notes": "AGENTS.md и ADR-006 в репозитории отсутствуют — расхождение с планом зафиксировано; untracked-файлы владельца сохранены"
+    },
+    {
+      "id": "M01",
+      "status": "ACTIVE",
+      "scope": "единое правило оценки пути, контекст проб, снимок свежести, doctor execOK",
+      "steps": []
+    }
+  ],
+  "blocked": [],
+  "next_action": "M01: red-тест одиночного режима с DataStopped, затем реализация"
+}
