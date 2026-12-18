@@ -530,10 +530,16 @@ func (s *Server) handleConnectionRestart(params map[string]any) (map[string]any,
 // любом состоянии сеанса и при обслуживании (update_transaction не блокирует).
 // Останавливает только собственные объекты ядра: надзор worker'а (ручная
 // остановка исключает автоперезапуск), активные задания очереди и сеанс.
-// Чужие поля состояния не изменяются. Ответ содержит списки completed,
-// skipped, uncertain, failed; при неопределённом итоге worker'а состояние
-// сеанса не подменяется, запись журнала остаётся pending — повтор с новым
-// operation_id обрабатывает остаток (Halt идемпотентен).
+// Чужие поля состояния не изменяются. Немедленное прекращение работы
+// отделено от долговременной фиксации: отказ журнала не отменяет очистку,
+// защитный флаг panic_disabled пишется независимо, если хранилище доступно.
+// Ответ содержит operation_id и списки completed, skipped, uncertain,
+// failed; при неопределённом итоге worker'а состояние сеанса не
+// подменяется, запись журнала остаётся pending — повтор с новым
+// operation_id обрабатывает остаток (Halt идемпотентен). Неопределённый
+// итог сообщается OUTCOME_UNKNOWN с ошибкой журнала/состояния и признаком
+// сохранения блокировки; при невозможности записи гарантия после
+// перезапуска отсутствует. Фиктивный completed не добавляется.
 func (s *Server) handlePanicDisableAll(params map[string]any) (map[string]any, *protocol.Error) {
 	id, _ := params["operation_id"].(string)
 	if id == "" {
@@ -560,8 +566,11 @@ func (s *Server) handlePanicDisableAll(params map[string]any) (map[string]any, *
 		return result, nil
 	}
 	entry := map[string]any{"operation_id": id, "method": "panic.disable_all", "digest": digest, "status": "pending"}
+	// Отказ фиксации намерения не отменяет немедленное прекращение работы:
+	// очистка и фиксация выполняются, итог сообщается через OUTCOME_UNKNOWN.
+	journalIntentFailed := false
 	if err := s.appendJournal(entry); err != nil {
-		return nil, protocol.InternalError("фиксация намерения аварийной остановки")
+		journalIntentFailed = true
 	}
 	completed := []string{}
 	skipped := []string{}
@@ -641,39 +650,63 @@ func (s *Server) handlePanicDisableAll(params map[string]any) (map[string]any, *
 			failed = append(failed, "job_cancel:"+jobID)
 		}
 	}
-	if len(uncertain) > 0 {
-		// Итог не подтверждён: не пишем stopped/panic_disabled и не завершаем
-		// запись журнала; повтор с новым operation_id обработает остаток.
-		return nil, &protocol.Error{
-			Kind:    protocol.KindOutcomeUnknown,
-			Message: "остановка worker не подтверждена",
-			Data: map[string]any{
-				"completed": completed, "skipped": skipped,
-				"uncertain": uncertain, "failed": failed,
-			},
-		}
-	}
-	// 3. Сеанс и собственные служебные поля. Чужие ключи state.Data не трогаем.
+	// 3. Долговременная фиксация: защитный флаг пишется независимо от итога
+	// очистки и журнала, если хранилище доступно; состояние сеанса
+	// подтверждается только без uncertain — без фиктивного stopped.
+	// Чужие ключи state.Data не трогаем.
+	flagPersisted := false
+	stateErr := false
 	sessionAction := "completed"
 	saved, err := s.store.Save(func(st2 *storage.State) {
-		conn := connMap(st2)
-		if conn["status"] == SessionStopped {
-			sessionAction = "skipped"
-		}
-		conn["status"] = SessionStopped
-		conn["observation"] = ObsPanic
-		if _, ok := conn["generation"]; !ok {
-			conn["generation"] = 0
-		}
 		st2.Data["panic_disabled"] = true
+		if len(uncertain) == 0 {
+			conn := connMap(st2)
+			if conn["status"] == SessionStopped {
+				sessionAction = "skipped"
+			}
+			conn["status"] = SessionStopped
+			conn["observation"] = ObsPanic
+			if _, ok := conn["generation"]; !ok {
+				conn["generation"] = 0
+			}
+		}
 	})
 	if err != nil {
-		return nil, protocol.InternalError("запись аварийной остановки")
-	}
-	if sessionAction == "skipped" {
-		skipped = append(skipped, "session")
+		stateErr = true
 	} else {
-		completed = append(completed, "session")
+		flagPersisted = true
+		if sessionAction == "skipped" {
+			skipped = append(skipped, "session")
+		} else {
+			completed = append(completed, "session")
+		}
+	}
+	// 4. Отчёт: OUTCOME_UNKNOWN с operation_id, подтверждёнными действиями,
+	// ошибкой журнала и признаком сохранения блокировки; при невозможности
+	// записи гарантия после перезапуска отсутствует.
+	if len(uncertain) > 0 || journalIntentFailed || stateErr {
+		data := map[string]any{
+			"operation_id":             id,
+			"completed":                completed,
+			"skipped":                  skipped,
+			"uncertain":                uncertain,
+			"failed":                   failed,
+			"panic_disabled_persisted": flagPersisted,
+		}
+		if journalIntentFailed {
+			data["journal_error"] = "не удалось записать намерение операции"
+		}
+		if stateErr {
+			data["state_error"] = "не удалось сохранить итог состояния"
+		}
+		msg := "итог аварийной остановки требует сверки"
+		if len(uncertain) > 0 {
+			msg = "остановка worker не подтверждена"
+		}
+		if !flagPersisted {
+			msg = "аварийная остановка не сохранена; после перезапуска гарантия отсутствует"
+		}
+		return nil, &protocol.Error{Kind: protocol.KindOutcomeUnknown, Message: msg, Data: data}
 	}
 	result := map[string]any{
 		"operation_id":   id,
@@ -689,7 +722,19 @@ func (s *Server) handlePanicDisableAll(params map[string]any) (map[string]any, *
 	entry["status"] = "completed"
 	entry["result"] = result
 	if err := s.appendJournal(entry); err != nil {
-		return nil, protocol.NewError(protocol.KindOutcomeUnknown, "итог аварийной остановки требует сверки")
+		return nil, &protocol.Error{
+			Kind:    protocol.KindOutcomeUnknown,
+			Message: "итог аварийной остановки требует сверки",
+			Data: map[string]any{
+				"operation_id":             id,
+				"completed":                completed,
+				"skipped":                  skipped,
+				"uncertain":                uncertain,
+				"failed":                   failed,
+				"journal_error":            "не удалось записать итог операции",
+				"panic_disabled_persisted": flagPersisted,
+			},
+		}
 	}
 	return result, nil
 }

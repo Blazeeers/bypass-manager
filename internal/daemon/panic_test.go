@@ -453,11 +453,22 @@ func TestPanicUncertainThenRepeatNewID(t *testing.T) {
 	if !hasItem(data["uncertain"], "worker_supervisor") {
 		t.Errorf("uncertain = %v", e.Data)
 	}
+	if data["operation_id"] != "panic-stuck" {
+		t.Errorf("data.operation_id = %v, хотим panic-stuck", data["operation_id"])
+	}
+	if data["panic_disabled_persisted"] != true {
+		t.Errorf("panic_disabled_persisted = %v, хотим true (защитный флаг при доступном хранилище)", data["panic_disabled_persisted"])
+	}
 	st, err := s.store.Load()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st.Data["panic_disabled"] == true || connStatus(st) == SessionStopped {
+	// A2: защитный флаг пишется независимо от итога очистки; состояние
+	// сеанса при неподтверждённом итоге не подменяется (без фиктивного stopped).
+	if st.Data["panic_disabled"] != true {
+		t.Errorf("защитный флаг не сохранён: %v", st.Data)
+	}
+	if connStatus(st) == SessionStopped {
 		t.Errorf("неподтверждённый итог записан как успех: %v", st.Data)
 	}
 	// Процесс исчез — повтор с новым operation_id обрабатывает остаток.
