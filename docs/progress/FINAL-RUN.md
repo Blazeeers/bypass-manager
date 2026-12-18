@@ -143,7 +143,14 @@ PARTIAL, NA. PASS требует реализации и выполнения п
   (нет движка/стенда): `BYPASS_SOAK_DURATION=2h go test -tags soak -count=1 -timeout 150m -run '^TestSoakQR15$' ./tests/system`.
 - Сравнение с базой 62df085 (одинаковые условия) — не выполнялось: замеры только текущего SHA.
 
-## M18 · Итоговая проверка — в конце прогона (см. FINAL-ACCEPTANCE)
+## M18 · Итоговая проверка — PASS (документация)
+
+- `docs/progress/FINAL-ACCEPTANCE.md`: итог по этапам, маппинг INV-001…INV-022 на тесты,
+  решение о выпуске по уровням, остаточные ограничения, откат.
+- README/api.md обновлены в M01 (свежесть пути, doctor network); матрицы CAPABILITIES/READINESS/
+  NEXT не переписывались (содержание предыдущих циклов сохранено; новый прогон — в FINAL-RUN).
+- Финальная проверка прогона: unit ./... ok, integration ok, devcheck arch/parity/inc A/B —
+  см. вывод в журнале прогона (коммит FINAL-ACCEPTANCE).
 
 ## Следующее действие
 
