@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"errors"
 	"strconv"
 	"strings"
@@ -40,24 +41,125 @@ func (s *Server) supervisorReady() bool {
 	return s.supervisor != nil && s.supervisor.State() == supervisor.StateRunning
 }
 
+// Стабильные безопасные коды причин отказа запуска/перезапуска worker'а.
+const (
+	ReasonWorkerRestartFailed  = "WORKER_RESTART_FAILED"
+	ReasonWorkerReadyTimeout   = "WORKER_READY_TIMEOUT"
+	ReasonWorkerStartCancelled = "WORKER_START_CANCELLED"
+	ReasonPanicDisabled        = "PANIC_DISABLED"
+)
+
+// sessionFailureMessage — человекочитаемый безопасный текст причины (без
+// сырого текста системной ошибки).
+func sessionFailureMessage(code string) string {
+	switch code {
+	case ReasonWorkerRestartFailed:
+		return "не удалось перезапустить worker"
+	case ReasonWorkerReadyTimeout:
+		return "worker не подтвердил готовность за отведённое время"
+	case ReasonWorkerStartCancelled:
+		return "запуск отменён остановкой демона"
+	}
+	return "сеанс не подтверждён"
+}
+
+// stopping — демон уже останавливается (stopCh закрыт).
+func (s *Server) stopping() bool {
+	if s.stopCh == nil {
+		return false
+	}
+	select {
+	case <-s.stopCh:
+		return true
+	default:
+		return false
+	}
+}
+
+// sessionCancelled — операция сеанса отменена (Stop/panic/connection.stop
+// или остановка демона).
+func (s *Server) sessionCancelled(ctx context.Context) bool {
+	if s.stopping() || (ctx != nil && ctx.Err() != nil) {
+		return true
+	}
+	return s.supervisor != nil && s.supervisor.Halted()
+}
+
 // waitWorkerReady ждёт наблюдённой готовности worker'а: надзор running и
-// счётчик подтверждённых Ready не ниже minGen. Отмена — остановка сервера.
-func (s *Server) waitWorkerReady(minGen int64, timeout time.Duration) bool {
+// счётчик подтверждённых Ready не ниже minGen. Отмена — ctx операции или
+// остановка сервера; при одновременном истечении тайм-аута и отмене
+// побеждает отмена. Второй результат — код причины отказа (пусто при
+// готовности).
+func (s *Server) waitWorkerReady(ctx context.Context, minGen int64, timeout time.Duration) (bool, string) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	deadline := time.Now().Add(timeout)
 	for {
+		if s.stopping() || ctx.Err() != nil {
+			return false, ReasonWorkerStartCancelled
+		}
 		gen := s.workerGen.Load()
 		if s.supervisorReady() && gen > 0 && gen >= minGen {
-			return true
+			return true, ""
 		}
 		if time.Now().After(deadline) {
-			return false
+			return false, ReasonWorkerReadyTimeout
 		}
 		select {
 		case <-s.stopCh:
-			return false
+			return false, ReasonWorkerStartCancelled
+		case <-ctx.Done():
+			return false, ReasonWorkerStartCancelled
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
+}
+
+// restartWorker — перезапуск worker'а через надзор (шов для тестов).
+func (s *Server) restartWorker(ctx context.Context) error {
+	if s.restartWorkerFn != nil {
+		return s.restartWorkerFn(ctx)
+	}
+	if s.supervisor == nil {
+		return errors.New("supervisor: worker не запущен")
+	}
+	return s.supervisor.RestartContext(ctx)
+}
+
+// waitWorker — ожидание готовности worker'а (шов для тестов).
+func (s *Server) waitWorker(ctx context.Context, minGen int64, timeout time.Duration) (bool, string) {
+	if s.waitWorkerFn != nil {
+		return s.waitWorkerFn(ctx, minGen, timeout)
+	}
+	return s.waitWorkerReady(ctx, minGen, timeout)
+}
+
+// failSessionAttempt — общий отказ start/restart: сеанс в degraded, запись
+// итога failed с безопасной причиной. Неудачная запись итога — OUTCOME_UNKNOWN
+// с reason_code (состояние не подтверждено).
+func (s *Server) failSessionAttempt(ctx context.Context, entry map[string]any, id, reasonCode, outcomeMsg string) *protocol.Error {
+	// Остановка демона или отмена операции сильнее любой ошибки
+	// рестарта/ожидания: код нормализуется здесь, чтобы ответ и журнал совпадали.
+	if s.sessionCancelled(ctx) {
+		reasonCode = ReasonWorkerStartCancelled
+	}
+	data := map[string]any{"reason_code": reasonCode, "operation_id": id}
+	degraded, derr := s.saveSessionTransition(SessionDegraded, ObsWorkerUnavailable)
+	if derr != nil {
+		return &protocol.Error{Kind: protocol.KindOutcomeUnknown, Message: outcomeMsg, Data: data}
+	}
+	reason := sessionFailureMessage(reasonCode)
+	entry["status"] = "failed"
+	entry["result"] = map[string]any{
+		"operation_id": id, "status": SessionDegraded, "config_rev": degraded.Revision,
+		"generation": connGeneration(degraded), "reason_code": reasonCode, "reason": reason,
+	}
+	if err := s.journal.Append(entry); err != nil {
+		return &protocol.Error{Kind: protocol.KindOutcomeUnknown, Message: outcomeMsg, Data: data}
+	}
+	data["reason"] = reason
+	return &protocol.Error{Kind: protocol.KindBusy, Message: reason, Data: data}
 }
 
 // missingConfigError — отказ до эффекта: профиль не настроен.
@@ -94,6 +196,13 @@ func (s *Server) handleConnectionStart(params map[string]any) (map[string]any, *
 		return nil, protocol.NewError(protocol.KindStaleRevision,
 			staleRevisionMsg(expected, st.Revision))
 	}
+	if disabled, _ := st.Data["panic_disabled"].(bool); disabled {
+		return nil, &protocol.Error{
+			Kind:    protocol.KindBusy,
+			Message: "аварийная остановка активна; требуется panic.resume",
+			Data:    map[string]any{"reason_code": ReasonPanicDisabled, "operation_id": id},
+		}
+	}
 	// Фактическая готовность исполнителя: надзор running.
 	if !s.supervisorReady() {
 		return nil, protocol.NewError(protocol.KindBusy, "исполнитель не готов")
@@ -121,22 +230,28 @@ func (s *Server) handleConnectionStart(params map[string]any) (map[string]any, *
 	if _, err := s.saveSessionStart(); err != nil {
 		return nil, protocol.InternalError("запись старта")
 	}
+	ctx, cleanup := s.beginSessionOp()
+	defer cleanup()
 	// Подтверждение: worker наблюдаемо готов (Ready после намерения).
-	if err := s.supervisor.Restart(); err != nil || !s.waitWorkerReady(before+1, sessionConfirmTimeout) {
-		degraded, derr := s.saveSessionTransition(SessionDegraded, ObsWorkerUnavailable)
-		if derr != nil {
-			return nil, protocol.NewError(protocol.KindOutcomeUnknown, "итог старта требует сверки")
+	// Ошибка рестарта, тайм-аут Ready и отмена различаются кодами причины;
+	// сырой текст ошибки не попадает ни в ответ, ни в журнал.
+	if err := s.restartWorker(ctx); err != nil {
+		code := ReasonWorkerRestartFailed
+		if s.sessionCancelled(ctx) {
+			code = ReasonWorkerStartCancelled
 		}
-		entry["status"] = "failed"
-		entry["result"] = map[string]any{
-			"operation_id": id, "status": SessionDegraded, "config_rev": degraded.Revision,
-			"generation": connGeneration(degraded), "reason": "worker не подтвердил готовность",
+		return nil, s.failSessionAttempt(ctx, entry, id, code, "итог старта требует сверки")
+	} else if ready, code := s.waitWorker(ctx, before+1, sessionConfirmTimeout); !ready {
+		if code == "" {
+			code = ReasonWorkerReadyTimeout
 		}
-		_ = s.journal.Append(entry)
-		return nil, protocol.NewError(protocol.KindBusy, "сеанс не подтверждён: worker не готов")
+		return nil, s.failSessionAttempt(ctx, entry, id, code, "итог старта требует сверки")
 	}
 	// QR07: исполнитель сеанса подтверждается до публикации running.
-	if perr := s.confirmSessionExecutor(); perr != nil {
+	if perr := s.confirmSessionExecutor(ctx); perr != nil {
+		if s.sessionCancelled(ctx) {
+			return nil, s.failSessionAttempt(ctx, entry, id, ReasonWorkerStartCancelled, "итог старта требует сверки")
+		}
 		degraded, derr := s.saveSessionTransition(SessionDegraded, ObsWorkerUnavailable)
 		if derr != nil {
 			return nil, protocol.NewError(protocol.KindOutcomeUnknown, "итог старта требует сверки")
@@ -148,6 +263,9 @@ func (s *Server) handleConnectionStart(params map[string]any) (map[string]any, *
 		}
 		_ = s.journal.Append(entry)
 		return nil, perr
+	}
+	if s.sessionCancelled(ctx) {
+		return nil, s.failSessionAttempt(ctx, entry, id, ReasonWorkerStartCancelled, "итог старта требует сверки")
 	}
 	running, err := s.saveSessionTransition(SessionRunning, ObsSupervisorWorker)
 	if err != nil {
@@ -171,9 +289,29 @@ func (s *Server) handleConnectionStop(params map[string]any) (map[string]any, *p
 	if id == "" || !ok {
 		return nil, protocol.InvalidParams("нужны operation_id и expected_config_rev")
 	}
+	digest := operations.Fingerprint(params)
+	// Идемпотентный повтор завершённой операции не отменяет чужой старт.
+	if result, perr := s.checkPriorOperation(id, "connection.stop", digest); perr != nil {
+		return nil, perr
+	} else if result != nil {
+		return result, nil
+	}
+	// Заведомо невалидный запрос не должен отменять чужой старт.
+	before, err := s.store.Load()
+	if err != nil {
+		return nil, protocol.InternalError("чтение состояния")
+	}
+	if activeUpdateTransaction(before) != nil {
+		return nil, protocol.NewError(protocol.KindUpdateInProgress, "подготовлено обновление")
+	}
+	if int64(before.Revision) != expected {
+		return nil, protocol.NewError(protocol.KindStaleRevision, staleRevisionMsg(expected, before.Revision))
+	}
+	beforeRev := int64(before.Revision)
+	// Приоритет stop: отменить активный start/restart до ожидания operationMu.
+	preempted := s.preemptSession()
 	s.operationMu.Lock()
 	defer s.operationMu.Unlock()
-	digest := operations.Fingerprint(params)
 	if result, perr := s.checkPriorOperation(id, "connection.stop", digest); perr != nil {
 		return nil, perr
 	} else if result != nil {
@@ -187,7 +325,11 @@ func (s *Server) handleConnectionStop(params map[string]any) (map[string]any, *p
 		return nil, protocol.NewError(protocol.KindUpdateInProgress, "подготовлено обновление")
 	}
 	if int64(st.Revision) != expected {
-		return nil, protocol.NewError(protocol.KindStaleRevision, staleRevisionMsg(expected, st.Revision))
+		// Только дрейф от отменённого нами старта (starting -> degraded).
+		drift := preempted && int64(st.Revision) == beforeRev+1 && int64(expected) == beforeRev
+		if !drift {
+			return nil, protocol.NewError(protocol.KindStaleRevision, staleRevisionMsg(expected, st.Revision))
+		}
 	}
 	current := normalizeSessionState(connStatus(st))
 	if current == SessionStopped || current == SessionStopping {
@@ -258,6 +400,13 @@ func (s *Server) handleConnectionRestart(params map[string]any) (map[string]any,
 	if int64(st.Revision) != expected {
 		return nil, protocol.NewError(protocol.KindStaleRevision, staleRevisionMsg(expected, st.Revision))
 	}
+	if disabled, _ := st.Data["panic_disabled"].(bool); disabled {
+		return nil, &protocol.Error{
+			Kind:    protocol.KindBusy,
+			Message: "аварийная остановка активна; требуется panic.resume",
+			Data:    map[string]any{"reason_code": ReasonPanicDisabled, "operation_id": id},
+		}
+	}
 	if !s.supervisorReady() {
 		return nil, protocol.NewError(protocol.KindBusy, "исполнитель не готов")
 	}
@@ -288,25 +437,27 @@ func (s *Server) handleConnectionRestart(params map[string]any) (map[string]any,
 	if _, err := s.saveSessionStart(); err != nil {
 		return nil, protocol.InternalError("запись перезапуска")
 	}
-	if err := s.supervisor.Restart(); err != nil {
-		return nil, protocol.NewError(protocol.KindOutcomeUnknown, "нет подтверждения перезапуска worker")
-	}
-	// Новая генерация: Ready от нового worker'а, не прежнего.
-	if !s.waitWorkerReady(before+1, sessionConfirmTimeout) {
-		degraded, derr := s.saveSessionTransition(SessionDegraded, ObsWorkerUnavailable)
-		if derr != nil {
-			return nil, protocol.NewError(protocol.KindOutcomeUnknown, "итог перезапуска требует сверки")
+	ctx, cleanup := s.beginSessionOp()
+	defer cleanup()
+	// Новая генерация: ошибка рестарта, тайм-аут Ready и отмена различаются
+	// кодами причины; сырой текст ошибки не попадает ни в ответ, ни в журнал.
+	if err := s.restartWorker(ctx); err != nil {
+		code := ReasonWorkerRestartFailed
+		if s.sessionCancelled(ctx) {
+			code = ReasonWorkerStartCancelled
 		}
-		entry["status"] = "failed"
-		entry["result"] = map[string]any{
-			"operation_id": id, "status": SessionDegraded, "config_rev": degraded.Revision,
-			"generation": connGeneration(degraded), "reason": "новая генерация worker не подтверждена",
+		return nil, s.failSessionAttempt(ctx, entry, id, code, "итог перезапуска требует сверки")
+	} else if ready, code := s.waitWorker(ctx, before+1, sessionConfirmTimeout); !ready {
+		if code == "" {
+			code = ReasonWorkerReadyTimeout
 		}
-		_ = s.journal.Append(entry)
-		return nil, protocol.NewError(protocol.KindOutcomeUnknown, "новая генерация worker не подтверждена")
+		return nil, s.failSessionAttempt(ctx, entry, id, code, "итог перезапуска требует сверки")
 	}
 	// QR07: новое поколение исполнителя подтверждается до публикации running.
-	if perr := s.confirmSessionExecutor(); perr != nil {
+	if perr := s.confirmSessionExecutor(ctx); perr != nil {
+		if s.sessionCancelled(ctx) {
+			return nil, s.failSessionAttempt(ctx, entry, id, ReasonWorkerStartCancelled, "итог перезапуска требует сверки")
+		}
 		degraded, derr := s.saveSessionTransition(SessionDegraded, ObsWorkerUnavailable)
 		if derr != nil {
 			return nil, protocol.NewError(protocol.KindOutcomeUnknown, "итог перезапуска требует сверки")
@@ -318,6 +469,9 @@ func (s *Server) handleConnectionRestart(params map[string]any) (map[string]any,
 		}
 		_ = s.journal.Append(entry)
 		return nil, perr
+	}
+	if s.sessionCancelled(ctx) {
+		return nil, s.failSessionAttempt(ctx, entry, id, ReasonWorkerStartCancelled, "итог перезапуска требует сверки")
 	}
 	saved, err := s.saveSessionTransition(SessionRunning, ObsSupervisorWorker)
 	if err != nil {
@@ -348,9 +502,21 @@ func (s *Server) handlePanicDisableAll(params map[string]any) (map[string]any, *
 	if id == "" {
 		return nil, protocol.InvalidParams("нужен operation_id")
 	}
+	digest := operations.Fingerprint(params)
+	// Идемпотентный повтор завершённой операции не трогает надзор/сеанс.
+	if result, perr := s.checkPriorOperation(id, "panic.disable_all", digest); perr != nil {
+		return nil, perr
+	} else if result != nil {
+		return result, nil
+	}
+	// Приоритет panic: отменить активный start/restart и остановить надзор до
+	// ожидания operationMu, чтобы RestartContext вернулся сразу.
+	s.preemptSession()
+	if s.supervisor != nil {
+		s.supervisor.Halt()
+	}
 	s.operationMu.Lock()
 	defer s.operationMu.Unlock()
-	digest := operations.Fingerprint(params)
 	if result, perr := s.checkPriorOperation(id, "panic.disable_all", digest); perr != nil {
 		return nil, perr
 	} else if result != nil {
@@ -370,19 +536,32 @@ func (s *Server) handlePanicDisableAll(params map[string]any) (map[string]any, *
 		skipped = append(skipped, "worker_supervisor")
 	} else {
 		s.supervisor.Halt()
-		timeout := s.panicTimeout
-		if timeout <= 0 {
-			timeout = 8 * time.Second
-		}
-		stopped := false
-		select {
-		case <-s.supDone:
-			stopped = s.supervisor.State() == supervisor.StateStopped
-		case <-time.After(timeout):
-		}
-		if stopped {
-			supervisorState = "halted"
-			completed = append(completed, "worker_supervisor")
+		if !s.supervisorLoopActive() {
+			// Цикла нет (например, старт с сохранённым panic_disabled):
+			// надзор уже halted/stopped — nil-канал не ждём.
+			if s.supervisor.State() == supervisor.StateStopped {
+				supervisorState = "halted"
+				completed = append(completed, "worker_supervisor")
+			} else {
+				uncertain = append(uncertain, "worker_supervisor")
+			}
+		} else if s.supDone != nil {
+			timeout := s.panicTimeout
+			if timeout <= 0 {
+				timeout = 8 * time.Second
+			}
+			stopped := false
+			select {
+			case <-s.supDone:
+				stopped = s.supervisor.State() == supervisor.StateStopped
+			case <-time.After(timeout):
+			}
+			if stopped {
+				supervisorState = "halted"
+				completed = append(completed, "worker_supervisor")
+			} else {
+				uncertain = append(uncertain, "worker_supervisor")
+			}
 		} else {
 			uncertain = append(uncertain, "worker_supervisor")
 		}
@@ -477,6 +656,130 @@ func (s *Server) handlePanicDisableAll(params map[string]any) (map[string]any, *
 	}
 	return result, nil
 }
+
+// handlePanicResume — явное идемпотентное возобновление после аварийной
+// остановки: снимает сохранённый panic_disabled и возобновляет надзор
+// worker'а. Повтор того же operation_id возвращает сохранённый результат.
+func (s *Server) handlePanicResume(params map[string]any) (map[string]any, *protocol.Error) {
+	id, _ := params["operation_id"].(string)
+	if id == "" {
+		return nil, protocol.InvalidParams("нужен operation_id")
+	}
+	s.operationMu.Lock()
+	defer s.operationMu.Unlock()
+	digest := operations.Fingerprint(params)
+	if result, perr := s.checkPriorOperation(id, "panic.resume", digest); perr != nil {
+		return nil, perr
+	} else if result != nil {
+		return result, nil
+	}
+	entry := map[string]any{"operation_id": id, "method": "panic.resume", "digest": digest, "status": "pending"}
+	if err := s.journal.Append(entry); err != nil {
+		return nil, protocol.InternalError("фиксация намерения возобновления")
+	}
+	st, err := s.store.Load()
+	if err != nil {
+		return nil, protocol.InternalError("чтение состояния")
+	}
+	panicDisabled, _ := st.Data["panic_disabled"].(bool)
+	sup := s.supervisor
+	// Уже активный надзор без флага аварийной остановки: идемпотентный ответ
+	// без перезапуска и без лишней записи состояния.
+	if !panicDisabled && sup != nil && !sup.Halted() && sup.State() == supervisor.StateRunning {
+		result := map[string]any{
+			"operation_id": id, "panic_disabled": false, "resumed": false,
+			"already": true, "supervisor": "running", "config_rev": st.Revision,
+		}
+		entry["status"] = "completed"
+		entry["result"] = result
+		if err := s.journal.Append(entry); err != nil {
+			return nil, protocol.NewError(protocol.KindOutcomeUnknown, "итог panic.resume требует сверки")
+		}
+		return result, nil
+	}
+	// Прежний halted-цикл надзора должен завершиться до Resume/нового Run.
+	if sup != nil && sup.Halted() && s.supervisorLoopActive() {
+		if s.supCancel != nil {
+			s.supCancel()
+		}
+		select {
+		case <-s.supDone:
+		case <-time.After(sessionConfirmTimeout):
+			return nil, &protocol.Error{
+				Kind:    protocol.KindOutcomeUnknown,
+				Message: "надзор worker не подтвердил остановку; требуется сверка",
+				Data:    map[string]any{"operation_id": id, "supervisor": "stopping", "panic_disabled": panicDisabled},
+			}
+		}
+	}
+	configRev := st.Revision
+	if panicDisabled {
+		saved, uerr := s.store.Update(func(st2 *storage.State) (bool, error) {
+			if st2.Data["panic_disabled"] == true {
+				st2.Data["panic_disabled"] = false
+				return true, nil
+			}
+			return false, nil
+		})
+		if uerr != nil {
+			return nil, protocol.NewError(protocol.KindOutcomeUnknown, "снятие аварийной остановки требует сверки")
+		}
+		configRev = saved.Revision
+	}
+	if err := s.ensureSupervisor(); err != nil {
+		return nil, &protocol.Error{
+			Kind:    protocol.KindOutcomeUnknown,
+			Message: "надзор worker не подготовлен; требуется сверка",
+			Data:    map[string]any{"operation_id": id, "panic_disabled": false, "config_rev": configRev},
+		}
+	}
+	sup = s.supervisor
+	if sup.Halted() {
+		sup.Resume()
+	}
+	if !s.supervisorLoopActive() {
+		s.runSupervisor()
+	}
+	deadline := time.Now().Add(sessionConfirmTimeout)
+	for !s.supervisorReady() {
+		if s.stopping() {
+			return nil, &protocol.Error{
+				Kind:    protocol.KindOutcomeUnknown,
+				Message: "возобновление worker отменено остановкой демона",
+				Data: map[string]any{
+					"operation_id": id, "panic_disabled": false,
+					"supervisor": "starting", "config_rev": configRev,
+				},
+			}
+		}
+		if time.Now().After(deadline) {
+			return nil, &protocol.Error{
+				Kind:    protocol.KindOutcomeUnknown,
+				Message: "надзор worker не подтвердил готовность; требуется сверка",
+				Data: map[string]any{
+					"operation_id": id, "panic_disabled": false,
+					"supervisor": "starting", "config_rev": configRev,
+					"reason_code": ReasonWorkerReadyTimeout,
+				},
+			}
+		}
+		select {
+		case <-s.stopCh:
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	result := map[string]any{
+		"operation_id": id, "panic_disabled": false, "resumed": true,
+		"supervisor": "running", "config_rev": configRev,
+	}
+	entry["status"] = "completed"
+	entry["result"] = result
+	if err := s.journal.Append(entry); err != nil {
+		return nil, protocol.NewError(protocol.KindOutcomeUnknown, "итог panic.resume требует сверки")
+	}
+	return result, nil
+}
+
 func staleRevisionMsg(expected int64, actual int) string {
 	return "ревизия настроек: ожидается " + strconv.FormatInt(expected, 10) +
 		", фактическая " + strconv.Itoa(actual)

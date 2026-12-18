@@ -77,7 +77,7 @@ flowchart TD
 
 ## Что доступно через API
 
-В [контракте v1](contracts/ipc/v1/registry.json) описано 35 методов. Проверяйте `hello.capabilities` при подключении. Доступность зависит от платформы и роли процесса. Для `system.elevated` требуется Windows.
+В [контракте v1](contracts/ipc/v1/registry.json) описано 36 методов. Проверяйте `hello.capabilities` при подключении. Доступность зависит от платформы и роли процесса. Для `system.elevated` требуется Windows.
 
 | Задача | Методы | Поведение |
 |---|---|---|
@@ -88,7 +88,7 @@ flowchart TD
 | Профили | `profiles.list`, `profiles.apply` | Список профилей и выбор с проверкой ревизии настроек. |
 | Соединение | `connection.nodes`, `connection.select` | Узлы каталога с ревизией; выбор узла с проверкой ревизий настроек и каталога. |
 | Сеанс | `connection.start`, `connection.stop`, `connection.restart` | При запуске через engine проверяется HTTP-путь. Текущее состояние доступно в `core.health.readiness.http_path`. |
-| Аварийная остановка | `panic.disable_all` | Останов собственных действий (надзор, сеанс); повтор безопасен. |
+| Аварийная остановка | `panic.disable_all`, `panic.resume` | Останов собственных действий (надзор, сеанс) сохраняется после перезапуска; `panic.resume` явно возобновляет worker. Повтор безопасен. |
 | Обновление | `updater.hello`, `updater.status`, `updater.check`, `updater.policy.get/set`, `updater.install`, `updater.rollback` | Проверка подписи, установка комплекта и возврат предыдущей версии через самостоятельный обновлятор при остановленном демоне. |
 | Транзакция обновления | `core.prepare_update`, `core.abort_update`, `core.commit_update` | Подготовка/отмена/фиксация транзакции; чужая транзакция отклоняется, сеанс не прерывается. |
 | Фоновые задания | `jobs.list`, `jobs.get`, `jobs.cancel` | Фильтрация, чтение и отмена заданий той же очереди. Запуск других системных заданий ещё в разработке. |

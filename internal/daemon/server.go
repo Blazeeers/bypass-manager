@@ -63,6 +63,14 @@ type Server struct {
 	supCancel   context.CancelFunc
 	supDone     chan struct{}
 	spawnWorker func(context.Context) (supervisor.Handle, error)
+	// Узкие швы для тестов причин отказа start/restart: по умолчанию —
+	// реальные supervisor.RestartContext и waitWorkerReady.
+	restartWorkerFn func(context.Context) error
+	waitWorkerFn    func(context.Context, int64, time.Duration) (bool, string)
+	// sessionMu/sessionCurrent — отмена текущей операции start/restart
+	// (приоритет Stop, panic.disable_all, connection.stop).
+	sessionMu      sync.Mutex
+	sessionCurrent *sessionOp
 	// workerGen — счётчик наблюдённых Ready от запущенных надзором worker'ов
 	// (DS4-01: поколение готовности для подтверждения сеанса).
 	workerGen atomic.Int64
@@ -113,6 +121,51 @@ type Server struct {
 // SetLogger устанавливает журнал событий (B04.1: зависимости передаются
 // явно из main).
 func (s *Server) SetLogger(log *observability.Logger) { s.log = log }
+
+// sessionOp — отменяемый контекст текущей операции start/restart.
+type sessionOp struct {
+	cancel context.CancelFunc
+}
+
+// beginSessionOp — начать отменяемую операцию сеанса; cleanup отменяет
+// контекст и очищает регистрацию (только свою). Операции start/restart
+// сериализованы operationMu, поэтому активна не более одной.
+func (s *Server) beginSessionOp() (context.Context, func()) {
+	ctx, cancel := context.WithCancel(context.Background())
+	if s.stopping() {
+		cancel()
+	}
+	op := &sessionOp{cancel: cancel}
+	s.sessionMu.Lock()
+	prev := s.sessionCurrent
+	s.sessionCurrent = op
+	s.sessionMu.Unlock()
+	if prev != nil {
+		prev.cancel()
+	}
+	cleanup := func() {
+		cancel()
+		s.sessionMu.Lock()
+		if s.sessionCurrent == op {
+			s.sessionCurrent = nil
+		}
+		s.sessionMu.Unlock()
+	}
+	return ctx, cleanup
+}
+
+// preemptSession — неблокирующе отменить активную операцию start/restart;
+// возвращает, была ли активная операция.
+func (s *Server) preemptSession() bool {
+	s.sessionMu.Lock()
+	op := s.sessionCurrent
+	s.sessionMu.Unlock()
+	if op == nil {
+		return false
+	}
+	op.cancel()
+	return true
+}
 
 // PlatformResource — наблюдаемое состояние ресурса ОС (без импорта platform в daemon).
 type PlatformResource struct {
@@ -311,6 +364,8 @@ func (s *Server) handlerFor(name string) func(params map[string]any) (map[string
 		return s.handleConnectionRestart
 	case "panic.disable_all":
 		return s.handlePanicDisableAll
+	case "panic.resume":
+		return s.handlePanicResume
 	case "transfer.analyze":
 		return s.handleTransferAnalyze
 	case "transfer.export":
@@ -410,11 +465,18 @@ func (s *Server) Start() error {
 	if err := lock.Acquire(); err != nil {
 		return err
 	}
+	panicDisabled := false
 	if !s.updaterOnly {
 		if err := s.reconcileConnectionStatus(); err != nil {
 			lock.Release()
 			return fmt.Errorf("сверка состояния сеанса: %w", err)
 		}
+		st, err := s.store.Load()
+		if err != nil {
+			lock.Release()
+			return fmt.Errorf("чтение состояния: %w", err)
+		}
+		panicDisabled, _ = st.Data["panic_disabled"].(bool)
 		// QR08: возврат owned-ресурса исполнителя после аварии (чужой процесс
 		// не затрагивается; без порта возврата ресурс не трогаем).
 		if reclaimed, conflict := s.reconcileOwnedExecutor(); reclaimed > 0 || conflict {
@@ -454,11 +516,22 @@ func (s *Server) Start() error {
 	if s.updaterOnly {
 		go s.runSchedule()
 	} else {
-		if err := s.startSupervisor(); err != nil {
+		var serr error
+		if panicDisabled {
+			// panic_disabled сохранён: worker не спавним, но объект надзора
+			// готовим halted, чтобы panic.resume мог его возобновить.
+			serr = s.ensureSupervisor()
+			if serr == nil {
+				s.supervisor.Halt()
+			}
+		} else {
+			serr = s.startSupervisor()
+		}
+		if serr != nil {
 			s.tr = nil
 			tr.Stop()
 			lock.Release()
-			return err
+			return serr
 		}
 	}
 	s.acceptDone = make(chan struct{})
@@ -501,9 +574,13 @@ func (s *Server) reconcileConnectionStatus() error {
 	return nil
 }
 
-// startSupervisor запускает надзор worker'а: по умолчанию — worker-роль
-// этого же бинарника (доверенный путь, фиксированный аргумент).
-func (s *Server) startSupervisor() error {
+// ensureSupervisor создаёт объект надзора worker'а, не запуская его цикл:
+// по умолчанию — worker-роль этого же бинарника (доверенный путь,
+// фиксированный аргумент).
+func (s *Server) ensureSupervisor() error {
+	if s.supervisor != nil {
+		return nil
+	}
 	spawn := s.spawnWorker
 	if spawn == nil {
 		exe, err := os.Executable()
@@ -514,17 +591,46 @@ func (s *Server) startSupervisor() error {
 			return spawnWorkerProcess(ctx, exe)
 		}
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	s.supCancel = cancel
 	s.supervisor = supervisor.New(supervisor.Config{
 		ModuleID: "worker",
 		OnReady:  func() { s.workerGen.Add(1) },
 	}, spawn)
-	s.supDone = make(chan struct{})
+	return nil
+}
+
+// runSupervisor запускает цикл надзора (один раз на объект, пока предыдущий
+// цикл не завершён).
+func (s *Server) runSupervisor() {
+	ctx, cancel := context.WithCancel(context.Background())
+	s.supCancel = cancel
+	done := make(chan struct{})
+	s.supDone = done
+	sup := s.supervisor
 	go func() {
-		defer close(s.supDone)
-		_ = s.supervisor.Run(ctx)
+		defer close(done)
+		_ = sup.Run(ctx)
 	}()
+}
+
+// supervisorLoopActive — цикл надзора запущен и ещё не завершён.
+func (s *Server) supervisorLoopActive() bool {
+	if s.supDone == nil {
+		return false
+	}
+	select {
+	case <-s.supDone:
+		return false
+	default:
+		return true
+	}
+}
+
+// startSupervisor создаёт и запускает надзор worker'а (штатный старт).
+func (s *Server) startSupervisor() error {
+	if err := s.ensureSupervisor(); err != nil {
+		return err
+	}
+	s.runSupervisor()
 	return nil
 }
 
@@ -536,6 +642,8 @@ func (s *Server) Stop() {
 		close(s.stopCh)
 		tr := s.tr
 		s.mu.Unlock()
+		// Отменить текущий start/restart до ожидания надзора и исполнителя.
+		s.preemptSession()
 		if tr != nil {
 			tr.Stop() // разблокирует Accept
 			if s.acceptDone != nil {

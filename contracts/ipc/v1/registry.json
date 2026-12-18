@@ -142,7 +142,8 @@
         "OPERATION_CONFLICT",
         "BUSY",
         "PERMISSION_DENIED",
-        "FEATURE_UNAVAILABLE"
+        "FEATURE_UNAVAILABLE",
+        "OUTCOME_UNKNOWN"
       ],
       "masking": []
     },
@@ -222,7 +223,8 @@
         "OPERATION_CONFLICT",
         "BUSY",
         "PERMISSION_DENIED",
-        "FEATURE_UNAVAILABLE"
+        "FEATURE_UNAVAILABLE",
+        "OUTCOME_UNKNOWN"
       ],
       "masking": []
     },
@@ -553,6 +555,32 @@
         "OPERATION_CONFLICT",
         "PERMISSION_DENIED",
         "FEATURE_UNAVAILABLE"
+      ],
+      "masking": []
+    },
+    "panic.resume": {
+      "service": "core",
+      "family": "panic",
+      "min_api": 1,
+      "capability": "panic",
+      "op_type": "long",
+      "channels": [
+        "commands"
+      ],
+      "resources": [
+        "system",
+        "connection"
+      ],
+      "params": {
+        "operation_id": {
+          "type": "string",
+          "required": true
+        }
+      },
+      "errors": [
+        "BUSY",
+        "OPERATION_CONFLICT",
+        "OUTCOME_UNKNOWN"
       ],
       "masking": []
     },

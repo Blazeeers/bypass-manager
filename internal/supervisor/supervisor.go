@@ -120,10 +120,15 @@ func (s *Supervisor) haltCh() <-chan struct{} {
 	return s.halt
 }
 
-func (s *Supervisor) isHalted() bool {
+// Halted — был ли вызван Halt (ручная остановка надзора).
+func (s *Supervisor) Halted() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.halted
+}
+
+func (s *Supervisor) isHalted() bool {
+	return s.Halted()
 }
 
 // New создаёт надзор с инъекцией spawn (тесты — помощник) и конфигом.
@@ -328,8 +333,31 @@ func (s *Supervisor) Reset() {
 	s.mu.Unlock()
 }
 
+// Resume — снятие ручной остановки (Halt) для явного возобновления:
+// новый halt-канал, сброс бюджета и состояния Stopped. Старый Run должен
+// быть завершён до вызова.
+func (s *Supervisor) Resume() {
+	s.mu.Lock()
+	s.halted = false
+	s.halt = make(chan struct{})
+	s.attempts = 0
+	s.lastReady = time.Time{}
+	s.windowStart = time.Now()
+	s.state = StateStopped
+	s.mu.Unlock()
+}
+
 // Restart waits for the old worker to exit and its replacement to signal Ready.
 func (s *Supervisor) Restart() error {
+	return s.RestartContext(context.Background())
+}
+
+// RestartContext — Restart с отменой ожидания по ctx: отмена возвращает
+// ctx.Err() (не дожидаясь готовности worker'а).
+func (s *Supervisor) RestartContext(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	done := make(chan error, 1)
 	timer := time.NewTimer(s.cfg.ReadyTimeout + 3*time.Second)
 	defer timer.Stop()
@@ -337,6 +365,8 @@ func (s *Supervisor) Restart() error {
 	case s.restart <- done:
 	case <-s.haltCh():
 		return errHalt
+	case <-ctx.Done():
+		return ctx.Err()
 	case <-timer.C:
 		return errors.New("worker не принимает перезапуск")
 	}
@@ -345,6 +375,8 @@ func (s *Supervisor) Restart() error {
 		return err
 	case <-s.haltCh():
 		return errHalt
+	case <-ctx.Done():
+		return ctx.Err()
 	case <-timer.C:
 		return errors.New("нет подтверждения готовности worker")
 	}

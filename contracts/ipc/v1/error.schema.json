@@ -49,6 +49,10 @@
             "retryable": {
               "type": "boolean",
               "description": "Подсказка: повтор осмыслен или нет."
+            },
+            "reason_code": {
+              "type": "string",
+              "description": "Стабильный безопасный код причины отказа операции (additive; например WORKER_RESTART_FAILED, WORKER_READY_TIMEOUT, WORKER_START_CANCELLED)."
             }
           }
         }

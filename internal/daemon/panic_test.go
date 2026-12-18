@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -143,6 +144,286 @@ type stubbornHandle struct {
 func (h *stubbornHandle) Ready() <-chan struct{} { return h.ready }
 func (h *stubbornHandle) Wait() error            { <-h.release; return nil }
 func (h *stubbornHandle) Kill() error            { return nil }
+
+func newCountingWorkerServer(t *testing.T, dir string, spawns *atomic.Int32) *Server {
+	t.Helper()
+	s, err := NewServer(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.SetWorkerSpawn(func(ctx context.Context) (supervisor.Handle, error) {
+		spawns.Add(1)
+		h := &readyHandle{ready: make(chan struct{}), done: make(chan error, 1)}
+		close(h.ready)
+		return h, nil
+	})
+	if err := s.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Stop)
+	return s
+}
+
+func waitSupervisorRunning(t *testing.T, s *Server) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for (s.supervisor == nil || s.supervisor.State() != supervisor.StateRunning) && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if s.supervisor == nil || s.supervisor.State() != supervisor.StateRunning {
+		t.Fatalf("надзор не running: %v", s.supervisor)
+	}
+}
+
+// TestPanicPersistsAcrossRestartAndResume — panic_disabled сохраняется после
+// рестарта демона (worker не спавнится, health/readiness false, start
+// отклоняется PANIC_DISABLED), panic.resume идемпотентно возобновляет надзор.
+func TestPanicPersistsAcrossRestartAndResume(t *testing.T) {
+	dir := t.TempDir()
+	var spawns1 atomic.Int32
+	s1 := newCountingWorkerServer(t, dir, &spawns1)
+	waitSupervisorRunning(t, s1)
+	rev := seedValidProfile(t, s1)
+	start, e := s1.dispatch("connection.start", map[string]any{
+		"operation_id":        "persist-start",
+		"expected_config_rev": json.Number(fmtRev(rev)),
+	})
+	if e != nil {
+		t.Fatal(e)
+	}
+	if start["status"] != SessionRunning {
+		t.Fatalf("старт = %v", start)
+	}
+	if _, e := s1.dispatch("panic.disable_all", map[string]any{"operation_id": "persist-panic"}); e != nil {
+		t.Fatalf("panic: %v", e)
+	}
+	s1.Stop()
+
+	var spawns2 atomic.Int32
+	s2 := newCountingWorkerServer(t, dir, &spawns2)
+	if n := spawns2.Load(); n != 0 {
+		t.Fatalf("worker заспавнен при panic_disabled после рестарта: %d", n)
+	}
+	health, e := s2.dispatch("core.health", nil)
+	if e != nil {
+		t.Fatal(e)
+	}
+	rd, _ := health["readiness"].(map[string]any)
+	if rd["worker"] != false || rd["diagnostics_worker"] != false || health["status"] == "ok" {
+		t.Fatalf("health при panic_disabled = %v", health)
+	}
+	snap, e := s2.dispatch("state.get", nil)
+	if e != nil {
+		t.Fatal(e)
+	}
+	data, _ := snap["data"].(map[string]any)
+	if data["panic_disabled"] != true {
+		t.Fatalf("state.get panic_disabled = %v", data["panic_disabled"])
+	}
+	if _, e := s2.dispatch("connection.start", map[string]any{
+		"operation_id":        "persist-blocked",
+		"expected_config_rev": json.Number(fmtRev(intFromValue(snap["revision"]))),
+	}); e == nil || e.Kind != protocol.KindBusy || failureData(e)["reason_code"] != ReasonPanicDisabled {
+		t.Fatalf("start при panic_disabled = %v, хотим BUSY/PANIC_DISABLED", e)
+	}
+	if spawns2.Load() != 0 {
+		t.Fatalf("отклонённый start заспавнил worker: %d", spawns2.Load())
+	}
+	if rec, perr := s2.dispatch("operations.get", map[string]any{"operation_id": "persist-blocked"}); perr != nil || rec["status"] != "unknown" {
+		t.Fatalf("отклонённый start оставил запись в журнале: %v %v", rec, perr)
+	}
+	res, e := s2.dispatch("panic.resume", map[string]any{"operation_id": "persist-resume"})
+	if e != nil {
+		t.Fatalf("panic.resume: %v", e)
+	}
+	if res["panic_disabled"] != false || res["resumed"] != true || res["supervisor"] != "running" {
+		t.Fatalf("panic.resume = %v", res)
+	}
+	afterResume := spawns2.Load()
+	if afterResume == 0 {
+		t.Fatal("panic.resume не запустил надзор worker")
+	}
+	snap2, e := s2.dispatch("state.get", nil)
+	if e != nil {
+		t.Fatal(e)
+	}
+	data2, _ := snap2["data"].(map[string]any)
+	if data2["panic_disabled"] == true {
+		t.Fatalf("panic_disabled не снят: %v", data2["panic_disabled"])
+	}
+	repeat, e := s2.dispatch("panic.resume", map[string]any{"operation_id": "persist-resume"})
+	if e != nil {
+		t.Fatalf("повтор panic.resume: %v", e)
+	}
+	if repeat["panic_disabled"] != false || repeat["resumed"] != true || repeat["supervisor"] != "running" ||
+		intFromValue(repeat["config_rev"]) != intFromValue(res["config_rev"]) {
+		t.Fatalf("повтор panic.resume = %v, исходный = %v", repeat, res)
+	}
+	if spawns2.Load() != afterResume {
+		t.Fatalf("повтор panic.resume перезапустил worker: %d -> %d", afterResume, spawns2.Load())
+	}
+	already, e := s2.dispatch("panic.resume", map[string]any{"operation_id": "persist-resume-2"})
+	if e != nil {
+		t.Fatalf("новый panic.resume при активном надзоре: %v", e)
+	}
+	if already["already"] != true || already["resumed"] != false || already["panic_disabled"] != false {
+		t.Fatalf("already panic.resume = %v", already)
+	}
+	if spawns2.Load() != afterResume {
+		t.Fatalf("already panic.resume перезапустил worker: %d -> %d", afterResume, spawns2.Load())
+	}
+	start2, e := s2.dispatch("connection.start", map[string]any{
+		"operation_id":        "persist-start-after",
+		"expected_config_rev": json.Number(fmtRev(intFromValue(res["config_rev"]))),
+	})
+	if e != nil || start2["status"] != SessionRunning {
+		t.Fatalf("старт после resume = %v %v", start2, e)
+	}
+}
+
+// TestPanicResumeWhenNotDisabled — свежий сервер: panic.resume идемпотентен,
+// надзор не перезапускается, panic_disabled не выставляется.
+func TestPanicResumeWhenNotDisabled(t *testing.T) {
+	var spawns atomic.Int32
+	s := newCountingWorkerServer(t, t.TempDir(), &spawns)
+	waitSupervisorRunning(t, s)
+	out, e := s.dispatch("panic.resume", map[string]any{"operation_id": "resume-idle"})
+	if e != nil {
+		t.Fatalf("panic.resume: %v", e)
+	}
+	if out["panic_disabled"] != false || out["resumed"] != false || out["already"] != true || out["supervisor"] != "running" {
+		t.Fatalf("panic.resume = %v", out)
+	}
+	if n := spawns.Load(); n != 1 {
+		t.Fatalf("надзор перезапущен: spawn=%d, хотим 1", n)
+	}
+	snap, e := s.dispatch("state.get", nil)
+	if e != nil {
+		t.Fatal(e)
+	}
+	data, _ := snap["data"].(map[string]any)
+	if data["panic_disabled"] == true {
+		t.Fatalf("panic_disabled выставлен: %v", data["panic_disabled"])
+	}
+}
+
+// TestPanicResumeAfterPanicSameProcess — resume в том же процессе после
+// panic.disable_all снимает halted и запускает новый цикл надзора.
+func TestPanicResumeAfterPanicSameProcess(t *testing.T) {
+	var spawns atomic.Int32
+	s := newCountingWorkerServer(t, t.TempDir(), &spawns)
+	waitSupervisorRunning(t, s)
+	rev := seedValidProfile(t, s)
+	if _, e := s.dispatch("connection.start", map[string]any{
+		"operation_id":        "same-start",
+		"expected_config_rev": json.Number(fmtRev(rev)),
+	}); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := s.dispatch("panic.disable_all", map[string]any{"operation_id": "same-panic"}); e != nil {
+		t.Fatalf("panic: %v", e)
+	}
+	beforeResume := spawns.Load()
+	out, e := s.dispatch("panic.resume", map[string]any{"operation_id": "same-resume"})
+	if e != nil {
+		t.Fatalf("panic.resume: %v", e)
+	}
+	if out["panic_disabled"] != false || out["resumed"] != true || out["supervisor"] != "running" {
+		t.Fatalf("panic.resume = %v", out)
+	}
+	if n := spawns.Load(); n != beforeResume+1 {
+		t.Fatalf("spawn=%d, хотим %d (запуск нового цикла надзора после resume)", n, beforeResume+1)
+	}
+	start, e := s.dispatch("connection.start", map[string]any{
+		"operation_id":        "same-start-after",
+		"expected_config_rev": json.Number(fmtRev(intFromValue(out["config_rev"]))),
+	})
+	if e != nil || start["status"] != SessionRunning {
+		t.Fatalf("старт после resume = %v %v", start, e)
+	}
+}
+
+// TestPanicDisableAllAfterRestartPanicDisabled — после рестарта с сохранённым
+// panic_disabled повторный panic.disable_all видит уже halted/stopped надзор
+// без активного цикла и завершается сразу, без ожидания nil-канала.
+func TestPanicDisableAllAfterRestartPanicDisabled(t *testing.T) {
+	dir := t.TempDir()
+	var spawns1 atomic.Int32
+	s1 := newCountingWorkerServer(t, dir, &spawns1)
+	waitSupervisorRunning(t, s1)
+	if _, e := s1.dispatch("panic.disable_all", map[string]any{"operation_id": "restart-panic-1"}); e != nil {
+		t.Fatalf("первый panic: %v", e)
+	}
+	s1.Stop()
+
+	var spawns2 atomic.Int32
+	s2 := newCountingWorkerServer(t, dir, &spawns2)
+	if n := spawns2.Load(); n != 0 {
+		t.Fatalf("worker заспавнен при panic_disabled после рестарта: %d", n)
+	}
+	started := time.Now()
+	out, e := s2.dispatch("panic.disable_all", map[string]any{"operation_id": "restart-panic-2"})
+	elapsed := time.Since(started)
+	if e != nil {
+		t.Fatalf("повторный panic после рестарта: %v", e)
+	}
+	if elapsed > 2*time.Second {
+		t.Errorf("panic после рестарта ждал %v (nil-канал?)", elapsed)
+	}
+	if out["supervisor"] != "halted" || out["session"] != SessionStopped || out["panic_disabled"] != true {
+		t.Fatalf("итог = %v", out)
+	}
+	if !hasItem(out["completed"], "worker_supervisor") {
+		t.Errorf("completed = %v, хотим worker_supervisor", out["completed"])
+	}
+	if !hasItem(out["skipped"], "session") {
+		t.Errorf("skipped = %v, хотим session", out["skipped"])
+	}
+	if n := spawns2.Load(); n != 0 {
+		t.Fatalf("повторный panic заспавнил worker: %d", n)
+	}
+	snap, e := s2.dispatch("state.get", nil)
+	if e != nil {
+		t.Fatal(e)
+	}
+	data, _ := snap["data"].(map[string]any)
+	if data["panic_disabled"] != true {
+		t.Errorf("panic_disabled = %v, хотим true", data["panic_disabled"])
+	}
+}
+
+// TestPanicResumeFromJournalReplay — повтор panic.resume после открытия
+// сохранённого журнала новым Server возвращает сохранённый результат без
+// побочных эффектов.
+func TestPanicResumeFromJournalReplay(t *testing.T) {
+	dir := t.TempDir()
+	var spawns1 atomic.Int32
+	s1 := newCountingWorkerServer(t, dir, &spawns1)
+	waitSupervisorRunning(t, s1)
+	first, e := s1.dispatch("panic.resume", map[string]any{"operation_id": "replay-resume"})
+	if e != nil {
+		t.Fatal(e)
+	}
+	s1.Stop()
+
+	var spawns2 atomic.Int32
+	s2 := newCountingWorkerServer(t, dir, &spawns2)
+	waitSupervisorRunning(t, s2)
+	if n := spawns2.Load(); n != 1 {
+		t.Fatalf("штатный Start нового Server: spawn=%d, хотим 1", n)
+	}
+	replay, e := s2.dispatch("panic.resume", map[string]any{"operation_id": "replay-resume"})
+	if e != nil {
+		t.Fatalf("replay panic.resume: %v", e)
+	}
+	if replay["already"] != first["already"] || replay["resumed"] != first["resumed"] ||
+		intFromValue(replay["config_rev"]) != intFromValue(first["config_rev"]) {
+		t.Fatalf("replay = %v, исходный = %v", replay, first)
+	}
+	if n := spawns2.Load(); n != 1 {
+		t.Fatalf("replay panic.resume перезапустил надзор: spawn=%d", n)
+	}
+}
 
 // TestPanicUncertainThenRepeatNewID — DS4-04: частичный отказ (worker не
 // исчез за бюджет): OUTCOME_UNKNOWN со списком uncertain, состояние не

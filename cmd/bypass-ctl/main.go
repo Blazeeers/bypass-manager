@@ -95,6 +95,9 @@ const usageText = `bypass-ctl — клиент публичного API ядра
   panic -data-dir <каталог>        аварийная остановка: panic.disable_all
     -operation-id <id>             ключ операции (обязательно)
     -timeout <предел>              по умолчанию 15s
+  resume -data-dir <каталог>       возобновление после panic: panic.resume
+    -operation-id <id>             ключ операции (обязательно)
+    -timeout <предел>              по умолчанию 15s
   catalog -data-dir <каталог>      обновление каталога: catalog.update
     -source <путь>                 локальный JSON-файл {rev, nodes} (обязательно)
     -expected-rev <n>              ожидаемая ревизия конфигурации (обязательно)
@@ -209,6 +212,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runConnectionControl(args[1:], "connection.restart", "restart", stdout, stderr)
 	case "panic":
 		return runPanic(args[1:], stdout, stderr)
+	case "resume":
+		return runResume(args[1:], stdout, stderr)
 	case "elevated":
 		return runElevated(args[1:], stdout, stderr)
 	case "events":
@@ -646,6 +651,24 @@ func runPanic(args []string, stdout, stderr io.Writer) int {
 		return exitArgs
 	}
 	return callMethod(*dataDir, *timeout, "panic.disable_all",
+		map[string]any{"operation_id": *opID}, stdout, stderr)
+}
+
+// runResume — возобновление после аварийной остановки: panic.resume.
+func runResume(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("resume", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dataDir := fs.String("data-dir", "", "каталог данных профиля (обязательно)")
+	opID := fs.String("operation-id", "", "ключ операции (обязательно)")
+	timeout := fs.Duration("timeout", 15*time.Second, "предел на чтение/запись")
+	if err := fs.Parse(args); err != nil {
+		return exitArgs
+	}
+	if *dataDir == "" || *opID == "" {
+		fmt.Fprintln(stderr, "bypass-ctl resume: укажите -data-dir и -operation-id")
+		return exitArgs
+	}
+	return callMethod(*dataDir, *timeout, "panic.resume",
 		map[string]any{"operation_id": *opID}, stdout, stderr)
 }
 

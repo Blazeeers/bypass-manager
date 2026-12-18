@@ -152,12 +152,19 @@ func nodeEndpoint(data map[string]any, nodeID string) (string, error) {
 
 // confirmSessionExecutor — подтверждение исполнителя перед публикацией
 // running (QR07): кандидат строится из состояния (поколение, applied-узел),
-// запуск и ожидание Ready ограничены бюджетом подтверждения. Возвращает
-// ошибку отказа или nil при подтверждённом поколении.
-func (s *Server) confirmSessionExecutor() *protocol.Error {
+// запуск и ожидание Ready ограничены бюджетом подтверждения и отменяются
+// контекстом операции сеанса. Возвращает ошибку отказа или nil при
+// подтверждённом поколении.
+func (s *Server) confirmSessionExecutor(ctx context.Context) *protocol.Error {
 	ex := s.currentExecutor()
 	if ex == nil {
 		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if s.sessionCancelled(ctx) {
+		return protocol.NewError(protocol.KindBusy, "сеанс не подтверждён: запуск отменён")
 	}
 	st, err := s.store.Load()
 	if err != nil {
@@ -180,12 +187,18 @@ func (s *Server) confirmSessionExecutor() *protocol.Error {
 	if strings.HasPrefix(upstream, "external:") {
 		budget = 100 * time.Second
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), budget)
+	runCtx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
-	est, serr := ex.Start(ctx, ExecutorCandidate{
+	est, serr := ex.Start(runCtx, ExecutorCandidate{
 		Generation: int64(gen), ListenAddr: "127.0.0.1:0", UpstreamAddr: upstream, Token: token,
 		OwnedFile: s.ownedMarkerFile(),
 	})
+	// Отмена операции/остановка сильнее результата запуска: running не
+	// публикуется, а успевший стартовать исполнитель гасится ограниченным Stop.
+	if s.sessionCancelled(ctx) {
+		_ = s.stopSessionExecutor()
+		return protocol.NewError(protocol.KindBusy, "сеанс не подтверждён: запуск отменён")
+	}
 	if serr != nil {
 		return protocol.NewError(protocol.KindBusy, "сеанс не подтверждён: исполнитель: "+serr.Error())
 	}
