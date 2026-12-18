@@ -85,6 +85,7 @@ func (s *Server) handleUpdaterInstall(params map[string]any) (map[string]any, *p
 
 func (s *Server) handleUpdaterRollback(params map[string]any) (map[string]any, *protocol.Error) {
 	opID, _ := params["operation_id"].(string)
+	txID, _ := params["transaction_id"].(string)
 	kitDirRaw, _ := params["kit_dir"].(string)
 	if opID == "" || kitDirRaw == "" {
 		return nil, protocol.InvalidParams("нужны operation_id и kit_dir")
@@ -98,8 +99,18 @@ func (s *Server) handleUpdaterRollback(params map[string]any) (map[string]any, *
 		return nil, kitError("остановите демон", kit.ErrBusy)
 	}
 	defer lock.Release()
-	if rerr := s.kitCoordinator().Rollback(opID, kitDir); rerr != nil {
+	var rerr error
+	if txID != "" {
+		rerr = s.kitCoordinator().RollbackInstall(txID, kitDir)
+	} else {
+		rerr = s.kitCoordinator().Rollback(opID, kitDir)
+	}
+	if rerr != nil {
 		return nil, kitError("возврат комплекта", rerr)
 	}
-	return map[string]any{"operation_id": opID, "rolled_back": true}, nil
+	result := map[string]any{"operation_id": opID, "rolled_back": true}
+	if txID != "" {
+		result["transaction_id"] = txID
+	}
+	return result, nil
 }

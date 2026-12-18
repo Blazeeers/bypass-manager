@@ -923,7 +923,8 @@
       "errors": [
         "VERIFY_FAILED",
         "UPDATE_IN_PROGRESS",
-        "BUSY"
+        "BUSY",
+        "OPERATION_CONFLICT"
       ],
       "masking": []
     },
