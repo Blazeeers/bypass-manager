@@ -64,8 +64,8 @@ var Rules = []Rule{
 	{Package: "internal/kernel", Forbidden: []string{
 		"internal/daemon", "internal/platform", "internal/transport", "internal/client",
 		"internal/rpc", "internal/supervisor", "internal/worker", "internal/update",
-		"internal/migration"},
-		Note: "kernel зависит от domain; адаптеры и сервер — через порты"},
+		"internal/migration", "cmd"},
+		Note: "kernel зависит от domain; адаптеры и сервер — через порты; без cmd"},
 	{Package: "internal/client", Forbidden: []string{
 		"internal/daemon", "internal/kernel", "internal/rpc", "internal/supervisor",
 		"internal/worker", "internal/platform", "internal/update", "internal/migration"},

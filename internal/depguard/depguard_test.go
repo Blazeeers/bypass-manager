@@ -36,6 +36,23 @@ func TestCheckEdges_AllowedLinks(t *testing.T) {
 	}
 }
 
+func TestCheckEdges_KernelForbidsCmd(t *testing.T) {
+	// PR 07: kernel не импортирует cmd (ни main-пакет, ни подпакеты).
+	edges := []Edge{
+		{Importer: mod + "internal/kernel/session", Importee: mod + "cmd/bypass-manager"},
+		{Importer: mod + "internal/kernel", Importee: mod + "cmd/bypass-updater"},
+	}
+	v := CheckEdges(edges)
+	if len(v) != 2 {
+		t.Fatalf("ожидалось 2 нарушения (kernel -> cmd), получено %d: %v", len(v), v)
+	}
+	for _, x := range v {
+		if !strings.Contains(x.Importee, "cmd/") {
+			t.Errorf("нарушение не указывает на cmd: %v", x)
+		}
+	}
+}
+
 func TestCheckEdges_StdlibIgnored(t *testing.T) {
 	edges := []Edge{
 		{Importer: mod + "internal/domain", Importee: "fmt"},

@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Blazeeers/bypass-manager/internal/kernel/session"
 	"github.com/Blazeeers/bypass-manager/internal/storage"
 )
 
@@ -21,64 +22,40 @@ import (
 // Переходы — таблица sessionTransitions; поколение растёт только при входе в
 // starting; наблюдение (observation) фиксирует источник факта.
 
+// Состояния и наблюдения — чистое ядро (internal/kernel/session); алиасы
+// сохранены для существующих мест использования (PR 07).
 const (
-	SessionStopped  = "stopped"
-	SessionStarting = "starting"
-	SessionRunning  = "running"
-	SessionStopping = "stopping"
-	SessionDegraded = "degraded"
-	SessionRecovery = "recovery"
+	SessionStopped  = session.Stopped
+	SessionStarting = session.Starting
+	SessionRunning  = session.Running
+	SessionStopping = session.Stopping
+	SessionDegraded = session.Degraded
+	SessionRecovery = session.Recovery
 )
 
 const (
-	ObsPending           = "pending"
-	ObsSupervisorWorker  = "supervisor_worker"
-	ObsWorkerUnavailable = "worker_unavailable"
-	ObsClientStop        = "client_stop"
-	ObsPanic             = "panic"
-	ObsStartupReconcile  = "startup_reconcile"
-	ObsStateOnly         = "state"
+	ObsPending           = session.ObsPending
+	ObsSupervisorWorker  = session.ObsSupervisorWorker
+	ObsWorkerUnavailable = session.ObsWorkerUnavailable
+	ObsClientStop        = session.ObsClientStop
+	ObsPanic             = session.ObsPanic
+	ObsStartupReconcile  = session.ObsStartupReconcile
+	ObsStateOnly         = session.ObsStateOnly
 )
 
 // sessionConfirmTimeout — бюджет ожидания подтверждения готовности worker
 // после записи намерения starting.
 const sessionConfirmTimeout = 5 * time.Second
 
-var sessionTransitions = map[[2]string]bool{
-	{SessionStopped, SessionStarting}:  true,
-	{SessionStarting, SessionRunning}:  true,
-	{SessionStarting, SessionDegraded}: true,
-	{SessionStarting, SessionStopping}: true,
-	{SessionRunning, SessionStarting}:  true, // перезапуск: running -> starting -> running
-	{SessionRunning, SessionStopping}:  true,
-	{SessionRunning, SessionDegraded}:  true,
-	{SessionRunning, SessionStopped}:   true, // сверка старта: сеанс не пережил перезапуск
-	{SessionDegraded, SessionStarting}: true,
-	{SessionDegraded, SessionStopping}: true,
-	{SessionDegraded, SessionStopped}:  true,
-	{SessionStopping, SessionStopped}:  true,
-	{SessionStopping, SessionDegraded}: true,
-	{SessionStopping, SessionRecovery}: true, // сверка старта: незавершённая остановка
-	{SessionStarting, SessionRecovery}: true, // сверка старта: незавершённый старт
-	{SessionRecovery, SessionStarting}: true,
-	{SessionRecovery, SessionStopping}: true,
-	{SessionRecovery, SessionStopped}:  true,
-}
-
+// sessionTransitionAllowed — таблица переходов в чистом ядре
+// (internal/kernel/session); демон делегирует проверку (PR 07).
 func sessionTransitionAllowed(from, to string) bool {
-	return sessionTransitions[[2]string{from, to}]
+	return session.Allowed(from, to)
 }
 
-// normalizeSessionState — пустое состояние равно stopped; неизвестное
-// значение хранилища не выдаётся за рабочее (degraded).
+// normalizeSessionState — нормализация в чистом ядре (internal/kernel/session).
 func normalizeSessionState(status string) string {
-	switch status {
-	case "":
-		return SessionStopped
-	case SessionStopped, SessionStarting, SessionRunning, SessionStopping, SessionDegraded, SessionRecovery:
-		return status
-	}
-	return SessionDegraded
+	return session.NormalizeState(status)
 }
 
 // connMap возвращает (создавая при необходимости) объект connection в state.Data.
