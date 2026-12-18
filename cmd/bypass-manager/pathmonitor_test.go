@@ -19,8 +19,8 @@ func pairProbe(pair *testkit.TargetPair, i int) pathProbe {
 	return func(ctx context.Context) error { return p(ctx, "") }
 }
 
-func dataFixed(s pathquality.DataState) func() pathquality.DataState {
-	return func() pathquality.DataState { return s }
+func dataFixed(s pathquality.DataState) pathData {
+	return func(context.Context) pathquality.DataState { return s }
 }
 
 // INC-0001-A: обе цели перестают отвечать после успеха → suspect, затем
@@ -104,6 +104,51 @@ func TestPathMonitorSingleTarget(t *testing.T) {
 	}
 	if atomic.LoadInt32(&sent) == 0 {
 		t.Error("проба не отправлялась")
+	}
+}
+
+// M01 (красный тест): одиночная успешная цель, вторая не привязана, настроен
+// критерий данных, возвращающий DataStopped. Одиночный режим обязан опрашивать
+// критерий данных: успешный HEAD при остановившемся ожидаемом потоке не даёт
+// ложного общего verified. На базе счётчик вызовов проверки данных равен нулю,
+// путь verified — дефект.
+func TestPathMonitorSingleTargetDataStopped(t *testing.T) {
+	var dataCalls int32
+	data := func(context.Context) pathquality.DataState {
+		atomic.AddInt32(&dataCalls, 1)
+		return pathquality.DataStopped
+	}
+	mon := newPathMonitor(
+		func(ctx context.Context) error { return nil }, // основная цель успешна
+		nil, // вторая цель не привязана
+		data,
+		time.Second,
+	)
+	ctx := context.Background()
+	now := time.Now()
+	if s := mon.tick(ctx, now); s != "suspect" {
+		t.Errorf("tick: state = %q при остановленном потоке данных, хотим suspect (ложный общий успех недопустим)", s)
+	}
+	if atomic.LoadInt32(&dataCalls) == 0 {
+		t.Error("tick: критерий данных не вызван (одиночный режим игнорирует проверку данных)")
+	}
+	if s := mon.recheck(ctx, now.Add(time.Second)); s != "suspect" {
+		t.Errorf("recheck: state = %q при остановленном потоке данных, хотим suspect (ложный общий успех недопустим)", s)
+	}
+	if atomic.LoadInt32(&dataCalls) < 2 {
+		t.Errorf("recheck: вызовов критерия данных = %d, хотим >= 2 (tick + recheck)", dataCalls)
+	}
+}
+
+// M01: при отсутствии всех привязанных целей nil не вызывается и запрос не
+// отправляется; состояние — unknown (нет данных для оценки).
+func TestPathMonitorNoTargetsBound(t *testing.T) {
+	mon := newPathMonitor(nil, nil, dataFixed(pathquality.DataNoDemand), time.Second)
+	if s := mon.tick(context.Background(), time.Now()); s != "unknown" {
+		t.Errorf("tick без целей: state = %q, хотим unknown", s)
+	}
+	if s := mon.state(); s != "unknown" {
+		t.Errorf("state без целей: %q, хотим unknown", s)
 	}
 }
 

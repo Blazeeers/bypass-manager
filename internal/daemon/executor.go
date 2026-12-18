@@ -33,15 +33,18 @@ type ExecutorCandidate struct {
 
 // ExecutorStatus — наблюдаемый статус исполнителя: запуск, поколение,
 // выбранный адрес, PID процесса и причина отказа/деградации.
+// PathMeasuredAt — время последнего измерения пути (снимок свежести, M01):
+// читатель health проверяет свежесть независимо от живости наблюдателя.
 type ExecutorStatus struct {
-	Engine     string
-	TUN        bool
-	Path       string // verified, unavailable or empty when no HTTP probe exists
-	Running    bool
-	Generation int64
-	ListenAddr string
-	PID        int
-	Reason     string
+	Engine         string
+	TUN            bool
+	Path           string // verified, unavailable or empty when no HTTP probe exists
+	PathMeasuredAt time.Time
+	Running        bool
+	Generation     int64
+	ListenAddr     string
+	PID            int
+	Reason         string
 }
 
 // ExecutorReaper — порт возврата owned-ресурса после аварии (QR08): демон
@@ -254,8 +257,14 @@ func (s *Server) stopSessionExecutor() error {
 	return nil
 }
 
+// pathFreshnessWindow — срок актуальности измерения пути (M01): три
+// интервала текущего наблюдателя (5 с). Измерение старше окна — устаревшее:
+// путь не подтверждён до нового результата (сон, смена сети/профиля/процесса).
+const pathFreshnessWindow = 15 * time.Second
+
 // executorHealth — наблюдаемое состояние исполнителя для health (QR07:
 // исполнитель отражается отдельно от API, worker'а и конфигурации).
+// Свежесть пути проверяется независимо от живости наблюдателя (M01).
 func executorHealth(e SessionExecutor, sessionRunning bool) map[string]any {
 	out := map[string]any{"ready": false, "path": "unknown"}
 	if e == nil {
@@ -270,6 +279,19 @@ func executorHealth(e SessionExecutor, sessionRunning bool) map[string]any {
 	}
 	if st.Path != "" {
 		out["path"] = st.Path
+	}
+	// Снимок свежести: время последнего измерения и признак устаревания.
+	// Устаревшее измерение не подтверждает путь: до нового результата путь
+	// unknown (не verified), если только отказ не подтверждён ранее.
+	measured := st.PathMeasuredAt
+	stale := measured.IsZero() || time.Since(measured) > pathFreshnessWindow
+	out["path_measured_at"] = ""
+	if !measured.IsZero() {
+		out["path_measured_at"] = measured.UTC().Format(time.RFC3339)
+	}
+	out["path_stale"] = stale
+	if stale && st.Path != "" && st.Path != "unavailable" {
+		out["path"] = "unknown"
 	}
 	out["ready"] = st.Running && sessionRunning && st.Path != "unavailable"
 	out["generation"] = int(st.Generation)

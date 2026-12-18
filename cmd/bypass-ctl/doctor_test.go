@@ -156,6 +156,63 @@ func TestDoctorExecutorUnavailable(t *testing.T) {
 	}
 }
 
+// M01: suspect-путь не выглядит безусловным успехом: executor и network —
+// bad, статус degraded, next_action объясняет состояние пути.
+func TestDoctorSuspectPathNotSuccess(t *testing.T) {
+	health, state := healthyDoctorInputs()
+	health["readiness"].(map[string]any)["http_path"] = false
+	health["executor"] = map[string]any{"ready": true, "path": "suspect", "path_stale": false}
+	report := doctorReport(health, state)
+	if report["status"] != "degraded" {
+		t.Fatalf("status = %v, хотим degraded (suspect — не безусловный успех)", report["status"])
+	}
+	if c := checkByName(t, report, "executor"); c["status"] != "bad" {
+		t.Errorf("executor check = %v, хотим bad при suspect", c)
+	}
+	c := checkByName(t, report, "network")
+	if c["status"] != "bad" || !strings.Contains(c["detail"].(string), "под вопросом") {
+		t.Errorf("network check = %v, хотим bad с объяснением", c)
+	}
+	next, _ := report["next_action"].(string)
+	if !strings.Contains(next, "путь") {
+		t.Errorf("next_action = %q, хотим про путь", next)
+	}
+}
+
+// M01: устаревшее измерение пути — не подтверждение: network bad, путь
+// не считается отказом (отказ не подтверждён).
+func TestDoctorStalePathMeasurement(t *testing.T) {
+	health, state := healthyDoctorInputs()
+	health["readiness"].(map[string]any)["http_path"] = false
+	health["executor"] = map[string]any{"ready": true, "path": "unknown", "path_stale": true}
+	report := doctorReport(health, state)
+	if report["status"] != "degraded" {
+		t.Fatalf("status = %v, хотим degraded", report["status"])
+	}
+	c := checkByName(t, report, "network")
+	if c["status"] != "bad" || !strings.Contains(c["detail"].(string), "устарело") {
+		t.Errorf("network check = %v, хотим bad с объяснением устаревания", c)
+	}
+	next, _ := report["next_action"].(string)
+	if !strings.Contains(next, "устарело") {
+		t.Errorf("next_action = %q, хотим про устаревание измерения", next)
+	}
+}
+
+// M01: подтверждённый путь — отдельная оценка сетевого качества ok.
+func TestDoctorNetworkQualityHealthy(t *testing.T) {
+	health, state := healthyDoctorInputs()
+	health["executor"] = map[string]any{"ready": true, "path": "verified", "path_stale": false}
+	report := doctorReport(health, state)
+	if report["status"] != "ok" {
+		t.Fatalf("status = %v, хотим ok", report["status"])
+	}
+	c := checkByName(t, report, "network")
+	if c["status"] != "ok" {
+		t.Errorf("network check = %v, хотим ok при verified", c)
+	}
+}
+
 func TestDoctorStorageBlocked(t *testing.T) {
 	health, state := healthyDoctorInputs()
 	health["readiness"].(map[string]any)["storage"] = false

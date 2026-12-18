@@ -83,6 +83,27 @@ func TestNodeProbe2Target(t *testing.T) {
 	}
 }
 
+// M01: тот же вариант наблюдателя с настоящим разбором Node — без probe2,
+// но с data_probe: одиночная цель привязана, вторая нет, критерий данных
+// настроен (наблюдатель обязан опрашивать его в обоих режимах).
+func TestNodeSingleTargetWithDataProbe(t *testing.T) {
+	dir := t.TempDir()
+	writeNodes(t, dir, `{"a":{"engine":"sing-box","probe":"http://192.0.2.1","data_probe":"http://192.0.2.3/stream","outbound":{"type":"direct"}}}`)
+	n, err := Load(dir, "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n.Probe2 != "" {
+		t.Errorf("Probe2 = %q, хотим пустую (вторая цель не привязана)", n.Probe2)
+	}
+	if n.DataProbe == "" {
+		t.Error("DataProbe пуст: критерий данных не разобран")
+	}
+	if n.Target() != "192.0.2.1" {
+		t.Errorf("Target = %q, хотим основную цель", n.Target())
+	}
+}
+
 // TestReadExpectedData — потоковая проба: данные текут → ok; пустое тело и
 // обрыв потока (дедлайн) → ошибка.
 func TestReadExpectedData(t *testing.T) {

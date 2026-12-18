@@ -790,7 +790,10 @@ func doctorReport(health, state map[string]any) map[string]any {
 	if execPath == "" {
 		execPath = "unknown"
 	}
-	execOK := execReady && execPath != "unavailable"
+	// M01: suspect/unknown — не безусловный успех: исполнитель готов только
+	// при подтверждённом пути (verified). Верхняя семантика health.status
+	// (диагностический worker) не изменяется; оценка пути — отдельная.
+	execOK := execReady && execPath == "verified"
 	execDetail := "executor.ready=" + fmt.Sprint(execReady) + " path=" + execPath
 	if reason := safeRecString(executor, "reason"); reason != "" {
 		execDetail += " reason=" + reason
@@ -804,6 +807,31 @@ func doctorReport(health, state map[string]any) map[string]any {
 		add("executor", "ok", execDetail)
 	} else {
 		add("executor", "bad", execDetail)
+	}
+
+	// M01: отдельная оценка сетевого качества: состояние пути, объяснение
+	// и действие для клиента. networkVerdict — вердикт для next_action.
+	networkStale := recBool(executor, "path_stale")
+	networkVerdict := "na"
+	switch {
+	case !execReady:
+		networkVerdict = "na"
+		add("network", "ok", "сетевое качество: исполнитель не готов (сеанс не запущен)")
+	case networkStale:
+		networkVerdict = "stale"
+		add("network", "bad", "сетевое качество: измерение пути устарело — путь не подтверждён до нового результата (сон/смена сети)")
+	case execPath == "verified":
+		networkVerdict = "verified"
+		add("network", "ok", "сетевое качество: путь подтверждён (цели отвечают, критерий данных подтверждён)")
+	case execPath == "suspect":
+		networkVerdict = "suspect"
+		add("network", "bad", "сетевое качество: путь под вопросом — цель недоступна или данные не подтверждены")
+	case execPath == "unavailable":
+		networkVerdict = "unavailable"
+		add("network", "bad", "сетевое качество: путь недоступен — отказ подтверждён")
+	default:
+		networkVerdict = "unknown"
+		add("network", "bad", "сетевое качество: путь не подтверждён ("+execPath+")")
 	}
 
 	panicDisabled := recBool(stateData, "panic_disabled")
@@ -844,6 +872,14 @@ func doctorReport(health, state map[string]any) map[string]any {
 		next = "настройте профиль (settings/profiles) и повторите doctor"
 	case !workerOK:
 		next = "проверьте демон и worker (core.health, процесс/логи), затем повторите doctor"
+	case networkVerdict == "stale":
+		next = "измерение пути устарело: дождитесь нового измерения наблюдателя или перезапустите сеанс; отказ не подтверждён"
+	case networkVerdict == "suspect":
+		next = "путь под вопросом: проверьте цели и узел (connection.nodes/connection.select), затем повторите doctor"
+	case networkVerdict == "unavailable":
+		next = "путь недоступен: отказ подтверждён — проверьте узел и движок, перезапустите сеанс"
+	case networkVerdict == "unknown":
+		next = "путь не подтверждён: проверьте наблюдателя и цели, затем повторите doctor"
 	case !execOK:
 		next = "проверьте компоненты исполнителя (Xray/sing-box), путь и сессию, затем повторите doctor"
 	case !sessionOK:

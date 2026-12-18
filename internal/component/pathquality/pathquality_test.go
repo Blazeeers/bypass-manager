@@ -60,7 +60,7 @@ func TestVariantB(t *testing.T) {
 	if st := ev.Tick(ctx, now.Add(5*time.Second)); st != StateSuspect {
 		t.Fatalf("state = %v, хотим suspect", st)
 	}
-	if ev.RecoveredByData() {
+	if ev.RecoveredByData(ctx) {
 		t.Error("восстановление подтверждено данными при остановившемся потоке")
 	}
 	// Данные поступают — verified, восстановление подтверждено данными.
@@ -68,7 +68,7 @@ func TestVariantB(t *testing.T) {
 	if st := ev.Tick(ctx, now.Add(10*time.Second)); st != StateVerified {
 		t.Fatalf("state = %v, хотим verified", st)
 	}
-	if !ev.RecoveredByData() {
+	if !ev.RecoveredByData(ctx) {
 		t.Error("восстановление не подтверждено данными")
 	}
 }
@@ -110,7 +110,7 @@ func TestRecoveryConfirmedByData(t *testing.T) {
 	if st := ev.Tick(ctx, now.Add(5*time.Second)); st != StateVerified {
 		t.Fatalf("tick = %v, хотим verified", st)
 	}
-	if !ev.RecoveredByData() {
+	if !ev.RecoveredByData(ctx) {
 		t.Error("восстановление не подтверждено данными")
 	}
 }

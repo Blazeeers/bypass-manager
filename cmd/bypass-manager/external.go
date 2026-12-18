@@ -23,7 +23,15 @@ type externalSession struct {
 	// path — единая оценка пути наблюдателя (pathquality): две цели и
 	// критерий данных; состояние пути отдельно от сеанса и процесса.
 	path *pathMonitor
+	// watchCtx/watchCancel — контекст поколения наблюдателя (M01): Stop
+	// отменяет его немедленно, пробы прерываются вместе с наблюдателем.
+	watchCtx    context.Context
+	watchCancel context.CancelFunc
 }
+
+// pathProbeBudget — предельное время одной проверки наблюдателя (пробы и
+// критерий данных): зависшая проба не блокирует наблюдателя дольше бюджета.
+const pathProbeBudget = 10 * time.Second
 
 func (s *externalSession) health() daemon.ExecutorStatus {
 	s.mu.Lock()
@@ -84,11 +92,13 @@ func startExternal(ctx context.Context, dir, alias string, gen int64) (*external
 	}
 	// Критерий данных: DataProbe — потоковая проба с детерминированным спросом
 	// (INC-0001-B): данные текут → DataOK, обрыв/пустой поток → DataStopped.
-	// Без DataProbe поток не ожидается — простой допустим (DataNoDemand).
-	var dataCrit func() pathquality.DataState
+	// Контекст поколения проверки передаётся в потоковый запрос (M01):
+	// Stop отменяет запрос немедленно. Без DataProbe поток не ожидается —
+	// простой допустим (критерий не задан).
+	var dataCrit pathData
 	if node.DataProbe != "" {
-		dataCrit = func() pathquality.DataState {
-			if err := node.DataProbePath(context.Background(), addr); err != nil {
+		dataCrit = func(ctx context.Context) pathquality.DataState {
+			if err := node.DataProbePath(ctx, addr); err != nil {
 				return pathquality.DataStopped
 			}
 			return pathquality.DataOK
@@ -102,6 +112,8 @@ func startExternal(ctx context.Context, dir, alias string, gen int64) (*external
 	)
 	s.state.Running = true
 	s.state.Path = "verified"
+	s.state.PathMeasuredAt = time.Now()
+	s.watchCtx, s.watchCancel = context.WithCancel(context.Background())
 	go s.watch()
 	return s, nil
 }
@@ -142,15 +154,19 @@ func (s *externalSession) watch() {
 			s.mu.Unlock()
 			return
 		case <-t.C:
-			ctx := context.Background()
+			// Контекст поколения с предельным временем на проверку (M01):
+			// зависшая проба ограничена бюджетом, Stop отменяет контекст.
+			ctx, cancel := context.WithTimeout(s.watchCtx, pathProbeBudget)
 			state := s.path.tick(ctx, time.Now())
 			// Перепроверка suspect: подтверждение отказа пути отдельным наблюдением.
 			if suspect && state == "suspect" {
 				state = s.path.recheck(ctx, time.Now())
 			}
+			cancel()
 			suspect = state == "suspect"
 			s.mu.Lock()
 			s.state.Path = state
+			s.state.PathMeasuredAt = time.Now()
 			s.state.Reason = ""
 			if state == "unavailable" {
 				s.state.Reason = "путь не подтверждён перепроверкой"
@@ -163,6 +179,9 @@ func (s *externalSession) watch() {
 }
 
 func (s *externalSession) stop(ctx context.Context) error {
+	// Stop отменяет контекст наблюдения немедленно: пробы прерываются,
+	// тела ответов закрываются отменой запроса, таймер тикера — defer'ом.
+	s.watchCancel()
 	if err := s.child.Stop(); err != nil {
 		return err
 	}

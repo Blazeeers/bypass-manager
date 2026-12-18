@@ -129,8 +129,9 @@ func NewDataFlow() *DataFlow { d := &DataFlow{}; d.ok.Store(true); return d }
 // Set задаёт поступание данных.
 func (d *DataFlow) Set(ok bool) { d.ok.Store(ok) }
 
-// Check — критерий данных: поступают ли данные.
-func (d *DataFlow) Check() bool { return d.ok.Load() }
+// Check — критерий данных: поступают ли данные. ctx — контекст поколения
+// проверки (pathquality.DataCriterion, M01).
+func (d *DataFlow) Check(context.Context) bool { return d.ok.Load() }
 
 // BeforeLogWrite — хук перед записью журнала; тестовые сборки устанавливают
 // хук, чтобы остановиться до записи (B03.2).

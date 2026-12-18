@@ -45,8 +45,9 @@ func (s State) String() string {
 type Probe func(ctx context.Context, target string) error
 
 // DataCriterion — критерий потока данных: данные поступают ли (вариант B:
-// HEAD успешен, но ожидаемые данные перестали поступать).
-type DataCriterion func() bool
+// HEAD успешен, но ожидаемые данные перестали поступать). ctx — контекст
+// поколения проверки: потоковый запрос отменяется вместе с наблюдателем (M01).
+type DataCriterion func(ctx context.Context) bool
 
 // DataState — трёхзначный критерий потока данных (INC-0001-B): отсутствие
 // спроса, отсутствие телеметрии и остановка ожидаемой передачи различаются.
@@ -65,8 +66,8 @@ const (
 )
 
 // DataCriterionTri — трёхзначный критерий потока данных (предпочитается
-// DataCriterion, когда задан).
-type DataCriterionTri func() DataState
+// DataCriterion, когда задан). ctx — контекст поколения проверки (M01).
+type DataCriterionTri func(ctx context.Context) DataState
 
 // Evaluator — оценка пути по двум целям с перепроверкой и критерием данных.
 // Часы внедряются (testkit.FakeClock); пробы и критерий — внедряемые.
@@ -108,15 +109,15 @@ func (e *Evaluator) SetDataCriterionTri(f DataCriterionTri) {
 	e.dataTri = f
 }
 
-// dataState — текущий критерий данных: трёхзначный (если задан), иначе
+// dataStateOf — текущий критерий данных: трёхзначный (если задан), иначе
 // булев DataCriterion; критерий не задан — телеметрии нет (DataUnknown,
-// не успех). Вызывается под mu.
-func (e *Evaluator) dataState() DataState {
-	if e.dataTri != nil {
-		return e.dataTri()
+// не успех). Вызывается вне mu (критерий может выполняться в сети).
+func dataStateOf(ctx context.Context, tri DataCriterionTri, ok DataCriterion) DataState {
+	if tri != nil {
+		return tri(ctx)
 	}
-	if e.dataOK != nil {
-		if e.dataOK() {
+	if ok != nil {
+		if ok(ctx) {
 			return DataOK
 		}
 		return DataStopped
@@ -134,15 +135,24 @@ func (e *Evaluator) State() State {
 // Tick — одна проверка наблюдателя: пробы обеих целей + критерий данных.
 // Возвращает состояние после проверки. Перепроверка suspect выполняется
 // отдельным вызовом (Recheck); подтверждение отказа — DegradedConfirmed.
+// Пробы и критерий выполняются вне mu: блокировка чтения состояния не
+// удерживается во время сетевого ожидания (M01). Подтверждённый отказ
+// (StateUnavailable) не возвращается в suspect на каждом тике без новых
+// оснований (ответа цели): состояние остаётся подтверждённым.
 func (e *Evaluator) Tick(ctx context.Context, now time.Time) State {
 	e.mu.Lock()
-	defer e.mu.Unlock()
-	ok0, ok1 := e.probeOK(ctx, 0), e.probeOK(ctx, 1)
+	p0, p1 := e.probes[0], e.probes[1]
+	dataTri, dataOK := e.dataTri, e.dataOK
+	cur := e.state
+	e.mu.Unlock()
+	ok0, ok1 := probeOK(ctx, p0), probeOK(ctx, p1)
 	// Критерий данных: спрос/телеметрия/передача. Простой (DataNoDemand) допустим;
 	// отсутствие телеметрии (DataUnknown) и остановка передачи (DataStopped)
 	// не подтверждают verified (критерий данных не подтверждён → suspect).
-	ds := e.dataState()
+	ds := dataStateOf(ctx, dataTri, dataOK)
 	data := ds == DataOK || ds == DataNoDemand
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	switch {
 	case ok0 && ok1 && data:
 		e.state = StateVerified
@@ -157,6 +167,11 @@ func (e *Evaluator) Tick(ctx context.Context, now time.Time) State {
 			e.suspectSince = now
 		}
 	default:
+		if cur == StateUnavailable {
+			// Подтверждённый отказ: без ответа цели новых оснований нет —
+			// состояние остаётся подтверждённым (M01).
+			break
+		}
 		// Обе цели молчат: suspect с момента первого отказа; подтверждение —
 		// перепроверкой (Recheck), не одним наблюдением. faultAt — момент
 		// первого наблюдения отказа обеих целей (отсчёт задержки обнаружения).
@@ -171,8 +186,8 @@ func (e *Evaluator) Tick(ctx context.Context, now time.Time) State {
 	return e.state
 }
 
-func (e *Evaluator) probeOK(ctx context.Context, i int) bool {
-	p := e.probes[i]
+// probeOK — проба цели вне mu; nil-проба (цель не привязана) не вызывается.
+func probeOK(ctx context.Context, p Probe) bool {
 	if p == nil {
 		return false
 	}
@@ -181,16 +196,22 @@ func (e *Evaluator) probeOK(ctx context.Context, i int) bool {
 
 // Recheck — перепроверка suspect: если обе цели по-прежнему молчат, отказ
 // подтверждён (StateUnavailable); иначе путь восстановлен (StateVerified при
-// данных) или остаётся suspect. now — время перепроверки.
+// данных) или остаётся suspect. now — время перепроверки. Пробы выполняются
+// вне mu (M01).
 func (e *Evaluator) Recheck(ctx context.Context, now time.Time) State {
 	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.state != StateSuspect {
-		return e.state
+	p0, p1 := e.probes[0], e.probes[1]
+	dataTri, dataOK := e.dataTri, e.dataOK
+	cur := e.state
+	e.mu.Unlock()
+	if cur != StateSuspect {
+		return cur
 	}
-	ok0, ok1 := e.probeOK(ctx, 0), e.probeOK(ctx, 1)
-	ds := e.dataState()
+	ok0, ok1 := probeOK(ctx, p0), probeOK(ctx, p1)
+	ds := dataStateOf(ctx, dataTri, dataOK)
 	data := ds == DataOK || ds == DataNoDemand
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	switch {
 	case ok0 && ok1 && data:
 		e.state = StateVerified
@@ -230,13 +251,16 @@ func (e *Evaluator) FaultTimestamps() (faultAt, firstSuspectAt, confirmedAt time
 // RecoveredByData — восстановление подтверждено данными: путь verified и
 // критерий данных подтверждён (вариант B: suspect сохраняется, пока данные
 // не поступают, даже при успешном HEAD). Простой (DataNoDemand) подтверждает.
-func (e *Evaluator) RecoveredByData() bool {
+// Критерий вызывается вне mu с контекстом проверки (M01).
+func (e *Evaluator) RecoveredByData(ctx context.Context) bool {
 	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.state != StateVerified {
+	tri, ok := e.dataTri, e.dataOK
+	st := e.state
+	e.mu.Unlock()
+	if st != StateVerified {
 		return false
 	}
-	ds := e.dataState()
+	ds := dataStateOf(ctx, tri, ok)
 	return ds == DataOK || ds == DataNoDemand
 }
 

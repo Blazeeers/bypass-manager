@@ -49,7 +49,7 @@ func measureObserver(t *testing.T, interval time.Duration) observerMetrics {
 	var probes atomic.Int64
 	ev := New(countingProbe{pair.Probe(0), &probes}.probe, nil)
 	ev.SetProbe(1, countingProbe{pair.Probe(1), &probes}.probe)
-	ev.SetDataCriterionTri(func() DataState { return DataNoDemand })
+	ev.SetDataCriterionTri(func(context.Context) DataState { return DataNoDemand })
 	ctx := context.Background()
 	clock := testkit.NewFakeClock(time.Now())
 	m := observerMetrics{interval: interval}

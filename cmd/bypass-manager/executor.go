@@ -125,7 +125,7 @@ func (e *processExecutor) Start(ctx context.Context, cand daemon.ExecutorCandida
 		return e.status, rerr
 	}
 	e.status = daemon.ExecutorStatus{
-		Running: true, Path: "verified", Generation: cand.Generation, ListenAddr: ready.Listen,
+		Running: true, Path: "verified", PathMeasuredAt: time.Now(), Generation: cand.Generation, ListenAddr: ready.Listen,
 		PID: cmd.Process.Pid,
 	}
 	go e.monitorPath(cmd, done, ready.Listen)
@@ -160,7 +160,7 @@ func (e *processExecutor) monitorPath(cmd *exec.Cmd, done <-chan struct{}, addr 
 	mon := newPathMonitor(
 		func(ctx context.Context) error { return probePath(ctx, addr) },
 		nil,
-		func() pathquality.DataState { return pathquality.DataNoDemand },
+		func(context.Context) pathquality.DataState { return pathquality.DataNoDemand },
 		pathquality.CurrentObserver,
 	)
 	ticker := time.NewTicker(mon.interval)
@@ -171,11 +171,14 @@ func (e *processExecutor) monitorPath(cmd *exec.Cmd, done <-chan struct{}, addr 
 		case <-done:
 			return
 		case <-ticker.C:
-			ctx := context.Background()
+			// Контекст с предельным временем на проверку (M01): зависшая
+			// проба ограничена бюджетом наблюдателя.
+			ctx, cancel := context.WithTimeout(context.Background(), pathProbeBudget)
 			state := mon.tick(ctx, time.Now())
 			if suspect && state == "suspect" {
 				state = mon.recheck(ctx, time.Now())
 			}
+			cancel()
 			suspect = state == "suspect"
 			e.mu.Lock()
 			if e.cmd != cmd {
@@ -183,6 +186,7 @@ func (e *processExecutor) monitorPath(cmd *exec.Cmd, done <-chan struct{}, addr 
 				return
 			}
 			e.status.Path = state
+			e.status.PathMeasuredAt = time.Now()
 			e.status.Reason = ""
 			if state == "unavailable" {
 				e.status.Reason = "путь не подтверждён перепроверкой"
