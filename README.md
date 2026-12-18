@@ -71,7 +71,7 @@ flowchart TD
 | Программа | Назначение |
 |---|---|
 | `bypass-manager` | Запускает демон и управляет жизненным циклом диагностического worker. Роль `worker` предназначена для внутреннего запуска. |
-| `bypass-ctl` | Клиент API и диагностика: `version`, `status`, `state`, `settings`/`set`, `profiles`/`apply`, `nodes`/`select`, `start`/`stop`/`restart`, `panic`/`resume`, `elevated`, `events`, `catalog`, `transfer-*`, `updater-*`, `jobs`/`job`/`cancel`, `operation`. Полная справка и коды выхода — `bypass-ctl help`. |
+| `bypass-ctl` | Клиент API и диагностика: `version`, `status`, `state`, `settings`/`set`, `profiles`/`apply`, `nodes`/`select`, `start`/`stop`/`restart`, `panic`/`resume`, `elevated`, `events`, `catalog`, `transfer-*`, `updater-*`, `jobs`/`job`/`cancel`, `operation`, `explain` (read-only объяснение операции по ID: причина и безопасное следующее действие). Полная справка и коды выхода — `bypass-ctl help`. |
 | `bypass-updater` | Два режима: (1) `serve -data-dir <профиль>` и `-simulate` — отдельный API/проверка логики и журнала без замены бинарников; (2) реальная установка/откат без `-simulate` — `install -data-dir ... -install-id ... -version ... -kit-dir ... -candidate-dir ... -meta ...` и `rollback ...` заменяют комплект, требуют остановленного демона и отдельного updater-каталога; пример — [docs/INSTALL.md](docs/INSTALL.md). |
 | `devcheck` | Проверяет границы импортов командой `arch` и структуру матрицы совместимости командой `parity`. |
 

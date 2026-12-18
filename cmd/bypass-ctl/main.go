@@ -60,6 +60,9 @@ const usageText = `bypass-ctl — клиент публичного API ядра
     -operation-id <id>             ключ операции (обязательно)
   operation -data-dir <каталог>    результат операции: operations.get
     -operation-id <id>             ключ операции (обязательно)
+  explain -data-dir <каталог>      объяснение операции по журналу (read-only)
+    -operation-id <id>             ключ операции (обязательно)
+    -timeout <предел>              по умолчанию 5s
 
 Настройки и профили:
   settings -data-dir <каталог>     настройки: settings.get
@@ -203,6 +206,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runCancel(args[1:], stdout, stderr)
 	case "operation":
 		return runOperation(args[1:], stdout, stderr)
+	case "explain":
+		return runExplain(args[1:], stdout, stderr)
 	case "state":
 		return runState(args[1:], stdout, stderr)
 	case "settings":
@@ -311,34 +316,42 @@ func runStatus(args []string, stdout, stderr io.Writer) int {
 
 // callMethod подключается к демону, выполняет рукопожатие, вызывает метод
 // и печатает результат JSON в stdout. Ошибки сервера — exitRefused.
-func callMethod(dataDir string, timeout time.Duration, method string, params map[string]any, stdout, stderr io.Writer) int {
+func callMethodResult(dataDir string, timeout time.Duration, method string, params map[string]any, stderr io.Writer) (map[string]any, int) {
 	c, err := client.Dial(dataDir)
 	if err != nil {
 		fmt.Fprintf(stderr, "bypass-ctl: демон недоступен: %v\n", err)
-		return exitDaemonDown
+		return nil, exitDaemonDown
 	}
 	defer c.Close()
 	if err := c.SetDeadline(time.Now().Add(timeout)); err != nil {
 		fmt.Fprintf(stderr, "bypass-ctl: предел соединения: %v\n", err)
-		return exitDaemonDown
+		return nil, exitDaemonDown
 	}
 	if _, perr := c.Hello("bypass-ctl", buildinfo.Version(), protocol.ChannelCommands, c.Token(dataDir)); perr != nil {
 		if perr.Kind == protocol.KindAPIIncompatible {
 			fmt.Fprintf(stderr, "bypass-ctl: несовместимая версия API: %s\n", perr.Message)
-			return exitIncompat
+			return nil, exitIncompat
 		}
 		fmt.Fprintf(stderr, "bypass-ctl: рукопожатие не выполнено: %s\n", perr.Message)
-		return exitDaemonDown
+		return nil, exitDaemonDown
 	}
 	res, perr := c.Call(method, params)
 	if perr != nil {
 		// Тайм-аут — неопределённый ответ; отказ сервера — отдельный код.
 		if client.IsTimeout(perr) {
 			fmt.Fprintf(stderr, "bypass-ctl: %s: тайм-аут соединения: %s\n", method, perr.Message)
-			return exitIndet
+			return nil, exitIndet
 		}
 		fmt.Fprintf(stderr, "bypass-ctl: %s: %s\n", method, perr.Message)
-		return exitRefused
+		return nil, exitRefused
+	}
+	return res, exitOK
+}
+
+func callMethod(dataDir string, timeout time.Duration, method string, params map[string]any, stdout, stderr io.Writer) int {
+	res, code := callMethodResult(dataDir, timeout, method, params, stderr)
+	if code != exitOK {
+		return code
 	}
 	enc := json.NewEncoder(stdout)
 	enc.SetIndent("", "  ")
@@ -444,6 +457,134 @@ func runOperation(args []string, stdout, stderr io.Writer) int {
 	}
 	return callMethod(*dataDir, 5*time.Second, "operations.get",
 		map[string]any{"operation_id": *opID}, stdout, stderr)
+}
+
+func safeRecString(m map[string]any, key string) string {
+	if m == nil {
+		return ""
+	}
+	s, _ := m[key].(string)
+	return s
+}
+
+// explainOperation — чистое объяснение записи operations.get: что известно,
+// что неизвестно и какое безопасное действие предлагать (auto_retry всегда
+// false). В тексты попадают только безопасные поля журнала, без сырых ошибок.
+func explainOperation(rec map[string]any) map[string]any {
+	opID := safeRecString(rec, "operation_id")
+	method := safeRecString(rec, "method")
+	status := safeRecString(rec, "status")
+	result, _ := rec["result"].(map[string]any)
+	out := map[string]any{
+		"operation_id": opID,
+		"status":       status,
+		"result":       rec["result"],
+		"auto_retry":   false,
+	}
+	if method != "" {
+		out["method"] = method
+	}
+	var explanation, next string
+	switch status {
+	case "", "unknown":
+		explanation = "запись операции не найдена (операция могла быть отклонена до журнала)"
+		next = "проверьте operation_id, состояние (state.get) и готовность (core.health); автоматический повтор не предлагается"
+	case "pending":
+		explanation = "итог операции неизвестен: намерение записано, результат не зафиксирован (причина UNKNOWN)"
+		next = "сверьте состояние и журнал (operations.get/state.get/core.health); не повторяйте операцию вслепую, автоматический повтор не выполняется"
+	case "completed":
+		explanation = "операция завершена"
+		resultStatus := safeRecString(result, "status")
+		switch {
+		case method == "connection.start" && resultStatus == "running":
+			next = "сеанс запущен; проверьте core.health/readiness.session"
+		case method == "connection.stop" && resultStatus == "stopped":
+			next = "сеанс остановлен; проверьте state.get"
+		default:
+			next = "результат доступен в поле result; при необходимости проверьте state.get/core.health"
+		}
+	case "failed":
+		code := safeRecString(result, "reason_code")
+		reason := safeRecString(result, "reason")
+		journalErr := safeRecString(result, "journal_error")
+		stateErr := safeRecString(result, "state_error")
+		switch code {
+		case "WORKER_RESTART_FAILED":
+			explanation = "отказ: worker не удалось перезапустить (WORKER_RESTART_FAILED)"
+			next = "проверьте worker и core.health; после устранения причины повторите с новым operation_id"
+		case "WORKER_READY_TIMEOUT":
+			explanation = "отказ: worker не подтвердил Ready за отведённое время (WORKER_READY_TIMEOUT)"
+			next = "проверьте worker, core.health и ресурсы; после устранения причины повторите с новым operation_id"
+		case "WORKER_START_CANCELLED":
+			explanation = "запуск отменён (stop, panic или остановка демона; WORKER_START_CANCELLED)"
+			next = "если сеанс нужен, повторите connection.start с новым operation_id"
+		case "EXECUTOR_START_FAILED":
+			explanation = "исполнитель не подтвердил запуск (EXECUTOR_START_FAILED)"
+			next = "проверьте компоненты исполнителя, путь/порт и core.health; затем повторите с новым operation_id"
+		case "EXECUTOR_STOP_FAILED":
+			explanation = "исполнитель не подтвердил остановку (EXECUTOR_STOP_FAILED)"
+			next = "сверьте процесс исполнителя и маркер владельца; не повторяйте connection.stop вслепую"
+		case "PANIC_DISABLED":
+			explanation = "аварийная остановка активна (PANIC_DISABLED)"
+			next = "выполните panic.resume, затем при необходимости повторите команду с новым operation_id"
+		default:
+			explanation = "операция завершилась неуспешно; причина неизвестна (reason_code отсутствует)"
+			next = "данных недостаточно для безопасного вывода; сверьте state.get/core.health и не повторяйте операцию вслепую"
+		}
+		if code != "" && reason != "" {
+			explanation += ": " + reason
+		}
+		var details []string
+		if journalErr != "" {
+			details = append(details, "journal_error: "+journalErr)
+		}
+		if stateErr != "" {
+			details = append(details, "state_error: "+stateErr)
+		}
+		if len(details) > 0 {
+			d := strings.Join(details, "; ")
+			if code == "" {
+				explanation = "двойной сбой фиксации результата; причина неизвестна (" + d + ")"
+			} else {
+				explanation = "двойной сбой фиксации результата: " + explanation + " (" + d + ")"
+			}
+			next = "двойной сбой (" + d + "): сверьте состояние и журнал; повтор с тем же operation_id вернёт OUTCOME_UNKNOWN, новый operation_id — только после сверки"
+		}
+	default:
+		explanation = "неизвестный статус записи операции"
+		next = "сверьте состояние и журнал (operations.get/state.get); автоматический повтор не предлагается"
+	}
+	out["explanation"] = explanation
+	out["next_action"] = next
+	return out
+}
+
+// runExplain — read-only объяснение операции по operation_id (operations.get).
+func runExplain(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("explain", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dataDir := fs.String("data-dir", "", "каталог данных профиля (обязательно)")
+	opID := fs.String("operation-id", "", "ключ операции (обязательно)")
+	timeout := fs.Duration("timeout", 5*time.Second, "предел на чтение/запись")
+	if err := fs.Parse(args); err != nil {
+		return exitArgs
+	}
+	if *dataDir == "" || *opID == "" {
+		fmt.Fprintln(stderr, "bypass-ctl explain: укажите -data-dir и -operation-id")
+		return exitArgs
+	}
+	rec, code := callMethodResult(*dataDir, *timeout, "operations.get",
+		map[string]any{"operation_id": *opID}, stderr)
+	if code != exitOK {
+		return code
+	}
+	enc := json.NewEncoder(stdout)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(explainOperation(rec)); err != nil {
+		fmt.Fprintf(stderr, "bypass-ctl: вывод JSON: %v\n", err)
+		return exitIndet
+	}
+	return exitOK
 }
 
 // QR04: публичное управление до CLI. Команды ниже используют существующие
