@@ -1,0 +1,805 @@
+{
+  "schema_version": 1,
+  "states": [
+    "stopped",
+    "starting",
+    "running",
+    "stopping",
+    "degraded",
+    "recovery"
+  ],
+  "actions": [
+    "connection.start",
+    "connection.stop",
+    "connection.restart",
+    "panic.disable_all"
+  ],
+  "transitions": [
+    {
+      "state": "stopped",
+      "action": "connection.start",
+      "conditions": [
+        "валидные operation_id и expected_config_rev; нет чужой записи journal (completed-повтор того же digest идемпотентен)",
+        "нет активной update_transaction, revision совпадает с expected_config_rev",
+        "panic_disabled != true и надзор worker в состоянии running",
+        "профиль полон (mode, active_profile, catalog, active_node после pending-выбора)",
+        "переход stopped -> starting разрешён таблицей sessionTransitions"
+      ],
+      "outcomes": [
+        "running",
+        "degraded",
+        "BUSY",
+        "STALE_REVISION",
+        "UPDATE_IN_PROGRESS",
+        "PANIC_DISABLED",
+        "OPERATION_CONFLICT",
+        "OUTCOME_UNKNOWN",
+        "INTERNAL_ERROR"
+      ],
+      "effects": [
+        "journal: pending -> completed | failed (при сбое финальной записи остаётся pending)",
+        "store: stopped -> starting (generation+1, observation=pending) -> running (observation=supervisor_worker) | degraded (observation=worker_unavailable)",
+        "supervisor.RestartContext и ожидание worker_ready нового поколения; при подключённом исполнителе — Start и подтверждение",
+        "отмена stop/panic/остановкой демона -> degraded с reason_code=WORKER_START_CANCELLED"
+      ],
+      "tests": [
+        "TestConnectionLifecycle",
+        "TestStartFailureReason",
+        "TestStartFailureJournalAppendFails",
+        "TestEmptyProfileHasNoFalseSession",
+        "TestConnectionStartExecutorNotReady",
+        "TestStopDuringConfirmExecutor",
+        "TestCancelStartDuringDaemonStop",
+        "TestExecutorStartRequiresConfirmationQR07"
+      ],
+      "notes": "Отказ до эффекта на неполном профиле — BUSY+missing без записи состояния; сбой записи состояния/итога даёт OUTCOME_UNKNOWN с state_error/journal_error."
+    },
+    {
+      "state": "stopped",
+      "action": "connection.stop",
+      "conditions": [
+        "валидные operation_id и expected_config_rev; нет чужой записи journal",
+        "нет активной update_transaction, revision совпадает",
+        "текущее состояние сеанса stopped",
+        "preemptSession отменяет активный start/restart, если он был запущен"
+      ],
+      "outcomes": [
+        "stopped",
+        "already",
+        "STALE_REVISION",
+        "UPDATE_IN_PROGRESS",
+        "OPERATION_CONFLICT",
+        "BUSY",
+        "OUTCOME_UNKNOWN"
+      ],
+      "effects": [
+        "journal: completed (already=true)",
+        "store не меняется",
+        "preemptSession отменяет активную операцию сеанса, если она есть"
+      ],
+      "tests": [
+        "TestStopDuringStoppingIsUnknown",
+        "TestStopPreemptsStart"
+      ],
+      "notes": "Повтор при stopped идёт через recordUnchanged: completed/already в журнале, состояние и generation не меняются."
+    },
+    {
+      "state": "stopped",
+      "action": "connection.restart",
+      "conditions": [
+        "валидные operation_id и expected_config_rev; нет чужой записи journal",
+        "нет активной update_transaction, revision совпадает",
+        "panic_disabled != true, надзор worker running, профиль полон",
+        "stopSessionExecutor не подтвердил ошибку (обычно процесса нет)",
+        "переход stopped -> starting разрешён sessionTransitions"
+      ],
+      "outcomes": [
+        "running",
+        "degraded",
+        "OUTCOME_UNKNOWN",
+        "BUSY",
+        "STALE_REVISION",
+        "UPDATE_IN_PROGRESS",
+        "PANIC_DISABLED",
+        "OPERATION_CONFLICT",
+        "INTERNAL_ERROR"
+      ],
+      "effects": [
+        "journal: pending -> completed | failed",
+        "store: stopped -> starting (generation+1) -> running | degraded",
+        "supervisor.RestartContext + worker_ready; при подключённом исполнителе Stop прежнего и Start нового",
+        "отмена/таймаут -> degraded с соответствующим reason_code"
+      ],
+      "tests": [
+        "TestConnectionLifecycle",
+        "TestExecutorStopWaitsAndRestartSingleGenerationQR07"
+      ],
+      "notes": "restart из stopped допустим без предварительного running."
+    },
+    {
+      "state": "stopped",
+      "action": "panic.disable_all",
+      "conditions": [
+        "валидный operation_id; нет чужой записи journal",
+        "update_transaction, revision и panic_disabled не блокируют аварийную остановку",
+        "preemptSession и supervisor.Halt выполняются до ожидания operationMu"
+      ],
+      "outcomes": [
+        "completed",
+        "OUTCOME_UNKNOWN",
+        "BUSY",
+        "OPERATION_CONFLICT",
+        "INVALID_PARAMS",
+        "INTERNAL_ERROR"
+      ],
+      "effects": [
+        "journal: pending -> completed (при uncertain или сбое записи остаётся pending)",
+        "supervisor: Halt, worker_supervisor в completed или uncertain",
+        "executor: ограниченный Stop, при подключённом исполнителе completed/uncertain",
+        "jobs: отмена активных заданий; releaseTUN если подключён",
+        "store: прямой Save status=stopped, observation=panic, panic_disabled=true; session в skipped (уже stopped)"
+      ],
+      "tests": [
+        "TestPanicDisableAllAfterRestartPanicDisabled",
+        "TestPanicListsAndPreservesForeignState"
+      ],
+      "notes": "sessionAction=skipped, но observation=panic и panic_disabled=true записываются; повтор новым ID безопасен."
+    },
+    {
+      "state": "starting",
+      "action": "connection.start",
+      "conditions": [
+        "валидные operation_id/expected_config_rev; нет чужой записи journal; revision и update_transaction проверены",
+        "panic_disabled != true, надзор running, профиль полон",
+        "текущее состояние starting (не running); journal pending записан до saveSessionStart",
+        "saveSessionStart пытается transitionSession starting -> starting, который запрещён sessionTransitions"
+      ],
+      "outcomes": [
+        "INTERNAL_ERROR",
+        "BUSY",
+        "STALE_REVISION",
+        "UPDATE_IN_PROGRESS",
+        "PANIC_DISABLED",
+        "OPERATION_CONFLICT",
+        "OUTCOME_UNKNOWN"
+      ],
+      "effects": [
+        "journal: pending остаётся (append намерения выполнен до ошибки перехода)",
+        "store не меняется (transitionSession отклоняет starting -> starting)",
+        "worker и исполнитель не перезапускаются: ошибка до restartWorker"
+      ],
+      "tests": [
+        "TestSessionBehaviorStateTransitions"
+      ],
+      "notes": "saveSessionStart возвращает ошибку -> INTERNAL_ERROR «запись старта»; повтор того же ID видит pending и даёт OUTCOME_UNKNOWN/UNKNOWN."
+    },
+    {
+      "state": "starting",
+      "action": "connection.stop",
+      "conditions": [
+        "валидные operation_id/expected_config_rev; нет чужой записи journal",
+        "нет update_transaction; revision совпадает либо допустимый drift +1 от отменённого нами старта (expected=beforeRev)",
+        "preemptSession отменяет активный start/restart; lock operationMu",
+        "переходы starting -> stopping -> stopped разрешены"
+      ],
+      "outcomes": [
+        "stopped",
+        "degraded",
+        "OUTCOME_UNKNOWN",
+        "STALE_REVISION",
+        "UPDATE_IN_PROGRESS",
+        "BUSY",
+        "OPERATION_CONFLICT"
+      ],
+      "effects": [
+        "preemptSession: активный start/restart получает отмену ctx и завершается BUSY с WORKER_START_CANCELLED + degraded",
+        "journal stop: pending -> completed | failed",
+        "store: starting -> stopping (observation=client_stop) -> stopped (observation=client_stop) | degraded (observation=worker_unavailable)",
+        "stopSessionExecutor ждёт выхода исполнителя; надзор worker не останавливается"
+      ],
+      "tests": [
+        "TestStopPreemptsStart"
+      ],
+      "notes": "Дрейф ревизии допускается только если preempted и expected=beforeRev и новая ревизия=beforeRev+1."
+    },
+    {
+      "state": "starting",
+      "action": "connection.restart",
+      "conditions": [
+        "валидные operation_id/expected_config_rev; нет чужой записи journal; revision и update_transaction проверены",
+        "panic_disabled != true, надзор running, профиль полон",
+        "journal pending записан; stopSessionExecutor обычно nil; saveSessionStart пытается starting -> starting"
+      ],
+      "outcomes": [
+        "INTERNAL_ERROR",
+        "OUTCOME_UNKNOWN",
+        "BUSY",
+        "STALE_REVISION",
+        "UPDATE_IN_PROGRESS",
+        "PANIC_DISABLED",
+        "OPERATION_CONFLICT"
+      ],
+      "effects": [
+        "journal: pending остаётся при запрещённом переходе (или failed при ошибке stopSessionExecutor)",
+        "store не меняется при запрещённом переходе; при ошибке stopSessionExecutor starting -> degraded",
+        "worker не перезапускается"
+      ],
+      "tests": [
+        "TestSessionBehaviorStateTransitions"
+      ],
+      "notes": "Переход starting -> starting запрещён: INTERNAL_ERROR «запись перезапуска», pending остаётся."
+    },
+    {
+      "state": "starting",
+      "action": "panic.disable_all",
+      "conditions": [
+        "валидный operation_id; нет чужой записи journal",
+        "preemptSession и supervisor.Halt до operationMu; revision/update_transaction не блокируют",
+        "активный start при наличии отменяется"
+      ],
+      "outcomes": [
+        "completed",
+        "OUTCOME_UNKNOWN",
+        "BUSY",
+        "OPERATION_CONFLICT",
+        "INVALID_PARAMS",
+        "INTERNAL_ERROR"
+      ],
+      "effects": [
+        "preemptSession/Halt: активный start отменяется и сохраняет degraded с WORKER_START_CANCELLED",
+        "journal panic: pending -> completed (или pending при uncertain)",
+        "store: прямой Save starting -> stopped, observation=panic, panic_disabled=true, generation сохраняется; session completed",
+        "supervisor halted; executor stop; jobs cancel; releaseTUN"
+      ],
+      "tests": [
+        "TestPanicFromTransitionalState",
+        "TestPanicPreemptsStart"
+      ],
+      "notes": "panic использует Store.Save и обходит sessionTransitions, поэтому доступен из transitional starting."
+    },
+    {
+      "state": "running",
+      "action": "connection.start",
+      "conditions": [
+        "валидные operation_id/expected_config_rev; нет чужой записи journal; revision и update_transaction проверены",
+        "panic_disabled != true, надзор running",
+        "текущее состояние running; если подключён исполнитель — Status.Running && Path != unavailable",
+        "ветка already выполняется до проверки полноты профиля"
+      ],
+      "outcomes": [
+        "running",
+        "already",
+        "BUSY",
+        "STALE_REVISION",
+        "UPDATE_IN_PROGRESS",
+        "PANIC_DISABLED",
+        "OPERATION_CONFLICT",
+        "OUTCOME_UNKNOWN"
+      ],
+      "effects": [
+        "journal: completed (already=true)",
+        "store и generation не меняются",
+        "worker не перезапускается; исполнитель не запускается"
+      ],
+      "tests": [
+        "TestConnectionLifecycle"
+      ],
+      "notes": "При неподтверждённом исполнителе — BUSY «сеанс не подтверждён, требуется restart»; отдельного прямого теста этой ветки нет (косвенно TestAuditEngineExited и TestAuditEndpointMissingThenFixed)."
+    },
+    {
+      "state": "running",
+      "action": "connection.stop",
+      "conditions": [
+        "валидные operation_id/expected_config_rev; нет чужой записи journal",
+        "нет update_transaction; revision совпадает",
+        "preemptSession; текущее состояние running",
+        "переходы running -> stopping -> stopped разрешены; stopSessionExecutor подтверждает выход либо отказ"
+      ],
+      "outcomes": [
+        "stopped",
+        "degraded",
+        "OUTCOME_UNKNOWN",
+        "STALE_REVISION",
+        "UPDATE_IN_PROGRESS",
+        "BUSY",
+        "OPERATION_CONFLICT"
+      ],
+      "effects": [
+        "preemptSession отменяет активную операцию сеанса",
+        "journal: pending -> completed | failed",
+        "store: running -> stopping (observation=client_stop) -> stopped (observation=client_stop) | degraded (observation=worker_unavailable)",
+        "stopSessionExecutor: маркер владельца удаляется только после подтверждённого выхода; задания и надзор не трогаются"
+      ],
+      "tests": [
+        "TestConnectionLifecycle",
+        "TestAuditStopTimeout"
+      ],
+      "notes": "Неопределённый выход исполнителя -> degraded + OUTCOME_UNKNOWN EXECUTOR_STOP_FAILED, маркер сохраняется."
+    },
+    {
+      "state": "running",
+      "action": "connection.restart",
+      "conditions": [
+        "валидные operation_id/expected_config_rev; нет чужой записи journal; revision и update_transaction проверены",
+        "panic_disabled != true, надзор running, профиль полон",
+        "текущее состояние running; journal pending; stopSessionExecutor завершает прежнее поколение",
+        "переход running -> starting (generation+1) разрешён; затем worker_ready и confirmSessionExecutor"
+      ],
+      "outcomes": [
+        "running",
+        "degraded",
+        "OUTCOME_UNKNOWN",
+        "BUSY",
+        "STALE_REVISION",
+        "UPDATE_IN_PROGRESS",
+        "PANIC_DISABLED",
+        "OPERATION_CONFLICT"
+      ],
+      "effects": [
+        "journal: pending -> completed | failed (или pending при сбое финальной записи)",
+        "store: running -> starting (generation+1, observation=pending) -> running (observation=supervisor_worker) | degraded",
+        "executor: Stop прежнего поколения до Start нового; supervisor.RestartContext + waitWorkerReady",
+        "отмена/таймаут/отказ worker или исполнителя -> degraded с reason_code"
+      ],
+      "tests": [
+        "TestConnectionLifecycle",
+        "TestRestartFailureReason",
+        "TestRestartFailureJournalAppendFails",
+        "TestExecutorStopWaitsAndRestartSingleGenerationQR07",
+        "TestCancelStartDuringDaemonStop"
+      ],
+      "notes": "Ошибка stopSessionExecutor даёт degraded + OUTCOME_UNKNOWN EXECUTOR_STOP_FAILED; два поколения исполнителя не допускаются."
+    },
+    {
+      "state": "running",
+      "action": "panic.disable_all",
+      "conditions": [
+        "валидный operation_id; нет чужой записи journal",
+        "preemptSession и supervisor.Halt до operationMu; revision/update_transaction не блокируют",
+        "при активном start/restart операция отменяется"
+      ],
+      "outcomes": [
+        "completed",
+        "OUTCOME_UNKNOWN",
+        "BUSY",
+        "OPERATION_CONFLICT",
+        "INVALID_PARAMS",
+        "INTERNAL_ERROR"
+      ],
+      "effects": [
+        "preemptSession/Halt отменяют активную операцию сеанса",
+        "journal: pending -> completed (при uncertain остаётся pending)",
+        "supervisor halted; executor Stop; jobs cancel; releaseTUN",
+        "store: прямой Save status=stopped, observation=panic, panic_disabled=true; session completed"
+      ],
+      "tests": [
+        "TestPanicDisableAll",
+        "TestPanicListsAndPreservesForeignState",
+        "TestPanicUncertainThenRepeatNewID",
+        "TestPanicPersistsAcrossRestartAndResume"
+      ],
+      "notes": "При uncertain (worker/executor/необратимая отмена задания) — OUTCOME_UNKNOWN без подмены состояния и с pending в журнале."
+    },
+    {
+      "state": "stopping",
+      "action": "connection.start",
+      "conditions": [
+        "валидные operation_id/expected_config_rev; нет чужой записи journal; revision и update_transaction проверены",
+        "panic_disabled != true, надзор running, профиль полон",
+        "journal pending записан; saveSessionStart пытается transitionSession stopping -> starting"
+      ],
+      "outcomes": [
+        "INTERNAL_ERROR",
+        "BUSY",
+        "STALE_REVISION",
+        "UPDATE_IN_PROGRESS",
+        "PANIC_DISABLED",
+        "OPERATION_CONFLICT",
+        "OUTCOME_UNKNOWN"
+      ],
+      "effects": [
+        "journal: pending остаётся",
+        "store не меняется (stopping -> starting запрещён)",
+        "worker не перезапускается"
+      ],
+      "tests": [
+        "TestSessionBehaviorStateTransitions"
+      ],
+      "notes": "Ошибка saveSessionStart -> INTERNAL_ERROR «запись старта»."
+    },
+    {
+      "state": "stopping",
+      "action": "connection.stop",
+      "conditions": [
+        "валидные operation_id/expected_config_rev; нет чужой записи journal",
+        "нет update_transaction; revision совпадает",
+        "текущее состояние stopping",
+        "preemptSession вызывается до lock, но обработчик сразу возвращает OUTCOME_UNKNOWN"
+      ],
+      "outcomes": [
+        "OUTCOME_UNKNOWN",
+        "STALE_REVISION",
+        "UPDATE_IN_PROGRESS",
+        "BUSY",
+        "OPERATION_CONFLICT"
+      ],
+      "effects": [
+        "store не меняется",
+        "журнал не пополняется (ни pending, ни completed)",
+        "ответ Data: operation_id, status=stopping; повтор с тем же или новым ID даёт тот же OUTCOME_UNKNOWN"
+      ],
+      "tests": [
+        "TestStopDuringStoppingIsUnknown",
+        "TestDSStopping"
+      ],
+      "notes": "Запись completed при stopping удалена: незавершённая остановка не является завершённым результатом."
+    },
+    {
+      "state": "stopping",
+      "action": "connection.restart",
+      "conditions": [
+        "валидные operation_id/expected_config_rev; нет чужой записи journal; revision и update_transaction проверены",
+        "panic_disabled != true, надзор running, профиль полон",
+        "journal pending записан; stopSessionExecutor (обычно nil); saveSessionStart пытается stopping -> starting"
+      ],
+      "outcomes": [
+        "INTERNAL_ERROR",
+        "OUTCOME_UNKNOWN",
+        "BUSY",
+        "STALE_REVISION",
+        "UPDATE_IN_PROGRESS",
+        "PANIC_DISABLED",
+        "OPERATION_CONFLICT"
+      ],
+      "effects": [
+        "journal: pending остаётся при запрещённом переходе (или failed при ошибке stopSessionExecutor)",
+        "store не меняется при запрещённом переходе; при ошибке stopSessionExecutor stopping -> degraded",
+        "worker не перезапускается"
+      ],
+      "tests": [
+        "TestSessionBehaviorStateTransitions"
+      ],
+      "notes": "stopping -> starting запрещён: INTERNAL_ERROR «запись перезапуска»."
+    },
+    {
+      "state": "stopping",
+      "action": "panic.disable_all",
+      "conditions": [
+        "валидный operation_id; нет чужой записи journal",
+        "preemptSession и supervisor.Halt; update_transaction/revision не блокируют"
+      ],
+      "outcomes": [
+        "completed",
+        "OUTCOME_UNKNOWN",
+        "BUSY",
+        "OPERATION_CONFLICT",
+        "INVALID_PARAMS",
+        "INTERNAL_ERROR"
+      ],
+      "effects": [
+        "supervisor halted; executor stop (uncertain при отказе); jobs cancel; releaseTUN",
+        "journal: pending -> completed (или pending при uncertain)",
+        "store: прямой Save stopping -> stopped, observation=panic, panic_disabled=true; session completed"
+      ],
+      "tests": [
+        "TestSessionBehaviorStateTransitions"
+      ],
+      "notes": "Прямой Save обходит sessionTransitions; доступно из stopping."
+    },
+    {
+      "state": "degraded",
+      "action": "connection.start",
+      "conditions": [
+        "валидные operation_id/expected_config_rev; нет чужой записи journal; revision и update_transaction проверены",
+        "panic_disabled != true, надзор running, профиль полон",
+        "переход degraded -> starting разрешён; generation+1"
+      ],
+      "outcomes": [
+        "running",
+        "degraded",
+        "BUSY",
+        "STALE_REVISION",
+        "UPDATE_IN_PROGRESS",
+        "PANIC_DISABLED",
+        "OPERATION_CONFLICT",
+        "OUTCOME_UNKNOWN",
+        "INTERNAL_ERROR"
+      ],
+      "effects": [
+        "journal: pending -> completed | failed",
+        "store: degraded -> starting (generation+1) -> running | degraded",
+        "supervisor.RestartContext + worker_ready; executor Start при подключённом исполнителе"
+      ],
+      "tests": [
+        "TestAuditEndpointMissingThenFixed"
+      ],
+      "notes": "Повторный старт после устранения причины отказа (например, адрес узла в каталоге) выходит из degraded в running."
+    },
+    {
+      "state": "degraded",
+      "action": "connection.stop",
+      "conditions": [
+        "валидные operation_id/expected_config_rev; нет чужой записи journal",
+        "нет update_transaction; revision совпадает",
+        "переходы degraded -> stopping -> stopped разрешены; stopSessionExecutor подтверждает выход"
+      ],
+      "outcomes": [
+        "stopped",
+        "degraded",
+        "OUTCOME_UNKNOWN",
+        "STALE_REVISION",
+        "UPDATE_IN_PROGRESS",
+        "BUSY",
+        "OPERATION_CONFLICT"
+      ],
+      "effects": [
+        "journal: pending -> completed | failed",
+        "store: degraded -> stopping (observation=client_stop) -> stopped | degraded",
+        "stopSessionExecutor; надзор не останавливается"
+      ],
+      "tests": [
+        "TestSessionBehaviorStateTransitions"
+      ],
+      "notes": "Минимальный тест в TestSessionBehaviorStateTransitions покрывает успешный stop из degraded."
+    },
+    {
+      "state": "degraded",
+      "action": "connection.restart",
+      "conditions": [
+        "валидные operation_id/expected_config_rev; нет чужой записи journal; revision и update_transaction проверены",
+        "panic_disabled != true, надзор running, профиль полон",
+        "stopSessionExecutor; переход degraded -> starting разрешён; generation+1"
+      ],
+      "outcomes": [
+        "running",
+        "degraded",
+        "OUTCOME_UNKNOWN",
+        "BUSY",
+        "STALE_REVISION",
+        "UPDATE_IN_PROGRESS",
+        "PANIC_DISABLED",
+        "OPERATION_CONFLICT"
+      ],
+      "effects": [
+        "journal: pending -> completed | failed (при сбое записи pending)",
+        "store: degraded -> starting -> running | degraded",
+        "supervisor.RestartContext + worker_ready; executor Stop/Start",
+        "ошибка stopSessionExecutor при degraded: переход degraded->degraded запрещён, поэтому saveSessionTransition падает и возвращается OUTCOME_UNKNOWN с state_error"
+      ],
+      "tests": [
+        "TestSessionBehaviorStateTransitions"
+      ],
+      "notes": "Минимальный тест покрывает успешный restart из degraded; ветка state_error при отказе executor Stop не имеет прямого теста."
+    },
+    {
+      "state": "degraded",
+      "action": "panic.disable_all",
+      "conditions": [
+        "валидный operation_id; нет чужой записи journal",
+        "preemptSession и supervisor.Halt; update_transaction/revision не блокируют"
+      ],
+      "outcomes": [
+        "completed",
+        "OUTCOME_UNKNOWN",
+        "BUSY",
+        "OPERATION_CONFLICT",
+        "INVALID_PARAMS",
+        "INTERNAL_ERROR"
+      ],
+      "effects": [
+        "supervisor halted; executor stop; jobs cancel; releaseTUN",
+        "journal: pending -> completed (или pending при uncertain)",
+        "store: прямой Save degraded -> stopped, observation=panic, panic_disabled=true; session completed"
+      ],
+      "tests": [
+        "TestSessionBehaviorStateTransitions"
+      ],
+      "notes": "panic обходит sessionTransitions и доступен из degraded."
+    },
+    {
+      "state": "recovery",
+      "action": "connection.start",
+      "conditions": [
+        "валидные operation_id/expected_config_rev; нет чужой записи journal; revision и update_transaction проверены",
+        "panic_disabled != true, надзор running, профиль полон",
+        "переход recovery -> starting разрешён; generation+1"
+      ],
+      "outcomes": [
+        "running",
+        "degraded",
+        "BUSY",
+        "STALE_REVISION",
+        "UPDATE_IN_PROGRESS",
+        "PANIC_DISABLED",
+        "OPERATION_CONFLICT",
+        "OUTCOME_UNKNOWN",
+        "INTERNAL_ERROR"
+      ],
+      "effects": [
+        "journal: pending -> completed | failed",
+        "store: recovery -> starting (generation+1) -> running | degraded",
+        "supervisor.RestartContext + worker_ready; executor Start при подключённом исполнителе"
+      ],
+      "tests": [
+        "TestCrashResidueEntersRecovery"
+      ],
+      "notes": "Старт из recovery после аварийного незавершённого перехода разрешён."
+    },
+    {
+      "state": "recovery",
+      "action": "connection.stop",
+      "conditions": [
+        "валидные operation_id/expected_config_rev; нет чужой записи journal",
+        "нет update_transaction; revision совпадает",
+        "переходы recovery -> stopping -> stopped разрешены; stopSessionExecutor"
+      ],
+      "outcomes": [
+        "stopped",
+        "degraded",
+        "OUTCOME_UNKNOWN",
+        "STALE_REVISION",
+        "UPDATE_IN_PROGRESS",
+        "BUSY",
+        "OPERATION_CONFLICT"
+      ],
+      "effects": [
+        "journal: pending -> completed | failed",
+        "store: recovery -> stopping -> stopped | degraded",
+        "stopSessionExecutor; надзор не останавливается"
+      ],
+      "tests": [
+        "TestSessionBehaviorStateTransitions"
+      ],
+      "notes": "Минимальный тест в TestSessionBehaviorStateTransitions покрывает stop из recovery."
+    },
+    {
+      "state": "recovery",
+      "action": "connection.restart",
+      "conditions": [
+        "валидные operation_id/expected_config_rev; нет чужой записи journal; revision и update_transaction проверены",
+        "panic_disabled != true, надзор running, профиль полон",
+        "stopSessionExecutor; переход recovery -> starting разрешён; generation+1"
+      ],
+      "outcomes": [
+        "running",
+        "degraded",
+        "OUTCOME_UNKNOWN",
+        "BUSY",
+        "STALE_REVISION",
+        "UPDATE_IN_PROGRESS",
+        "PANIC_DISABLED",
+        "OPERATION_CONFLICT"
+      ],
+      "effects": [
+        "journal: pending -> completed | failed",
+        "store: recovery -> starting -> running | degraded",
+        "supervisor.RestartContext + worker_ready; executor Stop/Start"
+      ],
+      "tests": [
+        "TestSessionBehaviorStateTransitions"
+      ],
+      "notes": "Минимальный тест покрывает успешный restart из recovery."
+    },
+    {
+      "state": "recovery",
+      "action": "panic.disable_all",
+      "conditions": [
+        "валидный operation_id; нет чужой записи journal",
+        "preemptSession и supervisor.Halt; update_transaction/revision не блокируют"
+      ],
+      "outcomes": [
+        "completed",
+        "OUTCOME_UNKNOWN",
+        "BUSY",
+        "OPERATION_CONFLICT",
+        "INVALID_PARAMS",
+        "INTERNAL_ERROR"
+      ],
+      "effects": [
+        "supervisor halted; executor stop; jobs cancel; releaseTUN",
+        "journal: pending -> completed (или pending при uncertain)",
+        "store: прямой Save recovery -> stopped, observation=panic, panic_disabled=true; session completed"
+      ],
+      "tests": [
+        "TestSessionBehaviorStateTransitions"
+      ],
+      "notes": "panic доступна из recovery и обходит sessionTransitions."
+    }
+  ],
+  "events": [
+    {
+      "name": "worker_ready",
+      "from": "starting",
+      "to": "running",
+      "conditions": [
+        "надзор worker запущен и получил Ready от Handle (OnReady увеличивает workerGen)",
+        "сеанс в starting нового поколения; ожидание waitWorkerReady(minGen) видит supervisor running и workerGen >= minGen",
+        "контекст операции не отменён и демон не останавливается",
+        "при подключённом исполнителе confirmSessionExecutor подтвердил поколение"
+      ],
+      "effects": [
+        "workerGen++ (поколение готовности наблюдаемо)",
+        "store: starting -> running (observation=supervisor_worker)",
+        "health readiness.worker/diagnostics_worker=true",
+        "если сеанс не в starting: состояние сеанса не меняется, только готовность worker/health"
+      ],
+      "tests": [
+        "TestConnectionLifecycle",
+        "TestDSReadyBeforeStart",
+        "TestExecutorStartConfirmsGenerationQR07"
+      ],
+      "notes": "Вне операции start/restart worker_ready не публикует running сам по себе."
+    },
+    {
+      "name": "worker_lost",
+      "from": "running",
+      "to": "degraded",
+      "conditions": [
+        "процесс worker завершился или надзор вышел из running/degraded (падение, исчерпан бюджет, отмена)",
+        "executor процесса сеанса завершился (при подключённом engine)"
+      ],
+      "effects": [
+        "health effectiveSession показывает сохранённый running как degraded с причиной, readiness.session=false",
+        "executor.ready=false/причина при завершении исполнителя",
+        "сохранённый store как running сам автоматически не переписывается; следующая команда/сверка учитывает фактическое состояние"
+      ],
+      "tests": [
+        "TestHealthShowsDegradedSessionWhenWorkerDown",
+        "TestAuditEngineExited"
+      ],
+      "notes": "worker_lost — наблюдаемое событие готовности/health; надзор может перезапустить worker по backoff, пока бюджет не исчерпан."
+    },
+    {
+      "name": "daemon_restart",
+      "from": "running|starting|stopping",
+      "to": "stopped|recovery",
+      "conditions": [
+        "Start() демона (не updater) после profile lock и до публикации IPC",
+        "reconcileConnectionStatus читает сохранённый статус",
+        "сохранённый panic_disabled == true удерживает надзор halted без запуска worker"
+      ],
+      "effects": [
+        "сохранённый running сбрасывается в stopped (observation=startup_reconcile)",
+        "незавершённые starting/stopping переводятся в recovery (observation=startup_reconcile)",
+        "stopped/degraded/recovery остаются как есть; running без worker в health показывается degraded",
+        "при panic_disabled worker не спавнится, health worker=false, connection.start/restart -> BUSY PANIC_DISABLED до panic.resume"
+      ],
+      "tests": [
+        "TestConnectionStatusReconcileOnRestart",
+        "TestConnectionStatusReconcileKeepsStopped",
+        "TestCrashResidueEntersRecovery",
+        "TestPanicPersistsAcrossRestartAndResume",
+        "TestDSRecoveryTwice"
+      ],
+      "notes": "Сверка при старте сохраняет recovery до явной команды; сбой сверки/записи останавливает Start до публикации IPC (TestReconcileFailureStopsStartup)."
+    }
+  ],
+  "graph_edges": [
+    {"from": "stopped", "to": "starting", "label": "connection.start"},
+    {"from": "stopped", "to": "stopped", "label": "already / panic.disable_all"},
+    {"from": "starting", "to": "running", "label": "worker_ready"},
+    {"from": "starting", "to": "degraded", "label": "connection.start/restart: failure"},
+    {"from": "starting", "to": "stopping", "label": "connection.stop"},
+    {"from": "starting", "to": "recovery", "label": "daemon_restart"},
+    {"from": "starting", "to": "stopped", "label": "panic.disable_all"},
+    {"from": "running", "to": "starting", "label": "connection.restart"},
+    {"from": "running", "to": "stopping", "label": "connection.stop"},
+    {"from": "running", "to": "degraded", "label": "connection.restart: EXECUTOR_STOP_FAILED"},
+    {"from": "running", "to": "degraded", "label": "worker_lost (health)"},
+    {"from": "running", "to": "stopped", "label": "connection.stop"},
+    {"from": "running", "to": "stopped", "label": "daemon_restart"},
+    {"from": "running", "to": "stopped", "label": "panic.disable_all"},
+    {"from": "stopping", "to": "stopped", "label": "connection.stop"},
+    {"from": "stopping", "to": "degraded", "label": "EXECUTOR_STOP_FAILED"},
+    {"from": "stopping", "to": "recovery", "label": "daemon_restart"},
+    {"from": "stopping", "to": "stopped", "label": "panic.disable_all"},
+    {"from": "stopping", "to": "stopping", "label": "connection.stop: OUTCOME_UNKNOWN"},
+    {"from": "degraded", "to": "starting", "label": "connection.start/restart"},
+    {"from": "degraded", "to": "stopping", "label": "connection.stop"},
+    {"from": "degraded", "to": "stopped", "label": "connection.stop"},
+    {"from": "degraded", "to": "stopped", "label": "panic.disable_all"},
+    {"from": "recovery", "to": "starting", "label": "connection.start/restart"},
+    {"from": "recovery", "to": "stopping", "label": "connection.stop"},
+    {"from": "recovery", "to": "stopped", "label": "panic.disable_all"}
+  ]
+}

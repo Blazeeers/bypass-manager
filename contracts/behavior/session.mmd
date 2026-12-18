@@ -1,0 +1,27 @@
+stateDiagram-v2
+    degraded --> starting : connection.start/restart
+    degraded --> stopped : connection.stop
+    degraded --> stopped : panic.disable_all
+    degraded --> stopping : connection.stop
+    recovery --> starting : connection.start/restart
+    recovery --> stopped : panic.disable_all
+    recovery --> stopping : connection.stop
+    running --> degraded : connection.restart: EXECUTOR_STOP_FAILED
+    running --> degraded : worker_lost (health)
+    running --> starting : connection.restart
+    running --> stopped : connection.stop
+    running --> stopped : daemon_restart
+    running --> stopped : panic.disable_all
+    running --> stopping : connection.stop
+    starting --> degraded : connection.start/restart: failure
+    starting --> recovery : daemon_restart
+    starting --> running : worker_ready
+    starting --> stopped : panic.disable_all
+    starting --> stopping : connection.stop
+    stopped --> starting : connection.start
+    stopped --> stopped : already / panic.disable_all
+    stopping --> degraded : EXECUTOR_STOP_FAILED
+    stopping --> recovery : daemon_restart
+    stopping --> stopped : connection.stop
+    stopping --> stopped : panic.disable_all
+    stopping --> stopping : connection.stop: OUTCOME_UNKNOWN
