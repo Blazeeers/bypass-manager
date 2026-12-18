@@ -55,11 +55,41 @@ func TestCheckEdges_KernelForbidsCmd(t *testing.T) {
 
 func TestCheckEdges_StdlibIgnored(t *testing.T) {
 	edges := []Edge{
-		{Importer: mod + "internal/domain", Importee: "fmt"},
-		{Importer: mod + "internal/daemon", Importee: "encoding/json"},
+		{Importer: mod + "internal/domain", Importee: "fmt", Stdlib: true},
+		{Importer: mod + "internal/daemon", Importee: "encoding/json", Stdlib: true},
 	}
 	if v := CheckEdges(edges); len(v) != 0 {
 		t.Fatalf("внутренности stdlib отмечены как нарушения: %v", v)
+	}
+}
+
+// M02 (отрицательный контроль): kernel/session — чистая модель: сеть, диск
+// и ОС запрещены; допустимые импорты (time, protocol, domain) не нарушают.
+func TestCheckEdges_SessionStdlibForbidden(t *testing.T) {
+	bad := []Edge{
+		{Importer: mod + "internal/kernel/session", Importee: "net/http", Stdlib: true},
+		{Importer: mod + "internal/kernel/session", Importee: "os", Stdlib: true},
+		{Importer: mod + "internal/kernel/session", Importee: "syscall", Stdlib: true},
+		{Importer: mod + "internal/kernel/session", Importee: mod + "internal/storage"},
+	}
+	if v := CheckEdges(bad); len(v) != 4 {
+		t.Fatalf("ожидалось 4 нарушения (net/os/syscall/storage), получено %d: %v", len(v), v)
+	}
+	good := []Edge{
+		{Importer: mod + "internal/kernel/session", Importee: "time", Stdlib: true},
+		{Importer: mod + "internal/kernel/session", Importee: "context", Stdlib: true},
+		{Importer: mod + "internal/kernel/session", Importee: mod + "internal/protocol"},
+		{Importer: mod + "internal/kernel/session", Importee: mod + "internal/domain/model"},
+	}
+	if v := CheckEdges(good); len(v) != 0 {
+		t.Fatalf("допустимые связи session отмечены как нарушения: %v", v)
+	}
+	// Правило session не затрагивает другие пакеты kernel.
+	other := []Edge{
+		{Importer: mod + "internal/kernel", Importee: "os", Stdlib: true},
+	}
+	if v := CheckEdges(other); len(v) != 0 {
+		t.Fatalf("правило session применено не к тому пакету: %v", v)
 	}
 }
 
@@ -88,17 +118,21 @@ func TestParseGoList(t *testing.T) {
 		t.Fatalf("ParseGoList: %v", err)
 	}
 	// domain -> domain/sub (внутреннее), kernel -> domain (prod),
-	// kernel -> storage (test), cmd -> daemon (prod). fmt отброшен.
-	prod, test := 0, 0
+	// kernel -> storage (test), cmd -> daemon (prod). fmt — stdlib-ребро
+	// с флагом Stdlib (проверяется StdlibForbidden-правилами).
+	prod, test, stdlib := 0, 0, 0
 	for _, e := range edges {
+		if e.Stdlib {
+			stdlib++
+		}
 		if e.Test {
 			test++
 		} else {
 			prod++
 		}
 	}
-	if prod != 3 || test != 1 {
-		t.Fatalf("ожидалось prod=3 test=1, получено prod=%d test=%d: %v", prod, test, edges)
+	if prod != 4 || test != 2 || stdlib != 2 {
+		t.Fatalf("ожидалось prod=4 test=2 stdlib=2, получено prod=%d test=%d stdlib=%d: %v", prod, test, stdlib, edges)
 	}
 }
 
@@ -112,12 +146,13 @@ func TestParseGoList_Error(t *testing.T) {
 func TestParseGoList_WindowsFileImports(t *testing.T) {
 	// go list для GOOS=windows включает импорты из файлов *_windows.go;
 	// для проверки достаточно, чтобы пакет с платформенным импортом попал в граф.
+	// Внешний модуль (golang.org/x/...) не stdlib и в графе границ не участвует.
 	stream := `{"ImportPath":"` + mod + `internal/transport","Imports":["` + mod + `internal/transport/inner","golang.org/x/sys/windows"]}` + "\n"
 	edges, err := ParseGoList(strings.NewReader(stream))
 	if err != nil {
 		t.Fatalf("ParseGoList: %v", err)
 	}
-	if len(edges) != 1 || edges[0].Importee != mod+"internal/transport/inner" {
+	if len(edges) != 1 || edges[0].Importee != mod+"internal/transport/inner" || edges[0].Stdlib {
 		t.Fatalf("неожиданный граф: %v", edges)
 	}
 }

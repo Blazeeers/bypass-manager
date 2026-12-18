@@ -230,7 +230,13 @@ func cmdArch(args []string, stdout io.Writer) (report, error) {
 	violations := depguard.CheckEdges(edges)
 	rep.Expected = "нарушений границ нет"
 	if len(violations) == 0 {
-		rep.Actual = fmt.Sprintf("рёбер проекта: %d, нарушений: 0", len(edges))
+		project := 0
+		for _, e := range edges {
+			if !e.Stdlib {
+				project++
+			}
+		}
+		rep.Actual = fmt.Sprintf("рёбер проекта: %d, нарушений: 0", project)
 		rep.Result = "pass"
 		return rep, nil
 	}

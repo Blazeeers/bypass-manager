@@ -18,11 +18,12 @@ import (
 // ModulePath — префикс внутренних импортов проекта.
 const ModulePath = "github.com/Blazeeers/bypass-manager"
 
-// Edge — прямое импортирование внутри проекта.
+// Edge — прямое импортирование внутри проекта или из стандартной библиотеки.
 type Edge struct {
 	Importer string // путь импортирующего пакета
 	Importee string // путь импортируемого пакета
 	Test     bool   // пришло из TestImports/XTestImports
+	Stdlib   bool   // импортируемый пакет — стандартная библиотека
 }
 
 // Violation — нарушенное правило.
@@ -43,11 +44,14 @@ func (v Violation) String() string {
 
 // Rule запрещает импорты с указанных префиксов пакету-владельцу.
 // Allow — исключения из запрета (проверяются после Forbidden).
+// StdlibForbidden — запрещённые префиксы пакетов стандартной библиотеки
+// (M02: чистая логика без сети/диска/ОС); проверяются по рёбрам Stdlib.
 type Rule struct {
-	Package   string   // суффикс пути импортирующего пакета, напр. "internal/domain"
-	Forbidden []string // запрещённые суффиксы импортируемых пакетов
-	Allow     []string // разрешённые исключения
-	Note      string
+	Package         string   // суффикс пути импортирующего пакета, напр. "internal/domain"
+	Forbidden       []string // запрещённые суффиксы импортируемых пакетов проекта
+	Allow           []string // разрешённые исключения
+	StdlibForbidden []string // запрещённые префиксы stdlib (net, os, syscall, ...)
+	Note            string
 }
 
 // Rules — таблица границ (docs/GO-PLAN.md §2 «Карта кода», docs/architecture.md).
@@ -66,6 +70,13 @@ var Rules = []Rule{
 		"internal/rpc", "internal/supervisor", "internal/worker", "internal/update",
 		"internal/migration", "cmd"},
 		Note: "kernel зависит от domain; адаптеры и сервер — через порты; без cmd"},
+	{Package: "internal/kernel/session",
+		Forbidden: []string{
+			"internal/storage", "internal/component", "internal/engine", "internal/helper",
+			"internal/observability"},
+		StdlibForbidden: []string{"net", "os", "syscall"},
+		Note: "kernel/session — чистая модель переходов: без сети, диска и ОС; " +
+			"часы — параметр now (wall clock вне модели)"},
 	{Package: "internal/client", Forbidden: []string{
 		"internal/daemon", "internal/kernel", "internal/rpc", "internal/supervisor",
 		"internal/worker", "internal/platform", "internal/update", "internal/migration"},
@@ -126,7 +137,8 @@ func matchesAny(suffix string, prefixes []string) bool {
 	return false
 }
 
-// CheckEdges проверяет рёбра графа по таблице Rules.
+// CheckEdges проверяет рёбра графа по таблице Rules. Рёбра проекта
+// проверяются по Forbidden/Allow; рёбра stdlib — по StdlibForbidden.
 func CheckEdges(edges []Edge) []Violation {
 	var violations []Violation
 	for _, e := range edges {
@@ -134,22 +146,30 @@ func CheckEdges(edges []Edge) []Violation {
 		if !ok {
 			continue
 		}
-		importee, ok := suffixOf(e.Importee)
-		if !ok {
-			continue // внутренность stdlib — не нарушение
-		}
 		for _, r := range Rules {
 			if importer != r.Package && !strings.HasPrefix(importer, r.Package+"/") {
 				continue
 			}
-			if !matchesAny(importee, r.Forbidden) || matchesAny(importee, r.Allow) {
+			if e.Stdlib {
+				if len(r.StdlibForbidden) > 0 && matchesAny(e.Importee, r.StdlibForbidden) {
+					violations = append(violations, Violation{
+						Importer: e.Importer, Importee: e.Importee,
+						Rule: r.Note, Test: e.Test,
+					})
+				}
 				continue
 			}
-			violations = append(violations, Violation{
-				Importer: e.Importer, Importee: e.Importee,
-				Rule: r.Note, Test: e.Test,
-			})
-			break
+			importee, ok := suffixOf(e.Importee)
+			if !ok {
+				continue // внутренность stdlib — не нарушение
+			}
+			if matchesAny(importee, r.Forbidden) && !matchesAny(importee, r.Allow) {
+				violations = append(violations, Violation{
+					Importer: e.Importer, Importee: e.Importee,
+					Rule: r.Note, Test: e.Test,
+				})
+				break
+			}
 		}
 	}
 	return violations
@@ -183,10 +203,15 @@ func ParseGoList(r io.Reader) ([]Edge, error) {
 		}
 		add := func(imports []string, test bool) {
 			for _, imp := range imports {
-				if _, ok := suffixOf(imp); !ok {
-					continue // stdlib и внешние пакеты отбрасываются
+				if _, ok := suffixOf(imp); ok {
+					edges = append(edges, Edge{Importer: pkg.ImportPath, Importee: imp, Test: test})
+					continue
 				}
-				edges = append(edges, Edge{Importer: pkg.ImportPath, Importee: imp, Test: test})
+				// Не проект: stdlib (нет точки в первом сегменте пути) помечается
+				// для StdlibForbidden-правил; внешние модули отбрасываются.
+				if isStdlib(imp) {
+					edges = append(edges, Edge{Importer: pkg.ImportPath, Importee: imp, Test: test, Stdlib: true})
+				}
 			}
 		}
 		add(pkg.Imports, false)
@@ -194,4 +219,14 @@ func ParseGoList(r io.Reader) ([]Edge, error) {
 		add(pkg.XTestImports, true)
 	}
 	return edges, nil
+}
+
+// isStdlib — путь стандартной библиотеки: в первом сегменте нет точки
+// (внешние модули вида golang.org/x/... отбрасываются).
+func isStdlib(imp string) bool {
+	seg := imp
+	if i := strings.IndexByte(imp, '/'); i >= 0 {
+		seg = imp[:i]
+	}
+	return !strings.Contains(seg, ".")
 }
