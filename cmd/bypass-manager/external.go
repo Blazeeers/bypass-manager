@@ -72,19 +72,32 @@ func startExternal(ctx context.Context, dir, alias string, gen int64) (*external
 		}
 		s.state.TUN = true
 	}
-	// Единая оценка пути наблюдателя: цель 0 — путь SOCKS, цель 1 — путь TUN
-	// (при TUN). Без второй привязки — одиночный режим (проба не отправляется).
-	var tunProbe pathProbe
-	if node.TUN {
-		tunProbe = func(ctx context.Context) error { return node.ProbePath(ctx, "") }
+	// Единая оценка пути наблюдателя. Цель 0 — Probe через SOCKS. Цель 1 —
+	// Probe2 (вторая независимая цель, INC-0001-A) через SOCKS; без Probe2 —
+	// путь TUN (при TUN); без второй привязки — одиночный режим (проба не
+	// отправляется).
+	var secondProbe pathProbe
+	if node.Probe2 != "" {
+		secondProbe = func(ctx context.Context) error { return node.Probe2Path(ctx, addr) }
+	} else if node.TUN {
+		secondProbe = func(ctx context.Context) error { return node.ProbePath(ctx, "") }
 	}
-	// Критерий данных наблюдателя: поток данных не ожидается (наблюдатель
-	// измеряет цели, не телеметрию передачи) — простой допустим. Обнаружение
-	// остановки передачи (INC-0001-B) требует привязки телеметрии потока.
+	// Критерий данных: DataProbe — потоковая проба с детерминированным спросом
+	// (INC-0001-B): данные текут → DataOK, обрыв/пустой поток → DataStopped.
+	// Без DataProbe поток не ожидается — простой допустим (DataNoDemand).
+	var dataCrit func() pathquality.DataState
+	if node.DataProbe != "" {
+		dataCrit = func() pathquality.DataState {
+			if err := node.DataProbePath(context.Background(), addr); err != nil {
+				return pathquality.DataStopped
+			}
+			return pathquality.DataOK
+		}
+	}
 	s.path = newPathMonitor(
 		func(ctx context.Context) error { return node.ProbePath(ctx, addr) },
-		tunProbe,
-		func() pathquality.DataState { return pathquality.DataNoDemand },
+		secondProbe,
+		dataCrit,
 		pathquality.CurrentObserver,
 	)
 	s.state.Running = true
