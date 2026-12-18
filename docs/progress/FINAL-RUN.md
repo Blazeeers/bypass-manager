@@ -117,6 +117,14 @@ PARTIAL, NA. PASS требует реализации и выполнения п
   индекс (VerifyIndex) → сверка digest предоставленных манифестов с ManifestSHA записи
   (подмена отвергается) → каталог → решатель. Тесты: валидный план (зависимость a→b),
   подмена digest, отсутствующий манифест, недоверенный индекс, фильтр платформы.
+- Интерфейс выполнения (M04.4) + тестовый адаптер (M04.6, часть):
+  `internal/kernel/modules/adapter.go` — `LifecycleAdapter`: draining-шлюз и учёт
+  попыток (owner/generation/deadline/причина) вокруг вызовов `Module`/`OneShot`
+  (Start/Stop/Run/Cancel; Describe/Validate/Health/Reconcile — чтение без попытки;
+  Cancel допустим и в draining). `adapter_test.go` — управляемый тестовый модуль
+  (Module+OneShot) и тесты: start/stop, draining, отказ запуска (reason=failed),
+  one-shot run/cancel, не-one-shot, чтение. Замыкает «интерфейсы планирования
+  (PlanFromIndex) и выполнения (LifecycleAdapter)».
 - depguard: `internal/kernel/modules → contracts/modules/v1` допустимо (arch 122 ребра, 0 нарушений).
 - Осталось (M04.6, M05, M06): вертикальный пример CLI (тест-адаптер + реальная диагностика),
   изоляция/запуск по требованию/ресурсные лимиты, публичные API modules.*/updater.modules.* —
