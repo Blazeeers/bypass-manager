@@ -2,6 +2,8 @@ name: Process tests
 on:
   push:
     branches: [Go-migration]
+  pull_request:
+    branches: [Go-migration, main]
   workflow_dispatch:
 permissions:
   contents: read

@@ -1,7 +1,7 @@
 name: Windows Wintun live
 on:
   push:
-    branches: [feature/wintun-external]
+    branches: [feature/wintun-external, Go-migration]
   workflow_dispatch:
 permissions:
   contents: read

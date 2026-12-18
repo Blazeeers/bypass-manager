@@ -111,3 +111,7 @@ jobs:
       - name: Кросс-компиляция
         if: runner.os == 'Linux'
         run: GOOS=windows GOARCH=amd64 go build ./...
+      - name: Кросс-сборка linux/arm64
+        if: runner.os == 'Linux'
+        # Только сборка: рантайм движков ARM64 не поддерживается (component.Start отклоняет не-amd64).
+        run: GOOS=linux GOARCH=arm64 go build ./...

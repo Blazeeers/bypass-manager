@@ -34,8 +34,17 @@ func TestRejectUnknownBinary(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, file), []byte("not the pinned binary"), 0755); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Start(dir, "xray", nil); err == nil || !strings.Contains(err.Error(), "SHA-256") {
+	// Отрицательный тест SHA-256 не зависит от архитектуры хоста.
+	if _, err := startForArch("amd64", runtime.GOOS, dir, "xray", nil); err == nil || !strings.Contains(err.Error(), "SHA-256") {
 		t.Fatal(err)
+	}
+}
+
+func TestRejectUnsupportedArch(t *testing.T) {
+	// Проверка архитектуры — до файла/хеша: файл можно не создавать.
+	_, err := startForArch("arm64", runtime.GOOS, t.TempDir(), "xray", nil)
+	if err == nil || !strings.Contains(err.Error(), "unsupported") {
+		t.Fatalf("arm64: %v, хотим отказ по архитектуре/component", err)
 	}
 }
 func TestRejectInvalidNode(t *testing.T) {

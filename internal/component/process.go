@@ -29,11 +29,17 @@ type Child struct {
 }
 
 func Start(dir, engine string, config any) (*Child, error) {
-	if runtime.GOARCH != "amd64" || !filepath.IsAbs(dir) || (engine != "xray" && engine != "sing-box") {
+	return startForArch(runtime.GOARCH, runtime.GOOS, dir, engine, config)
+}
+
+// startForArch — внутренний запуск с явными goarch/goos (для детерминированных
+// тестов архитектуры и хеша на любом хосте). startBound остаётся платформенным.
+func startForArch(goarch, goos, dir, engine string, config any) (*Child, error) {
+	if goarch != "amd64" || !filepath.IsAbs(dir) || (engine != "xray" && engine != "sing-box") {
 		return nil, errors.New("unsupported component or directory")
 	}
 	file := engine
-	if runtime.GOOS == "windows" {
+	if goos == "windows" {
 		file += ".exe"
 	}
 	path := filepath.Join(dir, file)
@@ -65,7 +71,7 @@ func Start(dir, engine string, config any) (*Child, error) {
 	cmd.Dir = dir
 	// Never inherit proxy, optional config, or plugin settings from the parent.
 	cmd.Env = []string{}
-	if runtime.GOOS == "windows" {
+	if goos == "windows" {
 		for _, k := range []string{"SystemRoot", "WINDIR", "TEMP", "TMP"} {
 			cmd.Env = append(cmd.Env, k+"="+os.Getenv(k))
 		}
