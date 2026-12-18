@@ -180,6 +180,13 @@ func (j *Journal) Append(entry map[string]any) error {
 	if err := os.MkdirAll(filepath.Dir(j.path), 0o700); err != nil {
 		return err
 	}
+	// Разделитель строки до новой записи (J02): хвост без завершающего LF
+	// не склеивается со следующей записью. Невалидный хвост изолируется с
+	// сохранением исходных байтов отдельно; при ошибке запись не
+	// подтверждается.
+	if err := j.ensureSeparatorLocked(); err != nil {
+		return err
+	}
 	f, err := os.OpenFile(j.path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
@@ -192,6 +199,56 @@ func (j *Journal) Append(entry map[string]any) error {
 		return err
 	}
 	return closeErr
+}
+
+// ensureSeparatorLocked добавляет разделитель строк, если хвост журнала не
+// завершается переводом строки (вызывается под j.mu). Валидный хвост без LF
+// получает разделитель; невалидный хвост (обрыв JSON) — исходные байты
+// сохраняются отдельно (operations.jsonl.corrupt-*) и хвост изолируется
+// перезаписью; повреждение середины — явный отказ без изменения журнала.
+func (j *Journal) ensureSeparatorLocked() error {
+	data, err := os.ReadFile(j.path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if len(data) == 0 {
+		return nil
+	}
+	records, tailIsolated, perr := parseJournal(data)
+	if perr != nil {
+		// Повреждение середины: запись не подтверждается, журнал не меняется.
+		return perr
+	}
+	if data[len(data)-1] == '\n' {
+		// Хвост валиден и завершён разделителем.
+		return nil
+	}
+	if tailIsolated {
+		// Невалидный хвост: исходные байты сохраняются отдельно до
+		// восстановления (изоляция хвоста перезаписью).
+		backup := fmt.Sprintf("%s.corrupt-%d", j.path, time.Now().UnixNano())
+		if werr := os.WriteFile(backup, data, 0o600); werr != nil {
+			return werr
+		}
+		return j.rewriteLocked(records)
+	}
+	// Валидный хвост без LF: добавить разделитель.
+	f, err := os.OpenFile(j.path, os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write([]byte{'\n'}); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
 }
 
 // ReadLast читает последние n записей журнала (новые в конце файла).
@@ -308,27 +365,41 @@ func (j *Journal) Compact(retention time.Duration) (int, error) {
 	if removed == 0 && !tailIsolated {
 		return 0, nil
 	}
-	var buf []byte
+	var kept []map[string]any
 	for i, rec := range records {
 		if drop[i] {
 			continue
 		}
+		kept = append(kept, rec)
+	}
+	if err := j.rewriteLocked(kept); err != nil {
+		return 0, err
+	}
+	return removed, nil
+}
+
+// rewriteLocked атомарно перезаписывает журнал (временный файл,
+// синхронизация, rename): при сбое исходник сохраняется и журнал остаётся
+// прежним и читаемым. Вызывается под j.mu.
+func (j *Journal) rewriteLocked(records []map[string]any) error {
+	var buf []byte
+	for _, rec := range records {
 		line, err := json.Marshal(rec)
 		if err != nil {
-			return 0, err
+			return err
 		}
 		buf = append(buf, line...)
 		buf = append(buf, '\n')
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(j.path), "operations.jsonl.tmp-*")
 	if err != nil {
-		return 0, err
+		return err
 	}
 	tmpName := tmp.Name()
 	defer os.Remove(tmpName)
 	if _, err := tmp.Write(buf); err != nil {
 		tmp.Close()
-		return 0, err
+		return err
 	}
 	sync := tmp.Sync
 	if j.syncFn != nil {
@@ -336,19 +407,16 @@ func (j *Journal) Compact(retention time.Duration) (int, error) {
 	}
 	if err := sync(); err != nil {
 		tmp.Close()
-		return 0, err
+		return err
 	}
 	if err := tmp.Close(); err != nil {
-		return 0, err
+		return err
 	}
 	rename := os.Rename
 	if j.renameFn != nil {
 		rename = j.renameFn
 	}
-	if err := rename(tmpName, j.path); err != nil {
-		return 0, err
-	}
-	return removed, nil
+	return rename(tmpName, j.path)
 }
 
 // parseJournal разбирает JSONL целиком для перезаписи (Compact): оборванный
