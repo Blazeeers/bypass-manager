@@ -8,7 +8,9 @@ import (
 
 	"github.com/Blazeeers/bypass-manager/internal/client"
 	"github.com/Blazeeers/bypass-manager/internal/daemon"
+	"github.com/Blazeeers/bypass-manager/internal/kernel/operations"
 	"github.com/Blazeeers/bypass-manager/internal/protocol"
+	"github.com/Blazeeers/bypass-manager/internal/storage"
 )
 
 func TestDaemonEventChannel(t *testing.T) {
@@ -250,6 +252,75 @@ func TestAuditEventsE04(t *testing.T) {
 	srv2.Bus().Publish("e04.after", nil)
 	if ev := awaitEvent(t, es); ev["topic"] != "e04.after" {
 		t.Errorf("событие = %v, хотим e04.after", ev)
+	}
+}
+
+// TestAuditEventsE04Crash — E04 аварийное завершение: запись (намерение
+// pending + starting) до публикации события, затем обрыв процесса. Загрузка
+// того же каталога: ID операции в журнале (итог не зафиксирован), состояние
+// recovery (сверка старта), повторного эффекта нет (повтор не переигрывает).
+func TestAuditEventsE04Crash(t *testing.T) {
+	srv, dir := startServer(t)
+	// Запись: намерение pending + starting (до публикации события).
+	params := map[string]any{"operation_id": "e04-crash", "expected_config_rev": json.Number("0")}
+	j := storage.NewJournal(dir)
+	if err := j.Append(map[string]any{
+		"operation_id": "e04-crash", "method": "connection.start",
+		"status": "pending", "digest": operations.Fingerprint(params),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.Store().Save(func(st *storage.State) {
+		st.Data["connection"] = map[string]any{
+			"status": "starting", "generation": 1, "observation": "pending",
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Аварийное завершение до публикации: событие не опубликовано.
+	srv.Stop()
+	// Загрузка того же каталога.
+	srv2, err := daemon.NewServer(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := srv2.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(srv2.Stop)
+	c2 := dial(t, dir)
+	if _, e := c2.Hello("e04c", "1", protocol.ChannelCommands, c2.Token(dir)); e != nil {
+		t.Fatal(e)
+	}
+	// Состояние: recovery (сверка старта), не running — эффект не переисполнен.
+	snap, e := c2.Call("state.get", nil)
+	if e != nil {
+		t.Fatal(e)
+	}
+	data, _ := snap["data"].(map[string]any)
+	conn, _ := data["connection"].(map[string]any)
+	if conn["status"] != "recovery" {
+		t.Errorf("состояние = %v, хотим recovery", conn)
+	}
+	if conn["observation"] != "startup_reconcile" {
+		t.Errorf("observation = %v, хотим startup_reconcile", conn["observation"])
+	}
+	// ID операции: в журнале, итог не зафиксирован (pending).
+	rec, err := j.FindOperation("e04-crash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec == nil {
+		t.Fatal("ID операции не найден в журнале")
+	}
+	if st, _ := rec["status"].(string); st != "pending" {
+		t.Errorf("status = %q, хотим pending (итог не зафиксирован)", st)
+	}
+	// Повторного эффекта нет: повтор с тем же ID и параметрами — сверка
+	// (OUTCOME_UNKNOWN), а не новое исполнение.
+	_, e = c2.Call("connection.start", params)
+	if e == nil || e.Kind != protocol.KindOutcomeUnknown {
+		t.Errorf("повтор = %v, хотим OUTCOME_UNKNOWN (сверка, без повторного эффекта)", e)
 	}
 }
 
