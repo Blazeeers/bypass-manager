@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Blazeeers/bypass-manager/internal/client"
+	"github.com/Blazeeers/bypass-manager/internal/daemon"
 	"github.com/Blazeeers/bypass-manager/internal/protocol"
 )
 
@@ -63,6 +64,235 @@ func TestDaemonEventResync(t *testing.T) {
 		es.Close()
 		t.Fatal("ожидался отказ RESYNC_REQUIRED")
 	}
+}
+
+// awaitEvent — следующее событие с тайм-аутом.
+func awaitEvent(t *testing.T, es *client.EventStream) map[string]any {
+	t.Helper()
+	select {
+	case ev, ok := <-es.Events():
+		if !ok {
+			t.Fatal("канал событий закрыт")
+		}
+		return ev
+	case <-time.After(3 * time.Second):
+		t.Fatal("тайм-аут ожидания события")
+		return nil
+	}
+}
+
+// TestAuditEventsE01 — E01: изменение между снимком и подпиской (догонка по
+// курсору снимка), повтор события (переподписка с тем же курсором) и старое
+// поколение (устаревший instance_id) — RESYNC_REQUIRED.
+func TestAuditEventsE01(t *testing.T) {
+	srv, dir := startServer(t)
+	c := dial(t, dir)
+	if _, e := c.Hello("e01", "1", protocol.ChannelCommands, c.Token(dir)); e != nil {
+		t.Fatal(e)
+	}
+	snap, cerr := c.Call("state.get", nil)
+	if cerr != nil {
+		t.Fatal(cerr)
+	}
+	cur, _ := snap["event_seq"].(json.Number)
+	base, err := cur.Int64()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Изменение между снимком и подпиской.
+	srv.Bus().Publish("e01.change", nil)
+	es, e := client.ResumeEvents(dir, srv.InstanceID(), base)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer es.Close()
+	if ev := awaitEvent(t, es); ev["topic"] != "e01.change" {
+		t.Errorf("догонка = %v, хотим e01.change", ev)
+	}
+	// Повтор события: переподписка с тем же курсором — то же событие.
+	es2, e := client.ResumeEvents(dir, srv.InstanceID(), base)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer es2.Close()
+	if ev := awaitEvent(t, es2); ev["topic"] != "e01.change" {
+		t.Errorf("повтор = %v, хотим e01.change", ev)
+	}
+	// Старое поколение: устаревший instance_id — RESYNC_REQUIRED.
+	_, e = client.ResumeEvents(dir, "stale-instance", base)
+	if e == nil {
+		t.Fatal("устаревший instance принят")
+	}
+	var perr *protocol.Error
+	if !errors.As(e, &perr) || perr.Kind != protocol.KindResyncRequired {
+		t.Errorf("устаревший instance = %v, хотим RESYNC_REQUIRED", e)
+	}
+}
+
+// TestAuditEventsE02 — E02: быстрый клиент получает поток без потерь; Stop
+// завершается, не ожидая подписчика (активная подписка не блокирует остановку).
+func TestAuditEventsE02(t *testing.T) {
+	srv, dir := startServer(t)
+	fast, e := client.DialEvents(dir, 0)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer fast.Close()
+	const n = 50
+	for i := 0; i < n; i++ {
+		srv.Bus().Publish("e02.progress", i)
+	}
+	seen := 0
+	deadline := time.After(3 * time.Second)
+	for seen < n {
+		select {
+		case _, ok := <-fast.Events():
+			if !ok {
+				t.Fatalf("канал закрыт на %d/%d", seen, n)
+			}
+			seen++
+		case <-deadline:
+			t.Fatalf("быстрый клиент получил %d/%d", seen, n)
+		}
+	}
+	// Stop не ждёт подписчика.
+	done := make(chan struct{})
+	go func() { srv.Stop(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Stop ждёт подписчика")
+	}
+}
+
+// TestAuditEventsE03 — E03: догонка на границе 256/257 (после курсора ровно
+// MaxEventQueue событий — ок, на одно больше — RESYNC_REQUIRED), вытеснение
+// истории (после MaxEventBuffer старый курсор — RESYNC_REQUIRED) и перезапуск
+// демона (старый instance_id — RESYNC_REQUIRED).
+func TestAuditEventsE03(t *testing.T) {
+	srv, dir := startServer(t)
+	id := srv.InstanceID()
+	// Граница 256/257: буфер 1024 — 257 событий помещаются.
+	for i := 0; i < protocol.MaxEventQueue+1; i++ {
+		srv.Bus().Publish("e03.b", i)
+	}
+	// afterSeq=1: после курсора ровно 256 событий — догонка разрешена.
+	es, e := client.ResumeEvents(dir, id, 1)
+	if e != nil {
+		t.Fatalf("догонка 256: %v", e)
+	}
+	es.Close()
+	// afterSeq=0: 257 событий — RESYNC_REQUIRED.
+	if _, e := client.ResumeEvents(dir, id, 0); e == nil {
+		t.Fatal("догонка 257 принята, хотим RESYNC_REQUIRED")
+	}
+	// Вытеснение истории: буфер переполнен, старый курсор — RESYNC_REQUIRED.
+	for i := 0; i < protocol.MaxEventBuffer; i++ {
+		srv.Bus().Publish("e03.fill", i)
+	}
+	if _, e := client.ResumeEvents(dir, id, 0); e == nil {
+		t.Fatal("старый курсор после вытеснения принят, хотим RESYNC_REQUIRED")
+	}
+	// Перезапуск демона: старый instance_id — RESYNC_REQUIRED.
+	srv.Stop()
+	srv2, err := daemon.NewServer(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := srv2.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(srv2.Stop)
+	if _, e := client.ResumeEvents(dir, id, 0); e == nil {
+		t.Fatal("старый instance после перезапуска принят, хотим RESYNC_REQUIRED")
+	}
+}
+
+// TestAuditEventsE04 — E04: состояние — источник истины для сверки. После
+// перезапуска (события до перезапуска не доставлены) клиент сверяется по
+// state.get (курсор event_seq) и возобновляет поток с актуального instance_id.
+func TestAuditEventsE04(t *testing.T) {
+	srv, dir := startServer(t)
+	// Состояние сохранено, событие опубликовано (доставка — после сохранения).
+	srv.Bus().Publish("e04.before", nil)
+	srv.Stop()
+	srv2, err := daemon.NewServer(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := srv2.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(srv2.Stop)
+	// Сверка по состоянию: курсор из state.get, актуальный instance_id.
+	c := dial(t, dir)
+	if _, e := c.Hello("e04", "1", protocol.ChannelCommands, c.Token(dir)); e != nil {
+		t.Fatal(e)
+	}
+	snap, cerr := c.Call("state.get", nil)
+	if cerr != nil {
+		t.Fatal(cerr)
+	}
+	if snap["instance_id"] != srv2.InstanceID() {
+		t.Fatalf("instance_id = %v, хотим %v", snap["instance_id"], srv2.InstanceID())
+	}
+	cur, _ := snap["event_seq"].(json.Number)
+	base, err := cur.Int64()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Возобновление с актуального курсора: новое событие доставляется.
+	es, e := client.ResumeEvents(dir, srv2.InstanceID(), base)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer es.Close()
+	srv2.Bus().Publish("e04.after", nil)
+	if ev := awaitEvent(t, es); ev["topic"] != "e04.after" {
+		t.Errorf("событие = %v, хотим e04.after", ev)
+	}
+}
+
+// TestAuditEventsStopLatencyUnderLoad — задержка Stop под событийной нагрузкой
+// (серия циклов: старт → поток событий → Stop), перцентили замера.
+func TestAuditEventsStopLatencyUnderLoad(t *testing.T) {
+	const cycles = 8
+	samples := make([]time.Duration, 0, cycles)
+	for i := 0; i < cycles; i++ {
+		dir := t.TempDir()
+		srv, err := daemon.NewServer(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv.SetWorkerSpawn(fakeSpawn)
+		if err := srv.Start(); err != nil {
+			t.Fatal(err)
+		}
+		es, e := client.DialEvents(dir, 0)
+		if e != nil {
+			t.Fatal(e)
+		}
+		for j := 0; j < 100; j++ {
+			srv.Bus().Publish("load.progress", j)
+		}
+		// Небольшая нагрузка на чтение, затем Stop без ожидания подписчика.
+		go func() {
+			for range es.Events() {
+			}
+		}()
+		start := time.Now()
+		srv.Stop()
+		samples = append(samples, time.Since(start))
+		es.Close()
+	}
+	sorted := append([]time.Duration(nil), samples...)
+	for a := 1; a < len(sorted); a++ {
+		for b := a; b > 0 && sorted[b] < sorted[b-1]; b-- {
+			sorted[b], sorted[b-1] = sorted[b-1], sorted[b]
+		}
+	}
+	pick := func(q float64) time.Duration { return sorted[int(q*float64(len(sorted)-1))] }
+	t.Logf("Stop под событийной нагрузкой ×%d: p50=%v p95=%v p99=%v", cycles, pick(0.5), pick(0.95), pick(0.99))
 }
 
 func TestResumeFromSnapshot(t *testing.T) {
