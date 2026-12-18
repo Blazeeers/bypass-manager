@@ -121,8 +121,9 @@ PARTIAL, NA. PASS требует реализации и выполнения п
 
 ## M16 · Аварийные испытания на стендах — BLOCKED (сценарии подготовлены)
 
-Нет целевых ВМ (Linux amd64 с постоянным диском, Windows amd64 с интерактивным UAC, Omarchy)
-и бинарников движков. Готовые сценарии и команды:
+Нет целевых ВМ (Linux amd64 с постоянным диском, Windows amd64 с интерактивным UAC, Omarchy).
+Бинарники движков скачаны и сверены (см. «Бинарники движков» ниже) — блокер «нет бинарников»
+снят; для живых сетевых испытаний по-прежнему нужна ВМ со снимком. Готовые сценарии и команды:
 
 - Wintun live (Windows ВМ): `pwsh -File tools/lab/live-wintun.ps1` (workflow wintun-live.yml).
 - Omarchy: `bash tools/lab/omarchy.sh selftest` (стенд владельца).
@@ -158,6 +159,21 @@ PARTIAL, NA. PASS требует реализации и выполнения п
   NEXT не переписывались (содержание предыдущих циклов сохранено; новый прогон — в FINAL-RUN).
 - Финальная проверка прогона: unit ./... ok, integration ok, devcheck arch/parity/inc A/B —
   см. вывод в журнале прогона (коммит FINAL-ACCEPTANCE).
+
+## Бинарники движков (скачаны в этом прогоне, вне Git)
+
+Скачаны штатным скриптом `tools/lab/get-components.ps1` (сверка SHA-256 архива) в `bin/`
+(каталог gitignore, вход сборки — в Git не входят):
+
+- `xray.exe` — Xray 26.11.9 (windows/amd64), SHA-256 `1ca7a2cf…CC3185` = карта `digests`
+  (`internal/component/process.go`) — `component.Start` примет.
+- `sing-box.exe` — sing-box 1.14.9 (windows/amd64), SHA-256 `3b05bed4…FF9B2C` = карта `digests`.
+- `wintun.dll` — уже был в `bin/`, подпись Authenticode Valid (WireGuard LLC).
+
+Проверка исполняемости: `xray version` / `sing-box version` — версии совпадают со скриптом.
+Интеграция с упаковкой: реальный комплект `desktop-windows` собран (`pack -kit desktop-windows`,
+58 MB, xray.exe в составе). Живые сетевые испытания (SOCKS-путь, H01–H03, активное соединение)
+по-прежнему требуют ВМ со снимком и реального узла — план ограничивает сетевые изменения ВМ.
 
 ## Следующее действие
 

@@ -78,8 +78,14 @@
   ],
   "blocked": [
     "M16: целевые ВМ (linux-amd64, windows-amd64 UAC, omarchy) отсутствуют",
-    "живые движки xray/sing-box: бинарники на хосте отсутствуют",
+    "живые сетевые испытания (SOCKS-путь, H01-H03, активное соединение): бинарники есть, но нужен ВМ со снимком и реальный узел",
     "-race: нет gcc/cgo на Windows-хосте (за Linux CI)"
   ],
+  "binaries": {
+    "note": "скачаны в bin/ (gitignore, вне Git), сверены с картой digests",
+    "xray": {"version": "26.11.9", "sha256": "1ca7a2cf61ba2c5d20b21a80d405b57933939751081cb289f07bd8ddf7cc3185", "digest_match": true},
+    "sing-box": {"version": "1.14.9", "sha256": "3b05bed4dcbfcaf2cea3de786486d8bcc0354582b104a31db67c3a7c27ff9b2c", "digest_match": true},
+    "wintun": {"note": "уже был в bin/, подпись Valid (WireGuard LLC)"}
+  },
   "next_action": "закрыто: M00-M03, M15, M17 (доступная часть), M18; осталось: живые стенды (M16), M04-M06 (отдельная работа), -race (Linux CI)"
 }
