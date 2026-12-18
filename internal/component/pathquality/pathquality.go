@@ -48,15 +48,41 @@ type Probe func(ctx context.Context, target string) error
 // HEAD успешен, но ожидаемые данные перестали поступать).
 type DataCriterion func() bool
 
+// DataState — трёхзначный критерий потока данных (INC-0001-B): отсутствие
+// спроса, отсутствие телеметрии и остановка ожидаемой передачи различаются.
+type DataState int
+
+const (
+	// DataUnknown — телеметрии нет: качество передачи неизвестно (не
+	// подтверждение и не отказ; отсутствие измерений показывается как unknown).
+	DataUnknown DataState = iota
+	// DataOK — данные поступают.
+	DataOK
+	// DataStopped — ожидаемая передача остановлена при подтверждённом спросе.
+	DataStopped
+	// DataNoDemand — спроса нет: простой допустим, не отказ.
+	DataNoDemand
+)
+
+// DataCriterionTri — трёхзначный критерий потока данных (предпочитается
+// DataCriterion, когда задан).
+type DataCriterionTri func() DataState
+
 // Evaluator — оценка пути по двум целям с перепроверкой и критерием данных.
 // Часы внедряются (testkit.FakeClock); пробы и критерий — внедряемые.
+//
+// Метки времени разделены: свежесть сигнала (suspectSince, faultAt) и
+// задержка обнаружения (confirmedAt−faultAt). Ориентир 60 с сравнивается
+// с задержкой обнаружения, а не со свежестью подтверждения.
 type Evaluator struct {
 	mu           sync.Mutex
 	probes       [2]Probe
 	dataOK       DataCriterion
+	dataTri      DataCriterionTri
 	state        State
-	suspectSince time.Time
-	degradedAt   time.Time
+	suspectSince time.Time // первое наблюдение отказа (любая цель)
+	faultAt      time.Time // первое наблюдение отказа обеих целей
+	confirmedAt  time.Time // время подтверждения отказа (Recheck)
 }
 
 // New — оценщик с двумя целями, пробой и критерием данных.
@@ -73,6 +99,31 @@ func (e *Evaluator) SetProbe(i int, p Probe) {
 	}
 }
 
+// SetDataCriterionTri задаёт трёхзначный критерий потока данных (предпочитается
+// DataCriterion): отсутствие спроса, отсутствие телеметрии и остановка
+// ожидаемой передачи различаются (INC-0001-B).
+func (e *Evaluator) SetDataCriterionTri(f DataCriterionTri) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.dataTri = f
+}
+
+// dataState — текущий критерий данных: трёхзначный (если задан), иначе
+// булев DataCriterion; критерий не задан — телеметрии нет (DataUnknown,
+// не успех). Вызывается под mu.
+func (e *Evaluator) dataState() DataState {
+	if e.dataTri != nil {
+		return e.dataTri()
+	}
+	if e.dataOK != nil {
+		if e.dataOK() {
+			return DataOK
+		}
+		return DataStopped
+	}
+	return DataUnknown
+}
+
 // State — текущее состояние качества пути.
 func (e *Evaluator) State() State {
 	e.mu.Lock()
@@ -87,11 +138,17 @@ func (e *Evaluator) Tick(ctx context.Context, now time.Time) State {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	ok0, ok1 := e.probeOK(ctx, 0), e.probeOK(ctx, 1)
-	data := e.dataOK == nil || e.dataOK()
+	// Критерий данных: спрос/телеметрия/передача. Простой (DataNoDemand) допустим;
+	// отсутствие телеметрии (DataUnknown) и остановка передачи (DataStopped)
+	// не подтверждают verified (критерий данных не подтверждён → suspect).
+	ds := e.dataState()
+	data := ds == DataOK || ds == DataNoDemand
 	switch {
 	case ok0 && ok1 && data:
 		e.state = StateVerified
 		e.suspectSince = time.Time{}
+		e.faultAt = time.Time{}
+		e.confirmedAt = time.Time{}
 	case ok0 || ok1:
 		// Одна цель доступна — suspect (общий отказ не доказан), пока
 		// критерий данных не подтверждён или вторая цель не ответит.
@@ -101,10 +158,14 @@ func (e *Evaluator) Tick(ctx context.Context, now time.Time) State {
 		}
 	default:
 		// Обе цели молчат: suspect с момента первого отказа; подтверждение —
-		// перепроверкой (Recheck), не одним наблюдением.
+		// перепроверкой (Recheck), не одним наблюдением. faultAt — момент
+		// первого наблюдения отказа обеих целей (отсчёт задержки обнаружения).
 		e.state = StateSuspect
 		if e.suspectSince.IsZero() {
 			e.suspectSince = now
+		}
+		if e.faultAt.IsZero() {
+			e.faultAt = now
 		}
 	}
 	return e.state
@@ -128,38 +189,55 @@ func (e *Evaluator) Recheck(ctx context.Context, now time.Time) State {
 		return e.state
 	}
 	ok0, ok1 := e.probeOK(ctx, 0), e.probeOK(ctx, 1)
-	data := e.dataOK == nil || e.dataOK()
+	ds := e.dataState()
+	data := ds == DataOK || ds == DataNoDemand
 	switch {
 	case ok0 && ok1 && data:
 		e.state = StateVerified
 		e.suspectSince = time.Time{}
+		e.faultAt = time.Time{}
+		e.confirmedAt = time.Time{}
 	case ok0 || ok1:
 		e.state = StateSuspect // одна цель жива — общий отказ не доказан
 	default:
 		e.state = StateUnavailable // обе молчат — отказ подтверждён перепроверкой
-		e.degradedAt = now
+		e.confirmedAt = now
 	}
 	return e.state
 }
 
-// DegradedConfirmed — подтверждён ли отказ и с какого момента (для ориентира
-// пути до 60 с): now - degradedAt <= benchmark.
+// DegradedConfirmed — соблюдён ли ориентир подтверждения отказа (до 60 с):
+// задержка обнаружения confirmedAt−faultAt <= benchmark. Свежесть подтверждения
+// (now−confirmedAt) не смешивается с задержкой обнаружения.
 func (e *Evaluator) DegradedConfirmed(now time.Time, benchmark time.Duration) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.state == StateUnavailable && !e.degradedAt.IsZero() && now.Sub(e.degradedAt) <= benchmark
+	if e.state != StateUnavailable || e.confirmedAt.IsZero() || e.faultAt.IsZero() {
+		return false
+	}
+	return e.confirmedAt.Sub(e.faultAt) <= benchmark
+}
+
+// FaultTimestamps — метки времени стенда: первое наблюдение отказа обеих
+// целей, первое наблюдение suspect и время подтверждения (задержка
+// обнаружения = confirmedAt−faultAt).
+func (e *Evaluator) FaultTimestamps() (faultAt, firstSuspectAt, confirmedAt time.Time) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.faultAt, e.suspectSince, e.confirmedAt
 }
 
 // RecoveredByData — восстановление подтверждено данными: путь verified и
 // критерий данных подтверждён (вариант B: suspect сохраняется, пока данные
-// не поступают, даже при успешном HEAD).
+// не поступают, даже при успешном HEAD). Простой (DataNoDemand) подтверждает.
 func (e *Evaluator) RecoveredByData() bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.state != StateVerified {
 		return false
 	}
-	return e.dataOK == nil || e.dataOK()
+	ds := e.dataState()
+	return ds == DataOK || ds == DataNoDemand
 }
 
 // SuspectDuration — как долго путь в suspect (для сравнения наблюдателей).
