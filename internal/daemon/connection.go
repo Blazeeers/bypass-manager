@@ -9,6 +9,7 @@ import (
 
 	"github.com/Blazeeers/bypass-manager/internal/kernel/jobs"
 	"github.com/Blazeeers/bypass-manager/internal/kernel/operations"
+	"github.com/Blazeeers/bypass-manager/internal/kernel/session"
 	"github.com/Blazeeers/bypass-manager/internal/protocol"
 	"github.com/Blazeeers/bypass-manager/internal/storage"
 	"github.com/Blazeeers/bypass-manager/internal/supervisor"
@@ -41,16 +42,17 @@ func (s *Server) supervisorReady() bool {
 	return s.supervisor != nil && s.supervisor.State() == supervisor.StateRunning
 }
 
-// Стабильные безопасные коды причин отказа запуска/перезапуска worker'а.
+// Стабильные безопасные коды причин отказа запуска/перезапуска worker'а —
+// единый источник: чистое ядро (internal/kernel/session); алиасы сохранены.
 const (
-	ReasonWorkerRestartFailed   = "WORKER_RESTART_FAILED"
-	ReasonWorkerReadyTimeout    = "WORKER_READY_TIMEOUT"
-	ReasonWorkerExitBeforeReady = "WORKER_EXIT_BEFORE_READY"
-	ReasonWorkerStartCancelled  = "WORKER_START_CANCELLED"
-	ReasonPanicDisabled         = "PANIC_DISABLED"
-	ReasonExecutorStartFailed   = "EXECUTOR_START_FAILED"
-	ReasonExecutorStopFailed    = "EXECUTOR_STOP_FAILED"
-	ReasonUnknown               = "UNKNOWN"
+	ReasonWorkerRestartFailed   = session.ReasonWorkerRestartFailed
+	ReasonWorkerReadyTimeout    = session.ReasonWorkerReadyTimeout
+	ReasonWorkerExitBeforeReady = session.ReasonWorkerExitBeforeReady
+	ReasonWorkerStartCancelled  = session.ReasonWorkerStartCancelled
+	ReasonPanicDisabled         = session.ReasonPanicDisabled
+	ReasonExecutorStartFailed   = session.ReasonExecutorStartFailed
+	ReasonExecutorStopFailed    = session.ReasonExecutorStopFailed
+	ReasonUnknown               = session.ReasonUnknown
 )
 
 // sessionFailureMessage — человекочитаемый безопасный текст причины (без
@@ -75,20 +77,23 @@ func sessionFailureMessage(code string) string {
 
 // sessionFailureCode — единое преобразование отказа start/restart в код
 // причины: приоритет принятой отмены, затем типизированная причина надзора.
-// Текст системной ошибки не анализируется.
+// Текст системной ошибки не анализируется. Решение — чистая модель
+// (session.DecideStart): демон и модель используют один переход Start.
 func sessionFailureCode(ctx context.Context, s *Server, err error) string {
+	kind := session.ObsSpawnFailed
 	if s.sessionCancelled(ctx) {
-		return ReasonWorkerStartCancelled
+		kind = session.ObsCancelled
+	} else {
+		switch {
+		case errors.Is(err, supervisor.ErrReadyTimeout):
+			kind = session.ObsReadyTimeout
+		case errors.Is(err, supervisor.ErrExitedBeforeReady):
+			kind = session.ObsWorkerExit
+		case errors.Is(err, supervisor.ErrStopOldFailed):
+			kind = session.ObsStopOldFailed
+		}
 	}
-	switch {
-	case errors.Is(err, supervisor.ErrReadyTimeout):
-		return ReasonWorkerReadyTimeout
-	case errors.Is(err, supervisor.ErrExitedBeforeReady):
-		return ReasonWorkerExitBeforeReady
-	case errors.Is(err, supervisor.ErrStopOldFailed):
-		return ReasonExecutorStopFailed
-	}
-	return ReasonWorkerRestartFailed
+	return session.DecideStart(session.Snapshot{}, session.StartCommand{Kind: kind}, time.Time{}).Reason
 }
 
 // stopping — демон уже останавливается (stopCh закрыт).
@@ -113,13 +118,22 @@ func (s *Server) sessionCancelled(ctx context.Context) bool {
 	return s.supervisor != nil && s.supervisor.Halted()
 }
 
-// sessionCancelledOrdered — проверка отмены под владельцем состояния
-// (sessionMu): упорядочена с preemptSession (отмена под той же блокировкой).
-// Используется непосредственно перед публикацией running (ADR-022).
-func (s *Server) sessionCancelledOrdered(ctx context.Context) bool {
+// sessionFinalizeOrdered — атомарно под sessionMu (ADR-022): проверка
+// отмены и, если отмены нет, захват права фиксации результата. Упорядочена
+// с preemptSession под той же блокировкой: отмена до захвата видна
+// проверке (позднего running нет); после захвата отмена не выполняется —
+// Stop ждёт operationMu и фиксируется после результата. Mutex не удерживается
+// через медленный диск: запись running выполняется после освобождения.
+func (s *Server) sessionFinalizeOrdered(ctx context.Context) bool {
 	s.sessionMu.Lock()
 	defer s.sessionMu.Unlock()
-	return ctx != nil && ctx.Err() != nil
+	if ctx != nil && ctx.Err() != nil {
+		return true
+	}
+	if s.sessionCurrent != nil {
+		s.sessionCurrent.finalizing = true
+	}
+	return false
 }
 
 // failCancelledBeforeStart — отмена принятого Stop до записи намерения
@@ -365,19 +379,29 @@ func (s *Server) handleConnectionStart(params map[string]any) (map[string]any, *
 	if s.sessionCancelled(ctx) {
 		return nil, s.failCancelledBeforeStart(entry, id, "итог старта требует сверки")
 	}
-	// Намерение: starting с новым поколением сеанса.
-	if _, err := s.saveSessionStart(); err != nil {
+	// Намерение: starting с новым поколением сеанса. Поколение записывается
+	// в попытку: разрешённый дрейф ревизии Stop привязан к нему.
+	savedStart, err := s.saveSessionStart()
+	if err != nil {
 		return nil, protocol.InternalError("запись старта")
 	}
+	s.sessionRecordGeneration(connGeneration(savedStart))
 	// Подтверждение: единое преобразование start/restart; ошибка рестарта,
 	// тайм-аут Ready, отказ остановки старого процесса и отмена различаются
 	// кодами причины; сырой текст ошибки не попадает ни в ответ, ни в журнал.
 	if perr := s.confirmSessionAttempt(ctx, entry, id, before, "итог старта требует сверки"); perr != nil {
 		return nil, perr
 	}
-	// Публикация running упорядочена с отменой владельцем состояния (ADR-022).
-	if s.sessionCancelledOrdered(ctx) {
+	// Публикация running упорядочена с отменой владельцем состояния (ADR-022):
+	// атомарная проверка отмены и захват права фиксации под sessionMu.
+	if s.runningBarrier != nil {
+		s.runningBarrier(ctx, "pre-claim")
+	}
+	if s.sessionFinalizeOrdered(ctx) {
 		return nil, s.failSessionAttempt(ctx, entry, id, ReasonWorkerStartCancelled, "итог старта требует сверки")
+	}
+	if s.runningBarrier != nil {
+		s.runningBarrier(ctx, "post-claim")
 	}
 	running, err := s.saveSessionTransition(SessionRunning, ObsSupervisorWorker)
 	if err != nil {
@@ -421,7 +445,9 @@ func (s *Server) handleConnectionStop(params map[string]any) (map[string]any, *p
 	}
 	beforeRev := int64(before.Revision)
 	// Приоритет stop: отменить активный start/restart до ожидания operationMu.
-	preempted := s.preemptSession()
+	// Если Start уже захватил право фиксации, отмена не выполняется — Stop
+	// ждёт operationMu и завершается после результата (ADR-022).
+	preempted, preGen := s.preemptSession()
 	s.operationMu.Lock()
 	defer s.operationMu.Unlock()
 	if result, perr := s.checkPriorOperation(id, "connection.stop", digest); perr != nil {
@@ -437,8 +463,10 @@ func (s *Server) handleConnectionStop(params map[string]any) (map[string]any, *p
 		return nil, protocol.NewError(protocol.KindUpdateInProgress, "подготовлено обновление")
 	}
 	if int64(st.Revision) != expected {
-		// Только дрейф от отменённого нами старта (starting -> degraded).
-		drift := preempted && int64(st.Revision) == beforeRev+1 && int64(expected) == beforeRev
+		// Только дрейф от отменённой нами попытки того же поколения
+		// (starting -> degraded): привязка к ID попытки через поколение.
+		drift := preempted && int64(st.Revision) == beforeRev+1 &&
+			int64(expected) == beforeRev && int64(connGeneration(st)) == preGen
 		if !drift {
 			return nil, protocol.NewError(protocol.KindStaleRevision, staleRevisionMsg(expected, st.Revision))
 		}
@@ -555,18 +583,27 @@ func (s *Server) handleConnectionRestart(params map[string]any) (map[string]any,
 	if s.sessionCancelled(ctx) {
 		return nil, s.failCancelledBeforeStart(entry, id, "итог перезапуска требует сверки")
 	}
-	if _, err := s.saveSessionStart(); err != nil {
+	savedStart, err := s.saveSessionStart()
+	if err != nil {
 		return nil, protocol.InternalError("запись перезапуска")
 	}
+	s.sessionRecordGeneration(connGeneration(savedStart))
 	// Новая генерация: единое преобразование start/restart; ошибка рестарта,
 	// тайм-аут Ready, отказ остановки старого процесса и отмена различаются
 	// кодами причины; сырой текст ошибки не попадает ни в ответ, ни в журнал.
 	if perr := s.confirmSessionAttempt(ctx, entry, id, before, "итог перезапуска требует сверки"); perr != nil {
 		return nil, perr
 	}
-	// Публикация running упорядочена с отменой владельцем состояния (ADR-022).
-	if s.sessionCancelledOrdered(ctx) {
+	// Публикация running упорядочена с отменой владельцем состояния (ADR-022):
+	// атомарная проверка отмены и захват права фиксации под sessionMu.
+	if s.runningBarrier != nil {
+		s.runningBarrier(ctx, "pre-claim")
+	}
+	if s.sessionFinalizeOrdered(ctx) {
 		return nil, s.failSessionAttempt(ctx, entry, id, ReasonWorkerStartCancelled, "итог перезапуска требует сверки")
+	}
+	if s.runningBarrier != nil {
+		s.runningBarrier(ctx, "post-claim")
 	}
 	saved, err := s.saveSessionTransition(SessionRunning, ObsSupervisorWorker)
 	if err != nil {

@@ -1,12 +1,17 @@
 // Package session — чистая модель переходов состояния сеанса (PR 07,
-// ADR-022): состояния, таблица переходов, нормализация и модель исходов.
-// Пакет не выполняет I/O и не зависит от daemon/platform/transport/client:
-// только чистые данные и функции. Значения состояний/наблюдений совпадают
-// с контрактом поведения (contracts/behavior/session.json) и типами
-// протокола для видов ответа.
+// ADR-022): состояния, таблица переходов, нормализация, модель исходов и
+// единый чистый переход Start (команда/наблюдение → состояние, намерения
+// эффектов, код ответа). Пакет не выполняет I/O и не зависит от
+// daemon/platform/transport/client: только чистые данные и функции.
+// Значения состояний/наблюдений совпадают с контрактом поведения
+// (contracts/behavior/session.json) и типами протокола для видов ответа.
 package session
 
-import "github.com/Blazeeers/bypass-manager/internal/protocol"
+import (
+	"time"
+
+	"github.com/Blazeeers/bypass-manager/internal/protocol"
+)
 
 // Состояния сеанса.
 const (
@@ -90,4 +95,111 @@ func StartLostResponse() Outcome {
 // отказа; состояние — degraded.
 func StartPreEffect(reason string) Outcome {
 	return Outcome{Journal: "failed", State: Degraded, Reason: reason, Response: protocol.KindBusy}
+}
+
+// Стабильные безопасные коды причин отказа запуска/перезапуска (единый
+// источник: демон использует алиасы).
+const (
+	ReasonWorkerRestartFailed   = "WORKER_RESTART_FAILED"
+	ReasonWorkerReadyTimeout    = "WORKER_READY_TIMEOUT"
+	ReasonWorkerExitBeforeReady = "WORKER_EXIT_BEFORE_READY"
+	ReasonWorkerStartCancelled  = "WORKER_START_CANCELLED"
+	ReasonExecutorStartFailed   = "EXECUTOR_START_FAILED"
+	ReasonExecutorStopFailed    = "EXECUTOR_STOP_FAILED"
+	ReasonPanicDisabled         = "PANIC_DISABLED"
+	ReasonUnknown               = "UNKNOWN"
+)
+
+// Команды и наблюдения единого чистого перехода Start.
+const (
+	CmdStart         = "start"
+	CmdRestart       = "restart"
+	ObsWorkerReady   = "worker_ready"
+	ObsWorkerExit    = "worker_exit"
+	ObsReadyTimeout  = "ready_timeout"
+	ObsSpawnFailed   = "spawn_failed"
+	ObsStopOldFailed = "stop_old_failed"
+	ObsCancelled     = "cancelled"
+	ObsIntentFailed  = "intent_failed"
+	ObsOutcomeLost   = "outcome_lost"
+)
+
+// Намерения эффектов: упорядоченный список; исполняются адаптерами
+// (диск, сеть, процессы) вне чистой модели.
+const (
+	IntentSaveIntent   = "save_intent"
+	IntentSpawnWorker  = "spawn_worker"
+	IntentConfirmReady = "confirm_ready"
+	IntentSaveRunning  = "save_running"
+	IntentJournalDone  = "journal_completed"
+)
+
+// Snapshot — снимок состояния сеанса для чистого решения Start.
+type Snapshot struct {
+	State         string   // нормализованное состояние сеанса
+	Generation    int      // поколение сеанса попытки
+	ConfigMissing []string // недостающая конфигурация (пусто — конфигурация полна)
+}
+
+// StartCommand — команда или наблюдение перехода Start. ObsGen — поколение
+// наблюдения Ready: позднее Ready старого поколения игнорируется (S06).
+type StartCommand struct {
+	Kind   string
+	ObsGen int
+}
+
+// Decision — решение чистого перехода Start: новое состояние, упорядоченные
+// намерения эффектов, код ответа, причина отказа и статус журнала.
+type Decision struct {
+	State    string
+	Intents  []string
+	Response protocol.ErrorKind
+	Reason   string
+	Journal  string
+}
+
+// DecideStart — единый чистый переход Start для демона и модели: снимок,
+// команда или наблюдение и логическое время → новое состояние, упорядоченные
+// намерения эффектов и код ответа. Диск, сеть и процессы остаются в
+// адаптерах; функция не выполняет эффектов и не мутирует вход.
+func DecideStart(snap Snapshot, cmd StartCommand, now time.Time) Decision {
+	switch cmd.Kind {
+	case CmdStart, CmdRestart:
+		// Неполная конфигурация отклоняется до запуска (S02): без эффектов.
+		if len(snap.ConfigMissing) > 0 {
+			return Decision{Response: protocol.KindBusy}
+		}
+		return Decision{
+			State:   Starting,
+			Intents: []string{IntentSaveIntent, IntentSpawnWorker, IntentConfirmReady, IntentSaveRunning, IntentJournalDone},
+			Journal: "pending",
+		}
+	case ObsWorkerReady:
+		// Поздний Ready старого поколения игнорируется (S06).
+		if cmd.ObsGen < snap.Generation {
+			return Decision{}
+		}
+		return Decision{
+			State:   Running,
+			Intents: []string{IntentSaveRunning, IntentJournalDone},
+			Journal: "completed",
+		}
+	case ObsCancelled:
+		return Decision{State: Degraded, Journal: "failed", Reason: ReasonWorkerStartCancelled, Response: protocol.KindBusy}
+	case ObsReadyTimeout:
+		return Decision{State: Degraded, Journal: "failed", Reason: ReasonWorkerReadyTimeout, Response: protocol.KindBusy}
+	case ObsWorkerExit:
+		return Decision{State: Degraded, Journal: "failed", Reason: ReasonWorkerExitBeforeReady, Response: protocol.KindBusy}
+	case ObsSpawnFailed:
+		return Decision{State: Degraded, Journal: "failed", Reason: ReasonWorkerRestartFailed, Response: protocol.KindBusy}
+	case ObsStopOldFailed:
+		return Decision{State: Degraded, Journal: "failed", Reason: ReasonExecutorStopFailed, Response: protocol.KindBusy}
+	case ObsIntentFailed:
+		// Ошибка записи намерения исключает запуск (S07): без эффектов.
+		return Decision{Response: protocol.KindInternalError}
+	case ObsOutcomeLost:
+		// Потеря итоговой записи после эффекта (S08): итог не подтверждён.
+		return Decision{Journal: "pending", Response: protocol.KindOutcomeUnknown}
+	}
+	return Decision{}
 }

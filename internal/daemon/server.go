@@ -76,6 +76,9 @@ type Server struct {
 	// (приоритет Stop, panic.disable_all, connection.stop).
 	sessionMu      sync.Mutex
 	sessionCurrent *sessionOp
+	// runningBarrier — тестовый шов: барьер в точке принятия решения о
+	// публикации running (TestRecheckStop). Вызывается с именем фазы.
+	runningBarrier func(ctx context.Context, phase string)
 	// workerGen — счётчик наблюдённых Ready от запущенных надзором worker'ов
 	// (DS4-01: поколение готовности для подтверждения сеанса).
 	workerGen atomic.Int64
@@ -138,6 +141,14 @@ func (s *Server) appendJournal(entry map[string]any) error {
 // sessionOp — отменяемый контекст текущей операции start/restart.
 type sessionOp struct {
 	cancel context.CancelFunc
+	// finalizing — Start захватил право фиксации результата (атомарная
+	// проверка отмены и захват под sessionMu, ADR-022). Отмена после
+	// захвата не выполняется: Stop ждёт operationMu и фиксируется после
+	// результата.
+	finalizing bool
+	// generation — поколение сеанса попытки starting (записывается после
+	// saveSessionStart); привязывает разрешённый дрейф ревизии к попытке.
+	generation int64
 }
 
 // beginSessionOp — начать отменяемую операцию сеанса; cleanup отменяет
@@ -168,17 +179,36 @@ func (s *Server) beginSessionOp() (context.Context, func()) {
 }
 
 // preemptSession — неблокирующе отменить активную операцию start/restart;
-// возвращает, была ли активная операция. Отмена выполняется под sessionMu:
-// упорядочена с проверкой отмены перед публикацией running
-// (sessionCancelledOrdered) — ADR-022.
-func (s *Server) preemptSession() bool {
+// возвращает, была ли отмена выполнена, и поколение сеанса отменённой
+// попытки. Отмена выполняется под sessionMu: упорядочена с проверкой отмены
+// и захватом права фиксации (sessionFinalizeOrdered) под той же блокировкой
+// — ADR-022. Если Start уже захватил право фиксации (finalizing), отмена
+// не выполняется: результат необратимо фиксируется, а Stop ждёт operationMu
+// и завершается после согласованной границы.
+func (s *Server) preemptSession() (bool, int64) {
 	s.sessionMu.Lock()
 	op := s.sessionCurrent
+	cancelled := op != nil && !op.finalizing
+	var gen int64
 	if op != nil {
-		op.cancel()
+		gen = op.generation
+		if cancelled {
+			op.cancel()
+		}
 	}
 	s.sessionMu.Unlock()
-	return op != nil
+	return cancelled, gen
+}
+
+// sessionRecordGeneration записывает поколение сеанса попытки starting в
+// активную операцию (под sessionMu): разрешённый дрейф ревизии Stop
+// привязывается к поколению отменённой попытки.
+func (s *Server) sessionRecordGeneration(gen int) {
+	s.sessionMu.Lock()
+	if s.sessionCurrent != nil {
+		s.sessionCurrent.generation = int64(gen)
+	}
+	s.sessionMu.Unlock()
 }
 
 // PlatformResource — наблюдаемое состояние ресурса ОС (без импорта platform в daemon).
