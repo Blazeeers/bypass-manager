@@ -74,13 +74,15 @@ JSON. Источник истины — [contracts/ipc/v1/](../contracts/ipc/v1/
 | connection | connection.nodes, connection.select, connection.start, connection.stop, connection.restart | управление соединением |
 | checks | checks.run | проверки (долгая задача) |
 | panic | panic.disable_all, panic.resume | аварийная остановка и явное возобновление |
+| transfer | transfer.analyze, transfer.export, transfer.import, transfer.restore | перенос профиля: анализ, экспорт/импорт, восстановление резерва |
+| catalog | catalog.update | фоновое обновление каталога узлов из локального файла |
 | system | system.elevated | elevated-операция через помощника (W2; Windows — UAC-делегирование) |
 | updater | updater.hello, updater.status, updater.check, updater.install, updater.rollback, updater.policy.get, updater.policy.set | самостоятельный обновлятор |
 
 Возможности (capabilities): `state.read`, `events`, `jobs`, `settings`,
 `profiles`, `connection.read`, `connection.select`, `connection.control`,
-`checks`, `panic`, `update`. Метод разрешается объявлять только после проверки
-его поведения на ОС (готовность платформ — карточки H).
+`checks`, `panic`, `update`, `transfer`, `catalog`. Метод разрешается объявлять
+только после проверки его поведения на ОС (готовность платформ — карточки H).
 
 ## Коды ошибок
 
@@ -120,12 +122,12 @@ JSON. Источник истины — [contracts/ipc/v1/](../contracts/ipc/v1/
 | Лучший сервер пробой | checks.run → connection.select | checks, connection.select | probe → узел → выбор | задание | BUSY, OUTCOME_UNKNOWN | operations.get / jobs.cancel |
 | Применение профиля | profiles.apply | profiles | active_profile | профиль | INVALID_PARAMS, STALE_REVISION | повтор |
 | Создание/правка/удаление профиля | settings.patch (profiles) | settings | список профилей | профиль | OPERATION_CONFLICT, STALE_REVISION | повтор |
-| Экспорт/импорт настроек | transfer/fs (библиотека) | — | файл переноса | — | — | будущий API-путь |
+| Экспорт/импорт настроек | transfer.analyze / transfer.export / transfer.import / transfer.restore | transfer | файл переноса | — | VERIFY_FAILED, STALE_REVISION | повтор с тем же operation_id |
 | Health-проверка / проверка цели | checks.run | checks | job_id | задание | BUSY, OUTCOME_UNKNOWN | operations.get, jobs.cancel |
 | Аварийная остановка | panic.disable_all, panic.resume | panic | надзор остановлен / возобновлён | сессия | BUSY, OUTCOME_UNKNOWN | повтор безопасен; reason_code=PANIC_DISABLED до resume |
 | Проверка обновлений | updater.check | update | checked/version | — | VERIFY_FAILED | перенос по расписанию |
 | Обновление приложения | updater.install / updater.rollback | update | kit_dir, candidate_dir (install) / kit_dir (rollback) | замена бинарников комплекта | VERIFY_FAILED | фаза H: kit-адаптер (backup→switch→verify, откат при сбое); quiesce — демон и обновлятор остановлены до замены |
-| Системный прокси / автозапуск / TUN / zapret / Telegram | settings.patch (ключи конфигурации) / платформенный адаптер | settings / platform | изменение конфигурации | конфигурация | STALE_REVISION | повтор |
+| Системный прокси / автозапуск / TUN / zapret / Telegram | settings.patch (ключи конфигурации) / system.elevated (Windows) / платформенный адаптер | settings / platform | изменение конфигурации | конфигурация | STALE_REVISION, FEATURE_UNAVAILABLE | повтор |
 | Мастер онбординга | transfer wizard FSM (библиотека) | — | шаг мастера | — | — | будущий API-путь |
 
 Различия ОС: системный прокси, автозапуск, TUN и управление службой — платформенные адаптеры

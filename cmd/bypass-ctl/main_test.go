@@ -74,6 +74,23 @@ func TestUsageDocumentsExitCodes(t *testing.T) {
 	}
 }
 
+// TestUsageDocumentsAllCommands — все команды dispatch(run) присутствуют в
+// usageText (ловит drift справки при добавлении команды).
+func TestUsageDocumentsAllCommands(t *testing.T) {
+	commands := []string{
+		"version", "help", "status", "check", "jobs", "job", "cancel", "operation",
+		"state", "settings", "set", "profiles", "apply", "nodes", "select",
+		"start", "stop", "restart", "panic", "resume", "elevated", "events",
+		"catalog", "transfer-analyze", "transfer-export", "transfer-import",
+		"transfer-restore", "updater-status", "updater-check", "updater-policy",
+	}
+	for _, cmd := range commands {
+		if !strings.Contains(usageText, "  "+cmd+" ") && !strings.Contains(usageText, "  "+cmd+"\n") {
+			t.Errorf("команда %q отсутствует в usageText", cmd)
+		}
+	}
+}
+
 // TestCommandsArgValidation — новые команды (Q4-R06) проверяют аргументы
 // до обращения к демону.
 func TestCommandsArgValidation(t *testing.T) {

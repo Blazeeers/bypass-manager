@@ -32,6 +32,7 @@ const usageText = `bypass-ctl — клиент публичного API ядра
 
 Использование:
   bypass-ctl <команда> [флаги]
+  help                             эта справка (также -h, --help)
 
 Состояние и диагностика:
   version                          локальная сборка (без сети и профиля)
@@ -84,20 +85,25 @@ const usageText = `bypass-ctl — клиент публичного API ядра
   start -data-dir <каталог>        запуск сеанса: connection.start
     -expected-rev <n>              ожидаемая ревизия конфигурации (обязательно)
     -operation-id <id>             ключ операции (обязательно)
-    -timeout <предел>              по умолчанию 15s (ожидание worker'а)
+    -timeout <предел>              по умолчанию 120s (ожидание worker'а)
   stop -data-dir <каталог>         остановка сеанса: connection.stop
     -expected-rev <n>              ожидаемая ревизия конфигурации (обязательно)
     -operation-id <id>             ключ операции (обязательно)
+    -timeout <предел>              по умолчанию 120s
   restart -data-dir <каталог>      перезапуск сеанса: connection.restart
     -expected-rev <n>              ожидаемая ревизия конфигурации (обязательно)
     -operation-id <id>             ключ операции (обязательно)
-    -timeout <предел>              по умолчанию 15s (ожидание worker'а)
+    -timeout <предел>              по умолчанию 120s (ожидание worker'а)
   panic -data-dir <каталог>        аварийная остановка: panic.disable_all
     -operation-id <id>             ключ операции (обязательно)
-    -timeout <предел>              по умолчанию 15s
+    -timeout <предел>              по умолчанию 45s
   resume -data-dir <каталог>       возобновление после panic: panic.resume
     -operation-id <id>             ключ операции (обязательно)
     -timeout <предел>              по умолчанию 15s
+  elevated -data-dir <каталог>     elevated-операция: system.elevated
+    -operation <op>                tun_create|tun_remove|service_start|service_stop (обязательно)
+    -name <имя>                    имя TUN-адаптера или службы (обязательно)
+    -timeout <предел>              по умолчанию 120s (включая UAC-prompt)
   catalog -data-dir <каталог>      обновление каталога: catalog.update
     -source <путь>                 локальный JSON-файл {rev, nodes} (обязательно)
     -expected-rev <n>              ожидаемая ревизия конфигурации (обязательно)
@@ -107,29 +113,36 @@ const usageText = `bypass-ctl — клиент публичного API ядра
 Перенос профиля:
   transfer-analyze -data-dir <каталог>  разбор файла без записи: transfer.analyze
     -path <путь>                   файл переноса (обязательно)
+    -timeout <предел>              по умолчанию 10s
   transfer-export -data-dir <каталог>   экспорт: transfer.export
     -path <путь>                   файл назначения (обязательно)
     -expected-rev <n>              ожидаемая ревизия конфигурации (обязательно)
     -operation-id <id>             ключ операции (обязательно)
     -include-secrets               явный выбор владельца (секреты в экспорт)
+    -timeout <предел>              по умолчанию 10s
   transfer-import -data-dir <каталог>   импорт: transfer.import
     -path <путь>                   файл переноса (обязательно)
     -expected-rev <n>              ожидаемая ревизия конфигурации (обязательно)
     -operation-id <id>             ключ операции (обязательно)
     -sha256 <отпечаток>            отпечаток из анализа (необязательно;
                                    несовпадение — отказ до записи)
+    -timeout <предел>              по умолчанию 10s
   transfer-restore -data-dir <каталог>  восстановление: transfer.restore
     -import-id <id>                идентификатор импорта (обязательно)
     -expected-rev <n>              ожидаемая ревизия конфигурации (обязательно)
     -operation-id <id>             ключ операции (обязательно)
+    -timeout <предел>              по умолчанию 10s
 
 Обновление (отдельная служба, свой каталог данных):
   updater-status -data-dir <каталог>    состояние: updater.status
+    -timeout <предел>              по умолчанию 5s
   updater-check -data-dir <каталог>     проверка доступности: updater.check
     -operation-id <id>             ключ операции (необязательно)
+    -timeout <предел>              по умолчанию 15s
   updater-policy -data-dir <каталог>    политика: updater.policy.get
     -set                           записать политику: updater.policy.set
     -policy-file <путь>            JSON-объект политики из файла
+    -timeout <предел>              по умолчанию 5s
 
 Флаги большинства команд:
   -data-dir   каталог данных профиля (обязательно)

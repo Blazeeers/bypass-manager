@@ -6,9 +6,9 @@
 
 **Локальное ядро на Go для управления сетевыми профилями в Linux и Windows.** Оно запускается отдельным процессом. CLI и будущие интеграции Tray и Omarchy обращаются к нему через JSON-RPC 2.0. Версия API согласуется при подключении, поэтому клиент может проверить совместимость с запущенной сборкой.
 
-**Статус — разработка в `Go-migration`.** Демон управляет профилями и задачами, проверяет контрольный HTTP-путь и поддерживает обновление из подписанного локального комплекта. Для Xray и sing-box доступны локальный SOCKS5 и выборочная IPv4-маршрутизация через Windows TUN. [Настройка компонентов](docs/EXTERNAL.md). [Установка и откат](docs/INSTALL.md).
+**Статус — разработка в `Go-migration`.** Демон управляет профилями и задачами, проверяет контрольный HTTP-путь и поддерживает обновление из подписанного локального комплекта. Для Xray и sing-box доступны локальный SOCKS5 и выборочная IPv4-маршрутизация через Windows TUN. [Настройка компонентов](docs/EXTERNAL.md). [Установка и откат](docs/INSTALL.md). Матрица возможностей по ОС, архитектурам и режимам — [CAPABILITIES](docs/progress/CAPABILITIES.md).
 
-[Быстрый старт](#start) · [Архитектура](#architecture) · [API v1](docs/api.md) · [Матрица готовности](docs/progress/READINESS.md) · [Решение о передаче](docs/progress/CORE-ACCEPTANCE.md) · [Очередь работ](docs/progress/NEXT.md) · [План разработки](docs/GO-PLAN.md)
+[Быстрый старт](#start) · [Архитектура](#architecture) · [API v1](docs/api.md) · [Возможности по ОС](docs/progress/CAPABILITIES.md) · [Матрица готовности](docs/progress/READINESS.md) · [Решение о передаче](docs/progress/CORE-ACCEPTANCE.md) · [Очередь работ](docs/progress/NEXT.md) · [План разработки](docs/GO-PLAN.md)
 
 <a id="start"></a>
 ## Быстрый старт
@@ -71,8 +71,8 @@ flowchart TD
 | Программа | Назначение |
 |---|---|
 | `bypass-manager` | Запускает демон и управляет жизненным циклом диагностического worker. Роль `worker` предназначена для внутреннего запуска. |
-| `bypass-ctl` | Версия клиента (`version`), сведения о демоне (`status`), запуск проверок (`check`), чтение и отмена заданий (`jobs`, `job`, `cancel`), результат операции (`operation`). Коды выхода — в справке команды. |
-| `bypass-updater` | Запускает отдельный API через `bypass-updater serve -data-dir <профиль>`. Читает журнал и проверяет подпись локальных метаданных. Для проверки логики установки и возврата предусмотрен отдельный режим `-simulate`. Бинарники он не заменяет. |
+| `bypass-ctl` | Клиент API и диагностика: `version`, `status`, `state`, `settings`/`set`, `profiles`/`apply`, `nodes`/`select`, `start`/`stop`/`restart`, `panic`/`resume`, `elevated`, `events`, `catalog`, `transfer-*`, `updater-*`, `jobs`/`job`/`cancel`, `operation`. Полная справка и коды выхода — `bypass-ctl help`. |
+| `bypass-updater` | Два режима: (1) `serve -data-dir <профиль>` и `-simulate` — отдельный API/проверка логики и журнала без замены бинарников; (2) реальная установка/откат без `-simulate` — `install -data-dir ... -install-id ... -version ... -kit-dir ... -candidate-dir ... -meta ...` и `rollback ...` заменяют комплект, требуют остановленного демона и отдельного updater-каталога; пример — [docs/INSTALL.md](docs/INSTALL.md). |
 | `devcheck` | Проверяет границы импортов командой `arch` и структуру матрицы совместимости командой `parity`. |
 
 ## Что доступно через API
@@ -89,10 +89,13 @@ flowchart TD
 | Соединение | `connection.nodes`, `connection.select` | Узлы каталога с ревизией; выбор узла с проверкой ревизий настроек и каталога. |
 | Сеанс | `connection.start`, `connection.stop`, `connection.restart` | При запуске через engine проверяется HTTP-путь. Текущее состояние доступно в `core.health.readiness.http_path`. |
 | Аварийная остановка | `panic.disable_all`, `panic.resume` | Останов собственных действий (надзор, сеанс) сохраняется после перезапуска; `panic.resume` явно возобновляет worker. Повтор безопасен. |
+| Перенос профиля | `transfer.analyze`, `transfer.export`, `transfer.import`, `transfer.restore` | Анализ, защищённый экспорт/импорт с резервом и манифестом, восстановление резерва новой ревизией; повтор по `operation_id` идемпотентен. |
+| Каталог узлов | `catalog.update` | Фоновое обновление каталога из локального JSON-файла с проверкой кандидата до замены и отменой задания. |
+| Elevated-операции | `system.elevated` | Фиксированные `tun_create`/`tun_remove`/`service_start`/`service_stop` через помощника; на Windows — UAC-делегирование, на других ОС — `FEATURE_UNAVAILABLE`. |
 | Обновление | `updater.hello`, `updater.status`, `updater.check`, `updater.policy.get/set`, `updater.install`, `updater.rollback` | Проверка подписи, установка комплекта и возврат предыдущей версии через самостоятельный обновлятор при остановленном демоне. |
 | Транзакция обновления | `core.prepare_update`, `core.abort_update`, `core.commit_update` | Подготовка/отмена/фиксация транзакции; чужая транзакция отклоняется, сеанс не прерывается. |
 | Фоновые задания | `jobs.list`, `jobs.get`, `jobs.cancel` | Фильтрация, чтение и отмена заданий той же очереди. Запуск других системных заданий ещё в разработке. |
-| Результат операции | `operations.get` | Поиск по `operation_id`. Результат отмены можно повторно получить после перезапуска. |
+| Результат операции | `operations.get` | Поиск по `operation_id` по журналу всех изменяющих операций (не только отмен): `completed`, `failed` с `reason_code`, `pending` (повтор → `OUTCOME_UNKNOWN`/`UNKNOWN`). |
 
 ## Устройство репозитория
 
