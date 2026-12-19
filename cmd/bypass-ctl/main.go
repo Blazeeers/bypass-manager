@@ -1555,20 +1555,24 @@ func readJSONObjectFile(path string) (map[string]any, string) {
 // демона; установка проверяет манифест и digest файлов (modulestore).
 func runModules(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "bypass-ctl modules: нужна подкоманда (install|list|enable|disable|remove)")
+		fmt.Fprintln(stderr, "bypass-ctl modules: нужна подкоманда (локально -modules-dir: install|list|enable|disable|remove|run|reinstall|cancel|stop; RPC -data-dir: list|get|plan|enable|disable)")
 		return exitArgs
 	}
 	sub := args[0]
 	fs := flag.NewFlagSet("modules "+sub, flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	dir := fs.String("modules-dir", "", "каталог реестра модулей (обязательно)")
+	dir := fs.String("modules-dir", "", "каталог реестра модулей (локальный режим)")
+	dataDir := fs.String("data-dir", "", "каталог профиля демона: каталог модулей по RPC демона (list|get|plan|enable|disable)")
 	bg := fs.Bool("background", false, "для run: запустить в фоне (pid-файл), не ждать завершения")
 	timeout := fs.Duration("timeout", 0, "для run (синхронно): предел времени жизни процесса; по превышению процесс останавливается (0 = без предела)")
 	if err := fs.Parse(args[1:]); err != nil {
 		return exitArgs
 	}
+	if *dataDir != "" {
+		return runModulesRPC(*dataDir, sub, fs, stdout, stderr)
+	}
 	if *dir == "" {
-		fmt.Fprintln(stderr, "bypass-ctl modules: обязателен -modules-dir")
+		fmt.Fprintln(stderr, "bypass-ctl modules: обязателен -modules-dir (локально) или -data-dir (RPC демона)")
 		return exitArgs
 	}
 	store := modulestore.New(*dir)
@@ -1715,4 +1719,51 @@ func runModules(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "bypass-ctl modules: неизвестная подкоманда %q\n", sub)
 		return exitArgs
 	}
+}
+
+// runModulesRPC — каталог модулей демона по RPC (-data-dir): list/get/plan/
+// enable/disable через публичные modules.* (M06). Локальные операции
+// (install/remove/run/reinstall/cancel/stop) требуют -modules-dir.
+func runModulesRPC(dataDir, sub string, fs *flag.FlagSet, stdout, stderr io.Writer) int {
+	var method string
+	var params map[string]any
+	switch sub {
+	case "list":
+		method, params = "modules.list", nil
+	case "get":
+		if fs.NArg() != 1 {
+			fmt.Fprintln(stderr, "bypass-ctl modules get: нужен ID модуля")
+			return exitArgs
+		}
+		method, params = "modules.get", map[string]any{"module_id": fs.Arg(0)}
+	case "plan":
+		method, params = "modules.plan", map[string]any{}
+		if fs.NArg() == 1 {
+			params["module_id"] = fs.Arg(0)
+		}
+	case "enable", "disable":
+		if fs.NArg() != 1 {
+			fmt.Fprintf(stderr, "bypass-ctl modules %s: нужен ID модуля\n", sub)
+			return exitArgs
+		}
+		method = "modules." + sub
+		params = map[string]any{
+			"operation_id": fmt.Sprintf("ctl-%s-%s-%d", sub, fs.Arg(0), time.Now().UnixNano()),
+			"module_id":    fs.Arg(0),
+		}
+	default:
+		fmt.Fprintf(stderr, "bypass-ctl modules: RPC-каталог поддерживает list|get|plan|enable|disable (подкоманда %q — локальный режим, нужен -modules-dir)\n", sub)
+		return exitArgs
+	}
+	res, code := callMethodResult(dataDir, 30*time.Second, method, params, stderr)
+	if code != exitOK {
+		return code
+	}
+	enc := json.NewEncoder(stdout)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(res); err != nil {
+		fmt.Fprintf(stderr, "bypass-ctl modules %s: вывод JSON: %v\n", sub, err)
+		return exitIndet
+	}
+	return exitOK
 }

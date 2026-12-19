@@ -213,3 +213,32 @@ func TestModulesCLITimeoutLinux(t *testing.T) {
 		t.Errorf("предел не остановил процесс вовремя: %s", elapsed)
 	}
 }
+
+// TestModulesCLIRPCMode — RPC-режим каталога (-data-dir): маршрутизация
+// подкоманд и ошибки без живого демона. Живой RPC-путь покрыт
+// tests/integration/modules_e2e_test.go.
+func TestModulesCLIRPCMode(t *testing.T) {
+	var out, errb bytes.Buffer
+	// RPC list без демона → exitDaemonDown.
+	if code := run([]string{"modules", "list", "-data-dir", t.TempDir()}, &out, &errb); code != exitDaemonDown {
+		t.Errorf("RPC list без демона code=%d, хотим exitDaemonDown (stderr=%s)", code, errb.String())
+	}
+	// RPC get без ID → exitArgs.
+	out.Reset()
+	errb.Reset()
+	if code := run([]string{"modules", "get", "-data-dir", t.TempDir()}, &out, &errb); code != exitArgs {
+		t.Errorf("RPC get без ID code=%d, хотим exitArgs", code)
+	}
+	// RPC install (локальная подкоманда) → exitArgs.
+	out.Reset()
+	errb.Reset()
+	if code := run([]string{"modules", "install", "-data-dir", t.TempDir(), t.TempDir()}, &out, &errb); code != exitArgs {
+		t.Errorf("RPC install code=%d, хотим exitArgs", code)
+	}
+	// Ни -modules-dir, ни -data-dir → exitArgs.
+	out.Reset()
+	errb.Reset()
+	if code := run([]string{"modules", "list"}, &out, &errb); code != exitArgs {
+		t.Errorf("list без каталога code=%d, хотим exitArgs", code)
+	}
+}
