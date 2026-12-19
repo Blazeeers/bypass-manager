@@ -121,6 +121,15 @@ const usageText = `bypass-ctl — клиент публичного API ядра
     -operation-id <id>             ключ операции (обязательно)
     -timeout <предел>              по умолчанию 20s (фоновое задание)
 
+Модули (каталог дополнений, M06):
+  modules                          каталог модулей-дополнений демона
+    RPC-режим (-data-dir):         list | get <id> | plan [id] | enable <id> | disable <id>
+    локальный (-modules-dir):      install <пакет> | list | enable <id> | disable <id> |
+                                   remove <id> | run <id> | reinstall <id> <пакет> |
+                                   cancel <id> | stop <id>
+    -background                    для run: запустить в фоне (pid-файл), не ждать
+    -timeout <предел>              для run (синхронно): предел времени жизни процесса
+
 Перенос профиля:
   transfer-analyze -data-dir <каталог>  разбор файла без записи: transfer.analyze
     -path <путь>                   файл переноса (обязательно)
