@@ -32,7 +32,7 @@ JSON. Источник истины — [contracts/ipc/v1/](../contracts/ipc/v1/
 
 ## Доступность в Go
 
-Демон встраивает схемы 36 методов из `contracts/ipc/v1/registry.json`. Установка и возврат комплекта требуют свободной блокировки профиля. Остановите основной демон и используйте отдельный updater. При занятом профиле операция вернёт `BUSY`. [Формат пакета и команды](INSTALL.md).
+Демон встраивает схемы 43 методов из `contracts/ipc/v1/registry.json`. Установка и возврат комплекта требуют свободной блокировки профиля. Остановите основной демон и используйте отдельный updater. При занятом профиле операция вернёт `BUSY`. [Формат пакета и команды](INSTALL.md).
 
 - core.health содержит platform {available, resources:[{resource, enabled, owner?, error?}], reason?}: в Linux-сборке через DI из cmd подключён реальный ExecBackend/linux.Adapter (чтение system_proxy, autostart, tun, service), в сборках без продакшн-адаптера platform.available=false с причиной (DS3-02).
 - core.hello открывает канал. core.health разделяет виды готовности (DS4-01): readiness.api (демон отвечает), readiness.storage, readiness.worker и readiness.diagnostics_worker (надзор worker в состоянии running), readiness.config (профиль настроен: mode, активный профиль из списка, непустой каталог и выбранный узел) и readiness.session (сеанс подтверждён живым worker). status=ok означает готовность диагностики и не требует настроенного профиля; top-level session {state, generation, observation, reason?} и config_missing показывают состояние сеанса и чего не хватает.
@@ -58,13 +58,15 @@ JSON. Источник истины — [contracts/ipc/v1/](../contracts/ipc/v1/
 
 - catalog.update (DS2-01, api v1, capability catalog): {operation_id, expected_config_rev, source} — обычный локальный JSON-файл {rev, nodes:[{id,name,endpoint?}]} читается фоновым заданием очереди jobs (лимит источника 1 МиБ, 1..500 узлов, 2 попытки чтения, тайм-аут 10 s); кандидат целиком проверяется до атомарной замены в Store.Update (дубликаты/пустой каталог/неизвестные поля/типы отклоняются, прежний каталог сохраняется); ошибки не содержат значений источника. При исчезновении отложенного узла выбор возвращается к применённому узлу, если тот ещё доступен. Остальные отсутствующие узлы очищаются. active_node_cleared=true означает сброс выбора. При отмене или истечении срока до начала фиксации каталог сохраняется без изменений. Ответ постановки: {operation_id, job_id, state:queued}; итог — jobs.get (catalog_rev, config_rev, nodes_count, active_node_cleared) или error; отмена — jobs.cancel; устаревший expected_config_rev на постановке — STALE_REVISION, гонка двух заданий — одно обновление, второе failed «устаревший план». Повтор operation_id идемпотентен, каталог переживает перезапуск демона.
 
+- modules.* (M06, api v1, capability modules): каталог модулей-дополнений демона поверх локального реестра (`internal/modulestore`, каталог `<профиль>/modules`). `modules.list` возвращает `{modules:[{id, version, kind, os, arch, provides, requires, enabled, status, reason?, restart_required}], count}` — чтение без запуска процесса; статус: `ready` (установлен и совместим), `disabled` (отключён), `incompatible` (платформа `os/arch` не совпадает с хостом, `reason` поясняет). `modules.get {module_id}` — один модуль; отсутствующий — `INVALID_PARAMS` (статус absent). `modules.plan {module_id?}` — предпросмотр без эффектов: `{plan:[{id, action, status}], checksum, effects:false}`, контрольная сумма детерминирована (сортировка ID), состояние не меняется. `modules.enable/disable {operation_id, module_id}` — мутации, идемпотентны по `operation_id` (журнал операций): повтор того же ID и отпечатка возвращает прежний результат, иной отпечаток — `OPERATION_CONFLICT`, отсутствующий модуль — `INVALID_PARAMS` без побочных эффектов; итог публикует события `module.changed`/`module.failed`. `updater.modules.apply/rollback` (установка/откат модуля по подписанному набору) объявлены в контракте, но возвращают `FEATURE_UNAVAILABLE` до подключения kit-адаптера модулей (фаза обновления). Реальный запуск модуля (рантайм) — отдельный слой `internal/modulehost` (M05); каталог его не вызывает.
+
 - system.elevated (W2, api v1, семейство system): триггер elevated-операции через помощника. Параметры `{operation, name}`, где `operation` — фиксированная операция из enum (`tun_create`, `tun_remove`, `service_start`, `service_stop`); произвольные команды отклоняются валидацией контракта (INVALID_PARAMS). Демон непривилегирован: на Windows операция делегируется повышенному хэлперу через UAC (DI-исполнитель из cmd, `DelegateElevatedOp`); на других ОС elevated-исполнитель не подключён → FEATURE_UNAVAILABLE. Отказ типизирован по фазам (R07): отказ запуска/UAC-права → PERMISSION_DENIED с сохранением сообщения; утрата подключения/аутентификации хэлпера → INTERNAL_ERROR; неопределённый исход операции (результат не получен) → OUTCOME_UNKNOWN (сверка состояния до повтора; побочный эффект не дублируется). Ложного успеха нет. `tun_remove` на Windows (R08): подтверждённая остановка закрывает удерживаемый дескриптор владельца ровно один раз (удаляет этот адаптер; `WintunDeleteDriver` не используется — чужие TUN не затрагиваются); повторный вызов закрытие не повторяет. Реальное исполнение требует UAC-согласия владельца и wintun.dll в комплекте.
 - Для каждого созданного Windows TUN сохраняется отдельный канал с создавшим его помощником до `tun_remove`, `panic.disable_all` или завершения демона. Управление службами выполняется отдельно.
 
 ## Целевые семейства методов
 
 Реестр — [contracts/ipc/v1/registry.json](../contracts/ipc/v1/registry.json)
-(36 методов: 29 core + 7 updater). Демон вызывает обработчики через `internal/rpc`.
+(43 метода: 34 core + 9 updater). Демон вызывает обработчики через `internal/rpc`.
 
 | Семейство | Методы | Назначение |
 |---|---|---|
@@ -80,13 +82,14 @@ JSON. Источник истины — [contracts/ipc/v1/](../contracts/ipc/v1/
 | panic | panic.disable_all, panic.resume | аварийная остановка и явное возобновление |
 | transfer | transfer.analyze, transfer.export, transfer.import, transfer.restore | перенос профиля: анализ, экспорт/импорт, восстановление резерва |
 | catalog | catalog.update | фоновое обновление каталога узлов из локального файла |
+| modules | modules.list, modules.get, modules.plan, modules.enable, modules.disable | каталог модулей-дополнений: чтение без запуска, предпросмотр, включение/отключение (M06) |
 | system | system.elevated | elevated-операция через помощника (W2; Windows — UAC-делегирование) |
-| updater | updater.hello, updater.status, updater.check, updater.install, updater.rollback, updater.policy.get, updater.policy.set | самостоятельный обновлятор |
+| updater | updater.hello, updater.status, updater.check, updater.install, updater.rollback, updater.policy.get, updater.policy.set, updater.modules.apply, updater.modules.rollback | самостоятельный обновлятор; модульные установка/откат — FEATURE_UNAVAILABLE до kit-адаптера модулей |
 
 Возможности (capabilities): `state.read`, `events`, `jobs`, `settings`,
 `profiles`, `connection.read`, `connection.select`, `connection.control`,
-`checks`, `panic`, `update`, `transfer`, `catalog`. Метод разрешается объявлять
-только после проверки его поведения на ОС (готовность платформ — карточки H).
+`checks`, `panic`, `update`, `transfer`, `catalog`, `modules`. Метод разрешается
+объявлять только после проверки его поведения на ОС (готовность платформ — карточки H).
 
 ## Коды ошибок
 

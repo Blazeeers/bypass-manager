@@ -1,0 +1,165 @@
+package daemon
+
+// Обработчики modules.* (M06): каталог модулей демона через локальный реестр
+// (internal/modulestore). Чтение (list/get/plan) — без запуска процесса;
+// мутации (enable/disable) — идемпотентны по operation_id (журнал операций),
+// публикуют module.changed/module.failed. Статус каталога: absent (нет в
+// реестре), disabled (отключён), incompatible (платформа не совпадает),
+// ready (установлен и совместим).
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"runtime"
+	"strings"
+
+	"github.com/Blazeeers/bypass-manager/internal/kernel/operations"
+	"github.com/Blazeeers/bypass-manager/internal/modulestore"
+	"github.com/Blazeeers/bypass-manager/internal/protocol"
+)
+
+// moduleSummary — публичная сводка модуля: версия, платформа, возможности,
+// зависимости, включение, фактическое состояние и причина.
+func moduleSummary(e modulestore.Entry) map[string]any {
+	m := e.Manifest
+	enabled := e.State == modulestore.StateInstalled
+	out := map[string]any{
+		"id":       m.ID,
+		"version":  m.Version,
+		"kind":     m.Kind,
+		"os":       m.OS,
+		"arch":     m.Arch,
+		"provides": m.Provides,
+		"requires": m.Requires,
+		"enabled":  enabled,
+	}
+	status := "ready"
+	switch {
+	case m.OS != runtime.GOOS || m.Arch != runtime.GOARCH:
+		status = "incompatible"
+		out["reason"] = fmt.Sprintf("платформа %s/%s не совпадает с хостом %s/%s",
+			m.OS, m.Arch, runtime.GOOS, runtime.GOARCH)
+	case !enabled:
+		status = "disabled"
+	}
+	out["status"] = status
+	out["restart_required"] = false // каталог: чтение без запуска
+	return out
+}
+
+// handleModulesList — каталог установленных модулей (чтение без запуска).
+func (s *Server) handleModulesList(params map[string]any) (map[string]any, *protocol.Error) {
+	entries, err := s.moduleStore.List()
+	if err != nil {
+		return nil, protocol.InternalError("реестр модулей: " + err.Error())
+	}
+	items := make([]any, 0, len(entries))
+	for _, e := range entries {
+		items = append(items, moduleSummary(e))
+	}
+	return map[string]any{"modules": items, "count": len(items)}, nil
+}
+
+// handleModulesGet — один модуль по ID; отсутствующий модуль — INVALID_PARAMS
+// (статус absent).
+func (s *Server) handleModulesGet(params map[string]any) (map[string]any, *protocol.Error) {
+	id, _ := params["module_id"].(string)
+	e, err := s.moduleStore.Get(id)
+	if err != nil {
+		return nil, protocol.InvalidParams("модуль не установлен: " + id)
+	}
+	return moduleSummary(e), nil
+}
+
+// handleModulesPlan — предпросмотр изменения без эффектов: состояние модулей и
+// доступные действия; контрольная сумма плана детерминирована (сортировка ID).
+func (s *Server) handleModulesPlan(params map[string]any) (map[string]any, *protocol.Error) {
+	id, _ := params["module_id"].(string)
+	entries, err := s.moduleStore.List()
+	if err != nil {
+		return nil, protocol.InternalError("реестр модулей: " + err.Error())
+	}
+	var planned []any
+	var sb strings.Builder
+	for _, e := range entries {
+		if id != "" && e.Manifest.ID != id {
+			continue
+		}
+		sum := moduleSummary(e)
+		action := "none"
+		if status, _ := sum["status"].(string); status == "disabled" {
+			action = "enable"
+		}
+		planned = append(planned, map[string]any{
+			"id": e.Manifest.ID, "action": action, "status": sum["status"],
+		})
+		fmt.Fprintf(&sb, "%s:%s;", e.Manifest.ID, action)
+	}
+	digest := sha256.Sum256([]byte(sb.String()))
+	return map[string]any{"plan": planned, "checksum": hex.EncodeToString(digest[:]), "effects": false}, nil
+}
+
+// handleModulesEnable — включить модуль (идемпотентно по operation_id).
+func (s *Server) handleModulesEnable(params map[string]any) (map[string]any, *protocol.Error) {
+	return s.moduleSetState(params, "modules.enable", true)
+}
+
+// handleModulesDisable — отключить модуль (идемпотентно по operation_id).
+func (s *Server) handleModulesDisable(params map[string]any) (map[string]any, *protocol.Error) {
+	return s.moduleSetState(params, "modules.disable", false)
+}
+
+// moduleSetState — общее ядро enable/disable: проверка журнала, существование
+// модуля (до записи намерения — отсутствующий модуль не создаёт побочных
+// эффектов), запись намерения/итога, публикация события.
+func (s *Server) moduleSetState(params map[string]any, method string, enable bool) (map[string]any, *protocol.Error) {
+	id, _ := params["operation_id"].(string)
+	moduleID, _ := params["module_id"].(string)
+	if id == "" || moduleID == "" {
+		return nil, protocol.InvalidParams("нужны operation_id и module_id")
+	}
+	s.operationMu.Lock()
+	defer s.operationMu.Unlock()
+	digest := operations.Fingerprint(params)
+	if result, perr := s.checkPriorOperation(id, method, digest); perr != nil {
+		return nil, perr
+	} else if result != nil {
+		return result, nil
+	}
+	if _, err := s.moduleStore.Get(moduleID); err != nil {
+		return nil, protocol.InvalidParams("модуль не установлен: " + moduleID)
+	}
+	entry := map[string]any{"operation_id": id, "method": method, "digest": digest, "status": "pending"}
+	if err := s.journal.Append(entry); err != nil {
+		return nil, protocol.InternalError("фиксация намерения операции модуля")
+	}
+	var err error
+	if enable {
+		err = s.moduleStore.Enable(moduleID)
+	} else {
+		err = s.moduleStore.Disable(moduleID)
+	}
+	if err != nil {
+		entry["status"] = "failed"
+		entry["result"] = map[string]any{"reason_code": "MODULE_OP_FAILED", "reason": err.Error()}
+		_ = s.journal.Append(entry)
+		s.bus.Publish("module.failed", map[string]any{"module_id": moduleID, "reason": err.Error()})
+		return nil, protocol.NewError(protocol.KindBusy, "операция модуля не выполнена: "+err.Error())
+	}
+	e, gerr := s.moduleStore.Get(moduleID)
+	if gerr != nil {
+		entry["status"] = "failed"
+		entry["result"] = map[string]any{"reason_code": "MODULE_OP_FAILED", "reason": gerr.Error()}
+		_ = s.journal.Append(entry)
+		return nil, protocol.NewError(protocol.KindOutcomeUnknown, "итог операции модуля требует сверки")
+	}
+	result := map[string]any{"operation_id": id, "module_id": moduleID, "module": moduleSummary(e)}
+	entry["status"] = "completed"
+	entry["result"] = result
+	if err := s.journal.Append(entry); err != nil {
+		return nil, protocol.NewError(protocol.KindOutcomeUnknown, "итог операции модуля требует сверки")
+	}
+	s.bus.Publish("module.changed", map[string]any{"module_id": moduleID, "enabled": enable})
+	return result, nil
+}

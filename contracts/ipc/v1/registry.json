@@ -27,7 +27,8 @@
     "panic",
     "update",
     "transfer",
-    "catalog"
+    "catalog",
+    "modules"
   ],
   "error_codes": {
     "PARSE_ERROR": -32700,
@@ -1128,6 +1129,190 @@
       "masking": [
         "source"
       ]
+    },
+    "modules.list": {
+      "service": "core",
+      "family": "modules",
+      "min_api": 1,
+      "capability": "modules",
+      "op_type": "read",
+      "channels": [
+        "commands"
+      ],
+      "resources": [
+        "modules"
+      ],
+      "params": {},
+      "errors": [],
+      "masking": []
+    },
+    "modules.get": {
+      "service": "core",
+      "family": "modules",
+      "min_api": 1,
+      "capability": "modules",
+      "op_type": "read",
+      "channels": [
+        "commands"
+      ],
+      "resources": [
+        "modules"
+      ],
+      "params": {
+        "module_id": {
+          "type": "string",
+          "required": true
+        }
+      },
+      "errors": [],
+      "masking": []
+    },
+    "modules.plan": {
+      "service": "core",
+      "family": "modules",
+      "min_api": 1,
+      "capability": "modules",
+      "op_type": "read",
+      "channels": [
+        "commands"
+      ],
+      "resources": [
+        "modules"
+      ],
+      "params": {
+        "module_id": {
+          "type": "string",
+          "required": false
+        }
+      },
+      "errors": [],
+      "masking": []
+    },
+    "modules.enable": {
+      "service": "core",
+      "family": "modules",
+      "min_api": 1,
+      "capability": "modules",
+      "op_type": "mutate",
+      "channels": [
+        "commands"
+      ],
+      "resources": [
+        "modules"
+      ],
+      "params": {
+        "operation_id": {
+          "type": "string",
+          "required": true
+        },
+        "module_id": {
+          "type": "string",
+          "required": true
+        }
+      },
+      "errors": [
+        "BUSY",
+        "OPERATION_CONFLICT"
+      ],
+      "masking": []
+    },
+    "modules.disable": {
+      "service": "core",
+      "family": "modules",
+      "min_api": 1,
+      "capability": "modules",
+      "op_type": "mutate",
+      "channels": [
+        "commands"
+      ],
+      "resources": [
+        "modules"
+      ],
+      "params": {
+        "operation_id": {
+          "type": "string",
+          "required": true
+        },
+        "module_id": {
+          "type": "string",
+          "required": true
+        }
+      },
+      "errors": [
+        "BUSY",
+        "OPERATION_CONFLICT"
+      ],
+      "masking": []
+    },
+    "updater.modules.apply": {
+      "service": "updater",
+      "family": "update",
+      "min_api": 1,
+      "capability": null,
+      "op_type": "transaction",
+      "channels": [
+        "commands"
+      ],
+      "resources": [
+        "update",
+        "modules"
+      ],
+      "params": {
+        "operation_id": {
+          "type": "string",
+          "required": true
+        },
+        "module_id": {
+          "type": "string",
+          "required": true
+        },
+        "kit_dir": {
+          "type": "string",
+          "required": true
+        }
+      },
+      "errors": [
+        "VERIFY_FAILED",
+        "UPDATE_IN_PROGRESS",
+        "BUSY",
+        "OPERATION_CONFLICT"
+      ],
+      "masking": []
+    },
+    "updater.modules.rollback": {
+      "service": "updater",
+      "family": "update",
+      "min_api": 1,
+      "capability": null,
+      "op_type": "transaction",
+      "channels": [
+        "commands"
+      ],
+      "resources": [
+        "update",
+        "modules"
+      ],
+      "params": {
+        "operation_id": {
+          "type": "string",
+          "required": true
+        },
+        "module_id": {
+          "type": "string",
+          "required": true
+        },
+        "kit_dir": {
+          "type": "string",
+          "required": true
+        }
+      },
+      "errors": [
+        "VERIFY_FAILED",
+        "UPDATE_IN_PROGRESS",
+        "BUSY",
+        "OPERATION_CONFLICT"
+      ],
+      "masking": []
     }
   }
 }

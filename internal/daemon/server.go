@@ -19,6 +19,7 @@ import (
 	"github.com/Blazeeers/bypass-manager/internal/kernel"
 	"github.com/Blazeeers/bypass-manager/internal/kernel/jobs"
 	"github.com/Blazeeers/bypass-manager/internal/kernel/session"
+	"github.com/Blazeeers/bypass-manager/internal/modulestore"
 	"github.com/Blazeeers/bypass-manager/internal/observability"
 	"github.com/Blazeeers/bypass-manager/internal/protocol"
 	"github.com/Blazeeers/bypass-manager/internal/rpc"
@@ -46,6 +47,7 @@ type Server struct {
 	bus         *kernel.Bus
 	kernel      *kernel.Registry
 	jobsQueue   *jobs.Queue
+	moduleStore *modulestore.Store
 	operationMu sync.Mutex
 	// journalAppendFn — шов записи журнала операций (тесты двойного сбоя).
 	journalAppendFn func(map[string]any) error
@@ -282,12 +284,13 @@ func NewServer(dataDir string) (*Server, error) {
 	}
 	instanceID := hex.EncodeToString(idBytes)
 	srv := &Server{
-		dataDir:    dataDir,
-		profileDir: dataDir,
-		store:      storage.NewStore(dataDir),
-		journal:    storage.NewJournal(dataDir),
-		bus:        kernel.NewBus(),
-		kernel:     kernel.NewRegistry(),
+		dataDir:     dataDir,
+		profileDir:  dataDir,
+		store:       storage.NewStore(dataDir),
+		journal:     storage.NewJournal(dataDir),
+		bus:         kernel.NewBus(),
+		kernel:      kernel.NewRegistry(),
+		moduleStore: modulestore.New(filepath.Join(dataDir, "modules")),
 		// Лимиты очереди (Q4-R05): GO-PLAN §C04 — первая версия обрабатывает
 		// задания последовательно одним worker в пределах профиля с
 		// ограниченной очередью. История терминальных заданий ограничена;
@@ -421,6 +424,16 @@ func (s *Server) handlerFor(name string) func(params map[string]any) (map[string
 		return s.handleTransferRestore
 	case "catalog.update":
 		return s.handleCatalogUpdate
+	case "modules.list":
+		return s.handleModulesList
+	case "modules.get":
+		return s.handleModulesGet
+	case "modules.plan":
+		return s.handleModulesPlan
+	case "modules.enable":
+		return s.handleModulesEnable
+	case "modules.disable":
+		return s.handleModulesDisable
 	case "updater.hello":
 		return s.handleUpdaterHello
 	case "updater.status":
