@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	mod "github.com/Blazeeers/bypass-manager/contracts/modules/v1"
+	"github.com/Blazeeers/bypass-manager/internal/modulestore"
 	"github.com/Blazeeers/bypass-manager/internal/protocol"
 )
 
@@ -266,6 +267,91 @@ func TestUpdaterModulesApplyRollback(t *testing.T) {
 	}
 	if _, err := s.moduleStore.Get("diag"); err != nil {
 		t.Errorf("битый пакет при откате удалил модуль: %v", err)
+	}
+}
+
+// TestModulesRevisionAndSource — source (каталог пакета) и ревизия в сводке;
+// каждая мутация увеличивает ревизию.
+func TestModulesRevisionAndSource(t *testing.T) {
+	s, err := NewServer(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkg := t.TempDir()
+	makeDaemonModule(t, pkg, "diag", runtime.GOOS, runtime.GOARCH)
+	if _, err := s.moduleStore.Install(pkg); err != nil {
+		t.Fatal(err)
+	}
+	got, perr := s.dispatch("modules.get", map[string]any{"module_id": "diag"})
+	if perr != nil {
+		t.Fatal(perr)
+	}
+	if got["source"] != pkg {
+		t.Errorf("source=%v, хотим %s", got["source"], pkg)
+	}
+	if rev, _ := got["revision"].(int); rev != 1 {
+		t.Errorf("revision=%v после установки, хотим 1", got["revision"])
+	}
+	if _, perr := s.dispatch("modules.disable", map[string]any{"operation_id": "op-r1", "module_id": "diag"}); perr != nil {
+		t.Fatal(perr)
+	}
+	got, _ = s.dispatch("modules.get", map[string]any{"module_id": "diag"})
+	if rev, _ := got["revision"].(int); rev != 2 {
+		t.Errorf("revision=%v после disable, хотим 2", got["revision"])
+	}
+}
+
+// TestModulesExpectedRevision — устаревшая ревизия отклоняется до записи
+// намерения (без побочных эффектов), совпавшая выполняется.
+func TestModulesExpectedRevision(t *testing.T) {
+	s, err := NewServer(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkg := t.TempDir()
+	makeDaemonModule(t, pkg, "diag", runtime.GOOS, runtime.GOARCH)
+	if _, err := s.moduleStore.Install(pkg); err != nil {
+		t.Fatal(err)
+	}
+	if _, perr := s.dispatch("modules.disable", map[string]any{
+		"operation_id": "op-rev", "module_id": "diag", "expected_revision": json.Number("99"),
+	}); perr == nil || perr.Kind != protocol.KindStaleRevision {
+		t.Errorf("устаревшая ревизия = %v, хотим STALE_REVISION", perr)
+	}
+	if e, _ := s.moduleStore.Get("diag"); e.State != modulestore.StateInstalled {
+		t.Errorf("проверка ревизии изменила состояние: %v", e.State)
+	}
+	out, perr := s.dispatch("modules.disable", map[string]any{
+		"operation_id": "op-rev2", "module_id": "diag", "expected_revision": json.Number("1"),
+	})
+	if perr != nil {
+		t.Fatalf("совпавшая ревизия: %v", perr)
+	}
+	if m, _ := out["module"].(map[string]any); m["status"] != "disabled" {
+		t.Errorf("disable с ревизией: %+v", out)
+	}
+}
+
+// TestModulesBusyStateWriteFails — отказ записи состояния модуля даёт BUSY
+// (каталог не может выполнить мутацию).
+func TestModulesBusyStateWriteFails(t *testing.T) {
+	s, err := NewServer(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkg := t.TempDir()
+	makeDaemonModule(t, pkg, "diag", runtime.GOOS, runtime.GOARCH)
+	if _, err := s.moduleStore.Install(pkg); err != nil {
+		t.Fatal(err)
+	}
+	statePath := filepath.Join(s.moduleStore.Dir(), "diag", "state.json")
+	if err := os.Chmod(statePath, 0o444); err != nil {
+		t.Skipf("chmod недоступен: %v", err)
+	}
+	defer os.Chmod(statePath, 0o600)
+	_, perr := s.dispatch("modules.disable", map[string]any{"operation_id": "op-busy", "module_id": "diag"})
+	if perr == nil || perr.Kind != protocol.KindBusy {
+		t.Errorf("отказ записи состояния = %v, хотим BUSY", perr)
 	}
 }
 

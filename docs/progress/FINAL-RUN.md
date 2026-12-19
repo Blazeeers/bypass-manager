@@ -166,6 +166,14 @@ PARTIAL, NA. PASS требует реализации и выполнения п
   capability `modules` добавлена в список. JSON валиден, счётчик методов в
   `contract_test.go` обновлён (36→43), `TestContractV1`/`TestAllMethodsReachable`/
   `TestUnavailableContractMethods` — pass.
+- Согласованность с планом M06 (второй проход): сводка модуля отдаёт `source` (каталог
+  пакета-источника) и `revision` (счётчик мутаций состояния, `modulestore`); `modules.plan` —
+  `size`/`conflicts`/`permissions` по модулю + `set_version` (отпечаток набора); `modules.enable/disable`
+  — опциональный `expected_revision` (расхождение → `STALE_REVISION` до записи намерения).
+  `contracts/parity.tsv` — 7 строк modules.* (DONE/TESTED, devcheck parity pass, 362 строки).
+  `bypass-ctl doctor` — справочная проверка каталога модулей (best-effort); `explain` —
+  объяснения модульных операций и кодов отказа `MODULE_*`. Тесты: `BUSY` (отказ записи состояния),
+  `STALE_REVISION`/совпавшая ревизия, `source`/`revision`, plan-поля — pass.
 - Демон: `moduleStore` (`internal/modulestore`, каталог `<профиль>/modules`) подключён в
   `NewServer`; обработчики `internal/daemon/modules.go` — каталог (list/get/plan — чтение без
   запуска) и мутации enable/disable (идемпотентность по `operation_id` через журнал, конфликт

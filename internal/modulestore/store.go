@@ -29,10 +29,15 @@ const (
 // ErrNotFound — модуль не установлен.
 var ErrNotFound = errors.New("модуль не установлен")
 
-// Entry — запись реестра: манифест + состояние.
+// Entry — запись реестра: манифест + состояние + источник установки + ревизия.
+// Revision — счётчик мутаций состояния (растёт при каждом Enable/Disable);
+// Source — каталог пакета-источника. Поля добавлены в M06; старый state.json
+// без них читается как revision=0, source="".
 type Entry struct {
 	Manifest mod.Manifest
 	State    string
+	Source   string
+	Revision int
 }
 
 // Store — реестр модулей в каталоге dir.
@@ -91,10 +96,10 @@ func (s *Store) Install(pkgDir string) (Entry, error) {
 	if err := os.WriteFile(filepath.Join(target, "manifest.json"), manifestBytes, 0o600); err != nil {
 		return Entry{}, err
 	}
-	if err := s.setState(m.ID, StateInstalled); err != nil {
+	if err := s.setState(m.ID, StateInstalled, pkgDir, 1); err != nil {
 		return Entry{}, err
 	}
-	return Entry{Manifest: m, State: StateInstalled}, nil
+	return Entry{Manifest: m, State: StateInstalled, Source: pkgDir, Revision: 1}, nil
 }
 
 // validatePackage — чтение и проверка манифеста пакета + digest каждого файла.
@@ -136,20 +141,22 @@ func (s *Store) Remove(id string) error {
 	return os.RemoveAll(s.moduleDir(id))
 }
 
-// Enable — включить модуль (state → installed).
+// Enable — включить модуль (state → installed), увеличив ревизию.
 func (s *Store) Enable(id string) error {
-	if _, err := s.Get(id); err != nil {
+	e, err := s.Get(id)
+	if err != nil {
 		return err
 	}
-	return s.setState(id, StateInstalled)
+	return s.setState(id, StateInstalled, e.Source, e.Revision+1)
 }
 
-// Disable — отключить модуль (state → disabled).
+// Disable — отключить модуль (state → disabled), увеличив ревизию.
 func (s *Store) Disable(id string) error {
-	if _, err := s.Get(id); err != nil {
+	e, err := s.Get(id)
+	if err != nil {
 		return err
 	}
-	return s.setState(id, StateDisabled)
+	return s.setState(id, StateDisabled, e.Source, e.Revision+1)
 }
 
 // Get — запись реестра по ID.
@@ -166,11 +173,11 @@ func (s *Store) Get(id string) (Entry, error) {
 	if err := json.Unmarshal(raw, &m); err != nil {
 		return Entry{}, fmt.Errorf("манифест %q: %w", id, err)
 	}
-	state, err := s.getState(id)
+	state, source, revision, err := s.getState(id)
 	if err != nil {
 		return Entry{}, err
 	}
-	return Entry{Manifest: m, State: state}, nil
+	return Entry{Manifest: m, State: state, Source: source, Revision: revision}, nil
 }
 
 // List — записи реестра, отсортированные по ID.
@@ -204,30 +211,34 @@ func (s *Store) Runnable(id string) (string, error) {
 	return filepath.Join(s.moduleDir(id), filepath.FromSlash(e.Manifest.Entry)), nil
 }
 
-func (s *Store) getState(id string) (string, error) {
+func (s *Store) getState(id string) (state, source string, revision int, err error) {
 	raw, err := os.ReadFile(s.statePath(id))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return StateInstalled, nil // без state.json — установлен по умолчанию
+			return StateInstalled, "", 0, nil // без state.json — установлен по умолчанию
 		}
-		return "", err
+		return "", "", 0, err
 	}
 	var st struct {
-		State string `json:"state"`
+		State    string `json:"state"`
+		Source   string `json:"source"`
+		Revision int    `json:"revision"`
 	}
 	if err := json.Unmarshal(raw, &st); err != nil {
-		return "", fmt.Errorf("state %q: %w", id, err)
+		return "", "", 0, fmt.Errorf("state %q: %w", id, err)
 	}
 	if st.State != StateInstalled && st.State != StateDisabled {
-		return "", fmt.Errorf("state %q: неизвестное состояние %q", id, st.State)
+		return "", "", 0, fmt.Errorf("state %q: неизвестное состояние %q", id, st.State)
 	}
-	return st.State, nil
+	return st.State, st.Source, st.Revision, nil
 }
 
-func (s *Store) setState(id, state string) error {
+func (s *Store) setState(id, state, source string, revision int) error {
 	raw, err := json.Marshal(struct {
-		State string `json:"state"`
-	}{State: state})
+		State    string `json:"state"`
+		Source   string `json:"source"`
+		Revision int    `json:"revision"`
+	}{State: state, Source: source, Revision: revision})
 	if err != nil {
 		return err
 	}

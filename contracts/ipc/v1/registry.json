@@ -1208,10 +1208,15 @@
         "module_id": {
           "type": "string",
           "required": true
+        },
+        "expected_revision": {
+          "type": "integer",
+          "required": false
         }
       },
       "errors": [
         "BUSY",
+        "STALE_REVISION",
         "OPERATION_CONFLICT"
       ],
       "masking": []
@@ -1236,10 +1241,15 @@
         "module_id": {
           "type": "string",
           "required": true
+        },
+        "expected_revision": {
+          "type": "integer",
+          "required": false
         }
       },
       "errors": [
         "BUSY",
+        "STALE_REVISION",
         "OPERATION_CONFLICT"
       ],
       "masking": []

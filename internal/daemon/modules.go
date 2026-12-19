@@ -10,6 +10,7 @@ package daemon
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"runtime"
 	"strings"
@@ -33,6 +34,8 @@ func moduleSummary(e modulestore.Entry) map[string]any {
 		"provides": m.Provides,
 		"requires": m.Requires,
 		"enabled":  enabled,
+		"source":   e.Source,
+		"revision": e.Revision,
 	}
 	status := "ready"
 	switch {
@@ -80,6 +83,13 @@ func (s *Server) handleModulesPlan(params map[string]any) (map[string]any, *prot
 	if err != nil {
 		return nil, protocol.InternalError("реестр модулей: " + err.Error())
 	}
+	// Версия набора — детерминированный отпечаток всех установленных модулей
+	// (id:version, сортировка по ID из List).
+	var setSb strings.Builder
+	for _, e := range entries {
+		fmt.Fprintf(&setSb, "%s:%s;", e.Manifest.ID, e.Manifest.Version)
+	}
+	setSum := sha256.Sum256([]byte(setSb.String()))
 	var planned []any
 	var sb strings.Builder
 	for _, e := range entries {
@@ -91,13 +101,21 @@ func (s *Server) handleModulesPlan(params map[string]any) (map[string]any, *prot
 		if status, _ := sum["status"].(string); status == "disabled" {
 			action = "enable"
 		}
+		var size int64
+		for _, f := range e.Manifest.Files {
+			size += f.Size
+		}
 		planned = append(planned, map[string]any{
 			"id": e.Manifest.ID, "action": action, "status": sum["status"],
+			"size": size, "conflicts": e.Manifest.Conflicts, "permissions": e.Manifest.Permissions,
 		})
 		fmt.Fprintf(&sb, "%s:%s;", e.Manifest.ID, action)
 	}
 	digest := sha256.Sum256([]byte(sb.String()))
-	return map[string]any{"plan": planned, "checksum": hex.EncodeToString(digest[:]), "effects": false}, nil
+	return map[string]any{
+		"plan": planned, "checksum": hex.EncodeToString(digest[:]),
+		"effects": false, "set_version": hex.EncodeToString(setSum[:]),
+	}, nil
 }
 
 // handleModulesEnable — включить модуль (идемпотентно по operation_id).
@@ -127,14 +145,27 @@ func (s *Server) moduleSetState(params map[string]any, method string, enable boo
 	} else if result != nil {
 		return result, nil
 	}
-	if _, err := s.moduleStore.Get(moduleID); err != nil {
+	e, err := s.moduleStore.Get(moduleID)
+	if err != nil {
 		return nil, protocol.InvalidParams("модуль не установлен: " + moduleID)
+	}
+	// Ожидаемая ревизия: расхождение с текущей — STALE_REVISION до записи
+	// намерения (устаревший план не создаёт побочных эффектов).
+	if raw, present := params["expected_revision"]; present {
+		num, ok := raw.(json.Number)
+		if !ok {
+			return nil, protocol.InvalidParams("expected_revision: требуется integer")
+		}
+		exp, _ := num.Int64()
+		if exp != int64(e.Revision) {
+			return nil, protocol.NewError(protocol.KindStaleRevision,
+				fmt.Sprintf("ревизия модуля %s: текущая %d, запрошена %d", moduleID, e.Revision, exp))
+		}
 	}
 	entry := map[string]any{"operation_id": id, "method": method, "digest": digest, "status": "pending"}
 	if err := s.journal.Append(entry); err != nil {
 		return nil, protocol.InternalError("фиксация намерения операции модуля")
 	}
-	var err error
 	if enable {
 		err = s.moduleStore.Enable(moduleID)
 	} else {

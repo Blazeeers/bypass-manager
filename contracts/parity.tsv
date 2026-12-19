@@ -28,6 +28,13 @@ IPC-UPDATER-INSTALL	ipc-method	updater.install	установка	core (daemon)	
 IPC-UPDATER-ROLLBACK	ipc-method	updater.rollback	откат установки	core (daemon)	linux;windows	transaction_id опционален; kit_dir	internal/daemon	G01.updater.rollback	DONE	TESTED	фаза H: kit.Rollback из резерва; quiesce — демон и обновлятор остановлены до замены; IPC-тест возврата (TestUpdaterInstallRollbackIPC)
 IPC-UPDATER-POLICY-GET	ipc-method	updater.policy.get	политика обновлений	core (daemon)	linux;windows	чтение	internal/daemon	G01.updater.policy.get	DONE	TESTED	-
 IPC-UPDATER-POLICY-SET	ipc-method	updater.policy.set	политика обновлений	core (daemon)	linux;windows	запись; PERMISSION_DENIED	internal/daemon	G01.updater.policy.set	DONE	TESTED	-
+IPC-MODULES-LIST	ipc-method	modules.list	каталог модулей-дополнений	core (daemon)	linux;windows	чтение без запуска; статусы ready/disabled/incompatible/absent	internal/daemon	M06.modules.list	DONE	TESTED	-
+IPC-MODULES-GET	ipc-method	modules.get	один модуль по ID	core (daemon)	linux;windows	отсутствующий — INVALID_PARAMS (absent)	internal/daemon	M06.modules.get	DONE	TESTED	-
+IPC-MODULES-PLAN	ipc-method	modules.plan	предпросмотр без эффектов	core (daemon)	linux;windows	checksum/set_version детерминированы; effects=false	internal/daemon	M06.modules.plan	DONE	TESTED	-
+IPC-MODULES-ENABLE	ipc-method	modules.enable	включение модуля	core (daemon)	linux;windows	идемпотентность operation_id; expected_revision; STALE_REVISION/BUSY/OPERATION_CONFLICT	internal/daemon	M06.modules.enable	DONE	TESTED	-
+IPC-MODULES-DISABLE	ipc-method	modules.disable	отключение модуля	core (daemon)	linux;windows	идемпотентность operation_id; expected_revision; STALE_REVISION/BUSY/OPERATION_CONFLICT	internal/daemon	M06.modules.disable	DONE	TESTED	-
+IPC-UPDATER-MODULES-APPLY	ipc-method	updater.modules.apply	установка модуля	core (daemon)	linux;windows	kit_dir; идемпотентность; transaction_id	internal/daemon	M06.updater.modules.apply	DONE	TESTED	-
+IPC-UPDATER-MODULES-ROLLBACK	ipc-method	updater.modules.rollback	откат модуля	core (daemon)	linux;windows	валидация пакета до удаления; восстановление из kit_dir	internal/daemon	M06.updater.modules.rollback	DONE	TESTED	-
 CLI-OMAVPN-UPDATE	cli-command	omavpn update	обновить подписку	omarchy	linux	обновление кэша подписки; при изменении — перезапуск туннеля	internal/kernel	J01	NOT_STARTED	NOT_TESTED	-
 CLI-OMAVPN-PROFILES	cli-command	omavpn profiles	список профилей	omarchy	linux	индекс, имя, число нод	internal/kernel	J01	NOT_STARTED	NOT_TESTED	-
 CLI-OMAVPN-NODES	cli-command	omavpn nodes	ноды профиля	omarchy	linux	--profile-index; проверка индекса до чтения	internal/kernel	J01	NOT_STARTED	NOT_TESTED	-

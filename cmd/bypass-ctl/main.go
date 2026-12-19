@@ -608,6 +608,12 @@ func explainOperation(rec map[string]any) map[string]any {
 			next = "сеанс запущен; проверьте core.health/readiness.session"
 		case method == "connection.stop" && resultStatus == "stopped":
 			next = "сеанс остановлен; проверьте state.get"
+		case method == "modules.enable" || method == "modules.disable":
+			next = "состояние модуля изменено; каталог — modules.list/modules.get, события module.changed/module.failed"
+		case method == "updater.modules.apply":
+			next = "модуль установлен из пакета; каталог — modules.list/modules.get, события module.changed/module.failed"
+		case method == "updater.modules.rollback":
+			next = "модуль восстановлен из пакета; каталог — modules.list/modules.get"
 		default:
 			next = "результат доступен в поле result; при необходимости проверьте state.get/core.health"
 		}
@@ -645,6 +651,9 @@ func explainOperation(rec map[string]any) map[string]any {
 		case "PANIC_DISABLED":
 			explanation = "аварийная остановка активна (PANIC_DISABLED)"
 			next = "выполните panic.resume, затем при необходимости повторите команду с новым operation_id"
+		case "MODULE_OP_FAILED", "MODULE_INSTALL_FAILED", "MODULE_ROLLBACK_FAILED", "MODULE_ROLLBACK_INVALID_PACKAGE", "MODULE_ID_MISMATCH":
+			explanation = "операция с модулем не выполнена (" + code + ")"
+			next = "сверьте каталог модулей (modules.list/modules.get) и пакет; после устранения причины повторите с новым operation_id"
 		default:
 			explanation = "операция завершилась неуспешно; причина неизвестна (reason_code отсутствует)"
 			next = "данных недостаточно для безопасного вывода; сверьте state.get/core.health и не повторяйте операцию вслепую"
@@ -940,9 +949,19 @@ func runDoctor(args []string, stdout, stderr io.Writer) int {
 			return code
 		}
 	}
+	// Каталог модулей — best-effort справочно: недоступность capability не
+	// делает doctor несостоятельным и не влияет на статус.
+	report := doctorReport(health, state)
+	if mods, mcode := callMethodResult(*dataDir, *timeout, "modules.list", nil, io.Discard); mcode == exitOK {
+		checks, _ := report["checks"].([]any)
+		checks = append(checks, map[string]any{"name": "modules", "status": "ok",
+			"detail": "каталог модулей: " + recText(mods["count"]) + " модуль(ей)"})
+		report["checks"] = checks
+	}
+
 	enc := json.NewEncoder(stdout)
 	enc.SetIndent("", "  ")
-	if err := enc.Encode(doctorReport(health, state)); err != nil {
+	if err := enc.Encode(report); err != nil {
 		fmt.Fprintf(stderr, "bypass-ctl: вывод JSON: %v\n", err)
 		return exitIndet
 	}
