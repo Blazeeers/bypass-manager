@@ -10,8 +10,10 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 // makeCLIPackage — валидный пакет модуля в dir.
@@ -162,5 +164,52 @@ func TestModulesCLICancelStop(t *testing.T) {
 	errb.Reset()
 	if code := run([]string{"modules", "cancel", "-modules-dir", store}, &out, &errb); code != exitArgs {
 		t.Errorf("cancel без ID code=%d, хотим exitArgs", code)
+	}
+}
+
+// TestModulesCLITimeoutLinux — M05.1: предел времени жизни процесса. Модуль
+// (shell-скрипт, sleep 30) при -timeout 1s должен быть остановлен по превышению
+// (exitRefused), а не ждать 30s. Только Linux (shell-скрипт с абсолютным путём).
+func TestModulesCLITimeoutLinux(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("предел времени e2e с shell-скриптом — только Linux")
+	}
+	pkg := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(pkg, "bin"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	script := []byte("#!/bin/sh\nexec /bin/sleep 30\n")
+	if err := os.WriteFile(filepath.Join(pkg, "bin", "sleeper"), script, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(script)
+	m := map[string]any{
+		"schema": 1, "id": "sleeper", "version": "1.0.0", "kind": "service",
+		"os": "linux", "arch": "amd64", "host_api": map[string]int{"min": 1, "max": 1},
+		"module_api": 1, "entry": "bin/sleeper", "provides": []string{"sleeper.feat"},
+		"files": []map[string]any{{"path": "bin/sleeper", "sha256": hex.EncodeToString(sum[:]), "size": len(script)}},
+	}
+	raw, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pkg, "manifest.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store := t.TempDir()
+	var out, errb bytes.Buffer
+	if code := run([]string{"modules", "install", "-modules-dir", store, pkg}, &out, &errb); code != exitOK {
+		t.Fatalf("install code=%d stderr=%s", code, errb.String())
+	}
+	start := time.Now()
+	out.Reset()
+	errb.Reset()
+	code := run([]string{"modules", "run", "-timeout", "1s", "-modules-dir", store, "sleeper"}, &out, &errb)
+	elapsed := time.Since(start)
+	if code != exitRefused {
+		t.Errorf("run -timeout code=%d stderr=%s, хотим exitRefused (предел)", code, errb.String())
+	}
+	if elapsed > 10*time.Second {
+		t.Errorf("предел не остановил процесс вовремя: %s", elapsed)
 	}
 }

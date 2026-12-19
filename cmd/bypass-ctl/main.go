@@ -1563,6 +1563,7 @@ func runModules(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	dir := fs.String("modules-dir", "", "каталог реестра модулей (обязательно)")
 	bg := fs.Bool("background", false, "для run: запустить в фоне (pid-файл), не ждать завершения")
+	timeout := fs.Duration("timeout", 0, "для run (синхронно): предел времени жизни процесса; по превышению процесс останавливается (0 = без предела)")
 	if err := fs.Parse(args[1:]); err != nil {
 		return exitArgs
 	}
@@ -1650,7 +1651,21 @@ func runModules(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stdout, "run %s: фон (PID %d)\n", id, p.PID())
 			return exitOK
 		}
-		<-p.Done()
+		// M05.1: предел времени жизни процесса — зависание не блокирует;
+		// по превышению предела процесс останавливается.
+		if *timeout > 0 {
+			timer := time.NewTimer(*timeout)
+			select {
+			case <-p.Done():
+				timer.Stop()
+			case <-timer.C:
+				_ = p.Stop()
+				fmt.Fprintf(stderr, "bypass-ctl modules run: %s превысил предел %s, остановлен\n", id, *timeout)
+				return exitRefused
+			}
+		} else {
+			<-p.Done()
+		}
 		fmt.Fprintf(stdout, "run %s: завершено\n", id)
 		return exitOK
 	case "cancel", "stop":
