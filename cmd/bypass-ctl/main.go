@@ -16,6 +16,7 @@ import (
 
 	"github.com/Blazeeers/bypass-manager/internal/buildinfo"
 	"github.com/Blazeeers/bypass-manager/internal/client"
+	"github.com/Blazeeers/bypass-manager/internal/modulestore"
 	"github.com/Blazeeers/bypass-manager/internal/protocol"
 )
 
@@ -256,6 +257,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runUpdaterCheck(args[1:], stdout, stderr)
 	case "updater-policy":
 		return runUpdaterPolicy(args[1:], stdout, stderr)
+	case "modules":
+		return runModules(args[1:], stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "bypass-ctl: неизвестная команда %q\n\n", args[0])
 		fmt.Fprint(stderr, usageText)
@@ -1540,4 +1543,81 @@ func readJSONObjectFile(path string) (map[string]any, string) {
 		return nil, "файл не содержит JSON-объект"
 	}
 	return obj, ""
+}
+
+// runModules — локальный реестр модулей (M04.6): install/list/enable/
+// disable/remove. Работает с файловым реестром (-modules-dir), без RPC
+// демона; установка проверяет манифест и digest файлов (modulestore).
+func runModules(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		fmt.Fprintln(stderr, "bypass-ctl modules: нужна подкоманда (install|list|enable|disable|remove)")
+		return exitArgs
+	}
+	sub := args[0]
+	fs := flag.NewFlagSet("modules "+sub, flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dir := fs.String("modules-dir", "", "каталог реестра модулей (обязательно)")
+	if err := fs.Parse(args[1:]); err != nil {
+		return exitArgs
+	}
+	if *dir == "" {
+		fmt.Fprintln(stderr, "bypass-ctl modules: обязателен -modules-dir")
+		return exitArgs
+	}
+	store := modulestore.New(*dir)
+	switch sub {
+	case "install":
+		if fs.NArg() != 1 {
+			fmt.Fprintln(stderr, "bypass-ctl modules install: нужен каталог пакета")
+			return exitArgs
+		}
+		e, err := store.Install(fs.Arg(0))
+		if err != nil {
+			fmt.Fprintf(stderr, "bypass-ctl modules install: %v\n", err)
+			return exitRefused
+		}
+		fmt.Fprintf(stdout, "установлен %s %s (%s)\n", e.Manifest.ID, e.Manifest.Version, e.State)
+		return exitOK
+	case "list":
+		entries, err := store.List()
+		if err != nil {
+			fmt.Fprintf(stderr, "bypass-ctl modules list: %v\n", err)
+			return exitDaemonDown
+		}
+		out := make([]map[string]any, 0, len(entries))
+		for _, e := range entries {
+			out = append(out, map[string]any{"id": e.Manifest.ID, "version": e.Manifest.Version, "state": e.State})
+		}
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(out); err != nil {
+			fmt.Fprintf(stderr, "bypass-ctl modules list: %v\n", err)
+			return exitDaemonDown
+		}
+		return exitOK
+	case "enable", "disable", "remove":
+		if fs.NArg() != 1 {
+			fmt.Fprintf(stderr, "bypass-ctl modules %s: нужен ID модуля\n", sub)
+			return exitArgs
+		}
+		id := fs.Arg(0)
+		var err error
+		switch sub {
+		case "enable":
+			err = store.Enable(id)
+		case "disable":
+			err = store.Disable(id)
+		case "remove":
+			err = store.Remove(id)
+		}
+		if err != nil {
+			fmt.Fprintf(stderr, "bypass-ctl modules %s: %v\n", sub, err)
+			return exitRefused
+		}
+		fmt.Fprintf(stdout, "%s %s: ok\n", sub, id)
+		return exitOK
+	default:
+		fmt.Fprintf(stderr, "bypass-ctl modules: неизвестная подкоманда %q\n", sub)
+		return exitArgs
+	}
 }

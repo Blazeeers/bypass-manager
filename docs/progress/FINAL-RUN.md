@@ -125,10 +125,16 @@ PARTIAL, NA. PASS требует реализации и выполнения п
   (Module+OneShot) и тесты: start/stop, draining, отказ запуска (reason=failed),
   one-shot run/cancel, не-one-shot, чтение. Замыкает «интерфейсы планирования
   (PlanFromIndex) и выполнения (LifecycleAdapter)».
-- depguard: `internal/kernel/modules → contracts/modules/v1` допустимо (arch 122 ребра, 0 нарушений).
-- Осталось (M04.6, M06): вертикальный пример CLI (тест-адаптер готов, нужна CLI-группа +
-  установщик), публичные API modules.*/updater.modules.* — отдельная работа (правка публичного
-  контракта registry.json + демон + CLI).
+- depguard: `internal/kernel/modules → contracts/modules/v1` допустимо (arch 125 рёбер, 0 нарушений).
+- M04.6 установщик + CLI (без правки публичного контракта): `internal/modulestore` — локальный
+  реестр модулей (установка из пакета с проверкой манифест contracts/modules/v1 + digest файлов,
+  удаление, включение/отключение, список, состояние installed/disabled); CLI-группа
+  `bypass-ctl modules install|list|enable|disable|remove -modules-dir` (файловый реестр, без
+  RPC демона). Тесты: реестр (установка/digest/подмена/битый манифест/переустановка/удаление/
+  вкл-откл/список) + CLI (install/list/disable/remove + ошибки). Smoke end-to-end пройден.
+- Осталось (M06): публичные API modules.*/updater.modules.* —правка публичного контракта
+  registry.json + демон + CLI (отложено по решению владельца); ресурсные лимиты запуска
+  (M05.1, платформозависимы); живые стенды (M16).
 
 ## M05 · Изолированный запуск модулей — PARTIAL (запускатель готов)
 

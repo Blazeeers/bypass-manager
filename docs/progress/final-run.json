@@ -44,9 +44,9 @@
     {
       "id": "M04",
       "status": "PARTIAL",
-      "scope": "контракт модулей + решатель + доверенный индекс + жизненный цикл",
-      "evidence": "contracts/modules/v1: строгая схема, числовое сравнение версий (1.10>1.9), канонические байты, защита путей, пределы; index.go: подписанный ed25519 индекс (издатель/root/replay/skew/дубли); lifecycle.go: состояния установки/рантайма, таблицы переходов, draining, поколения попыток, контракты Module/OneShot; internal/kernel/modules: решатель + PlanFromIndex/CatalogFromIndex (сверка digest) + LifecycleAdapter (интерфейс выполнения: draining/попытки) + тестовый адаптер; тесты с негативным контролем; arch 122 ребра 0 нарушений",
-      "remaining": ["CLI-вертикаль M04.6 (установить/активировать/выполнить/... через CLI)", "публичные API modules.*/updater.modules.* (M06)"]
+      "scope": "контракт модулей + решатель + доверенный индекс + жизненный цикл + установщик/CLI",
+      "evidence": "contracts/modules/v1: строгая схема, числовое сравнение версий (1.10>1.9), канонические байты, защита путей, пределы; index.go: подписанный ed25519 индекс (издатель/root/replay/skew/дубли); lifecycle.go: состояния установки/рантайма, таблицы переходов, draining, поколения попыток, контракты Module/OneShot; internal/kernel/modules: решатель + PlanFromIndex/CatalogFromIndex (сверка digest) + LifecycleAdapter (интерфейс выполнения: draining/попытки) + тестовый адаптер; internal/modulestore: локальный реестр (установка с проверкой digest, вкл/откл, список) + CLI-группа bypass-ctl modules install|list|enable|disable|remove; тесты с негативным контролем; arch 125 рёбер 0 нарушений",
+      "remaining": ["публичные API modules.*/updater.modules.* (M06) — правка публичного контракта, отложено владельцем", "ресурсные лимиты запуска (M05.1, платформозависимы)", "живые стенды (M16)"]
     },
     {
       "id": "M05",
