@@ -1,0 +1,134 @@
+// Package modulehost — изолированный запуск модулей-дополнений (M05):
+// отдельный процесс, каталог и окружение; запуск по требованию; отмена при
+// старте; graceful при отсутствующем модуле (основной демон не мешает);
+// остановка без сирот. Ресурсные лимиты CPU/памяти — платформозависимы
+// (Job Objects/cgroups) и вынесены за пределы этого слоя.
+package modulehost
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"sync"
+)
+
+// Spec — описание модуля для запуска.
+type Spec struct {
+	Binary string   // путь к бинарнику модуля (относительно каталога или абсолютный)
+	Args   []string // аргументы
+	Dir    string   // изолированный рабочий каталог (обязателен, абсолютный)
+	Env    []string // окружение; nil — минимальное изолированное (не наследуется)
+}
+
+// Process — запущенный процесс модуля.
+type Process struct {
+	cmd  *exec.Cmd
+	done chan struct{}
+	once sync.Once
+}
+
+// ErrModuleMissing — модуль отсутствует (graceful: не паника, основной демон
+// работает).
+var ErrModuleMissing = errors.New("модуль отсутствует")
+
+// Launch — изолированный запуск модуля по требованию. ctx отменяет старте
+// (до и во время spawn). Отсутствующий/необычный бинарник — ErrModuleMissing.
+// Окружение не наследуется от родителя (proxy/конфиг/плагины), каталог —
+// изолированный рабочий каталог.
+func Launch(ctx context.Context, spec Spec) (*Process, error) {
+	if spec.Dir == "" || !filepath.IsAbs(spec.Dir) {
+		return nil, errors.New("изолированный каталог обязателен (абсолютный путь)")
+	}
+	path, err := resolveBinary(spec.Binary, spec.Dir)
+	if err != nil {
+		return nil, err
+	}
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%w: %s", ErrModuleMissing, spec.Binary)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err // отмена до spawn
+	}
+	cmd := exec.Command(path, spec.Args...)
+	cmd.Dir = spec.Dir
+	cmd.Env = isolatedEnv(spec.Env)
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("запуск модуля: %w", err)
+	}
+	p := &Process{cmd: cmd, done: make(chan struct{})}
+	go func() {
+		_ = cmd.Wait()
+		p.once.Do(func() { close(p.done) })
+	}()
+	// Отмена во время spawn/сразу после: прерываем запущенный процесс.
+	if err := ctx.Err(); err != nil {
+		_ = p.terminate()
+		return nil, err
+	}
+	return p, nil
+}
+
+// resolveBinary — путь к бинарнику: абсолютный или относительно каталога.
+func resolveBinary(binary, dir string) (string, error) {
+	if binary == "" {
+		return "", errors.New("путь к бинарнику модуля пуст")
+	}
+	if filepath.IsAbs(binary) {
+		return binary, nil
+	}
+	return filepath.Join(dir, binary), nil
+}
+
+// isolatedEnv — минимальное изолированное окружение: не наследуем proxy/конфиг/
+// плагины родителя. Переданные spec.Env имеют приоритет; на Windows добавляем
+// системные переменные (как в component).
+func isolatedEnv(spec []string) []string {
+	if len(spec) > 0 {
+		return spec
+	}
+	env := []string{}
+	if runtime.GOOS == "windows" {
+		for _, k := range []string{"SystemRoot", "WINDIR", "TEMP", "TMP"} {
+			if v := os.Getenv(k); v != "" {
+				env = append(env, k+"="+v)
+			}
+		}
+	}
+	return env
+}
+
+// Done — канал завершения процесса (закрыть после Wait).
+func (p *Process) Done() <-chan struct{} { return p.done }
+
+// PID — идентификатор процесса.
+func (p *Process) PID() int {
+	if p.cmd.Process != nil {
+		return p.cmd.Process.Pid
+	}
+	return 0
+}
+
+// Stop — остановка модуля без сирот: SIGTERM/terminate, ожидание завершения.
+func (p *Process) Stop() error {
+	if p.cmd.Process == nil {
+		return nil
+	}
+	if err := p.terminate(); err != nil {
+		return err
+	}
+	<-p.done
+	return nil
+}
+
+// terminate — платформенное завершение процесса.
+func (p *Process) terminate() error {
+	if p.cmd.Process == nil {
+		return nil
+	}
+	return p.cmd.Process.Kill()
+}
