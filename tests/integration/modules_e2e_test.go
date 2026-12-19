@@ -20,16 +20,15 @@ import (
 	"github.com/Blazeeers/bypass-manager/internal/protocol"
 )
 
-// installLiveModule — валидный пакет модуля в dir и установка в реестр
-// каталога демона (storeDir).
-func installLiveModule(t *testing.T, storeDir, pkgDir, id string) {
+// makeLivePackage — валидный пакет модуля в dir (manifest + файл точки входа).
+func makeLivePackage(t *testing.T, dir, id string) {
 	t.Helper()
 	content := []byte("live module content " + id)
 	sum := sha256.Sum256(content)
-	if err := os.MkdirAll(filepath.Join(pkgDir, "bin"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(dir, "bin"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(pkgDir, "bin", id), content, 0o700); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "bin", id), content, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	m := mod.Manifest{
@@ -43,9 +42,15 @@ func installLiveModule(t *testing.T, storeDir, pkgDir, id string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(pkgDir, "manifest.json"), raw, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "manifest.json"), raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// installLiveModule — установка пакета pkgDir в реестр каталога демона.
+func installLiveModule(t *testing.T, storeDir, pkgDir, id string) {
+	t.Helper()
+	makeLivePackage(t, pkgDir, id)
 	if _, err := modulestore.New(storeDir).Install(pkgDir); err != nil {
 		t.Fatal(err)
 	}
@@ -103,8 +108,26 @@ func TestModulesLiveCatalog(t *testing.T) {
 		t.Errorf("plan: %+v", res)
 	}
 
-	// updater.modules.apply объявлен, но FEATURE_UNAVAILABLE до kit-адаптера.
-	if _, perr := c.Call("updater.modules.apply", map[string]any{"operation_id": "op-a", "module_id": "diag", "kit_dir": dir}); perr == nil || perr.Kind != protocol.KindFeatureUnavailable {
-		t.Errorf("updater.modules.apply: %v", perr)
+	// updater.modules.apply — установка пакета из kit_dir по живому RPC.
+	pkg := t.TempDir()
+	makeLivePackage(t, pkg, "diag2")
+	res, perr = c.Call("updater.modules.apply", map[string]any{"operation_id": "op-a", "module_id": "diag2", "kit_dir": pkg})
+	if perr != nil {
+		t.Fatalf("updater.modules.apply: %v", perr)
+	}
+	if res["module_id"] != "diag2" || res["installed"] != true || res["transaction_id"] == nil {
+		t.Errorf("apply: %+v", res)
+	}
+	// Повторная установка (модуль уже есть) — отказ.
+	if _, perr := c.Call("updater.modules.apply", map[string]any{"operation_id": "op-a2", "module_id": "diag", "kit_dir": pkg}); perr == nil {
+		t.Error("повторная установка должна отклоняться")
+	}
+	// updater.modules.rollback — восстановление пакета.
+	res, perr = c.Call("updater.modules.rollback", map[string]any{"operation_id": "op-r", "module_id": "diag2", "kit_dir": pkg})
+	if perr != nil {
+		t.Fatalf("updater.modules.rollback: %v", perr)
+	}
+	if res["rolled_back"] != true {
+		t.Errorf("rollback: %+v", res)
 	}
 }

@@ -59,11 +59,7 @@ func (s *Store) statePath(id string) string {
 // Проверяет манифест (contracts/modules/v1) и digest каждого файла; копирует
 // файлы в реестр. Повторная установка того же ID отклоняется (сначала Remove).
 func (s *Store) Install(pkgDir string) (Entry, error) {
-	raw, err := os.ReadFile(filepath.Join(pkgDir, "manifest.json"))
-	if err != nil {
-		return Entry{}, fmt.Errorf("манифест пакета: %w", err)
-	}
-	m, err := mod.Parse(raw)
+	m, err := validatePackage(pkgDir)
 	if err != nil {
 		return Entry{}, err
 	}
@@ -72,17 +68,6 @@ func (s *Store) Install(pkgDir string) (Entry, error) {
 		return Entry{}, fmt.Errorf("модуль %q уже установлен (сначала remove)", m.ID)
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return Entry{}, err
-	}
-	// Проверка digest каждого файла пакета.
-	for _, f := range m.Files {
-		data, err := os.ReadFile(filepath.Join(pkgDir, filepath.FromSlash(f.Path)))
-		if err != nil {
-			return Entry{}, fmt.Errorf("файл пакета %q: %w", f.Path, err)
-		}
-		sum := sha256.Sum256(data)
-		if hex.EncodeToString(sum[:]) != f.SHA256 {
-			return Entry{}, fmt.Errorf("файл %q: digest не совпадает с манифестом", f.Path)
-		}
 	}
 	// Копирование файлов пакета в реестр (только файлы из манифеста).
 	if err := os.MkdirAll(target, 0o700); err != nil {
@@ -110,6 +95,37 @@ func (s *Store) Install(pkgDir string) (Entry, error) {
 		return Entry{}, err
 	}
 	return Entry{Manifest: m, State: StateInstalled}, nil
+}
+
+// validatePackage — чтение и проверка манифеста пакета + digest каждого файла.
+func validatePackage(pkgDir string) (mod.Manifest, error) {
+	raw, err := os.ReadFile(filepath.Join(pkgDir, "manifest.json"))
+	if err != nil {
+		return mod.Manifest{}, fmt.Errorf("манифест пакета: %w", err)
+	}
+	m, err := mod.Parse(raw)
+	if err != nil {
+		return mod.Manifest{}, err
+	}
+	for _, f := range m.Files {
+		data, err := os.ReadFile(filepath.Join(pkgDir, filepath.FromSlash(f.Path)))
+		if err != nil {
+			return mod.Manifest{}, fmt.Errorf("файл пакета %q: %w", f.Path, err)
+		}
+		sum := sha256.Sum256(data)
+		if hex.EncodeToString(sum[:]) != f.SHA256 {
+			return mod.Manifest{}, fmt.Errorf("файл %q: digest не совпадает с манифестом", f.Path)
+		}
+	}
+	return m, nil
+}
+
+// ValidatePackage — проверка пакета (манифест + digest файлов) без установки.
+// Используется, чтобы не начинать деструктивную операцию при заведомо битом
+// пакете (например, откат модуля).
+func ValidatePackage(pkgDir string) error {
+	_, err := validatePackage(pkgDir)
+	return err
 }
 
 // Remove — удалить модуль из реестра.

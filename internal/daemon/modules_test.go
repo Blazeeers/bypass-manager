@@ -195,6 +195,80 @@ func TestModulesPlanNoEffects(t *testing.T) {
 	}
 }
 
+// TestUpdaterModulesApplyRollback — установка и откат модуля в роли обновлятора
+// (M06): идемпотентность apply, отклонение повторной установки, откат с
+// восстановлением пакета; битый пакет при откате не удаляет модуль.
+func TestUpdaterModulesApplyRollback(t *testing.T) {
+	s, err := NewServer(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkg := t.TempDir()
+	makeDaemonModule(t, pkg, "diag", runtime.GOOS, runtime.GOARCH)
+
+	// apply: установка модуля из пакета.
+	out, perr := s.dispatch("updater.modules.apply", map[string]any{
+		"operation_id": "op-apply", "module_id": "diag", "kit_dir": pkg,
+	})
+	if perr != nil {
+		t.Fatalf("apply: %v", perr)
+	}
+	if out["module_id"] != "diag" || out["transaction_id"] == nil {
+		t.Errorf("apply: %+v", out)
+	}
+	if _, err := s.moduleStore.Get("diag"); err != nil {
+		t.Errorf("модуль не установлен: %v", err)
+	}
+	// Повтор того же operation_id — тот же результат без повторного эффекта.
+	out2, perr := s.dispatch("updater.modules.apply", map[string]any{
+		"operation_id": "op-apply", "module_id": "diag", "kit_dir": pkg,
+	})
+	if perr != nil {
+		t.Fatalf("повтор apply: %v", perr)
+	}
+	if !jsonEqual(out, out2) {
+		t.Errorf("повтор != исходный: %v vs %v", out, out2)
+	}
+	// Повторная установка (новый operation_id, модуль уже есть) — отказ.
+	if _, perr := s.dispatch("updater.modules.apply", map[string]any{
+		"operation_id": "op-apply2", "module_id": "diag", "kit_dir": pkg,
+	}); perr == nil {
+		t.Error("повторная установка должна отклоняться")
+	}
+
+	// rollback: восстановить пакет (remove + install).
+	out3, perr := s.dispatch("updater.modules.rollback", map[string]any{
+		"operation_id": "op-rb", "module_id": "diag", "kit_dir": pkg,
+	})
+	if perr != nil {
+		t.Fatalf("rollback: %v", perr)
+	}
+	if out3["rolled_back"] != true {
+		t.Errorf("rollback: %+v", out3)
+	}
+	if _, err := s.moduleStore.Get("diag"); err != nil {
+		t.Errorf("модуль не восстановлен: %v", err)
+	}
+
+	// rollback с битым пакетом — отказ без удаления модуля.
+	bad := t.TempDir()
+	makeDaemonModule(t, bad, "diag", runtime.GOOS, runtime.GOARCH)
+	raw, _ := os.ReadFile(filepath.Join(bad, "manifest.json"))
+	var m map[string]any
+	json.Unmarshal(raw, &m)
+	m["version"] = "1.0" // невалидная версия
+	badRaw, _ := json.Marshal(m)
+	os.WriteFile(filepath.Join(bad, "manifest.json"), badRaw, 0o600)
+	if _, perr := s.dispatch("updater.modules.rollback", map[string]any{
+		"operation_id": "op-rb2", "module_id": "diag", "kit_dir": bad,
+	}); perr == nil {
+		t.Error("rollback с битым пакетом должен отклоняться")
+	}
+	if _, err := s.moduleStore.Get("diag"); err != nil {
+		t.Errorf("битый пакет при откате удалил модуль: %v", err)
+	}
+}
+
 func jsonEqual(a, b map[string]any) bool {
 	ja, _ := json.Marshal(a)
 	jb, _ := json.Marshal(b)

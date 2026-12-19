@@ -448,6 +448,10 @@ func (s *Server) handlerFor(name string) func(params map[string]any) (map[string
 		return s.handleUpdaterInstall
 	case "updater.rollback":
 		return s.handleUpdaterRollback
+	case "updater.modules.apply":
+		return s.handleUpdaterModulesApply
+	case "updater.modules.rollback":
+		return s.handleUpdaterModulesRollback
 	case "core.prepare_update":
 		return s.handlePrepareUpdate
 	case "core.abort_update":
