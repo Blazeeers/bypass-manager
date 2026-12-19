@@ -129,9 +129,12 @@ PARTIAL, NA. PASS требует реализации и выполнения п
 - M04.6 установщик + CLI (без правки публичного контракта): `internal/modulestore` — локальный
   реестр модулей (установка из пакета с проверкой манифест contracts/modules/v1 + digest файлов,
   удаление, включение/отключение, список, состояние installed/disabled); CLI-группа
-  `bypass-ctl modules install|list|enable|disable|remove -modules-dir` (файловый реестр, без
-  RPC демона). Тесты: реестр (установка/digest/подмена/битый манифест/переустановка/удаление/
-  вкл-откл/список) + CLI (install/list/disable/remove + ошибки). Smoke end-to-end пройден.
+  `bypass-ctl modules install|list|enable|disable|remove|run|reinstall -modules-dir` (файловый
+  реестр, без RPC демона; `run` запускает точку входа через modulehost, `reinstall` = remove +
+  install). Тесты: реестр (установка/digest/подмена/битый манифест/переустановка/удаление/вкл-
+  откл/список/Runnable) + CLI (install/list/disable/remove/reinstall/run-валидация + ошибки).
+  Smoke end-to-end пройден. Вертикаль M04.6 замкнута: установить → активировать → выполнить →
+  отключить → удалить → переустановить (cancel/stop требуют async-запуска — отдельный шаг).
 - Осталось (M06): публичные API modules.*/updater.modules.* —правка публичного контракта
   registry.json + демон + CLI (отложено по решению владельца); ресурсные лимиты запуска
   (M05.1, платформозависимы); живые стенды (M16).

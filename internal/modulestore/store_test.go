@@ -139,3 +139,30 @@ func TestList(t *testing.T) {
 		t.Errorf("list = %+v, хотим [a b] (сортировка)", entries)
 	}
 }
+
+func TestRunnable(t *testing.T) {
+	pkg := t.TempDir()
+	makePackage(t, pkg, "diag")
+	store := New(t.TempDir())
+	if _, err := store.Install(pkg); err != nil {
+		t.Fatal(err)
+	}
+	entry, err := store.Runnable("diag")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Base(entry) != "diag" {
+		t.Errorf("entry = %q, хотим bin/diag", entry)
+	}
+	// Отключён → ошибка.
+	if err := store.Disable("diag"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Runnable("diag"); err == nil {
+		t.Error("Runnable отключённого модуля должен давать ошибку")
+	}
+	// Не установлен → ошибка.
+	if _, err := store.Runnable("ghost"); err == nil {
+		t.Error("Runnable отсутствующего модуля должен давать ошибку")
+	}
+}

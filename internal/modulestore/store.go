@@ -174,6 +174,20 @@ func (s *Store) List() ([]Entry, error) {
 	return out, nil
 }
 
+// Runnable — абсолютный путь к точке входа модуля, если он установлен и
+// включён; иначе ошибка (не установлен / отключён). Точка входа — из
+// манифеста (entry), относительно каталога модуля.
+func (s *Store) Runnable(id string) (string, error) {
+	e, err := s.Get(id)
+	if err != nil {
+		return "", err
+	}
+	if e.State != StateInstalled {
+		return "", fmt.Errorf("модуль %q отключён (включи сначала)", id)
+	}
+	return filepath.Join(s.moduleDir(id), filepath.FromSlash(e.Manifest.Entry)), nil
+}
+
 func (s *Store) getState(id string) (string, error) {
 	raw, err := os.ReadFile(s.statePath(id))
 	if err != nil {

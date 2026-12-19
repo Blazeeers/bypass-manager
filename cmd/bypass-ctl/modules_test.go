@@ -94,3 +94,42 @@ func TestModulesCLIErrors(t *testing.T) {
 		t.Errorf("remove без ID code=%d, хотим exitArgs", code)
 	}
 }
+
+func TestModulesCLIReinstall(t *testing.T) {
+	pkg := t.TempDir()
+	makeCLIPackage(t, pkg, "diag")
+	store := t.TempDir()
+	var out, errb bytes.Buffer
+	if code := run([]string{"modules", "install", "-modules-dir", store, pkg}, &out, &errb); code != exitOK {
+		t.Fatalf("install code=%d stderr=%s", code, errb.String())
+	}
+	out.Reset()
+	errb.Reset()
+	if code := run([]string{"modules", "reinstall", "-modules-dir", store, "diag", pkg}, &out, &errb); code != exitOK {
+		t.Fatalf("reinstall code=%d stderr=%s", code, errb.String())
+	}
+	if !strings.Contains(out.String(), "переустановлен diag") {
+		t.Errorf("reinstall output = %q", out.String())
+	}
+	// Реустановка без пакета — ошибка аргументов.
+	out.Reset()
+	errb.Reset()
+	if code := run([]string{"modules", "reinstall", "-modules-dir", store, "diag"}, &out, &errb); code != exitArgs {
+		t.Errorf("reinstall без пакета code=%d, хотим exitArgs", code)
+	}
+}
+
+func TestModulesCLIRunValidation(t *testing.T) {
+	store := t.TempDir()
+	var out, errb bytes.Buffer
+	// run отсутствующего модуля → exitRefused (Runnable: не установлен).
+	if code := run([]string{"modules", "run", "-modules-dir", store, "ghost"}, &out, &errb); code != exitRefused {
+		t.Errorf("run отсутствующего code=%d, хотим exitRefused", code)
+	}
+	// run без ID → exitArgs.
+	out.Reset()
+	errb.Reset()
+	if code := run([]string{"modules", "run", "-modules-dir", store}, &out, &errb); code != exitArgs {
+		t.Errorf("run без ID code=%d, хотим exitArgs", code)
+	}
+}

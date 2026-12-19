@@ -6,16 +6,20 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/Blazeeers/bypass-manager/internal/buildinfo"
 	"github.com/Blazeeers/bypass-manager/internal/client"
+	"github.com/Blazeeers/bypass-manager/internal/modulehost"
 	"github.com/Blazeeers/bypass-manager/internal/modulestore"
 	"github.com/Blazeeers/bypass-manager/internal/protocol"
 )
@@ -1615,6 +1619,44 @@ func runModules(args []string, stdout, stderr io.Writer) int {
 			return exitRefused
 		}
 		fmt.Fprintf(stdout, "%s %s: ok\n", sub, id)
+		return exitOK
+	case "run":
+		if fs.NArg() != 1 {
+			fmt.Fprintln(stderr, "bypass-ctl modules run: нужен ID модуля")
+			return exitArgs
+		}
+		id := fs.Arg(0)
+		entry, err := store.Runnable(id)
+		if err != nil {
+			fmt.Fprintf(stderr, "bypass-ctl modules run: %v\n", err)
+			return exitRefused
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		p, err := modulehost.Launch(ctx, modulehost.Spec{Binary: entry, Dir: filepath.Dir(entry)})
+		if err != nil {
+			fmt.Fprintf(stderr, "bypass-ctl modules run: %v\n", err)
+			return exitDaemonDown
+		}
+		<-p.Done()
+		fmt.Fprintf(stdout, "run %s: завершено\n", id)
+		return exitOK
+	case "reinstall":
+		if fs.NArg() != 2 {
+			fmt.Fprintln(stderr, "bypass-ctl modules reinstall: нужны ID модуля и каталог пакета")
+			return exitArgs
+		}
+		id, pkg := fs.Arg(0), fs.Arg(1)
+		if err := store.Remove(id); err != nil && !errors.Is(err, modulestore.ErrNotFound) {
+			fmt.Fprintf(stderr, "bypass-ctl modules reinstall: %v\n", err)
+			return exitRefused
+		}
+		e, err := store.Install(pkg)
+		if err != nil {
+			fmt.Fprintf(stderr, "bypass-ctl modules reinstall: %v\n", err)
+			return exitRefused
+		}
+		fmt.Fprintf(stdout, "переустановлен %s %s (%s)\n", e.Manifest.ID, e.Manifest.Version, e.State)
 		return exitOK
 	default:
 		fmt.Fprintf(stderr, "bypass-ctl modules: неизвестная подкоманда %q\n", sub)
