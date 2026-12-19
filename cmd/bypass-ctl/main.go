@@ -14,6 +14,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -1561,6 +1562,7 @@ func runModules(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("modules "+sub, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	dir := fs.String("modules-dir", "", "каталог реестра модулей (обязательно)")
+	bg := fs.Bool("background", false, "для run: запустить в фоне (pid-файл), не ждать завершения")
 	if err := fs.Parse(args[1:]); err != nil {
 		return exitArgs
 	}
@@ -1638,8 +1640,44 @@ func runModules(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "bypass-ctl modules run: %v\n", err)
 			return exitDaemonDown
 		}
+		if *bg {
+			// Фон: pid-файл в каталоге реестра; процесс переживает выход CLI.
+			pidFile := filepath.Join(store.Dir(), id+".pid")
+			if err := os.WriteFile(pidFile, []byte(strconv.Itoa(p.PID())), 0o600); err != nil {
+				fmt.Fprintf(stderr, "bypass-ctl modules run: pid-файл: %v\n", err)
+				return exitDaemonDown
+			}
+			fmt.Fprintf(stdout, "run %s: фон (PID %d)\n", id, p.PID())
+			return exitOK
+		}
 		<-p.Done()
 		fmt.Fprintf(stdout, "run %s: завершено\n", id)
+		return exitOK
+	case "cancel", "stop":
+		if fs.NArg() != 1 {
+			fmt.Fprintf(stderr, "bypass-ctl modules %s: нужен ID модуля\n", sub)
+			return exitArgs
+		}
+		id := fs.Arg(0)
+		pidFile := filepath.Join(store.Dir(), id+".pid")
+		data, err := os.ReadFile(pidFile)
+		if err != nil {
+			fmt.Fprintf(stderr, "bypass-ctl modules %s: модуль %q не запущен в фоне\n", sub, id)
+			return exitRefused
+		}
+		pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+		if err != nil || pid <= 0 {
+			_ = os.Remove(pidFile)
+			fmt.Fprintf(stderr, "bypass-ctl modules %s: некорректный pid-файл\n", sub)
+			return exitRefused
+		}
+		// Остановка фонового процесса. Ограничение: pid-файл доверенному
+		// процессу не проверяется (риск переиспользования pid) — для CLI.
+		if proc, err := os.FindProcess(pid); err == nil {
+			_ = proc.Kill()
+		}
+		_ = os.Remove(pidFile)
+		fmt.Fprintf(stdout, "%s %s: фоновый процесс %d остановлен\n", sub, id, pid)
 		return exitOK
 	case "reinstall":
 		if fs.NArg() != 2 {

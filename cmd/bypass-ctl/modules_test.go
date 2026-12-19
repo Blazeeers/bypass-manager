@@ -133,3 +133,34 @@ func TestModulesCLIRunValidation(t *testing.T) {
 		t.Errorf("run без ID code=%d, хотим exitArgs", code)
 	}
 }
+
+// TestModulesCLICancelStop — cancel/stop: нет pid-файла → exitRefused;
+// некорректный pid-файл → ошибка + удаление. Реальный kill процесса покрыт
+// тестами modulehost (Process.Stop); здесь не убиваем реальные процессы.
+func TestModulesCLICancelStop(t *testing.T) {
+	store := t.TempDir()
+	var out, errb bytes.Buffer
+	// Нет pid-файла → exitRefused.
+	if code := run([]string{"modules", "cancel", "-modules-dir", store, "diag"}, &out, &errb); code != exitRefused {
+		t.Errorf("cancel без pid-файла code=%d, хотим exitRefused", code)
+	}
+	// Некорректный pid-файл → exitRefused + удаление.
+	pidFile := filepath.Join(store, "diag.pid")
+	if err := os.WriteFile(pidFile, []byte("not-a-pid"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	errb.Reset()
+	if code := run([]string{"modules", "stop", "-modules-dir", store, "diag"}, &out, &errb); code != exitRefused {
+		t.Errorf("stop с некорректным pid code=%d, хотим exitRefused", code)
+	}
+	if _, err := os.Stat(pidFile); !os.IsNotExist(err) {
+		t.Error("некорректный pid-файл должен удаляться")
+	}
+	// cancel/stop без ID → exitArgs.
+	out.Reset()
+	errb.Reset()
+	if code := run([]string{"modules", "cancel", "-modules-dir", store}, &out, &errb); code != exitArgs {
+		t.Errorf("cancel без ID code=%d, хотим exitArgs", code)
+	}
+}
