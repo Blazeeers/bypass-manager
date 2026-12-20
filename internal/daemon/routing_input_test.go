@@ -193,7 +193,7 @@ func TestBuildRoutingInputGolden(t *testing.T) {
 		{"xray-basic", map[string]any{"xray_stream_fallback": false}},
 		{"xray-all", map[string]any{"routing_mode": "all", "xray_stream_fallback": false}},
 		{"xray-basic", nil}, // fallback разрешён, но ещё не активен
-		{"xray-fallback", map[string]any{"youtube_via_vpn": true, "discord_via": "vpn"}},
+		{"xray-fallback", map[string]any{"youtube_via_vpn": true, "discord_via": "vpn", "droute_game_enabled": true}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.golden, func(t *testing.T) {

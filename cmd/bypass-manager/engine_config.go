@@ -24,6 +24,12 @@ func engineConfig(node component.Node, alias string, port int, routing *config.I
 }
 
 func engineConfigFromDir(dir string, node component.Node, alias string, port int, routing *config.Input) (any, error) {
+	if routing != nil && !node.TUN && node.Engine == "sing-box" {
+		return singConfig(dir, node, alias, port, routing)
+	}
+	if node.TUN && routing != nil && len(routing.ProfileRoutes) > 0 {
+		return nil, fmt.Errorf("host-route TUN cannot apply a routing profile")
+	}
 	if routing == nil || node.Engine != "xray" || node.TUN {
 		return node.Compile(port)
 	}
@@ -37,7 +43,13 @@ func engineConfigFromDir(dir string, node component.Node, alias string, port int
 	srv := config.Server{Name: alias, Link: "node:" + alias, Outbound: out}
 	in.Server, in.Servers, in.CurrentServer = srv, []config.Server{srv}, &srv
 	seen := map[string]bool{alias: true}
-	for _, rule := range routes.NormaliseRoutes(in.UserRoutes) {
+	entries := routes.NormaliseRoutes(in.UserRoutes)
+	for _, r := range in.ProfileRoutes {
+		if r.Server != "" {
+			entries = append(entries, routes.RouteEntry{Server: r.Server, Domain: r.Target})
+		}
+	}
+	for _, rule := range entries {
 		name := rule.Server
 		if name == "" || seen[name] {
 			continue

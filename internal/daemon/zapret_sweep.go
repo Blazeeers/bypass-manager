@@ -229,15 +229,16 @@ func (s *Server) runZapretSweep(ctx context.Context, bats []string, j *jobs.Job)
 	})
 	winner := ""
 	restored := false
-	if len(ranked) > 0 && ranked[0].OK {
+	if ctx.Err() == nil && len(ranked) > 0 && ranked[0].OK {
 		winner = ranked[0].Name
-		if err := dpi.SetStrategy(ctx, winner); err == nil {
+		if err := dpi.SetStrategy(ctx, winner); err != nil {
+			return nil, protocol.InternalError(err.Error())
+		} else {
 			s.rememberNetwork(s.currentNetworkKey(), routing.Remembered{Strategy: winner, AtMS: s.nowFunc().UnixMilli()})
 			s.bus.Publish("zapret.changed", map[string]any{"strategy": winner, "sweep": true})
 		}
 	} else if previous != "" {
-		_ = dpi.SetStrategy(ctx, previous)
-		restored = true
+		restored = dpi.SetStrategy(ctx, previous) == nil
 	}
 	s.bus.Publish("automation.action", map[string]any{
 		"action": "zapret_sweep", "target": winner, "source": "sweep",
@@ -302,7 +303,7 @@ func (s *Server) handleZapretRestart(params map[string]any) (map[string]any, *pr
 	if err := dpi.Restart(context.Background()); err != nil {
 		return nil, protocol.InternalError("перезапуск zapret: " + err.Error())
 	}
-	entry := map[string]any{"operation_id": id, "method": "zapret.restart", "digest": digest, "status": "completed"}
+	entry := map[string]any{"operation_id": id, "method": "zapret.restart", "digest": digest, "status": "completed", "result": map[string]any{"restarted": true}}
 	_ = s.journal.Append(entry)
 	s.bus.Publish("zapret.changed", map[string]any{"restarted": true})
 	return map[string]any{"restarted": true}, nil

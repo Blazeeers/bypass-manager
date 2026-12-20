@@ -55,6 +55,7 @@ var DefaultTunBypassSubnets = []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0
 
 // Settings — валидированные настройки маршрутизации из state.Data.
 type Settings struct {
+	Selection         Selection
 	Mode              string            // routing_mode: "blocked"|"all"
 	YouTubeViaVPN     bool              // youtube_via_vpn
 	DiscordVia        string            // discord_via: "zapret"|"vpn"
@@ -161,6 +162,33 @@ func SettingsFrom(data map[string]any) Settings {
 	if v, ok := data["droute_game_enabled"].(bool); ok {
 		s.DRouteGameEnabled = v
 	}
+	s.Selection, _ = ResolveProfiles(data)
+	for _, rule := range s.Selection.Rules {
+		switch rule.Service {
+		case "youtube":
+			s.YouTubeViaVPN = rule.Path == "vpn"
+		case "discord":
+			s.DiscordVia = "zapret"
+			if rule.Path == "vpn" {
+				s.DiscordVia = "vpn"
+			}
+		case "telegram":
+			s.TelegramMode = "xray"
+			if rule.Path == "tgws" {
+				s.TelegramMode = "tgws"
+			}
+		}
+		for _, domain := range rule.Domains {
+			switch rule.Path {
+			case "direct":
+				s.UserRoutes[domain] = "direct"
+			case "vpn", "block", "tgws":
+				s.UserRoutes[domain] = "proxy"
+			case "auto", "zapret":
+				delete(s.UserRoutes, domain)
+			}
+		}
+	}
 	return s
 }
 
@@ -203,7 +231,7 @@ func normalisePrefix(raw string) (string, error) {
 // IsSettingsKey — ключ в справочнике маршрутизации (P0; P1.x расширит).
 func IsSettingsKey(key string) bool {
 	switch key {
-	case "routing_mode", "youtube_via_vpn", "discord_via", "xray_stream_fallback",
+	case "routing_profiles", "routing_active", "routing_catalog", "routing_mode", "youtube_via_vpn", "discord_via", "xray_stream_fallback",
 		"xray_system_proxy", "zapret_user_off", "xray_port", "xray_stats_port", "xray_routes",
 		"health_minutes", "route_audit_minutes", "telegram_mode", "tgws_manual_off",
 		"tgws_port", "tun_enabled", "tun_dns", "tun_bypass_subnets",
@@ -220,6 +248,14 @@ func ValidateKey(key string, value any) error {
 		return fmt.Errorf("%w: %s", ErrUnknownKey, key)
 	}
 	switch key {
+	case "routing_profiles", "routing_catalog":
+		if _, ok := value.(map[string]any); !ok {
+			return errors.New("требуется объект")
+		}
+	case "routing_active":
+		if id, ok := value.(string); !ok || id != "" && !validID(id) {
+			return errors.New("invalid routing profile ID")
+		}
 	case "routing_mode":
 		s, ok := value.(string)
 		if !ok || (s != "blocked" && s != "all") {

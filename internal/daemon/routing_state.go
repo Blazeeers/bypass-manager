@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"strconv"
 
 	"github.com/Blazeeers/bypass-manager/internal/domain/routing"
 	"github.com/Blazeeers/bypass-manager/internal/protocol"
@@ -48,6 +49,18 @@ func (s *Server) routingSnapshot(st *storage.State) map[string]any {
 		}
 	}
 	layers := s.loadLayers()
+	resolved := settings.Selection.Compile(layers, s.servicesForPlan().Zapret && !settings.ZapretUserOff, settings.Mode == "all" || settings.TunEnabled)
+	paths := map[string]any{}
+	games := map[string]any{}
+	for _, entry := range resolved {
+		if entry.Process != "" {
+			games[entry.Process] = entry.Path
+		} else if entry.GamePort != 0 {
+			games[strconv.Itoa(entry.GamePort)] = entry.Path
+		} else {
+			paths[entry.Target] = entry.Path
+		}
+	}
 	eff := s.effectiveRouting(st)
 	userCount := len(settings.UserRoutes)
 	for domain := range layers.User {
@@ -64,6 +77,7 @@ func (s *Server) routingSnapshot(st *storage.State) map[string]any {
 		}
 	}
 	return map[string]any{
+		"routing_active": settings.Selection.ID, "profile_routes": paths, "game_routes": games,
 		"tun_suppressed_direct": suppressed,
 		"effective":             map[string]any{"youtube_via_vpn": eff.YouTubeViaVPN, "discord_via_vpn": eff.DiscordViaVPN},
 		"mode":                  settings.Mode,
@@ -143,11 +157,18 @@ func (s *Server) servicesSnapshot(vpnDesired, zapretDesired, tgwsDesired, droute
 		"tgws":   map[string]any{"desired": tgwsDesired, "observed": "unavailable"},
 		"droute": map[string]any{"desired": drouteDesired, "observed": "unavailable"},
 	}
+	if ex := s.currentExecutor(); ex != nil {
+		status := ex.Status()
+		if status.Running {
+			services["vpn"] = map[string]any{"desired": vpnDesired, "observed": status.Path}
+		}
+	}
 	if dpi := s.dpiController(); dpi != nil {
 		services["zapret"] = map[string]any{"desired": zapretDesired, "observed": observed(dpi.Status(context.Background()).Observed)}
 	}
 	if tgws := s.tgwsController(); tgws != nil {
-		services["tgws"] = map[string]any{"desired": tgwsDesired, "observed": observed(tgws.Status(context.Background()).Observed)}
+		status := tgws.Status(context.Background())
+		services["tgws"] = map[string]any{"desired": tgwsDesired, "observed": observed(status.Observed), "endpoint": status.Endpoint}
 	}
 	if dr := s.drouteController(); dr != nil {
 		services["droute"] = map[string]any{"desired": drouteDesired, "observed": observed(dr.Status(context.Background()).Observed)}

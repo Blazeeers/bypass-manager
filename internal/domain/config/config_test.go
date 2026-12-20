@@ -320,8 +320,8 @@ func TestBuildConfig_StreamFallback(t *testing.T) {
 			t.Errorf("fallback: группы не должны идти напрямую: %v", r)
 		}
 	}
-	// droute в fallback — в прокси (discordProxied).
-	if rules[1]["inboundTag"].([]string)[0] != "droute" || outboundTag(rules[1]) != "proxy" {
+	// Discord fallback does not affect the game inbound.
+	if rules[1]["inboundTag"].([]string)[0] != "droute" || outboundTag(rules[1]) != "direct" {
 		t.Errorf("droute в fallback: %v", rules[1])
 	}
 }

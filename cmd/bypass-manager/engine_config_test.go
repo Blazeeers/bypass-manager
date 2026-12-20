@@ -199,3 +199,27 @@ func TestEngineRuntimeWithoutGeodata(t *testing.T) {
 		}
 	}
 }
+
+func TestEngineGameProfile(t *testing.T) {
+	for _, engine := range []string{"xray", "sing-box"} {
+		node := testNode()
+		node.Engine = engine
+		if engine == "sing-box" {
+			node.Outbound = json.RawMessage(`{"type":"direct"}`)
+		}
+		in := &config.Input{ProfileRoutes: []config.ProfileRoute{{GamePort: 10830, Path: "direct"}, {Target: "203.0.113.0/24", Path: "proxy"}, {Process: "arena.exe", Path: "proxy"}, {Target: "game.example", Path: "block"}}}
+		cfg, err := engineConfig(node, "A", 10810, in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := json.Marshal(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, key := range []string{"game-10830", "203.0.113.0/24", "arena.exe", "game.example"} {
+			if !strings.Contains(string(raw), key) {
+				t.Errorf("%s missing %s", engine, key)
+			}
+		}
+	}
+}

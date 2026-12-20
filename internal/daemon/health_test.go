@@ -267,7 +267,9 @@ func TestHealthRun(t *testing.T) {
 		t.Fatalf("health.run = %+v", out)
 	}
 	waitFor(t, func() bool { return prober.count() == 1 })
-	healthIdle(t, s)
+	if _, _, err := waitTerminal(t, s, out["job_id"].(string)); err != nil {
+		t.Fatal(err)
+	}
 	// Повтор с тем же operation_id — идемпотентно.
 	out2, e := s.dispatch("health.run", map[string]any{"operation_id": "op-health-1"})
 	if e != nil {

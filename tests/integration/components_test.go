@@ -125,14 +125,30 @@ func exerciseExternal(t *testing.T, manager, ctl, components, engine string, tun
 		}
 	}
 	patchFile := filepath.Join(t.TempDir(), "patch.json")
-	writeJSON(t, patchFile, map[string]any{
+	patch := map[string]any{
 		"mode":     "all",
 		"profiles": []any{map[string]any{"id": "default", "name": "Default"}},
 		"catalog": map[string]any{
 			"rev":   1,
 			"nodes": []any{map[string]any{"id": "node-a", "name": "Node A"}},
 		},
-	})
+	}
+	gamePort := 0
+	if !tun {
+		ln, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		gamePort = ln.Addr().(*net.TCPAddr).Port
+		ln.Close()
+		patch["routing_active"] = "games"
+		patch["routing_profiles"] = map[string]any{"games": map[string]any{"rules": []any{
+			map[string]any{"path": "vpn", "game_port": gamePort},
+			map[string]any{"path": "direct", "process": "sample-game.exe"},
+			map[string]any{"path": "block", "domains": []string{"denied.invalid"}},
+		}}}
+	}
+	writeJSON(t, patchFile, patch)
 	ctlRun(t, ctl, "set", "-data-dir", dir, "-patch-file", patchFile, "-expected-rev", "0", "-operation-id", "qr07-set")
 	ctlRun(t, ctl, "apply", "-data-dir", dir, "-profile-id", "default", "-expected-rev", "1", "-operation-id", "qr07-apply")
 
@@ -192,6 +208,20 @@ func exerciseExternal(t *testing.T, manager, ctl, components, engine string, tun
 			t.Fatal("unexpected response", err)
 		}
 		t.Logf("HTTP payload verified: %s tun=%v target=%s", engine, tun, target)
+	}
+	if gamePort != 0 {
+		gameProxy := &url.URL{Scheme: "socks5", Host: fmt.Sprintf("127.0.0.1:%d", gamePort)}
+		gameClient := http.Client{Transport: &http.Transport{DisableKeepAlives: true, Proxy: http.ProxyURL(gameProxy)}, Timeout: 5 * time.Second}
+		response, err := gameClient.Get(probe)
+		if err != nil {
+			t.Fatal(err)
+		}
+		payload, err := io.ReadAll(response.Body)
+		response.Body.Close()
+		if err != nil || string(payload) != "component-round-trip" {
+			t.Fatal("game route", err)
+		}
+		t.Log("Dedicated game SOCKS payload verified")
 	}
 	stop := ctlRun(t, ctl, "stop", "-data-dir", dir, "-expected-rev", fmt.Sprint(intFromJSON(start["config_rev"])), "-operation-id", "live-stop")
 	if stop["status"] != "stopped" {

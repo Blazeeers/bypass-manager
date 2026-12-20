@@ -94,6 +94,16 @@ func (s *Server) handleSettingsPatch(params map[string]any) (map[string]any, *pr
 		return nil, protocol.NewError(protocol.KindStaleRevision,
 			fmt.Sprintf("ревизия настроек: ожидается %d, фактическая %d", expected, st.Revision))
 	}
+	candidate := make(map[string]any, len(st.Data)+len(patch))
+	for k, v := range st.Data {
+		candidate[k] = v
+	}
+	for k, v := range patch {
+		candidate[k] = v
+	}
+	if _, err := routing.ResolveProfiles(candidate); err != nil {
+		return nil, protocol.InvalidParams(err.Error())
+	}
 	entry := map[string]any{"operation_id": id, "method": "settings.patch", "digest": digest, "status": "pending"}
 	if err := s.journal.Append(entry); err != nil {
 		return nil, protocol.InternalError("фиксация намерения патча")

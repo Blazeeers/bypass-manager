@@ -44,58 +44,11 @@ var (
 	// DohIPs — IP DoH-серверов: их трафик уходит в proxy (DoH внутри туннеля).
 	DohIPs = []string{"1.1.1.1", "1.0.0.1", "8.8.8.8", "8.8.4.4"}
 
-	// ProxyDomains — что ведём через прокси. YouTube и Discord здесь нет
-	// намеренно: их закрывает zapret.
-	ProxyDomains = []string{
-		"domain:instagram.com", "domain:cdninstagram.com",
-		"domain:facebook.com", "domain:fb.com", "domain:fbcdn.net",
-		"domain:x.com", "domain:twitter.com", "domain:t.co", "domain:twimg.com",
-		"domain:tiktok.com", "domain:tiktokcdn.com",
-		"domain:reddit.com", "domain:redd.it",
-		"domain:linkedin.com", "domain:licdn.com",
-		"domain:threads.net", "domain:medium.com", "domain:signal.org",
-		"geosite:telegram",
-		"domain:telegram.org", "domain:telegram.me", "domain:telegram.dog",
-		"domain:telegram.space", "domain:t.me", "domain:tdesktop.com", "domain:telesco.pe",
-		"domain:api.telegram.org", "domain:bot.telegram.org",
-		"domain:web.telegram.org", "domain:webk.telegram.org", "domain:webz.telegram.org",
-		"domain:bbc.com", "domain:cnn.com", "domain:dw.com",
-		"domain:openai.com", "domain:chatgpt.com",
-		"domain:anthropic.com", "domain:claude.ai",
-	}
-
-	// YoutubeStreamDomains — YouTube по умолчанию напрямую (его закрывает zapret).
-	YoutubeStreamDomains = []string{
-		"geosite:youtube",
-		"domain:youtube.com", "domain:youtu.be", "domain:ytimg.com",
-		"domain:googlevideo.com", "domain:youtube-nocookie.com",
-		"domain:youtube.googleapis.com",
-	}
-
-	// DiscordStreamDomains — Discord по умолчанию напрямую.
-	DiscordStreamDomains = []string{
-		"geosite:discord",
-		"domain:discord.com", "domain:discord.gg", "domain:discordapp.com",
-		"domain:discordapp.net", "domain:discord.media", "domain:discordcdn.com",
-		"domain:gateway.discord.gg",
-	}
-
-	discordGroup = map[string]bool{
-		"discord.com": true, "discord.gg": true, "discordapp.com": true,
-		"discordapp.net": true, "discord.media": true, "discordcdn.com": true,
-		"gateway.discord.gg": true,
-	}
-
-	// serviceDomains сопоставляет сервисы с доменами.
-	serviceDomains = map[string][]string{
-		"youtube": {"youtube.com", "youtu.be", "ytimg.com", "googlevideo.com",
-			"youtube-nocookie.com", "youtube.googleapis.com"},
-		"discord": {"discord.com", "discord.gg", "discordapp.com", "discordapp.net",
-			"discord.media", "discordcdn.com", "gateway.discord.gg"},
-		"telegram": {"telegram.org", "telegram.me", "telegram.dog", "t.me",
-			"tdesktop.com", "telesco.pe", "api.telegram.org",
-			"web.telegram.org"},
-	}
+	ProxyDomains         = catalog["proxy"]
+	YoutubeStreamDomains = catalog["youtube"]
+	DiscordStreamDomains = catalog["discord"]
+	discordGroup         = toSet(CatalogDomains("discord"))
+	serviceDomains       = map[string][]string{"youtube": CatalogDomains("youtube"), "discord": CatalogDomains("discord"), "telegram": CatalogDomains("telegram")}
 )
 
 // ---- входная модель ----
@@ -112,6 +65,7 @@ type Server struct {
 // Input — параметры build_config. Zero-значения: RoutingMode → "blocked",
 // DiscordVia → "zapret", DroutePort → 10819, XrayStatsPort → 10085.
 type Input struct {
+	ProfileRoutes        []ProfileRoute
 	Server               Server
 	Port                 int
 	ExtraDomains         []string
@@ -544,7 +498,7 @@ func BuildConfig(in Input) (BuiltConfig, error) {
 	if in.CurrentServer != nil {
 		current = *in.CurrentServer
 	}
-	targets := proxyTargets(rulesMap, current, in.Servers)
+	targets := proxyTargets(append(rulesMap, profileEntries(in.ProfileRoutes)...), current, in.Servers)
 	warnings = append(warnings, targets.warnings...)
 
 	proxyDomains := append([]string{}, ProxyDomains...)
@@ -639,7 +593,7 @@ func BuildConfig(in Input) (BuiltConfig, error) {
 	}
 
 	drouteTag := "direct"
-	if discordProxied || in.GameViaProxy {
+	if in.GameViaProxy {
 		drouteTag = "proxy"
 	}
 	rules := []map[string]any{
@@ -881,6 +835,9 @@ func BuildConfig(in Input) (BuiltConfig, error) {
 			"domainStrategy": domainStrategy,
 			"rules":          rules,
 		},
+	}
+	if err := addProfileRoutes(in, built, targets); err != nil {
+		return BuiltConfig{}, err
 	}
 	return BuiltConfig{Config: built, Warnings: warnings}, nil
 }

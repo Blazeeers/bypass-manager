@@ -88,7 +88,17 @@ func (s *Server) buildRoutingInput(st *storage.State, eff EffectiveRouting) (*co
 	}
 	sort.Strings(direct)
 	sort.Strings(priority)
+	selection, err := routing.ResolveProfiles(st.Data)
+	if err != nil {
+		return nil, err
+	}
+	var zapret bool
+	if len(selection.Rules) > 0 {
+		zapret = s.servicesForPlan().Zapret && !settings.ZapretUserOff
+	}
+	profile := selection.Compile(layers, zapret, settings.Mode == "all" || settings.TunEnabled)
 	return &config.Input{
+		ProfileRoutes:        profile,
 		RoutingMode:          settings.Mode,
 		StreamViaProxy:       eff.YouTubeViaVPN,
 		DiscordViaProxy:      eff.DiscordViaVPN,

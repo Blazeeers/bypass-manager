@@ -93,7 +93,11 @@ func (s *Server) recordRouting(eff EffectiveRouting, key string) {
 }
 
 func routingSettingsKey(st *storage.State) string {
-	return operations.Fingerprint(map[string]any{"routes": st.Data["xray_routes"], "mode": st.Data["routing_mode"], "stats": st.Data["xray_stats_port"]})
+	keys := map[string]any{}
+	for _, key := range []string{"xray_routes", "routing_mode", "xray_stats_port", "routing_catalog", "routing_active", "routing_profiles", "droute_socks_port", "droute_game_enabled"} {
+		keys[key] = st.Data[key]
+	}
+	return operations.Fingerprint(keys)
 }
 
 // routingTickPlanner — шаг планировщика такта: вход → Plan → применить
@@ -431,6 +435,19 @@ func (s *Server) routingReconfigure(st *storage.State, d krouting.Decision, b *r
 // адаптер не подключён — отказ.
 func (s *Server) routingServiceAction(a krouting.Action) bool {
 	ctx := context.Background()
+	if a.Target == "zapret" {
+		if _, managed := s.dpiController().(*managedDPI); managed {
+			if s.trialActive() {
+				return false
+			}
+			if a.Kind == krouting.ActServiceStart {
+				fields, _ := s.moduleRT.settings.Get("zapret2")
+				if fields["launch_policy"] != "on" {
+					return false
+				}
+			}
+		}
+	}
 	var err error
 	if a.Target == "tgws" {
 		tgws := s.tgwsController()

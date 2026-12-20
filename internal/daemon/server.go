@@ -861,6 +861,11 @@ func (s *Server) Stop() {
 		// Отменить текущий start/restart до ожидания надзора и исполнителя.
 		s.preemptSession()
 		s.routingWG.Wait()
+		for _, id := range []string{zapret2.ID, tgwsproxy.ID} {
+			if s.moduleRT != nil && s.moduleRT.moduleRunning(id) {
+				_, _ = s.moduleRuntimeStop(nil, "shutdown", id)
+			}
+		}
 		if tr != nil {
 			tr.Stop() // разблокирует Accept
 			if s.acceptDone != nil {
@@ -1507,8 +1512,8 @@ func runService(dataDir string, log *observability.Logger, updaterOnly bool, pro
 	if adapters.HealthProber != nil {
 		server.SetHealthProber(adapters.HealthProber)
 	}
-	if adapters.DPI != nil {
-		server.SetDPIController(adapters.DPI)
+	if !updaterOnly {
+		server.wireRoutingModules(adapters.DPI)
 	}
 	if adapters.Network != nil {
 		server.SetNetworkDetector(adapters.Network)

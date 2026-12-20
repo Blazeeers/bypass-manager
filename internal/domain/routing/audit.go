@@ -3,8 +3,7 @@ package routing
 // DefaultAuditDomains — рабочий список аудита. YouTube/Discord —
 // намеренно нет (их закрывает stream-fallback, не аудит).
 func DefaultAuditDomains() []string {
-	base := []string{"api.deepseek.com", "api.telegram.org", "instagram.com",
-		"huggingface.co", "github.com", "yandex.ru"}
+	base := ServiceDomains("audit")
 	out := append(base, ServiceDomains("telegram")...)
 	seen := map[string]bool{}
 	dedup := out[:0]

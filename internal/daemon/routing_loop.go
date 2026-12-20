@@ -107,7 +107,7 @@ func (s *Server) applySystemProxy(port SystemProxyPort, st *storage.State, setti
 		name string
 		vpn  bool
 	}{{"youtube", eff.YouTubeViaVPN}, {"discord", eff.DiscordViaVPN}} {
-		if svc.vpn || settings.Mode == "all" || (svc.name == "youtube" && settings.YouTubeViaVPN) || (svc.name == "discord" && settings.DiscordVia == "vpn") {
+		if settings.Selection.ID != "" || svc.vpn || settings.Mode == "all" || (svc.name == "youtube" && settings.YouTubeViaVPN) || (svc.name == "discord" && settings.DiscordVia == "vpn") {
 			continue
 		}
 		for _, domain := range routing.ServiceDomains(svc.name) {

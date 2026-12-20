@@ -29,6 +29,7 @@ import (
 	"github.com/Blazeeers/bypass-manager/internal/modulestore"
 	"github.com/Blazeeers/bypass-manager/internal/protocol"
 	"github.com/Blazeeers/bypass-manager/internal/service"
+	"github.com/Blazeeers/bypass-manager/internal/service/tgwsproxy"
 )
 
 // Состояния рантайма модуля.
@@ -243,6 +244,12 @@ func (s *Server) moduleRuntimeStart(params map[string]any, opID, moduleID string
 		release()
 		return nil, protocol.InternalError("рабочий каталог модуля: " + err.Error())
 	}
+	if ws, ok := ad.(service.WorkDirSetter); ok {
+		ws.SetWorkDir(workDir)
+	}
+	if tg, ok := ad.(*tgwsproxy.Adapter); ok {
+		tg.SetSettings(s.tgSettings())
+	}
 	plan, perr := ad.PrepareLaunch(context.Background(), service.LaunchRequest{
 		Mode:      service.ModeManaged,
 		ProfileID: profileID,
@@ -255,9 +262,6 @@ func (s *Server) moduleRuntimeStart(params map[string]any, opID, moduleID string
 		return nil, protocol.NewError(protocol.KindBusy, perr.Error())
 	}
 	plan.Dir = workDir
-	if ws, ok := ad.(service.WorkDirSetter); ok {
-		ws.SetWorkDir(workDir)
-	}
 	var secret []byte
 	if plan.SecretPipe != "" {
 		sp, ok := ad.(service.SecretProvider)

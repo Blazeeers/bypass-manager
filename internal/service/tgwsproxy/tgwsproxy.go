@@ -230,7 +230,18 @@ func (a *Adapter) PrepareLaunch(ctx context.Context, req service.LaunchRequest) 
 	if a.workDir == "" {
 		return nil, errors.New("приватный рабочий каталог не задан")
 	}
+	if err := ValidateSettings(a.settings); err != nil {
+		return nil, err
+	}
+	host, port, err := a.HostPort()
+	if err != nil {
+		return nil, err
+	}
+	if a.PortConflict(host, port) {
+		return nil, errors.New("локальный порт уже занят")
+	}
 	return &service.LaunchPlan{
+		Args:       []string{"--host", host, "--port", strconv.Itoa(port)},
 		Binary:     entry,
 		Dir:        a.workDir,
 		SecretPipe: "stdin",
@@ -363,3 +374,5 @@ func isHex(s string) bool {
 	_, err := hex.DecodeString(s)
 	return err == nil && len(s) == 32
 }
+
+func (a *Adapter) HostPort() (string, int, error) { return a.settingsHostPort() }

@@ -376,6 +376,8 @@ func (s *Server) handleModulesCredentialsGet(params map[string]any) (map[string]
 	if !ok {
 		return nil, protocol.NewError(protocol.KindFeatureUnavailable, "выдача параметров не поддерживается: "+moduleID)
 	}
+	s.moduleRT.mu.Lock()
+	defer s.moduleRT.mu.Unlock()
 	creds, err := tg.ConnectionParams(context.Background())
 	if err != nil {
 		return nil, protocol.NewError(protocol.KindPermissionDenied, err.Error())

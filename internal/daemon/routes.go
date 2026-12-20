@@ -150,6 +150,16 @@ func (s *Server) runRoutesAudit(ctx context.Context, id string, dryRun, full boo
 		}
 	}
 	settings := routing.SettingsFrom(st.Data)
+	seen := map[string]bool{}
+	for _, domain := range domains {
+		seen[domain] = true
+	}
+	for _, domain := range settings.Selection.AuditTargets() {
+		if !seen[domain] {
+			domains = append(domains, domain)
+			seen[domain] = true
+		}
+	}
 	verdicts := make([]routing.Verdict, 0, len(domains))
 	prober := s.domainProber()
 	for _, domain := range domains {
