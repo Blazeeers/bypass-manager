@@ -18,8 +18,8 @@
     {
       "id": "M01",
       "status": "PARTIAL",
-      "evidence": "Полный набор тестов зелёный на 2d2ea71 (pathmonitor/pathquality/doctor/свежесть пути); перепроверка INC-0001-A/B через devcheck inc — pass",
-      "remaining": "Живые стенды H01–H03 (движок + ВМ со снимком)"
+      "evidence": "Полный набор тестов зелёный на 2d2ea71 (pathmonitor/pathquality/doctor/свежесть пути); перепроверка INC-0001-A/B через devcheck inc — pass; на Linux VM (Alpine/qemu): TestTwoTargetProbeTransportLive PASS (транспорт двух целей)",
+      "remaining": "Живые стенды H01–H03 с движком и потоком данных (ВМ со снимком)"
     },
     {
       "id": "M02",
@@ -66,8 +66,8 @@
     {
       "id": "M09",
       "status": "BLOCKED",
-      "evidence": "Linux guard добавлен (ADR-023, guard-тесты зелёные на 2d2ea71); Windows Wintun live — workflow wintun-live.yml",
-      "remaining": "Выделенные ВМ: Windows UAC/Wintun, Linux TUN с постоянным диском"
+      "evidence": "Linux guard добавлен (ADR-023, guard-тесты зелёные на 2d2ea71); на Linux VM (Alpine/qemu): linux_guard_test.py фаза 1 PASS, omarchy.sh selftest PASS; Windows Wintun live — workflow wintun-live.yml success",
+      "remaining": "Выделенные ВМ: Windows UAC/Wintun, Linux TUN с постоянным диском; bridge-фаза guard-теста на чистом стенде"
     },
     {
       "id": "M10",

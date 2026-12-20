@@ -62,6 +62,33 @@ BLOCKED: M09, M16 (выделенные ВМ); PASS: M00. Живые движк�
   (полная копия исходников из артефакта сборки). `TestTwoTargetProbeTransportLive` — тег
   `system && linux`, на Windows не выполняется; покрытие — Linux CI.
 
+### Linux-матрица на qemu (Alpine 3.25 virt, TCG, 4 vCPU) — дополнительный прогон
+
+По решению владельца: Windows-тесты на рабочей машине, Linux — qemu. Omarchy ISO
+(4.6.1/7.3.6) под headless qemu не управлялся (VNC-ввод игнорируется гостем, пароль
+tty3 неизвестен, ручной монтаж omarchy-root.img зависает под TCG) — по согласованию
+владельца матрица перенесена на Alpine 3.25 virt (serial-консоль из коробки).
+Артефакты стенда вне Git: `bypass-manager-lab/vm/` (boot-скрипты, console.py, vnc.py,
+ISO, qcow2-диски).
+
+- `go test -count=1 ./...` (SHA 5b29289): все пакеты ok. Первичные 5 отказов
+  (cmd/bypass-manager, internal/client, internal/component, internal/helper,
+  kernel/subscriptions) — среда: отсутствовал IPv6-лупбэк (`httptest listen tcp6
+  [::1]:0: cannot assign requested address`); после `ip -6 addr add ::1/128 dev lo`
+  и `ip link set lo up` все 5 пакетов ok. На Ubuntu CI (IPv6 есть) эти тесты зелёны.
+- `go test -tags integration ./tests/integration` — ok (82 с).
+- `go test -tags system -run ^TestTwoTargetProbeTransportLive$ ./internal/component`
+  — PASS (транспорт двух независимых целей на Linux).
+- `go test -race -run 'TestDispatchStopRace|TestRecheckStop' ./internal/daemon` — PASS
+  (race на Linux, локально на Windows недоступен из-за CGO_ENABLED=0).
+- `tools/lab/omarchy.sh selftest` — все проверки пройдены (временный backend,
+  запись в системные ресурсы не выполнялась).
+- `tools/lab/linux_guard_test.py` (netns `bypass-ci-*`, sing-box 1.14.9 linux-amd64,
+  digest сверен): фаза 1 PASS ("unprivileged arm and replay"); фаза bridge не завершена
+  в ad-hoc окружении (состояние namespace после предыдущих падений; скрипт рассчитан
+  на чистый CI-раннер). Полный flow guard-теста покрыт CI (process-tests.yml — success).
+- sing-box linux-amd64 скачан и сверен по digest (`82b7f19e…` = карта process.go).
+
 ### R01 · точка простоя в этом прогоне
 
 Демон `bypass-manager serve` с одноразовым профилем, 60 с (4 сэмпла × 15 с), Windows/amd64,
