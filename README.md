@@ -2,7 +2,7 @@
 
 > Ветка разработки. [Состояние приёмки, команды модулей, импорт и ограничения](docs/progress/ACCEPTANCE-97bf412.md). Выпуск пока не одобрен.
 
-[Экспериментальный Linux TUN и Kill Switch для одного IPv4-адреса](docs/adr/ADR-023-linux-guard.md) работают в выделенном сетевом пространстве. Включение и снятие защиты выполняются отдельно.
+[Экспериментальный Linux TUN и Kill Switch для одного адреса или сетевого пространства](docs/adr/ADR-023-linux-guard.md) работают в выделенном сетевом пространстве. Включение и снятие защиты выполняются отдельно.
 
 
 [![Go CI](https://github.com/Blazeeers/bypass-manager/actions/workflows/go-ci.yml/badge.svg?branch=Go-migration)](https://github.com/Blazeeers/bypass-manager/actions/workflows/go-ci.yml?query=branch%3AGo-migration)

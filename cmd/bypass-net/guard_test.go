@@ -14,7 +14,10 @@ const example = `{"nftables":[{"metainfo":{"json_schema_version":1}},
 
 func TestGuard(t *testing.T) {
 	var calls []string
-	g := guard{"192.0.2.1", func(input string, args ...string) ([]byte, error) {
+	g := guard{host: "192.0.2.1", nft: func(input string, args ...string) ([]byte, error) {
+		if args[len(args)-1] == "tables" {
+			return []byte(`{"nftables":[]}`), nil
+		}
 		calls = append(calls, strings.Join(args, " ")+input)
 		return []byte(example), nil
 	}}
@@ -34,7 +37,7 @@ func TestGuard(t *testing.T) {
 func TestGuardRefusesForeignRules(t *testing.T) {
 	for _, pair := range [][2]string{{"192.0.2.1", "192.0.2.2"}, {"drop", "accept"}, {"!=", "=="}, {"outbound", "other"}, {"bypass-tun-bm", "eth0"}, {"-150", "100"}, {"bypass-manager-guard-v1", "foreign"}, {"metainfo", "set"}} {
 		raw := strings.Replace(example, pair[0], pair[1], 1)
-		g := guard{"192.0.2.1", func(input string, args ...string) ([]byte, error) {
+		g := guard{host: "192.0.2.1", nft: func(input string, args ...string) ([]byte, error) {
 			if args[0] != "-j" {
 				t.Fatal("unexpected mutation")
 			}
@@ -78,7 +81,7 @@ func TestInterfaceStats(t *testing.T) {
 }
 func TestServerScope(t *testing.T) {
 	calls := 0
-	s := service{id: "1234567890abcdef1234567890abcdef", g: guard{"192.0.2.1", func(input string, args ...string) ([]byte, error) { calls++; return nil, conflict }}}
+	s := service{id: "1234567890abcdef1234567890abcdef", g: guard{host: "192.0.2.1", nft: func(input string, args ...string) ([]byte, error) { calls++; return nil, conflict }}}
 	for _, a := range []string{"release", "bridge", "arm", "invalid"} {
 		if _, err := s.execute(guardipc.Request{Action: a, Instance: s.id}); err == nil {
 			t.Fatal(a)
@@ -90,5 +93,24 @@ func TestServerScope(t *testing.T) {
 	}
 	if r := s.read(); r.State != "unknown" || r.CanArm {
 		t.Fatal(r)
+	}
+}
+
+func TestStrictGuardOwnership(t *testing.T) {
+	const raw = `{"nftables":[
+ {"table":{"family":"inet","name":"bm_guard_v1","handle":42}},
+ {"chain":{"family":"inet","table":"bm_guard_v1","name":"outbound","type":"filter","hook":"output","prio":-150,"policy":"drop"}},
+ {"rule":{"family":"inet","table":"bm_guard_v1","chain":"outbound","comment":"bm-v2-local","expr":[{"match":{"op":"==","left":{"meta":{"key":"oifname"}},"right":"lo"}},{"accept":null}]}},
+ {"rule":{"family":"inet","table":"bm_guard_v1","chain":"outbound","comment":"bm-v2-tunnel","expr":[{"match":{"op":"==","left":{"payload":{"protocol":"ip","field":"daddr"}},"right":"192.0.2.1"}},{"match":{"op":"==","left":{"meta":{"key":"oifname"}},"right":"bypass-tun-bm"}},{"accept":null}]}}]}`
+	for _, change := range [][2]string{{"", ""}, {"drop", "accept"}, {"192.0.2.1", "192.0.2.2"}, {"bypass-tun-bm", "eth0"}, {"bm-v2-local", "other"}} {
+		g := guard{host: "192.0.2.1", strict: true, nft: func(_ string, args ...string) ([]byte, error) {
+			if strings.Join(args, " ") != "-j -a list table inet bm_guard_v1" {
+				t.Fatal(args)
+			}
+			return []byte(strings.Replace(raw, change[0], change[1], 1)), nil
+		}}
+		if _, err := g.inspect(); (err == nil) != (change[0] == "") {
+			t.Fatal(change, err)
+		}
 	}
 }

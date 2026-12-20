@@ -120,8 +120,8 @@ const usageText = `bypass-ctl — клиент публичного API ядра
     -operation-id <id>             ключ операции (обязательно)
     -timeout <предел>              по умолчанию 20s (фоновое задание)
 
-Защита одного IPv4 в Linux (bypass-net):
-  guard-arm -data-dir DIR -instance ID -operation-id OP
+Защита IPv4 или сетевого пространства Linux (bypass-net):
+  guard-arm [-scope namespace] -data-dir DIR -instance ID -operation-id OP
 
 Модули (каталог дополнений, M06):
   modules                          каталог модулей-дополнений демона
@@ -223,10 +223,15 @@ func run(args []string, stdout, stderr io.Writer) int {
 		dir := fs.String("data-dir", "", "profile")
 		op := fs.String("operation-id", "", "operation")
 		instance := fs.String("instance", "", "guard instance from status")
+		scope := fs.String("scope", "", "explicit scope from guard status")
 		if fs.Parse(args[1:]) != nil || fs.NArg() != 0 || *dir == "" || *op == "" || *instance == "" {
 			return exitArgs
 		}
-		return callMethod(*dir, 15*time.Second, "guard.arm", map[string]any{"operation_id": *op, "instance_id": *instance}, stdout, stderr)
+		params := map[string]any{"operation_id": *op, "instance_id": *instance}
+		if *scope != "" {
+			params["scope"] = *scope
+		}
+		return callMethod(*dir, 15*time.Second, "guard.arm", params, stdout, stderr)
 	case "status":
 		return runStatus(args[1:], stdout, stderr)
 	case "doctor":

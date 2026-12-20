@@ -11,6 +11,7 @@ const guardID = "1234567890abcdef1234567890abcdef"
 
 type testGuard struct {
 	freshFakeExecutor
+	scope      string
 	armed      int
 	disconnect bool
 }
@@ -23,7 +24,7 @@ func (g *testGuard) GuardCall(q guardipc.Request) (guardipc.Report, error) {
 	if g.disconnect {
 		return guardipc.Report{}, guardipc.ErrUnavailable
 	}
-	r := guardipc.Report{Instance: guardID, State: "unarmed", CanArm: true, Measured: time.Now().UnixMilli()}
+	r := guardipc.Report{Scope: g.scope, Instance: guardID, State: "unarmed", CanArm: true, Measured: time.Now().UnixMilli()}
 	if g.armed > 0 {
 		r.State = "armed"
 		r.CanArm = false
@@ -85,5 +86,28 @@ func TestGuardIntervals(t *testing.T) {
 	s.record(r)
 	if len(s.points) != 0 {
 		t.Fatal("mixed guard generations")
+	}
+}
+
+func TestGuardNamespaceRequiresExplicitConsent(t *testing.T) {
+	s, err := NewServer(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := &testGuard{scope: "namespace"}
+	s.SetSessionExecutor(g)
+	p := map[string]any{"operation_id": "strict", "instance_id": guardID}
+	for _, scope := range []string{"", "ipv4-host"} {
+		if scope != "" {
+			p["scope"] = scope
+		}
+		if _, e := s.dispatch("guard.arm", p); e == nil || e.Kind != protocol.KindPermissionDenied || g.armed != 0 {
+			t.Fatal(scope, e)
+		}
+	}
+	p["scope"] = "namespace"
+	result, e := s.dispatch("guard.arm", p)
+	if e != nil || result["scope"] != "namespace" || g.armed != 1 {
+		t.Fatal(result, e)
 	}
 }

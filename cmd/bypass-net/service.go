@@ -39,14 +39,14 @@ func (g guard) absent() bool {
 			continue
 		}
 		var row struct{ Family, Name string }
-		if json.Unmarshal(v["table"], &row) != nil || row.Family == "" || row.Name == "" || row.Family == "ip" && row.Name == table {
+		if json.Unmarshal(v["table"], &row) != nil || row.Family == "" || row.Name == "" || (row.Family == "ip" || row.Family == "inet") && row.Name == table {
 			return false
 		}
 	}
 	return true
 }
 func (s *service) read() guardipc.Report {
-	r := guardipc.Report{Instance: s.id, State: "unknown"}
+	r := guardipc.Report{Scope: s.g.scope(), Instance: s.id, State: "unknown"}
 	h, err := s.g.inspect()
 	if err == nil {
 		s.allow = false
@@ -72,7 +72,7 @@ func (s *service) execute(q guardipc.Request) (guardipc.Report, error) {
 	case "status":
 		return s.read(), nil
 	case "arm":
-		if !s.allow || q.Instance != s.id || !s.read().CanArm {
+		if q.Scope != s.g.scope() && !(q.Scope == "" && !s.g.strict) || !s.allow || q.Instance != s.id || !s.read().CanArm {
 			return guardipc.Report{}, guardipc.ErrUnavailable
 		}
 		if err := checkIdle(); err != nil {

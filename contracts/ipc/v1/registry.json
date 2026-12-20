@@ -318,7 +318,8 @@
       "resources": ["guard"],
       "params": {
         "operation_id": {"type": "string", "required": true},
-        "instance_id": {"type": "string", "required": true}
+        "instance_id": {"type": "string", "required": true},
+        "scope": {"type": "string", "required": false, "enum": ["ipv4-host", "namespace"]}
       },
       "errors": ["BUSY", "STALE_REVISION", "PERMISSION_DENIED", "OPERATION_CONFLICT", "OUTCOME_UNKNOWN", "FEATURE_UNAVAILABLE"],
       "masking": []

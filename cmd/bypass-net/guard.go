@@ -27,8 +27,9 @@ var validNS = regexp.MustCompile("^bypass-[a-z0-9][a-z0-9-]{0,40}$")
 
 type command func(input string, args ...string) ([]byte, error)
 type guard struct {
-	host string
-	nft  command
+	host   string
+	nft    command
+	strict bool
 }
 
 // No shell, PATH lookup, ambient configuration or inherited proxy settings.
@@ -71,12 +72,40 @@ func validHost(host string) bool {
 	return err == nil && component.ValidTarget(host) && ip.String() == host && !ip.IsPrivate() && ip.As4()[0] < 224
 }
 
+func (g guard) family() string {
+	if g.strict {
+		return "inet"
+	}
+	return "ip"
+}
+func (g guard) scope() string {
+	if g.strict {
+		return "namespace"
+	}
+	return "ipv4-host"
+}
+func (g guard) policy() string {
+	if g.strict {
+		return "drop"
+	}
+	return "accept"
+}
 func (g guard) arm() error {
 	if !validHost(g.host) {
 		return errors.New("invalid public IPv4 target")
 	}
 	// create, not add: an existing table must never be merged or overwritten.
 	script := fmt.Sprintf("create table ip %s\nadd chain ip %s outbound { type filter hook output priority -150; policy accept; }\nadd rule ip %s outbound ip daddr %s oifname != \"%s\" drop comment \"bypass-manager-guard-v1\"\n", table, table, table, g.host, device)
+	if !g.absent() {
+		return conflict
+	}
+	if g.strict {
+		script = fmt.Sprintf(`create table inet %s
+add chain inet %s outbound { type filter hook output priority -150; policy drop; }
+add rule inet %s outbound oifname "lo" accept comment "bm-v2-local"
+add rule inet %s outbound ip daddr %s oifname "%s" accept comment "bm-v2-tunnel"
+`, table, table, table, table, g.host, device)
+	}
 	if _, err := g.nft(script, "-f", "-"); err != nil {
 		return err
 	}
@@ -90,7 +119,7 @@ func (g guard) arm() error {
 // Validate every object before claiming ownership. Replacement tables have
 // different kernel handles. Never flush a table or delete an interface by name.
 func (g guard) inspect() (int64, error) {
-	raw, err := g.nft("", "-j", "-a", "list", "table", "ip", table)
+	raw, err := g.nft("", "-j", "-a", "list", "table", g.family(), table)
 	if err != nil {
 		return 0, err
 	}
@@ -101,20 +130,21 @@ func (g guard) inspect() (int64, error) {
 		return 0, conflict
 	}
 	var handle int64
+	rules := 0
 	seen := map[string]bool{}
 	for _, object := range document.Objects {
 		if len(object) != 1 {
 			return 0, conflict
 		}
 		for kind, v := range object {
-			if seen[kind] {
+			if seen[kind] && kind != "rule" {
 				return 0, conflict
 			}
 			seen[kind] = true
 			if kind == "metainfo" {
 				continue
 			}
-			if v["family"] != "ip" {
+			if v["family"] != g.family() {
 				return 0, conflict
 			}
 			switch kind {
@@ -125,14 +155,27 @@ func (g guard) inspect() (int64, error) {
 				}
 				handle = int64(h)
 			case "chain":
-				if v["table"] != table || v["name"] != "outbound" || v["type"] != "filter" || v["hook"] != "output" || v["prio"] != float64(-150) || v["policy"] != "accept" {
+				if v["table"] != table || v["name"] != "outbound" || v["type"] != "filter" || v["hook"] != "output" || v["prio"] != float64(-150) || v["policy"] != g.policy() {
 					return 0, conflict
 				}
 			case "rule":
-				if v["table"] != table || v["chain"] != "outbound" || v["comment"] != "bypass-manager-guard-v1" {
+				if v["table"] != table || v["chain"] != "outbound" {
 					return 0, conflict
 				}
-				expected := []any{match(map[string]any{"payload": map[string]string{"protocol": "ip", "field": "daddr"}}, "==", g.host), match(map[string]any{"meta": map[string]string{"key": "oifname"}}, "!=", device), map[string]any{"drop": nil}}
+				rules++
+				dest := match(map[string]any{"payload": map[string]string{"protocol": "ip", "field": "daddr"}}, "==", g.host)
+				iface := map[string]any{"meta": map[string]string{"key": "oifname"}}
+				var expected []any
+				switch {
+				case !g.strict && rules == 1 && v["comment"] == "bypass-manager-guard-v1":
+					expected = []any{dest, match(iface, "!=", device), map[string]any{"drop": nil}}
+				case g.strict && rules == 1 && v["comment"] == "bm-v2-local":
+					expected = []any{match(iface, "==", "lo"), map[string]any{"accept": nil}}
+				case g.strict && rules == 2 && v["comment"] == "bm-v2-tunnel":
+					expected = []any{dest, match(iface, "==", device), map[string]any{"accept": nil}}
+				default:
+					return 0, conflict
+				}
 				a, _ := json.Marshal(expected)
 				b, _ := json.Marshal(v["expr"])
 				if !bytes.Equal(a, b) {
@@ -143,7 +186,7 @@ func (g guard) inspect() (int64, error) {
 			}
 		}
 	}
-	if handle == 0 || !seen["chain"] || !seen["rule"] {
+	if handle == 0 || !seen["chain"] || !seen["rule"] || g.strict && rules != 2 {
 		return 0, conflict
 	}
 	return handle, nil
@@ -159,6 +202,6 @@ func (g guard) release(expected int64) error {
 	if expected != h {
 		return conflict
 	}
-	_, err = g.nft("", "delete", "table", "ip", "handle", strconv.FormatInt(h, 10))
+	_, err = g.nft("", "delete", "table", g.family(), "handle", strconv.FormatInt(h, 10))
 	return err
 }

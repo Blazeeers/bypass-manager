@@ -24,7 +24,7 @@ type series struct {
 func (s *series) record(r guardipc.Report) map[string]any {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := map[string]any{"state": r.State, "scope": "ipv4-host", "can_arm": r.CanArm, "stats_available": r.Counters != nil}
+	out := map[string]any{"state": r.State, "scope": r.EffectiveScope(), "can_arm": r.CanArm, "stats_available": r.Counters != nil}
 	if r.Instance != "" {
 		out["instance_id"] = r.Instance
 		out["measured_ms"] = r.Measured
@@ -89,6 +89,13 @@ func (s *Server) handleGuardArm(params map[string]any) (map[string]any, *protoco
 	if err != nil || !r.Valid(time.Now()) || r.State == "unknown" {
 		return nil, protocol.NewError(protocol.KindBusy, "guard state unknown")
 	}
+	scope, _ := params["scope"].(string)
+	if scope == "" {
+		scope = "ipv4-host"
+	}
+	if scope != r.EffectiveScope() {
+		return nil, protocol.NewError(protocol.KindPermissionDenied, "guard scope must match operator selection")
+	}
 	if r.Instance != instance {
 		return nil, protocol.NewError(protocol.KindStaleRevision, "guard instance changed")
 	}
@@ -99,11 +106,11 @@ func (s *Server) handleGuardArm(params map[string]any) (map[string]any, *protoco
 	if err = s.journal.Append(entry); err != nil {
 		return nil, protocol.InternalError("guard intent not recorded")
 	}
-	r, err = g.GuardCall(guardipc.Request{Action: "arm", Instance: instance})
-	if err != nil || !r.Valid(time.Now()) || r.Instance != instance || r.State != "armed" {
+	r, err = g.GuardCall(guardipc.Request{Action: "arm", Instance: instance, Scope: r.Scope})
+	if err != nil || !r.Valid(time.Now()) || r.Instance != instance || r.EffectiveScope() != scope || r.State != "armed" {
 		return nil, protocol.NewError(protocol.KindOutcomeUnknown, "check guard state before retry")
 	}
-	result := map[string]any{"operation_id": op, "instance_id": instance, "state": "armed", "scope": "ipv4-host"}
+	result := map[string]any{"operation_id": op, "instance_id": instance, "state": "armed", "scope": r.EffectiveScope()}
 	entry["status"] = "completed"
 	entry["result"] = result
 	if err = s.journal.Append(entry); err != nil {

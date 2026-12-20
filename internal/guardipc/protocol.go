@@ -11,6 +11,7 @@ import (
 const Address = "@bypass-net.guard.v1"
 
 type Request struct {
+	Scope    string `json:"scope,omitempty"`
 	Action   string `json:"action"`
 	Instance string `json:"instance,omitempty"`
 }
@@ -21,6 +22,7 @@ type Reading struct {
 	TX    uint64 `json:"tx_bytes"`
 }
 type Report struct {
+	Scope    string   `json:"scope,omitempty"`
 	Instance string   `json:"instance"`
 	State    string   `json:"state"`
 	CanArm   bool     `json:"can_arm"`
@@ -37,6 +39,9 @@ func ValidID(s string) bool {
 	return err == nil
 }
 func (r Report) Valid(now time.Time) bool {
+	if r.Scope != "" && r.Scope != "ipv4-host" && r.Scope != "namespace" {
+		return false
+	}
 	if !ValidID(r.Instance) || r.Measured > now.UnixMilli() || r.Measured < now.Add(-4*time.Second).UnixMilli() {
 		return false
 	}
@@ -52,3 +57,13 @@ func (r Report) Valid(now time.Time) bool {
 }
 
 var ErrUnavailable = errors.New("guard unavailable")
+
+func (r Report) EffectiveScope() string {
+	if r.Scope == "" {
+		if r.Instance == "" {
+			return "unknown"
+		}
+		return "ipv4-host"
+	}
+	return r.Scope
+}

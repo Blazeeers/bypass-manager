@@ -25,11 +25,12 @@ func main() {
 	}
 }
 func run(args []string) error {
-	usage := errors.New("bypass-net arm|status|stats|bridge|release|serve -namespace bypass-NAME -host IPv4 [-port SOCKS_PORT] [-confirm-handle ID]")
+	usage := errors.New("bypass-net arm|status|stats|bridge|release|serve -namespace bypass-NAME -host IPv4 [-strict] [-port SOCKS_PORT] [-confirm-handle ID]")
 	if len(args) == 0 {
 		return usage
 	}
 	fs := flag.NewFlagSet("bypass-net", flag.ContinueOnError)
+	strict := fs.Bool("strict", false, "block all namespace egress except loopback and selected IPv4 TUN")
 	uid := fs.Int("client-uid", -1, "allowed local daemon UID")
 	allow := fs.Bool("allow-arm", false, "allow one API activation")
 	stats := fs.Bool("stats", false, "include interface counters on request")
@@ -46,7 +47,7 @@ func run(args []string) error {
 	if err := namespace(*ns); err != nil {
 		return err
 	}
-	g := guard{*host, binary("/usr/sbin/nft")}
+	g := guard{host: *host, nft: binary("/usr/sbin/nft"), strict: *strict}
 	if args[0] == "arm" || args[0] == "release" || args[0] == "bridge" {
 		if err := checkIdle(); err != nil {
 			return err
@@ -92,7 +93,7 @@ func run(args []string) error {
 		}
 		return json.NewEncoder(os.Stdout).Encode(stats)
 	}
-	return json.NewEncoder(os.Stdout).Encode(map[string]any{"state": "armed", "handle": h, "scope": "ipv4-host", "host": *host, "interface": device})
+	return json.NewEncoder(os.Stdout).Encode(map[string]any{"state": "armed", "handle": h, "scope": g.scope(), "host": *host, "interface": device})
 }
 
 // Keep network administration separate from the profile daemon. The pinned
