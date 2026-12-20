@@ -1,7 +1,7 @@
 # PROGRESS — QWEN-BYPASS-PLAN
 
-- Текущий подшаг: P0.6.1 (pending)
-- Последний зелёный коммит: ef5333d — feat(health): раннер проб, кэш, health.get/health.run [P0.5.3]
+- Текущий подшаг: P0.6.2 (pending)
+- Последний зелёный коммит: 70484f6 — feat(routing): чистый планировщик stream-fallback [P0.6.1]
 - База проверена: go build / go vet / go test ./... / go test ./internal/depguard — зелёные на 22200aa (Windows/amd64, go1.27.4)
 
 ## Сделано (кратко, по подшагам)
@@ -20,6 +20,7 @@
 - [x] P0.5.2 internal/probe/sites.go: CheckYouTube (playability + Range-GET ≥64 КиБ), CheckDiscord (HTTP+TCP), CheckDeepSeek (напрямую→прокси), CheckTelegram; Run: дедлайн 60 с, Path по флагу; httptest-тесты (url/re regexp — швы для офлайна)
 - [x] P0.5.3 health: policy.Level (down/degraded/ok); daemon/health.go (health-хранилище, maybeHealthCycle из routingTick, runHealthCycle, health.get/health.run — класс очереди "health" лимит 1, реестр 57 методов); routing.state.services из адаптеров; тесты health_test.go (5) + TestLevel
 - [x] P0.5.4 bypass-ctl: подкоманды routing (routing.state) и health/health run (health.get/health.run, -items/-operation-id); usage + тесты аргументов
+- [x] P0.6.1 internal/kernel/routing: чистый планировщик (plan.go — типы §3.5; policy_fallback.go — stream-fallback: zapretOK, yt/dcNeed с evidence, гистерезис GraceMS (45 с), намерение пользователя сразу, Groups/Reasons, telegram tgws/xray); Decision.MismatchSinceMS — состояние гистерезиса для бюджета; таблица из 20 строк + тест немутации входа
 
 ## P0.1 — приёмка встройки Qwen (запись)
 
@@ -60,6 +61,7 @@
 - P0.2.1: существующий формат `xray_routes` поддерживает объектную запись `{"route","server"}` (routes.NormaliseRoutes); сигнатура плана `NormaliseUserRoutes → map[string]string` сервер не хранит — объектная форма принимается, поле `server` отбрасывается (серверные правила пользовательского маршрута — возможный follow-up).
 - P0.4.2 Linux-минимум: `ignore-hosts` только запись (чтение списка gsettings не парсится — `Bypass` в `Read()` пусто); `PAC` не поддерживается; интерфейс `linux.Backend` не расширен (writeIgnoreHosts — метод ExecBackend через type-assert). Windows `RefreshWinINet` — реальная реализация (не заглушка).
 - P0.5.3: типы `HealthEnv/HealthProbeResult/HealthProber` объявлены в `adapters.go` (не в `health.go`, как в плане) — чтобы не дублировать; период проб — константа `healthCycleMinutes=5` (настройка `health_minutes` — P1.3); `tun`-пункт в P0 всегда `off` (TUN — P1.4).
+- P0.6.1: `Input` без поля `Overrides` (слои `routing.Layers` — P1.1.1); `Decision.MismatchSinceMS` добавлен (состояние гистерезиса для сохранения демоном — в §3.5 Decision его нет, но планировщик не мутирует вход); `Budgets.LastUserYouTube/LastUserDiscord` — намерение пользователя прошлого такта, чтобы возврат fallback-решения не считался «изменением пользователя» (иначе гистерезис обходился при возвращении zapret); `Trial.Active` игнорирует evidence (probe-данные недостоверны), но не блокирует переход при точно выключенном zapret; `GraceMS=0` трактуется как «не задан» → дефолт 45 с.
 
 ## Открытые вопросы к пользователю
 
