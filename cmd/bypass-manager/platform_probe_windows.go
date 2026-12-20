@@ -36,6 +36,47 @@ func platformProbe() daemon.PlatformProbe {
 	}
 }
 
+// systemProxyPort — порт системного прокси для оркестратора демона
+// (P0.4.4): обёртка над windows.NewSystemProxy с конвертацией типов.
+func systemProxyPort() daemon.SystemProxyPort {
+	return sysProxyPort{proxy: windows.NewSystemProxy(windows.NewRegistryBackend())}
+}
+
+// sysProxyPort — конвертация платформенного состояния в порт демона.
+type sysProxyPort struct{ proxy *windows.SystemProxy }
+
+func (p sysProxyPort) Read() (daemon.SystemProxyView, error) {
+	st, err := p.proxy.Read()
+	if err != nil {
+		return daemon.SystemProxyView{}, err
+	}
+	return viewOf(st), nil
+}
+
+func (p sysProxyPort) Apply(desired daemon.SystemProxyView) (daemon.SystemProxyOutcome, error) {
+	out, err := p.proxy.Apply(windows.SystemProxyState{Enabled: desired.Enabled, Server: desired.Server, Bypass: desired.Bypass})
+	if err != nil {
+		return daemon.SystemProxyOutcome{}, err
+	}
+	return outcomeOf(out), nil
+}
+
+func (p sysProxyPort) Restore(prev daemon.SystemProxyView) (daemon.SystemProxyOutcome, error) {
+	out, err := p.proxy.Restore(windows.SystemProxyState{Enabled: prev.Enabled, Server: prev.Server, Bypass: prev.Bypass})
+	if err != nil {
+		return daemon.SystemProxyOutcome{}, err
+	}
+	return outcomeOf(out), nil
+}
+
+func viewOf(st windows.SystemProxyState) daemon.SystemProxyView {
+	return daemon.SystemProxyView{Enabled: st.Enabled, Server: st.Server, Bypass: st.Bypass, Owner: st.OwnerTag}
+}
+
+func outcomeOf(out windows.SystemProxyResult) daemon.SystemProxyOutcome {
+	return daemon.SystemProxyOutcome{OK: out.OK, Denied: out.Denied, Foreign: out.Foreign, Reason: out.Reason, Previous: viewOf(out.Previous)}
+}
+
 // elevatedOpExecutor — проводка elevated-операций (W2): делегирование
 // фиксированной операции (operation из enum контракта = тип операции хэлпера)
 // хэлперу через UAC (DelegateElevatedOp). Путь хэлпера — доверенный бинарник

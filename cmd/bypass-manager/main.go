@@ -97,7 +97,10 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		exec.components = dir
 	}
 	elevated, release := elevatedOpExecutor()
-	if err := daemon.RunWithExecutor(*dataDir, log, platformProbe(), exec, executorReaper(*dataDir, exec.liveChild), elevated, release); err != nil {
+	// Порты эффектов ядра (P0.4.4): системный прокси — из платформенного
+	// адаптера; остальные порты подключаются в P0.5/P1.x.
+	adapters := daemon.Adapters{SystemProxy: systemProxyPort()}
+	if err := daemon.RunWithAdapters(*dataDir, log, platformProbe(), exec, executorReaper(*dataDir, exec.liveChild), elevated, release, adapters); err != nil {
 		fmt.Fprintln(stderr, "bypass-manager serve:", err)
 		return 1
 	}

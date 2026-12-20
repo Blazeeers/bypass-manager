@@ -73,11 +73,11 @@ type Server struct {
 	// sysproxy — порт системного прокси (P0.4.3): подключается cmd; nil —
 	// эффект не применяется. sysproxyBlock* — подавление повторов
 	// Foreign/Denied до изменения наблюдаемого состояния.
-	sysproxy           SystemProxyPort
-	sysproxyMu         sync.Mutex
-	sysproxyBlockObs   SystemProxyView
-	sysproxyBlockText  string
-	operationMu        sync.Mutex
+	sysproxy          SystemProxyPort
+	sysproxyMu        sync.Mutex
+	sysproxyBlockObs  SystemProxyView
+	sysproxyBlockText string
+	operationMu       sync.Mutex
 	// journalAppendFn — шов записи журнала операций (тесты двойного сбоя).
 	journalAppendFn func(map[string]any) error
 	token           string // токен локального сеанса (TCP-loopback)
@@ -1378,12 +1378,12 @@ func join(items []string) string {
 // Журнал (observability.Logger) строится в main и передаётся явно (B04.1);
 // nil допустим — событийная запись тогда отключена.
 func Run(dataDir string, log *observability.Logger) error {
-	return runService(dataDir, log, false, nil, nil, nil, nil, nil)
+	return runService(dataDir, log, false, nil, nil, nil, nil, nil, Adapters{})
 }
 
 // RunWithProbe запускает демон с подключённым ОС-адаптером (DI из cmd).
 func RunWithProbe(dataDir string, log *observability.Logger, probe PlatformProbe) error {
-	return runService(dataDir, log, false, probe, nil, nil, nil, nil)
+	return runService(dataDir, log, false, probe, nil, nil, nil, nil, Adapters{})
 }
 
 // RunWithExecutor запускает демон с ОС-адаптером, исполнительным процессом
@@ -1391,12 +1391,20 @@ func RunWithProbe(dataDir string, log *observability.Logger, probe PlatformProbe
 // QR07/QR08/W2). elevated — делегирование elevated-операций помощнику;
 // nil — elevated-операции не поддерживаются (platform-dependent).
 func RunWithExecutor(dataDir string, log *observability.Logger, probe PlatformProbe, executor SessionExecutor, reaper ExecutorReaper, elevated ElevatedOpExecutor, release func() error) error {
-	return runService(dataDir, log, false, probe, executor, reaper, elevated, release)
+	return runService(dataDir, log, false, probe, executor, reaper, elevated, release, Adapters{})
 }
 
-func RunUpdater(dir string) error { return runService(dir, nil, true, nil, nil, nil, nil, nil) }
+// RunWithAdapters — запуск с набором портов эффектов (P0.4.4): пустые
+// поля Adapters — соответствующий эффект не подключается.
+func RunWithAdapters(dataDir string, log *observability.Logger, probe PlatformProbe, executor SessionExecutor, reaper ExecutorReaper, elevated ElevatedOpExecutor, release func() error, adapters Adapters) error {
+	return runService(dataDir, log, false, probe, executor, reaper, elevated, release, adapters)
+}
 
-func runService(dataDir string, log *observability.Logger, updaterOnly bool, probe PlatformProbe, executor SessionExecutor, reaper ExecutorReaper, elevated ElevatedOpExecutor, release func() error) error {
+func RunUpdater(dir string) error {
+	return runService(dir, nil, true, nil, nil, nil, nil, nil, Adapters{})
+}
+
+func runService(dataDir string, log *observability.Logger, updaterOnly bool, probe PlatformProbe, executor SessionExecutor, reaper ExecutorReaper, elevated ElevatedOpExecutor, release func() error, adapters Adapters) error {
 	server, err := NewServer(dataDir)
 	if err != nil {
 		return err
@@ -1430,6 +1438,10 @@ func runService(dataDir string, log *observability.Logger, updaterOnly bool, pro
 	}
 	if elevated != nil {
 		server.SetElevatedOpExecutor(elevated)
+	}
+	// Порты эффектов (P0.4.4): подключаются только непустые.
+	if adapters.SystemProxy != nil {
+		server.SetSystemProxyPort(adapters.SystemProxy)
 	}
 	if err := server.Start(); err != nil {
 		return fmt.Errorf("демон не запущен: %w", err)

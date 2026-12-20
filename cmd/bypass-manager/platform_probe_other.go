@@ -9,6 +9,10 @@ import "github.com/Blazeeers/bypass-manager/internal/daemon"
 // реализация — явная недоступность, не тихий суррогат).
 func platformProbe() daemon.PlatformProbe { return nil }
 
+// systemProxyPort для ОС без продакшн-адаптера: эффект системного прокси
+// не подключается (оркестратор честно не применяет).
+func systemProxyPort() daemon.SystemProxyPort { return nil }
+
 // elevatedOpExecutor для ОС без elevated-помощника: elevated-операции
 // недоступны (system.elevated → FEATURE_UNAVAILABLE).
 func elevatedOpExecutor() (daemon.ElevatedOpExecutor, func() error) { return nil, nil }
