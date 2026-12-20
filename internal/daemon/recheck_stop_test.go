@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Blazeeers/bypass-manager/internal/protocol"
+	"github.com/Blazeeers/bypass-manager/internal/supervisor"
 )
 
 // TestRecheckStopCancelBeforeFinalize — отмена принята до решения о
@@ -21,6 +22,9 @@ import (
 // Stop завершает сеанс, конечное состояние stopped.
 func TestRecheckStopCancelBeforeFinalize(t *testing.T) {
 	s, _ := startDaemonWithFakeWorker(t)
+	checkCancelBeforeFinalize(t, s)
+}
+func checkCancelBeforeFinalize(t *testing.T, s *Server) {
 	rev := seedValidProfile(t, s)
 	startCh := make(chan dispatchResult, 1)
 	stopCh := make(chan dispatchResult, 1)
@@ -83,6 +87,9 @@ func TestRecheckStopCancelBeforeFinalize(t *testing.T) {
 // остаётся до отдельного Stop с актуальной ревизией.
 func TestRecheckStopFinalizeClaimed(t *testing.T) {
 	s, _ := startDaemonWithFakeWorker(t)
+	checkFinalizeClaimed(t, s)
+}
+func checkFinalizeClaimed(t *testing.T, s *Server) {
 	rev := seedValidProfile(t, s)
 	startCh := make(chan dispatchResult, 1)
 	stopCh := make(chan dispatchResult, 1)
@@ -147,6 +154,9 @@ func TestRecheckStopFinalizeClaimed(t *testing.T) {
 // отменяет перезапуск, Stop с дрейфом ревизии завершает сеанс.
 func TestRecheckStopRestart(t *testing.T) {
 	s, _ := startDaemonWithFakeWorker(t)
+	checkRestart(t, s)
+}
+func checkRestart(t *testing.T, s *Server) {
 	rev := seedValidProfile(t, s)
 	// Перезапуск из stopped: starting -> ... -> running.
 	startCh := make(chan dispatchResult, 1)
@@ -192,5 +202,36 @@ func TestRecheckStopRestart(t *testing.T) {
 	}
 	if stopRes.out["status"] != SessionStopped {
 		t.Errorf("stop = %v, хотим stopped", stopRes.out)
+	}
+}
+
+// Exercise the same barriers independently of the transport. Keep all three
+// daemon startup tests above as end-to-end gates.
+func TestDispatchStopRace(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		check func(*testing.T, *Server)
+	}{
+		{"cancel", checkCancelBeforeFinalize}, {"claimed", checkFinalizeClaimed}, {"restart", checkRestart},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s, err := NewServer(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.SetWorkerSpawn(func(context.Context) (supervisor.Handle, error) { return readySpawn(0) })
+			if err := s.startSupervisor(); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(s.Stop)
+			deadline := time.Now().Add(2 * time.Second)
+			for !s.supervisorReady() {
+				if time.Now().After(deadline) {
+					t.Fatal("worker timeout")
+				}
+				time.Sleep(time.Millisecond)
+			}
+			c.check(t, s)
+		})
 	}
 }
