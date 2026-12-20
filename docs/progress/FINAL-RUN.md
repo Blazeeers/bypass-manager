@@ -1,6 +1,61 @@
-> Актуальный результат проверки 97bf412 — [HOLD](ACCEPTANCE-97bf412.md). Ниже сохранён исторический отчёт по предыдущей сборке.
+> Актуальный прогон — 20.12.2026, база `2d2ea71` (раздел ниже). Исторические прогоны:
+> [97bf412 — HOLD](ACCEPTANCE-97bf412.md), 62df085 (раздел «Исторический прогон» ниже).
 
 # FINAL-RUN · журнал полного цикла M00–M18
+
+## Прогон 20.12.2026 · finish-2d2ea71 (база 2d2ea71, Windows/amd64, go1.27.4)
+
+План — `bypass-manager-qwen4-finish-2d2ea71.md` (вне репозитория). Машиночитаемый журнал —
+[final-run.json](final-run.json) (прошлый прогон заархивирован в
+[final-run-97bf412.json](final-run-97bf412.json)).
+
+### M00 · База и рабочая копия — PASS
+
+- git: ветка `Go-migration` отставала от origin на 26 коммитов (69fc1b3 → 2d2ea71), дерево
+  чистое — выполнен `merge --ff-only` до `2d2ea7199bb76b4b514a3ba145afe403e682dd17`
+  (= контрольная точка плана). Untracked-файлы владельца не тронуты и не коммитятся.
+- Базовая батарея (Windows/amd64, go1.27.4): `go vet ./...` ok; `go test -count=1 ./...` —
+  все 56 пакетов ok; `go test -tags integration ./tests/integration` ok (33 с);
+  devcheck arch (154 рёбра, 0 нарушений), parity, contracts, recovery, smoke — pass;
+  inc INC-0001-A/B — pass; replay — 9 шагов PASS; кросс-сборки windows/amd64, linux/amd64,
+  linux/arm64 — ok; `go mod verify` ok; gofmt изменённых файлов чист (CRLF рабочего дерева —
+  известное артефакт-состояние, проверка форматирования на Linux CI).
+- Добавлена подкоманда `devcheck finalrun` (§2 плана): независимый перечень M00–M18 против
+  журнала; пропуск/дубль ID, пустые ссылки, неизвестные статусы, некорректные SHA — ошибки;
+  `-strict` — все обязательства PASS перед выпуском. 11 тестов, включая испорченные копии.
+- `-race` локально BLOCKED (нет gcc, CGO_ENABLED=0) — покрытие в CI (`go-ci.yml`:
+  `go test -race -tags integration`).
+
+### Матрица совместимости (parity) — движение
+
+- Исходная сводка на 2d2ea71 совпала с планом: 362 строки, DONE 37, NOT_STARTED 316,
+  IN_PROGRESS 9, GOLDEN 7, TESTED 38.
+- 9 незавершённых строк: 8 IPC-методов (core.hello, core.health, state.get, events.subscribe,
+  jobs.list/get/cancel, operations.get) перепроверены — все 14 тестов из
+  parity-evidence.tsv существуют и прошли в этом прогоне (internal/daemon, tests/integration);
+  переведены в DONE, заметки обновлены. AGENT-JOBS-LIST оставлен IN_PROGRESS: агент omarchy —
+  внешний репозиторий, отдельного теста нет (зависимость зафиксирована).
+- Итог: 362 строки, DONE 45, IN_PROGRESS 1, NOT_STARTED 316; `devcheck parity` pass.
+  Строки не удалялись, знаменатель сохранён. 37 ранее закрытых DONE покрыты зелёным полным
+  набором тестов этого прогона (построчная перепроверка каждой — отдельная работа, не выполнена).
+
+### Статусы этапов (накопительно, перепроверено тестами на 2d2ea71)
+
+PARTIAL: M01–M08, M10–M15, M17–M18 (что именно осталось — в final-run.json);
+BLOCKED: M09, M16 (выделенные ВМ); PASS: M00. Живые движки/ВМ/стенды в этой сессии недоступны —
+зафиксировано как внешняя зависимость, сценарии подготовлены (tools/lab, workflows CI).
+
+### Следующее действие
+
+1. Push в origin/Go-migration (разрешён владельцем) и проверка CI именно для нового SHA
+   (go-ci.yml: тесты, race, devcheck; process-tests.yml; inc-matrix.yml).
+2. Стенды (внешняя зависимость): выделенные ВМ Linux amd64/Windows amd64 с постоянным диском —
+   M09/M16, живой движок H01–H03 и soak R01 (M17), изолированная сеть (M11).
+3. AGENT-JOBS-LIST — внешний репозиторий omarchy (агент omavpn), отдельного теста нет.
+
+---
+
+## Исторический прогон 18–19.12.2026 · база 62df085
 
 План — `bypass-manager-qwen4-final.md` (вне репозитория). База — `62df085c38f7c470250adbe6e674a6a667661e73`
 (origin/Go-migration, 18.12.2026), HEAD ветки совпал с базой на старте. Исполнитель — локальный Qwen Code
