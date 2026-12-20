@@ -48,7 +48,8 @@ type filter struct {
 type engine struct {
 	h    uintptr
 	app  *blob
-	keys [2]guid
+	keys [5]guid
+	plan policy
 }
 
 var (
@@ -83,7 +84,7 @@ func windowsDir() string {
 	}
 	return syscall.UTF16ToString(buf[:n])
 }
-func openWindows(path string) (backend, error) {
+func openWindows(path string, plan policy) (backend, error) {
 	if !filepath.IsAbs(path) || len(filepath.VolumeName(path)) != 2 || strings.Contains(path[2:], ":") {
 		return nil, errors.New("absolute local executable path required")
 	}
@@ -111,7 +112,7 @@ func openWindows(path string) (backend, error) {
 	if err != nil {
 		return nil, err
 	}
-	b := new(engine)
+	b := &engine{plan: plan}
 	if rc, _, _ := getApp.Call(uintptr(unsafe.Pointer(u)), uintptr(unsafe.Pointer(&b.app))); rc != 0 {
 		return nil, syscall.Errno(rc)
 	}
@@ -119,11 +120,15 @@ func openWindows(path string) (backend, error) {
 		b.close()
 		return nil, conflict
 	}
-	for i := range b.keys {
+	for i := range plan.rules {
 		h := sha256.New()
 		h.Write([]byte("bypass-manager/appguard/v1"))
 		h.Write([]byte{byte(i)})
-		h.Write(b.app.bytes())
+		if plan.scope == "application-local-proxy" {
+			h.Write(b.app.bytes())
+		} else {
+			h.Write([]byte(plan.scope))
+		}
 		_ = binary.Read(bytes.NewReader(h.Sum(nil)), binary.LittleEndian, &b.keys[i])
 	}
 	if rc, _, _ := openEngine.Call(0, 10, 0, 0, uintptr(unsafe.Pointer(&b.h))); rc != 0 {
@@ -152,10 +157,39 @@ func (b *engine) abort()        { abortTx.Call(b.h) }
 func (b *engine) remove(i int) error {
 	return result(deleteFilter.Call(b.h, uintptr(unsafe.Pointer(&b.keys[i]))))
 }
+
+var remoteIP = guid{0xb235ae9a, 0x1d64, 0x49b8, [8]byte{0xa4, 0x4c, 0x5f, 0xf3, 0xd9, 0x09, 0x50, 0x45}}
+var remotePort = guid{0xc35a604d, 0xd22b, 0x4e1a, [8]byte{0x91, 0xb4, 0x68, 0xf6, 0x74, 0xee, 0x67, 0x4b}}
+var protocol = guid{0x3971ef2b, 0x623e, 0x4f9a, [8]byte{0x8c, 0xb1, 0x6e, 0x79, 0xb8, 0x06, 0xb9, 0xa7}}
+
+const notEqual = 10
+
+func (b *engine) conditions(r rule) []condition {
+	cs := []condition{{flagsID, matchFlagsNone, value{uint32Type, loopback}}}
+	var c condition
+	switch r.field {
+	case allExternal:
+		return cs
+	case appEquals, appDiffers:
+		c = condition{appID, 0, value{byteBlob, uintptr(unsafe.Pointer(b.app))}}
+		if r.field == appDiffers {
+			c.match = notEqual
+		}
+	case addressDiffers:
+		c = condition{remoteIP, notEqual, value{uint32Type, uintptr(r.expected)}}
+	case portDiffers:
+		c = condition{remotePort, notEqual, value{2, uintptr(r.expected)}}
+	case protocolDiffers:
+		c = condition{protocol, notEqual, value{1, uintptr(r.expected)}}
+	default:
+		panic("unknown filter condition")
+	}
+	return append(cs, c)
+}
 func (b *engine) add(i int) error {
 	name, _ := syscall.UTF16PtrFromString("Bypass Manager - local proxy only")
-	cs := [2]condition{{appID, 0, value{byteBlob, uintptr(unsafe.Pointer(b.app))}}, {flagsID, matchFlagsNone, value{uint32Type, loopback}}}
-	f := filter{key: b.keys[i], name: name, flags: persistent, layer: layers[i], sub: universal, count: 2, conditions: &cs[0], action: block}
+	cs := b.conditions(b.plan.rules[i])
+	f := filter{key: b.keys[i], name: name, flags: persistent, layer: layers[b.plan.rules[i].family], sub: universal, count: uint32(len(cs)), conditions: &cs[0], action: block}
 	err := result(addFilter.Call(b.h, uintptr(unsafe.Pointer(&f)), 0, 0))
 	runtime.KeepAlive(cs)
 	runtime.KeepAlive(name)
@@ -179,23 +213,33 @@ func (b *engine) read(i int) (uint64, error) {
 		return 0, syscall.Errno(rc)
 	}
 	defer free.Call(uintptr(unsafe.Pointer(&f)))
-	if f == nil || f.id == 0 || f.key != b.keys[i] || f.layer != layers[i] || f.sub != universal || f.flags != persistent || f.provider != nil || f.action != block || f.count != 2 || f.conditions == nil {
+	if f == nil || f.id == 0 || f.key != b.keys[i] || f.layer != layers[b.plan.rules[i].family] || f.sub != universal || f.flags != persistent || f.provider != nil || f.action != block || f.count != uint32(len(b.conditions(b.plan.rules[i]))) || f.conditions == nil {
 		return 0, conflict
 	}
-	var app, flags bool
-	for _, c := range unsafe.Slice(f.conditions, 2) {
-		if c.key == flagsID && c.match == matchFlagsNone && c.v.kind == uint32Type && uint32(c.v.raw) == loopback {
-			flags = true
+	actual := unsafe.Slice(f.conditions, int(f.count))
+	for _, want := range b.conditions(b.plan.rules[i]) {
+		matched := false
+		for k := range actual {
+			c := &actual[k]
+			if c.key != want.key || c.match != want.match || c.v.kind != want.v.kind {
+				continue
+			}
+			if want.key == appID {
+				matched = bytes.Equal((*blobCondition)(unsafe.Pointer(c)).data.bytes(), b.app.bytes())
+			} else {
+				switch want.v.kind {
+				case 1:
+					matched = uint8(c.v.raw) == uint8(want.v.raw)
+				case 2:
+					matched = uint16(c.v.raw) == uint16(want.v.raw)
+				case uint32Type:
+					matched = uint32(c.v.raw) == uint32(want.v.raw)
+				}
+			}
 		}
-	}
-	for k := range unsafe.Slice(f.conditions, 2) {
-		c := &unsafe.Slice(f.conditions, 2)[k]
-		if c.key == appID && c.match == 0 && c.v.kind == byteBlob {
-			app = bytes.Equal((*blobCondition)(unsafe.Pointer(c)).data.bytes(), b.app.bytes())
+		if !matched {
+			return 0, conflict
 		}
-	}
-	if !app || !flags {
-		return 0, conflict
 	}
 	return f.id, nil
 }

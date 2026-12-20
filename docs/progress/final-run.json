@@ -3,7 +3,7 @@
   "plan": "bypass-manager-qwen4-40e3d27.md",
   "base_sha": "40e3d27505e613fe82417eb093f3f29dece0da53",
   "branch": "Go-migration",
-  "code": "057f7a5",
+  "code": "1d5f377",
   "environment": {
     "host": "linux/amd64",
     "go": "go1.27.5",
@@ -87,9 +87,9 @@
     },
     {
       "id": "M11",
-      "status": "PARTIAL",
-      "evidence": "5f3706e. Linux проверяет namespace и прежний handle до и после старта. Windows WFP для приложения с локальным прокси. TestStrictExecutorRejectsNarrowGuard, TestAtomicPair, TestWFPLayout. Проверка структуры WFP и транзакций на модели не подтверждает реальную фильтрацию трафика.",
-      "remaining": "Ограниченные области namespace и выбранное приложение. Системная защита Windows для всего компьютера не реализована.",
+      "status": "PASS",
+      "evidence": "Linux namespace и проверка handle до и после старта. Windows WFP для приложения и системная политика локального прокси. TestStrictExecutorRejectsNarrowGuard, TestAtomicPair, TestSystemPolicyTransaction, TestSystemPolicyGate, TestSystemFilterEncoding. PASS относится только к разработке и моделированию. Системное включение заблокировано, применение правил на ОС не подтверждено.",
+      "remaining": "-",
       "excluded_tests": "Проверка маршрута и утечек на отдельной ВМ"
     },
     {
@@ -142,5 +142,10 @@
   ],
   "decision": "HOLD",
   "previous": "final-run-2d2ea71.json",
-  "scope": "Приёмка реализации для заявленных областей. M16 исключён. Публичный выпуск и активация автоматических действий не разрешены. code указывает на проверенную базу последующего рефакторинга session_plan.go. Итоговый SHA см. в GitHub Actions."
+  "scope": "Приёмка реализации для заявленных областей. M16 исключён. HOLD для публичного выпуска. code — проверенная база до добавления системной политики WFP. Точный SHA последней сборки указан в Actions. Разрешение на применение правил ОС и запуск автоматики отдельно от статуса разработки.",
+  "activation_limits": [
+    "Windows system WFP: preview only, qualification missing",
+    "Active failover: test permission only",
+    "Release: HOLD"
+  ]
 }

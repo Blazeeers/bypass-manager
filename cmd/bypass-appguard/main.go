@@ -12,9 +12,23 @@ import (
 	"strings"
 )
 
-type pair [2]uint64
+type handles [5]uint64
 
-func (p pair) String() string { return fmt.Sprintf("%d-%d", p[0], p[1]) }
+func (p handles) format(n int) string {
+	var ids []string
+	for _, id := range p[:n] {
+		ids = append(ids, fmt.Sprint(id))
+	}
+	return strings.Join(ids, "-")
+}
+func (p handles) complete(n int) bool {
+	for _, id := range p[:n] {
+		if id == 0 {
+			return false
+		}
+	}
+	return true
+}
 
 type backend interface {
 	begin() error
@@ -27,14 +41,14 @@ type backend interface {
 }
 
 var unsupported = errors.New("requires Windows amd64 and access to Windows Filtering Platform")
-var openGuard = func(string) (backend, error) { return nil, unsupported }
+var openGuard = func(string, policy) (backend, error) { return nil, unsupported }
 
-func inspect(b backend) (pair, error) {
-	var p pair
-	for i := range p {
+func inspect(b backend, n int) (handles, error) {
+	var p handles
+	for i := range n {
 		v, e := b.read(i)
 		if e != nil {
-			return pair{}, e
+			return handles{}, e
 		}
 		p[i] = v
 	}
@@ -42,10 +56,14 @@ func inspect(b backend) (pair, error) {
 }
 
 // One WFP transaction covers both families. Never silently adopt, replace
-// or remove an unrelated filter. An incomplete pair is not protected.
-func apply(b backend, action, confirm string) (pair, error) {
+// or remove an unrelated filter. An incomplete set is not protected.
+func apply(b backend, plan policy, action, confirm string) (handles, error) {
+	n := len(plan.rules)
+	if n == 0 || n > len(handles{}) {
+		return handles{}, errors.New("empty or oversized policy")
+	}
 	if e := b.begin(); e != nil {
-		return pair{}, e
+		return handles{}, e
 	}
 	committed := false
 	defer func() {
@@ -53,83 +71,99 @@ func apply(b backend, action, confirm string) (pair, error) {
 			b.abort()
 		}
 	}()
-	before, e := inspect(b)
+	before, e := inspect(b, n)
 	if e != nil {
-		return pair{}, e
+		return handles{}, e
 	}
 	if action == "status" {
 		return before, nil
 	}
 	switch action {
 	case "arm":
-		if confirm != "local-proxy-only" || before != (pair{}) {
-			return pair{}, errors.New("explicit confirmation and unused filter keys required")
+		if confirm != plan.confirmation || before != (handles{}) {
+			return handles{}, errors.New("explicit confirmation and unused filter keys required")
 		}
-		for i := range before {
+		for i := range before[:n] {
 			if e = b.add(i); e != nil {
-				return pair{}, e
+				return handles{}, e
 			}
 		}
 	case "release":
-		if before == (pair{}) || confirm != before.String() {
-			return pair{}, errors.New("confirm current filter handles")
+		if before == (handles{}) || confirm != before.format(n) {
+			return handles{}, errors.New("confirm current filter handles")
 		}
-		for i, id := range before {
+		for i, id := range before[:n] {
 			if id != 0 {
 				if e = b.remove(i); e != nil {
-					return pair{}, e
+					return handles{}, e
 				}
 			}
 		}
 	default:
-		return pair{}, errors.New("unknown action")
+		return handles{}, errors.New("unknown action")
 	}
-	after, e := inspect(b)
+	after, e := inspect(b, n)
 	if e != nil {
-		return pair{}, e
+		return handles{}, e
 	}
-	if action == "arm" && (after[0] == 0 || after[1] == 0) || action == "release" && after != (pair{}) {
-		return pair{}, errors.New("filter readback mismatch")
+	if action == "arm" && !after.complete(n) || action == "release" && after != (handles{}) {
+		return handles{}, errors.New("filter readback mismatch")
 	}
 	if e = b.commit(); e != nil {
-		return pair{}, e
+		return handles{}, e
 	}
 	committed = true
 	return after, nil
 }
 func run(args []string, out io.Writer) error {
-	usage := errors.New("bypass-appguard status|arm|release -app <absolute .exe> [-confirm local-proxy-only|<handles>]")
+	usage := errors.New("bypass-appguard preview|status|arm|release -app <absolute .exe> [-confirm local-proxy-only|<handles>]")
 	if len(args) == 0 {
 		return usage
 	}
 	f := flag.NewFlagSet("appguard", flag.ContinueOnError)
 	f.SetOutput(io.Discard)
 	app := f.String("app", "", "")
+	system := f.String("system-endpoint", "", "IPv4:port of the only TCP connector")
 	confirm := f.String("confirm", "", "")
 	if f.Parse(args[1:]) != nil || f.NArg() != 0 || *app == "" || !strings.EqualFold(filepath.Ext(*app), ".exe") {
 		return usage
 	}
 	switch args[0] {
-	case "status", "release", "arm":
+	case "preview", "status", "release", "arm":
 	default:
 		return usage
 	}
-	b, e := openGuard(*app)
+	plan := appPolicy()
+	if *system != "" {
+		var err error
+		plan, err = systemPolicy(*system)
+		if err != nil {
+			return err
+		}
+		if args[0] == "arm" && !qualifiedSystemGuard {
+			return errors.New("system guard unavailable: WFP qualification required")
+		}
+	}
+	if args[0] == "preview" {
+		fmt.Fprintf(out, "scope=%s filters=%d activation=%t\n", plan.scope, len(plan.rules), *system == "" || qualifiedSystemGuard)
+		return nil
+	}
+	b, e := openGuard(*app, plan)
 	if e != nil {
 		return e
 	}
 	defer b.close()
-	p, e := apply(b, args[0], *confirm)
+	p, e := apply(b, plan, args[0], *confirm)
 	if e != nil {
 		return e
 	}
 	state := "partial"
-	if p == (pair{}) {
+	if p == (handles{}) {
 		state = "unarmed"
-	} else if p[0] != 0 && p[1] != 0 {
+	} else if p.complete(len(plan.rules)) {
 		state = "armed"
 	}
-	fmt.Fprintf(out, "scope=application-local-proxy state=%s handles=%s\n", state, p)
+	fmt.Fprintf(out, "scope=%s state=%s handles=%s\n", plan.scope, state, p.format(len(plan.rules)))
 	return nil
 }
 func main() {
