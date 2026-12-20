@@ -1,7 +1,7 @@
 # PROGRESS — QWEN-BYPASS-PLAN
 
-- Текущий подшаг: P0.5.2 (pending)
-- Последний зелёный коммит: 57de555 — feat(routing): проводка системного прокси в cmd [P0.4.4]
+- Текущий подшаг: P0.5.3 (pending)
+- Последний зелёный коммит: 499e2a7 — feat(probe): SOCKS5-диалер и проверка данных VPN [P0.5.1]
 - База проверена: go build / go vet / go test ./... / go test ./internal/depguard — зелёные на 22200aa (Windows/amd64, go1.27.4)
 
 ## Сделано (кратко, по подшагам)
@@ -17,6 +17,7 @@
 - [x] P0.4.3 daemon: sysproxy.go (SystemProxyView/Outcome/Port, SetSystemProxyPort), adapters.go (Adapters + порты §3.5), routing_loop.go (routingLoop/routingTick, эффект system_proxy, previous в routing-хранилище, подавление Foreign/Denied + reason в routing.state); Start() → go routingLoop(); тесты routing_loop_test.go (6)
 - [x] P0.4.4 проводка cmd: RunWithAdapters (runService + Adapters), systemProxyPort() в platform_probe_{windows,linux,other}.go (конвертация типов), main.go → RunWithAdapters; тест конвертации с фейковым Backend (windows-тег)
 - [x] P0.5.1 internal/probe: Result/Config, Socks5Dialer (RFC1928, ATYP ipv4/domain, без авторизации), HTTPClient (Proxy=nil, env игнорируется), CheckVPN (≥131072 байт, 2 попытки; url-переменная для офлайн-теста), Run; тесты с мини-SOCKS5-сервером
+- [x] P0.5.2 internal/probe/sites.go: CheckYouTube (playability + Range-GET ≥64 КиБ), CheckDiscord (HTTP+TCP), CheckDeepSeek (напрямую→прокси), CheckTelegram; Run: дедлайн 60 с, Path по флагу; httptest-тесты (url/re regexp — швы для офлайна)
 
 ## P0.1 — приёмка встройки Qwen (запись)
 

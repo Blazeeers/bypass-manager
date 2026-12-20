@@ -150,16 +150,16 @@ func CheckVPN(ctx context.Context, proxyAddr string, timeout time.Duration) Resu
 		if attempt > 0 {
 			select {
 			case <-ctx.Done():
-				return Result{ID: "vpn", Path: "proxy", State: "bad", Detail: "данные VPN не подтверждены", MS: msSince(start), AtMS: at}
+				return Result{ID: "vpn", Path: "vpn", State: "bad", Detail: "данные VPN не подтверждены", MS: msSince(start), AtMS: at}
 			case <-time.After(500 * time.Millisecond):
 			}
 		}
 		n, err := readVPNBytes(ctx, client)
 		if err == nil && n >= vpnMinBytes {
-			return Result{ID: "vpn", Path: "proxy", State: "ok", Detail: fmt.Sprintf("прочитано %d байт", n), MS: msSince(start), AtMS: at}
+			return Result{ID: "vpn", Path: "vpn", State: "ok", Detail: fmt.Sprintf("прочитано %d байт", n), MS: msSince(start), AtMS: at}
 		}
 	}
-	return Result{ID: "vpn", Path: "proxy", State: "bad", Detail: "данные VPN не подтверждены", MS: msSince(start), AtMS: at}
+	return Result{ID: "vpn", Path: "vpn", State: "bad", Detail: "данные VPN не подтверждены", MS: msSince(start), AtMS: at}
 }
 
 // readVPNBytes — GET vpnCheckURL и чтение ≥ vpnMinBytes байт тела.
@@ -184,14 +184,25 @@ func readVPNBytes(ctx context.Context, client *http.Client) (int, error) {
 	return n, nil
 }
 
-// Run — прогон проб по списку идентификаторов. P0.5.1 знает «vpn»;
-// неизвестная проба — «warn» (не ok, не ложная проверка).
+// Run — прогон проб по списку идентификаторов; общий дедлайн цикла — 60 с,
+// у каждой пробы свой таймаут. Неизвестная проба — «warn» (не ok, не ложная
+// проверка).
 func Run(ctx context.Context, cfg Config, items []string) []Result {
+	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
 	out := make([]Result, 0, len(items))
 	for _, item := range items {
 		switch item {
 		case "vpn":
 			out = append(out, CheckVPN(ctx, cfg.ProxyAddr, 10*time.Second))
+		case "youtube":
+			out = append(out, CheckYouTube(ctx, cfg.ProxyAddr, cfg.YouTubeViaProxy, 10*time.Second))
+		case "discord":
+			out = append(out, CheckDiscord(ctx, cfg.ProxyAddr, cfg.DiscordViaProxy, 10*time.Second))
+		case "deepseek":
+			out = append(out, CheckDeepSeek(ctx, cfg.ProxyAddr, 7*time.Second))
+		case "telegram":
+			out = append(out, CheckTelegram(ctx, cfg.ProxyAddr, 7*time.Second))
 		default:
 			out = append(out, Result{ID: item, State: "warn", Detail: "проба не реализована", AtMS: time.Now().UnixMilli()})
 		}

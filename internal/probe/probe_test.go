@@ -15,10 +15,11 @@ import (
 // (офлайн: без внешних сетей). reject — отказ CONNECT; hang — зависание
 // на приветствии (проверка таймаута).
 type fakeSocks5 struct {
-	ln     net.Listener
-	addr   string
-	reject bool
-	hang   bool
+	ln       net.Listener
+	addr     string
+	reject   bool
+	hang     bool
+	redirect string // если задан — CONNECT уходит сюда, а не в цель запроса
 }
 
 func newFakeSocks5(t *testing.T) *fakeSocks5 {
@@ -87,7 +88,11 @@ func (f *fakeSocks5) handle(conn net.Conn) {
 		f.refuse(conn)
 		return
 	}
-	upstream, err := net.Dial("tcp4", target)
+	dialTarget := target
+	if f.redirect != "" {
+		dialTarget = f.redirect
+	}
+	upstream, err := net.Dial("tcp4", dialTarget)
 	if err != nil {
 		f.refuse(conn)
 		return
