@@ -156,6 +156,15 @@ type Server struct {
 	// executorReaper — порт возврата owned-ресурса после аварии (QR08).
 	executorReaper ExecutorReaper
 	executorMu     sync.Mutex
+
+	// healthProber — порт проб (P0.5.3): подключается cmd; nil — пробы
+	// не запускаются. dpi/tgws — контроллеры механизмов для сервисных
+	// пунктов здоровья (адаптеры P1.2/P1.5; nil — «адаптер не подключён»).
+	healthProber HealthProber
+	dpi          DPIController
+	tgws         TgwsController
+	healthMu     sync.Mutex
+	healthRunning bool
 }
 
 // SetLogger устанавливает журнал событий (B04.1: зависимости передаются
@@ -331,7 +340,7 @@ func NewServer(dataDir string) (*Server, error) {
 		// история очереди. Префикс instance_id в job_id: нумерация после
 		// перезапуска не переиспользует идентификаторы прошлого
 		// экземпляра (Q4-D04).
-		jobsQueue: jobs.NewLimited(context.Background(), 32, map[string]int{"checks": 8}, 1, 128, instanceID),
+		jobsQueue: jobs.NewLimited(context.Background(), 32, map[string]int{"checks": 8, "health": 1}, 1, 128, instanceID),
 
 		instanceID: instanceID,
 		profileID:  "default",
@@ -462,6 +471,10 @@ func (s *Server) handlerFor(name string) func(params map[string]any) (map[string
 		return s.handleConnectionRestart
 	case "routing.state":
 		return s.handleRoutingState
+	case "health.get":
+		return s.handleHealthGet
+	case "health.run":
+		return s.handleHealthRun
 	case "panic.disable_all":
 		return s.handlePanicDisableAll
 	case "panic.resume":
@@ -1439,9 +1452,18 @@ func runService(dataDir string, log *observability.Logger, updaterOnly bool, pro
 	if elevated != nil {
 		server.SetElevatedOpExecutor(elevated)
 	}
-	// Порты эффектов (P0.4.4): подключаются только непустые.
+	// Порты эффектов (P0.4.4/P0.5.3): подключаются только непустые.
 	if adapters.SystemProxy != nil {
 		server.SetSystemProxyPort(adapters.SystemProxy)
+	}
+	if adapters.HealthProber != nil {
+		server.SetHealthProber(adapters.HealthProber)
+	}
+	if adapters.DPI != nil {
+		server.SetDPIController(adapters.DPI)
+	}
+	if adapters.Tgws != nil {
+		server.SetTgwsController(adapters.Tgws)
 	}
 	if err := server.Start(); err != nil {
 		return fmt.Errorf("демон не запущен: %w", err)

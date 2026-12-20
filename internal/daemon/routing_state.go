@@ -1,6 +1,8 @@
 package daemon
 
 import (
+	"context"
+
 	"github.com/Blazeeers/bypass-manager/internal/domain/routing"
 	"github.com/Blazeeers/bypass-manager/internal/protocol"
 	"github.com/Blazeeers/bypass-manager/internal/storage"
@@ -44,12 +46,7 @@ func (s *Server) routingSnapshot(st *storage.State) map[string]any {
 			"observed": "unavailable",
 		},
 		"system_proxy": systemProxy,
-		"services": map[string]any{
-			"vpn":    map[string]any{"desired": vpnDesired, "observed": "stopped"},
-			"zapret": map[string]any{"desired": "off", "observed": "unavailable"},
-			"tgws":   map[string]any{"desired": "off", "observed": "unavailable"},
-			"droute": map[string]any{"desired": "off", "observed": "unavailable"},
-		},
+		"services":     s.servicesSnapshot(vpnDesired),
 		"groups": map[string]any{
 			"youtube":  "unknown",
 			"discord":  "unknown",
@@ -63,4 +60,28 @@ func (s *Server) routingSnapshot(st *storage.State) map[string]any {
 		},
 		"automation": map[string]any{"state": "idle"},
 	}
+}
+
+// servicesSnapshot — сервисы: vpn из статуса сеанса; zapret/tgws — из
+// контроллеров механизмов, если подключены (P0.5.3), иначе "unavailable".
+func (s *Server) servicesSnapshot(vpnDesired string) map[string]any {
+	observed := func(observed string) string {
+		if observed == "" {
+			return "unavailable"
+		}
+		return observed
+	}
+	services := map[string]any{
+		"vpn":    map[string]any{"desired": vpnDesired, "observed": "stopped"},
+		"zapret": map[string]any{"desired": "off", "observed": "unavailable"},
+		"tgws":   map[string]any{"desired": "off", "observed": "unavailable"},
+		"droute": map[string]any{"desired": "off", "observed": "unavailable"},
+	}
+	if dpi := s.dpiController(); dpi != nil {
+		services["zapret"] = map[string]any{"desired": "off", "observed": observed(dpi.Status(context.Background()).Observed)}
+	}
+	if tgws := s.tgwsController(); tgws != nil {
+		services["tgws"] = map[string]any{"desired": "off", "observed": observed(tgws.Status(context.Background()).Observed)}
+	}
+	return services
 }

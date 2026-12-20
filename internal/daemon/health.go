@@ -1,0 +1,312 @@
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"path/filepath"
+	"time"
+
+	"github.com/Blazeeers/bypass-manager/internal/domain/policy"
+	"github.com/Blazeeers/bypass-manager/internal/kernel/jobs"
+	"github.com/Blazeeers/bypass-manager/internal/kernel/operations"
+	"github.com/Blazeeers/bypass-manager/internal/protocol"
+	"github.com/Blazeeers/bypass-manager/internal/storage"
+)
+
+// healthCycleMinutes — период расписания проб (P0.5.3; настройка — P1.3).
+const healthCycleMinutes = 5
+
+// healthTimeout — общий бюджет одного цикла проб.
+const healthTimeout = 90 * time.Second
+
+// SetHealthProber задаёт порт проб (вызывается cmd до Start; nil — пробы
+// не запускаются).
+func (s *Server) SetHealthProber(p HealthProber) {
+	s.healthMu.Lock()
+	defer s.healthMu.Unlock()
+	s.healthProber = p
+}
+
+// SetDPIController/SetTgwsController — контроллеры механизмов для
+// сервисных пунктов здоровья (адаптеры P1.2/P1.5).
+func (s *Server) SetDPIController(c DPIController) {
+	s.healthMu.Lock()
+	defer s.healthMu.Unlock()
+	s.dpi = c
+}
+
+func (s *Server) SetTgwsController(c TgwsController) {
+	s.healthMu.Lock()
+	defer s.healthMu.Unlock()
+	s.tgws = c
+}
+
+func (s *Server) healthProberPort() HealthProber {
+	s.healthMu.Lock()
+	defer s.healthMu.Unlock()
+	return s.healthProber
+}
+
+func (s *Server) dpiController() DPIController {
+	s.healthMu.Lock()
+	defer s.healthMu.Unlock()
+	return s.dpi
+}
+
+func (s *Server) tgwsController() TgwsController {
+	s.healthMu.Lock()
+	defer s.healthMu.Unlock()
+	return s.tgws
+}
+
+// healthStore — отдельное хранилище отчёта (не двигает ревизию
+// пользовательских настроек; образец — recovery/routing-хранилища).
+func (s *Server) healthStore() *storage.Store {
+	return storage.NewStore(filepath.Join(s.dataDir, "health"))
+}
+
+// maybeHealthCycle — расписание (P0.5.3): вызывается из routingTick; если
+// пробайдер есть, отчёт отсутствует или устарел (now > at + период) —
+// запуск цикла асинхронно (под флагом healthRunning: один активный цикл).
+func (s *Server) maybeHealthCycle(st *storage.State) {
+	if s.healthProberPort() == nil {
+		return
+	}
+	s.healthMu.Lock()
+	if s.healthRunning {
+		s.healthMu.Unlock()
+		return
+	}
+	if saved, err := s.healthStore().Load(); err == nil {
+		if raw, ok := saved.Data["report"].(string); ok && raw != "" {
+			var rep struct {
+				AtMS int64 `json:"at_ms"`
+			}
+			if json.Unmarshal([]byte(raw), &rep) == nil {
+				if s.nowFunc().UnixMilli() < rep.AtMS+healthCycleMinutes*60*1000 {
+					s.healthMu.Unlock()
+					return
+				}
+			}
+		}
+	}
+	s.healthRunning = true
+	s.healthMu.Unlock()
+	go func() {
+		defer func() {
+			s.healthMu.Lock()
+			s.healthRunning = false
+			s.healthMu.Unlock()
+		}()
+		ctx, cancel := context.WithTimeout(context.Background(), healthTimeout)
+		defer cancel()
+		s.runHealthCycle(ctx, policy.DefaultHealthItems())
+	}()
+}
+
+// runHealthCycle — цикл проб (P0.5.3): сетевые пункты — через порт проб;
+// сервисные (zapret/tgwsproxy/tun) — из контроллеров механизмов; отчёт
+// сохраняется в health-хранилище; публикуется health.updated.
+func (s *Server) runHealthCycle(ctx context.Context, items []map[string]any) {
+	prober := s.healthProberPort()
+	if prober == nil {
+		return
+	}
+	env := s.healthEnv()
+	proberItems := []string{}
+	var serviceItems []string
+	for _, item := range items {
+		probe, _ := item["probe"].(string)
+		if probe == "" {
+			probe, _ = item["id"].(string)
+		}
+		switch probe {
+		case "vpn", "youtube", "discord", "deepseek", "telegram":
+			proberItems = append(proberItems, probe)
+		case "zapret", "tgwsproxy", "tun":
+			serviceItems = append(serviceItems, probe)
+		}
+	}
+	outItems := []map[string]any{}
+	for _, r := range prober.Run(ctx, env, proberItems) {
+		outItems = append(outItems, map[string]any{
+			"id": r.ID, "path": r.Path, "state": r.State, "detail": r.Detail,
+			"ms": r.MS, "at_ms": r.AtMS,
+		})
+	}
+	for _, probe := range serviceItems {
+		outItems = append(outItems, s.healthServiceItem(ctx, probe))
+	}
+	now := s.nowFunc()
+	verdict := policy.Verdict(outItems)
+	level := policy.Level(outItems, policy.HealthCriticalBuiltins)
+	report := map[string]any{
+		"at_ms":          now.UnixMilli(),
+		"fresh_until_ms": now.Add(healthCycleMinutes * time.Minute).UnixMilli(),
+		"verdict":        verdict,
+		"level":          level,
+		"trial":          false, // trial — P1.2
+		"items":          outItems,
+	}
+	raw, err := json.Marshal(report)
+	if err != nil {
+		return
+	}
+	if _, err := s.healthStore().Save(func(st *storage.State) { st.Data["report"] = string(raw) }); err != nil {
+		return
+	}
+	s.bus.Publish("health.updated", map[string]any{
+		"verdict": verdict, "level": level, "at_ms": now.UnixMilli(),
+	})
+}
+
+// healthEnv — окружение проб: адрес локального прокси (если сеанс running
+// и путь verified; иначе пусто — VPN-проба вернёт bad) и эффективные флаги
+// маршрутизации (P0: defaultEffective).
+func (s *Server) healthEnv() HealthEnv {
+	env := HealthEnv{TelegramViaProxy: true}
+	st, err := s.store.Load()
+	if err != nil {
+		return env
+	}
+	eff := defaultEffective(st)
+	env.YouTubeViaProxy = eff.YouTubeViaVPN
+	env.DiscordViaProxy = eff.DiscordViaVPN
+	if normalizeSessionState(connStatus(st)) == SessionRunning {
+		if ex := s.currentExecutor(); ex != nil {
+			if x := ex.Status(); x.Running && x.Path == "verified" {
+				env.ProxyAddr = x.ListenAddr
+			}
+		}
+	}
+	return env
+}
+
+// healthServiceItem — сервисный пункт без сети: zapret/tgwsproxy — из
+// контроллеров механизмов; tun — P0: не подключён (P1.4).
+func (s *Server) healthServiceItem(ctx context.Context, probe string) map[string]any {
+	now := s.nowFunc()
+	item := func(state, detail string) map[string]any {
+		return map[string]any{"id": probe, "path": "local", "state": state,
+			"detail": detail, "ms": 0, "at_ms": now.UnixMilli()}
+	}
+	switch probe {
+	case "zapret":
+		dpi := s.dpiController()
+		if dpi == nil {
+			return item("bad", "адаптер не подключён")
+		}
+		if st := dpi.Status(ctx); st.Observed == "running" {
+			return item("ok", "running")
+		}
+		return item("bad", "off")
+	case "tgwsproxy":
+		tgws := s.tgwsController()
+		if tgws == nil {
+			return item("bad", "адаптер не подключён")
+		}
+		if st := tgws.Status(ctx); st.Observed == "running" {
+			return item("ok", "running")
+		}
+		return item("bad", "off")
+	case "tun":
+		return item("bad", "off")
+	}
+	return item("warn", "проба не реализована")
+}
+
+// handleHealthGet — отчёт проб: {} или {"items":[…]} — отчёт (с фильтром
+// пунктов) и fresh bool.
+func (s *Server) handleHealthGet(params map[string]any) (map[string]any, *protocol.Error) {
+	saved, err := s.healthStore().Load()
+	if err != nil {
+		return nil, protocol.InternalError("чтение отчёта здоровья")
+	}
+	raw, _ := saved.Data["report"].(string)
+	if raw == "" {
+		return map[string]any{"report": nil, "fresh": false}, nil
+	}
+	var report map[string]any
+	if json.Unmarshal([]byte(raw), &report) != nil {
+		return nil, protocol.InternalError("отчёт здоровья повреждён")
+	}
+	fresh := false
+	if until, ok := report["fresh_until_ms"].(float64); ok {
+		fresh = s.nowFunc().UnixMilli() < int64(until)
+	}
+	if wanted, ok := params["items"].([]any); ok {
+		ids := map[string]bool{}
+		for _, it := range wanted {
+			if name, ok := it.(string); ok {
+				ids[name] = true
+			}
+		}
+		items, _ := report["items"].([]any)
+		filtered := []any{}
+		for _, it := range items {
+			obj, _ := it.(map[string]any)
+			if obj == nil {
+				continue
+			}
+			if id, _ := obj["id"].(string); ids[id] {
+				filtered = append(filtered, obj)
+			}
+		}
+		report["items"] = filtered
+	}
+	return map[string]any{"report": report, "fresh": fresh}, nil
+}
+
+// handleHealthRun — ручной запуск цикла (длинное задание, образцовая
+// проводка — checks.run): operation_id обязателен, items опционально
+// (фильтр встроенных пунктов по id).
+func (s *Server) handleHealthRun(params map[string]any) (map[string]any, *protocol.Error) {
+	id, _ := params["operation_id"].(string)
+	if id == "" {
+		return nil, protocol.InvalidParams("нужен operation_id")
+	}
+	items := policy.DefaultHealthItems()
+	if wanted, ok := params["items"].([]any); ok {
+		ids := map[string]bool{}
+		for _, it := range wanted {
+			if name, ok := it.(string); ok {
+				ids[name] = true
+			}
+		}
+		filtered := []map[string]any{}
+		for _, item := range items {
+			if name, _ := item["id"].(string); ids[name] {
+				filtered = append(filtered, item)
+			}
+		}
+		items = filtered
+	}
+	s.operationMu.Lock()
+	defer s.operationMu.Unlock()
+	digest := operations.Fingerprint(params)
+	if result, perr := s.checkPriorOperation(id, "health.run", digest); perr != nil {
+		return nil, perr
+	} else if result != nil {
+		return result, nil
+	}
+	entry := map[string]any{"operation_id": id, "method": "health.run", "digest": digest, "status": "pending"}
+	jobID, serr := s.jobsQueue.SubmitPrepared("health", func() error { return s.journal.Append(entry) }, func(ctx context.Context, j *jobs.Job) error {
+		s.runHealthCycle(ctx, items)
+		j.SetResult(map[string]any{"method": "health.run"})
+		return nil
+	})
+	if serr != nil {
+		if errors.Is(serr, jobs.ErrBusy) {
+			return nil, protocol.NewError(protocol.KindBusy, "очередь заданий переполнена")
+		}
+		return nil, protocol.InternalError("приём задания")
+	}
+	result := map[string]any{"operation_id": id, "job_id": jobID, "state": "queued"}
+	entry["status"] = "completed"
+	entry["result"] = result
+	if err := s.journal.Append(entry); err != nil {
+		return nil, protocol.NewError(protocol.KindOutcomeUnknown, "итог задания требует сверки")
+	}
+	return result, nil
+}

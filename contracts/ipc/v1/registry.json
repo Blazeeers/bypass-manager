@@ -26,6 +26,7 @@
     "checks",
     "panic",
     "routing",
+    "health",
     "update",
     "transfer",
     "catalog",
@@ -413,6 +414,51 @@
         "UPDATE_IN_PROGRESS",
         "BUSY",
         "PERMISSION_DENIED"
+      ],
+      "masking": []
+    },
+    "health.get": {
+      "service": "core",
+      "family": "health",
+      "min_api": 1,
+      "capability": "health",
+      "op_type": "read",
+      "channels": [
+        "commands"
+      ],
+      "params": {
+        "items": {
+          "type": "array",
+          "required": false,
+          "items": "string"
+        }
+      },
+      "errors": [],
+      "masking": []
+    },
+    "health.run": {
+      "service": "core",
+      "family": "health",
+      "min_api": 1,
+      "capability": "health",
+      "op_type": "long",
+      "channels": [
+        "commands"
+      ],
+      "params": {
+        "operation_id": {
+          "type": "string",
+          "required": true
+        },
+        "items": {
+          "type": "array",
+          "required": false,
+          "items": "string"
+        }
+      },
+      "errors": [
+        "BUSY",
+        "OPERATION_CONFLICT"
       ],
       "masking": []
     },

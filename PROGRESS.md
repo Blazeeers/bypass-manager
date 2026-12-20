@@ -1,7 +1,7 @@
 # PROGRESS — QWEN-BYPASS-PLAN
 
-- Текущий подшаг: P0.5.3 (pending)
-- Последний зелёный коммит: 499e2a7 — feat(probe): SOCKS5-диалер и проверка данных VPN [P0.5.1]
+- Текущий подшаг: P0.5.4 (pending)
+- Последний зелёный коммит: e18c09d — feat(probe): пробы YouTube, Discord, DeepSeek, Telegram [P0.5.2]
 - База проверена: go build / go vet / go test ./... / go test ./internal/depguard — зелёные на 22200aa (Windows/amd64, go1.27.4)
 
 ## Сделано (кратко, по подшагам)
@@ -18,6 +18,7 @@
 - [x] P0.4.4 проводка cmd: RunWithAdapters (runService + Adapters), systemProxyPort() в platform_probe_{windows,linux,other}.go (конвертация типов), main.go → RunWithAdapters; тест конвертации с фейковым Backend (windows-тег)
 - [x] P0.5.1 internal/probe: Result/Config, Socks5Dialer (RFC1928, ATYP ipv4/domain, без авторизации), HTTPClient (Proxy=nil, env игнорируется), CheckVPN (≥131072 байт, 2 попытки; url-переменная для офлайн-теста), Run; тесты с мини-SOCKS5-сервером
 - [x] P0.5.2 internal/probe/sites.go: CheckYouTube (playability + Range-GET ≥64 КиБ), CheckDiscord (HTTP+TCP), CheckDeepSeek (напрямую→прокси), CheckTelegram; Run: дедлайн 60 с, Path по флагу; httptest-тесты (url/re regexp — швы для офлайна)
+- [x] P0.5.3 health: policy.Level (down/degraded/ok); daemon/health.go (health-хранилище, maybeHealthCycle из routingTick, runHealthCycle, health.get/health.run — класс очереди "health" лимит 1, реестр 57 методов); routing.state.services из адаптеров; тесты health_test.go (5) + TestLevel
 
 ## P0.1 — приёмка встройки Qwen (запись)
 
@@ -57,6 +58,7 @@
 - План (§1.1) ожидает встройку «Qwen» — фактически это коммиты той же ветки от предыдущей сессии (22200aa). Считаем встройку присутствующей.
 - P0.2.1: существующий формат `xray_routes` поддерживает объектную запись `{"route","server"}` (routes.NormaliseRoutes); сигнатура плана `NormaliseUserRoutes → map[string]string` сервер не хранит — объектная форма принимается, поле `server` отбрасывается (серверные правила пользовательского маршрута — возможный follow-up).
 - P0.4.2 Linux-минимум: `ignore-hosts` только запись (чтение списка gsettings не парсится — `Bypass` в `Read()` пусто); `PAC` не поддерживается; интерфейс `linux.Backend` не расширен (writeIgnoreHosts — метод ExecBackend через type-assert). Windows `RefreshWinINet` — реальная реализация (не заглушка).
+- P0.5.3: типы `HealthEnv/HealthProbeResult/HealthProber` объявлены в `adapters.go` (не в `health.go`, как в плане) — чтобы не дублировать; период проб — константа `healthCycleMinutes=5` (настройка `health_minutes` — P1.3); `tun`-пункт в P0 всегда `off` (TUN — P1.4).
 
 ## Открытые вопросы к пользователю
 

@@ -160,6 +160,28 @@ func TestVerdict(t *testing.T) {
 	}
 }
 
+func TestLevel(t *testing.T) {
+	critical := HealthCriticalBuiltins
+	if Level(nil, critical) != "ok" {
+		t.Error("пустой отчёт — ok")
+	}
+	if Level([]map[string]any{{"id": "youtube", "state": "ok"}}, critical) != "ok" {
+		t.Error("ok")
+	}
+	if Level([]map[string]any{{"id": "telegram", "state": "warn"}}, critical) != "degraded" {
+		t.Error("warn (minor) — degraded")
+	}
+	if Level([]map[string]any{{"id": "telegram", "state": "bad"}}, critical) != "degraded" {
+		t.Error("bad (minor) — degraded")
+	}
+	if Level([]map[string]any{{"id": "youtube", "state": "bad"}}, critical) != "down" {
+		t.Error("bad (critical) — down")
+	}
+	if Level([]map[string]any{{"id": "youtube", "state": "ok"}, {"id": "telegram", "state": "warn"}, {"id": "discord", "state": "bad"}}, critical) != "down" {
+		t.Error("смешанный: critical bad важит")
+	}
+}
+
 func TestProxiedGroups(t *testing.T) {
 	cfg := map[string]any{}
 	if yt, dc := ProxiedGroups(cfg, map[string]any{"routing_mode": "all"}); !yt || !dc {

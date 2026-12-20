@@ -34,6 +34,33 @@ func Verdict(items []map[string]any) string {
 	return "ok"
 }
 
+// Level — уровень здоровья отчёта: "down" если любой критичный пункт bad;
+// "degraded" если любой bad или warn; иначе "ok". Пустой отчёт — "ok"
+// (вердикт «не было проверок» выражает Verdict, не Level).
+func Level(items []map[string]any, critical []string) string {
+	down, degraded := false, false
+	for _, item := range items {
+		if item == nil {
+			continue
+		}
+		state := strAny(item["state"])
+		if state != "bad" && state != "warn" {
+			continue
+		}
+		degraded = true
+		if state == "bad" && containsString(critical, strAny(item["id"])) {
+			down = true
+		}
+	}
+	if down {
+		return "down"
+	}
+	if degraded {
+		return "degraded"
+	}
+	return "ok"
+}
+
 // HealthItem — пункт дашборда: id/заголовок/состояние/подробности/время.
 func HealthItem(itemID, title, state, detail string, ms int) map[string]any {
 	return map[string]any{

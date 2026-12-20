@@ -52,6 +52,7 @@ func (s *Server) routingTick() {
 		s.systemProxySafeOff()
 		return
 	}
+	s.maybeHealthCycle(st)
 	s.routingTickProxy(st)
 }
 
