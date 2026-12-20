@@ -177,6 +177,8 @@ type Server struct {
 	streamProbe   StreamProbe
 	healthMu      sync.Mutex
 	healthRunning bool
+	// auditPending — плановый аудит маршрутов уже запущен (P1.3 heal).
+	auditPending bool
 }
 
 // SetLogger устанавливает журнал событий (B04.1: зависимости передаются

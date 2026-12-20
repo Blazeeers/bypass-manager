@@ -147,7 +147,8 @@ func (s *Server) bindRecoveryPolicy(ex SessionExecutor) {
 		}
 		allowed[current] = true
 		// Never downgrade an encrypted external path to a plain endpoint.
-		if candidate, e := nodeEndpoint(st.Data, alt); e == nil && alt != "" && strings.HasPrefix(candidate, "external:") && strings.HasPrefix(endpoint, "external:") && x.TUN && source.RecoveryCompatible(endpoint, candidate) {
+		// P1.3: альтернатива разрешена в обычном режиме и запрещена при TUN.
+		if candidate, e := nodeEndpoint(st.Data, alt); e == nil && alt != "" && strings.HasPrefix(candidate, "external:") && strings.HasPrefix(endpoint, "external:") && !x.TUN && source.RecoveryCompatible(endpoint, candidate) {
 			allowed[alt] = true
 		}
 		return true, allowed

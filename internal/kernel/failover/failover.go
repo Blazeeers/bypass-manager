@@ -29,6 +29,7 @@ type Policy struct {
 	MaxAlternatives int   // альтернатив суммарно за окно
 	WindowMS        int64 // окно бюджета (мс)
 	PauseMS         int64 // пауза между действиями (мс)
+	CooldownMS      int64 // кулдаун автосмены после последней автосмены (мс)
 }
 
 // DefaultPolicy — консервативные пороги по умолчанию.
@@ -39,6 +40,7 @@ func DefaultPolicy() Policy {
 		MaxAlternatives: 2,
 		WindowMS:        10 * 60 * 1000,
 		PauseMS:         30 * 1000,
+		CooldownMS:      10 * 60 * 1000,
 	}
 }
 
@@ -49,6 +51,7 @@ type Budget struct {
 	Alternatives  int   // использованные альтернативы в окне
 	CurrentTried  int   // попытки текущего узла в окне
 	LastActionMS  int64 // время последнего действия (пауза)
+	LastSwitchMS  int64 // время последней автосмены на альтернативу (кулдаун)
 	Failures      int   // последовательные подтверждённые отказы
 	Exhausted     bool  // бюджет исчерпан (явная остановка)
 }
@@ -122,6 +125,14 @@ func Decide(policy Policy, obs Observation, budget Budget) Decision {
 		return Decision{State: StateReconnecting, Action: "reconnect_current", Node: obs.Current,
 			Reason: "reconnect_current", NextAllowedMS: next}
 	}
+	// Кулдаун автосмены (P1.3): переключение на альтернативу молчит
+	// CooldownMS после последней автосмены; переподключение текущего
+	// узла кулдауном не блокируется (иначе при WindowMS==CooldownMS
+	// сброс окна бюджета делал бы альтернативы недостижимыми).
+	if budget.LastSwitchMS != 0 && obs.NowMS-budget.LastSwitchMS < policy.CooldownMS {
+		return Decision{State: StateWaiting, Action: "", Reason: "cooldown",
+			NextAllowedMS: budget.LastSwitchMS + policy.CooldownMS}
+	}
 	// Выбор альтернативы (в пределах бюджета окна).
 	if budget.Alternatives >= policy.MaxAlternatives || windowExpired(policy, obs, budget) {
 		return Decision{State: StateExhausted, Action: "stop", Reason: "budget_exhausted", NextAllowedMS: next}
@@ -167,6 +178,7 @@ func Apply(policy Policy, obs Observation, budget Budget, action string) Budget 
 		budget.CurrentTried++
 	case "check_ready":
 		budget.Alternatives++
+		budget.LastSwitchMS = obs.NowMS
 	}
 	budget.LastActionMS = obs.NowMS
 	budget.Failures = 0 // действие выполнено — счётчик отказов сброшен
@@ -187,7 +199,7 @@ func ObserveFailure(budget Budget) Budget {
 // unknown measurements never consume attempts. Reserve before emitting I/O.
 func Sample(p Policy, o Observation, b Budget) (Decision, Budget) {
 	if b.WindowStartMS != 0 && o.NowMS-b.WindowStartMS >= p.WindowMS {
-		b = Budget{LastActionMS: b.LastActionMS}
+		b = Budget{LastActionMS: b.LastActionMS, LastSwitchMS: b.LastSwitchMS}
 	}
 	if !o.Fresh || !o.Degraded || !o.NetworkOK || !o.GuardOK || o.Pinned != "" {
 		b.Failures = 0

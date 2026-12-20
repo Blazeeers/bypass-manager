@@ -117,8 +117,10 @@ func TestDecideEngineIncompatible(t *testing.T) {
 }
 
 // TestDecidePause — пауза между действиями не выдержана: ожидание.
+// Кулдаун обнулён, чтобы проверить именно паузу (P1.3).
 func TestDecidePause(t *testing.T) {
 	p := DefaultPolicy()
+	p.CooldownMS = 0
 	o := obs(1000)
 	b := Budget{Failures: p.ConfirmFailures, LastActionMS: 990} // пауза 30с не выдержана
 	d := Decide(p, o, b)
@@ -130,6 +132,36 @@ func TestDecidePause(t *testing.T) {
 	d = Decide(p, o, b)
 	if d.Action != "reconnect_current" {
 		t.Errorf("пауза выдержана = %+v, хотим reconnect_current", d)
+	}
+}
+
+// TestDecideCooldown — кулдаун автосмены (P1.3): после переключения
+// на альтернативу следующая автосмена молчит CooldownMS; переподключение
+// текущего узла кулдауном не блокируется.
+func TestDecideCooldown(t *testing.T) {
+	p := DefaultPolicy()
+	o := obs(1000)
+	// Попытка текущего узла исчерпана: до автосмены выбор разрешён.
+	b := Budget{Failures: p.ConfirmFailures, CurrentTried: p.CurrentAttempts}
+	if d := Decide(p, o, b); d.Action != "check_ready" {
+		t.Errorf("до автосмены = %+v, хотим check_ready", d)
+	}
+	// Автосмена была секунду назад: кулдаун не истёк — ожидание.
+	b.LastSwitchMS = 999
+	if d := Decide(p, o, b); d.State != StateWaiting || d.Reason != "cooldown" {
+		t.Errorf("кулдаун = %+v, хотим waiting/cooldown", d)
+	}
+	// Кулдаун истёк — автосмена снова разрешена.
+	o.NowMS = 999 + p.CooldownMS
+	if d := Decide(p, o, b); d.Action != "check_ready" {
+		t.Errorf("после кулдауна = %+v, хотим check_ready", d)
+	}
+	// Переподключение текущего узла кулдауном не блокируется.
+	b.CurrentTried = 0
+	b.LastSwitchMS = 999
+	o.NowMS = 1000
+	if d := Decide(p, o, b); d.Action != "reconnect_current" {
+		t.Errorf("реконнект при кулдауне = %+v, хотим reconnect_current", d)
 	}
 }
 

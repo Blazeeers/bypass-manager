@@ -35,7 +35,22 @@ type planCase struct {
 }
 
 func baseBudgets() Budgets {
-	return Budgets{NowMS: testNow, GraceMS: testGrace}
+	return withHealFresh(Budgets{NowMS: testNow, GraceMS: testGrace})
+}
+
+// withHealFresh — «свежие» метки самолечения/аудита (P1.3): heal и
+// расписание аудита не срабатывают, если подшаг их не тестирует.
+func withHealFresh(b Budgets) Budgets {
+	if b.LastAuditMS == 0 {
+		b.LastAuditMS = testNow
+	}
+	if b.LastZapretHealMS == 0 {
+		b.LastZapretHealMS = testNow
+	}
+	if b.LastTgwsHealMS == 0 {
+		b.LastTgwsHealMS = testNow
+	}
+	return b
 }
 
 func TestPlanStreamFallback(t *testing.T) {
@@ -50,14 +65,14 @@ func TestPlanStreamFallback(t *testing.T) {
 		{
 			name: "zapret off, гистерезис истёк", services: Services{},
 			settings: Settings{StreamFallback: true},
-			budgets:  Budgets{NowMS: testNow, GraceMS: testGrace, MismatchSinceMS: testNow - testGrace},
+			budgets:  withHealFresh(Budgets{NowMS: testNow, GraceMS: testGrace, MismatchSinceMS: testNow - testGrace}),
 			wantYt:   true, wantDc: true, wantYtGr: "vpn", wantDcGr: "vpn", wantTgGr: "xray",
 			wantYtRz: "zapret_off", wantDcRz: "zapret_off", wantAct: true, actRz: "stream_fallback",
 		},
 		{
 			name: "zapret off, расхождение только началось", services: Services{},
 			settings: Settings{StreamFallback: true},
-			budgets:  Budgets{NowMS: testNow, GraceMS: testGrace, MismatchSinceMS: testNow - 1000},
+			budgets:  withHealFresh(Budgets{NowMS: testNow, GraceMS: testGrace, MismatchSinceMS: testNow - 1000}),
 			wantYt:   true, wantDc: true, wantYtGr: "vpn", wantDcGr: "vpn", wantTgGr: "xray",
 			wantYtRz: "zapret_off", wantDcRz: "zapret_off", wantMS: testNow - 1000,
 		},
@@ -65,7 +80,7 @@ func TestPlanStreamFallback(t *testing.T) {
 			name: "yt bad fresh, zapret on, grace истёк", services: Services{Zapret: true},
 			settings: Settings{StreamFallback: true},
 			health:   []Evidence{ev("youtube", "zapret", HBad, true)},
-			budgets:  Budgets{NowMS: testNow, GraceMS: testGrace, MismatchSinceMS: testNow - testGrace},
+			budgets:  withHealFresh(Budgets{NowMS: testNow, GraceMS: testGrace, MismatchSinceMS: testNow - testGrace}),
 			wantYt:   true, wantYtGr: "vpn", wantTgGr: "xray", wantYtRz: "evidence_bad",
 			wantAct: true, actRz: "stream_fallback",
 		},
@@ -120,7 +135,7 @@ func TestPlanStreamFallback(t *testing.T) {
 		{
 			name: "ZapretUserOff — stop службы + переход по grace", services: Services{Zapret: true},
 			settings: Settings{StreamFallback: true, ZapretUserOff: true},
-			budgets:  Budgets{NowMS: testNow, GraceMS: testGrace, MismatchSinceMS: testNow - testGrace},
+			budgets:  withHealFresh(Budgets{NowMS: testNow, GraceMS: testGrace, MismatchSinceMS: testNow - testGrace}),
 			wantYt:   true, wantDc: true, wantYtGr: "vpn", wantDcGr: "vpn", wantTgGr: "xray",
 			wantYtRz: "zapret_off", wantDcRz: "zapret_off", wantAct: true,
 			wantKind: ActServiceStop, actRz: "user_off",
@@ -128,7 +143,7 @@ func TestPlanStreamFallback(t *testing.T) {
 		{
 			name: "после reconfigure (lastApplied совпадает) — без действия", services: Services{},
 			settings: Settings{StreamFallback: true},
-			budgets:  Budgets{NowMS: testNow, GraceMS: testGrace, LastAppliedYouTube: true, LastAppliedDiscord: true},
+			budgets:  withHealFresh(Budgets{NowMS: testNow, GraceMS: testGrace, LastAppliedYouTube: true, LastAppliedDiscord: true}),
 			wantYt:   true, wantDc: true, wantYtGr: "vpn", wantDcGr: "vpn", wantTgGr: "xray",
 			wantYtRz: "zapret_off", wantDcRz: "zapret_off",
 		},
@@ -161,7 +176,7 @@ func TestPlanStreamFallback(t *testing.T) {
 		{
 			name: "граница grace: ровно GraceMS — переход", services: Services{},
 			settings: Settings{StreamFallback: true},
-			budgets:  Budgets{NowMS: testNow, GraceMS: 1000, MismatchSinceMS: testNow - 1000},
+			budgets:  withHealFresh(Budgets{NowMS: testNow, GraceMS: 1000, MismatchSinceMS: testNow - 1000}),
 			wantYt:   true, wantDc: true, wantYtGr: "vpn", wantDcGr: "vpn", wantTgGr: "xray",
 			wantYtRz: "zapret_off", wantDcRz: "zapret_off", wantAct: true, actRz: "stream_fallback",
 		},
@@ -169,14 +184,14 @@ func TestPlanStreamFallback(t *testing.T) {
 			name: "yt ok + dc bad — переключается только discord", services: Services{Zapret: true},
 			settings: Settings{StreamFallback: true},
 			health:   []Evidence{ev("discord", "zapret", HBad, true)},
-			budgets:  Budgets{NowMS: testNow, GraceMS: testGrace, MismatchSinceMS: testNow - testGrace},
+			budgets:  withHealFresh(Budgets{NowMS: testNow, GraceMS: testGrace, MismatchSinceMS: testNow - testGrace}),
 			wantDc:   true, wantYtGr: "zapret", wantDcGr: "vpn", wantTgGr: "xray",
 			wantYtRz: "ok", wantDcRz: "evidence_bad", wantAct: true, actRz: "stream_fallback",
 		},
 		{
 			name: "zapret вернулся — обратный переход по grace", services: Services{Zapret: true},
 			settings: Settings{StreamFallback: true},
-			budgets:  Budgets{NowMS: testNow, GraceMS: testGrace, LastAppliedYouTube: true, LastAppliedDiscord: true, MismatchSinceMS: testNow - 1000},
+			budgets:  withHealFresh(Budgets{NowMS: testNow, GraceMS: testGrace, LastAppliedYouTube: true, LastAppliedDiscord: true, MismatchSinceMS: testNow - 1000}),
 			wantYt:   false, wantDc: false, wantYtGr: "zapret", wantDcGr: "zapret", wantTgGr: "xray",
 			wantYtRz: "ok", wantDcRz: "ok", wantMS: testNow - 1000,
 		},
@@ -212,15 +227,20 @@ func TestPlanStreamFallback(t *testing.T) {
 				t.Fatalf("actions = %v, хотим действие=%v", d.Actions, tc.wantAct)
 			}
 			if acted {
+				// P1.3: порядок политик фиксирован, действий может быть
+				// несколько — ищем ожидаемое kind+reason среди них.
 				wantKind := tc.wantKind
 				if wantKind == "" {
 					wantKind = ActReconfigureXray
 				}
-				if d.Actions[0].Kind != wantKind {
-					t.Errorf("kind = %q, хотим %q", d.Actions[0].Kind, wantKind)
+				found := false
+				for _, a := range d.Actions {
+					if a.Kind == wantKind && a.Reason == tc.actRz {
+						found = true
+					}
 				}
-				if d.Actions[0].Reason != tc.actRz {
-					t.Errorf("reason = %q, хотим %q", d.Actions[0].Reason, tc.actRz)
+				if !found {
+					t.Errorf("actions = %v, нет %q с reason %q", d.Actions, wantKind, tc.actRz)
 				}
 			}
 			if d.MismatchSinceMS != tc.wantMS {

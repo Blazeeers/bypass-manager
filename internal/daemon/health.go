@@ -8,14 +8,16 @@ import (
 	"time"
 
 	"github.com/Blazeeers/bypass-manager/internal/domain/policy"
+	"github.com/Blazeeers/bypass-manager/internal/domain/routing"
 	"github.com/Blazeeers/bypass-manager/internal/kernel/jobs"
 	"github.com/Blazeeers/bypass-manager/internal/kernel/operations"
 	"github.com/Blazeeers/bypass-manager/internal/protocol"
 	"github.com/Blazeeers/bypass-manager/internal/storage"
 )
 
-// healthCycleMinutes — период расписания проб (P0.5.3; настройка — P1.3).
-const healthCycleMinutes = 5
+// healthCycleMinutes — дефолт периода расписания проб (настройка
+// health_minutes, P1.3; план §таблица настроек — 10).
+const healthCycleMinutes = 10
 
 // healthTimeout — общий бюджет одного цикла проб.
 const healthTimeout = 90 * time.Second
@@ -66,6 +68,18 @@ func (s *Server) healthStore() *storage.Store {
 	return storage.NewStore(filepath.Join(s.dataDir, "health"))
 }
 
+// healthCycleMS — период расписания проб из настроек (health_minutes,
+// P1.3); некорректное значение — дефолт.
+func (s *Server) healthCycleMS(st *storage.State) int64 {
+	minutes := healthCycleMinutes
+	if st != nil {
+		if m := routing.SettingsFrom(st.Data).HealthMinutes; m > 0 {
+			minutes = m
+		}
+	}
+	return int64(minutes) * 60 * 1000
+}
+
 // maybeHealthCycle — расписание (P0.5.3): вызывается из routingTick; если
 // пробайдер есть, отчёт отсутствует или устарел (now > at + период) —
 // запуск цикла асинхронно (под флагом healthRunning: один активный цикл).
@@ -84,7 +98,7 @@ func (s *Server) maybeHealthCycle(st *storage.State) {
 				AtMS int64 `json:"at_ms"`
 			}
 			if json.Unmarshal([]byte(raw), &rep) == nil {
-				if s.nowFunc().UnixMilli() < rep.AtMS+healthCycleMinutes*60*1000 {
+				if s.nowFunc().UnixMilli() < rep.AtMS+s.healthCycleMS(st) {
 					s.healthMu.Unlock()
 					return
 				}
@@ -139,11 +153,12 @@ func (s *Server) runHealthCycle(ctx context.Context, items []map[string]any) {
 		outItems = append(outItems, s.healthServiceItem(ctx, probe))
 	}
 	now := s.nowFunc()
+	st, _ := s.store.Load()
 	verdict := policy.Verdict(outItems)
 	level := policy.Level(outItems, policy.HealthCriticalBuiltins)
 	report := map[string]any{
 		"at_ms":          now.UnixMilli(),
-		"fresh_until_ms": now.Add(healthCycleMinutes * time.Minute).UnixMilli(),
+		"fresh_until_ms": now.Add(time.Duration(s.healthCycleMS(st)) * time.Millisecond).UnixMilli(),
 		"verdict":        verdict,
 		"level":          level,
 		"trial":          s.trialActive(), // zapret.sweep (P1.2.3): вердикт не повышается

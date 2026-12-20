@@ -25,10 +25,6 @@ func policyStreamFallback(in Input) Decision {
 	dcNeed := dcUser || modeAll || (in.Settings.StreamFallback && (!zapretOK || dcBad))
 
 	actions := hysteresisActions(in, ytUser, dcUser, ytNeed, dcNeed)
-	// Тумблер zapret (P1.2.1): пользователь выключил — остановить службу.
-	if in.Settings.ZapretUserOff && in.Services.Zapret {
-		actions = append([]Action{{Kind: ActServiceStop, Target: "zapret", Reason: "user_off"}}, actions...)
-	}
 
 	groups := map[string]string{}
 	reasons := map[string]string{}
@@ -88,15 +84,20 @@ func streamReason(modeAll, user, zapretOK, bad bool) string {
 // (zapret/direct). Чужой путь игнорируется; устаревшее — нет; unknown
 // не выводится в bad.
 func evidenceBad(health []Evidence, item string) bool {
+	return evidenceBadPath(health, item, "zapret", "direct")
+}
+
+// evidenceBadPath — свежее плохое измерение пункта на одном из заданных
+// путей.
+func evidenceBadPath(health []Evidence, item string, paths ...string) bool {
 	for _, e := range health {
-		if e.Item != item || !e.Fresh {
+		if e.Item != item || !e.Fresh || e.State != HBad {
 			continue
 		}
-		if e.Path != "zapret" && e.Path != "direct" {
-			continue
-		}
-		if e.State == HBad {
-			return true
+		for _, p := range paths {
+			if e.Path == p {
+				return true
+			}
 		}
 	}
 	return false

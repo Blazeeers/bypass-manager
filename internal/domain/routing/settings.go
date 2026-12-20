@@ -34,40 +34,49 @@ const (
 // ErrUnknownKey — ключ настроек вне справочника маршрутизации.
 var ErrUnknownKey = errors.New("неизвестный ключ настроек маршрутизации")
 
-// Канонические дефолты ядра (P0.2.1).
+// Канонические дефолты ядра (P0.2.1; расписания — P1.3).
 const (
-	DefaultMode           = "blocked"
-	DefaultDiscordVia     = "zapret"
-	DefaultStreamFallback = true
-	DefaultSystemProxy    = true
-	DefaultXrayPort       = 10818
-	DefaultXrayStatsPort  = 10085
+	DefaultMode             = "blocked"
+	DefaultDiscordVia       = "zapret"
+	DefaultStreamFallback   = true
+	DefaultSystemProxy      = true
+	DefaultXrayPort         = 10818
+	DefaultXrayStatsPort    = 10085
+	DefaultHealthMinutes    = 10
+	DefaultRouteAuditMinute = 60
 )
 
 // Settings — валидированные настройки маршрутизации из state.Data.
 type Settings struct {
-	Mode           string            // routing_mode: "blocked"|"all"
-	YouTubeViaVPN  bool              // youtube_via_vpn
-	DiscordVia     string            // discord_via: "zapret"|"vpn"
-	StreamFallback bool              // xray_stream_fallback
-	SystemProxy    bool              // xray_system_proxy
-	ZapretUserOff  bool              // zapret_user_off (тумблер, P1.2.1)
-	XrayPort       int               // xray_port
-	XrayStatsPort  int               // xray_stats_port
-	UserRoutes     map[string]string // xray_routes: domain -> "direct"|"proxy"
+	Mode              string            // routing_mode: "blocked"|"all"
+	YouTubeViaVPN     bool              // youtube_via_vpn
+	DiscordVia        string            // discord_via: "zapret"|"vpn"
+	StreamFallback    bool              // xray_stream_fallback
+	SystemProxy       bool              // xray_system_proxy
+	ZapretUserOff     bool              // zapret_user_off (тумблер, P1.2.1)
+	XrayPort          int               // xray_port
+	XrayStatsPort     int               // xray_stats_port
+	UserRoutes        map[string]string // xray_routes: domain -> "direct"|"proxy"
+	HealthMinutes     int               // health_minutes: период расписания проб (P1.3)
+	RouteAuditMinutes int               // route_audit_minutes: период аудита маршрутов (P1.3)
+	TelegramMode      string            // telegram_mode: "xray"|"tgws" (self-heal P1.3; полный P1.5)
+	TgwsManualOff     bool              // tgws_manual_off: ручной выключ tg-ws-proxy (P1.3/P1.5)
 }
 
 // SettingsFrom — настройки из state.Data; отсутствующие и некорректные
 // значения дают дефолт (мягкая нормализация, как в domain/config).
 func SettingsFrom(data map[string]any) Settings {
 	s := Settings{
-		Mode:           DefaultMode,
-		DiscordVia:     DefaultDiscordVia,
-		StreamFallback: DefaultStreamFallback,
-		SystemProxy:    DefaultSystemProxy,
-		XrayPort:       DefaultXrayPort,
-		XrayStatsPort:  DefaultXrayStatsPort,
-		UserRoutes:     map[string]string{},
+		Mode:              DefaultMode,
+		DiscordVia:        DefaultDiscordVia,
+		StreamFallback:    DefaultStreamFallback,
+		SystemProxy:       DefaultSystemProxy,
+		XrayPort:          DefaultXrayPort,
+		XrayStatsPort:     DefaultXrayStatsPort,
+		UserRoutes:        map[string]string{},
+		HealthMinutes:     DefaultHealthMinutes,
+		RouteAuditMinutes: DefaultRouteAuditMinute,
+		TelegramMode:      "xray",
 	}
 	if data == nil {
 		return s
@@ -99,6 +108,18 @@ func SettingsFrom(data map[string]any) Settings {
 	if m, err := NormaliseUserRoutes(data["xray_routes"]); err == nil {
 		s.UserRoutes = m
 	}
+	if v, ok := toInt(data["health_minutes"]); ok && v >= 1 && v <= 1440 {
+		s.HealthMinutes = v
+	}
+	if v, ok := toInt(data["route_audit_minutes"]); ok && v >= 1 && v <= 1440 {
+		s.RouteAuditMinutes = v
+	}
+	if v, ok := data["telegram_mode"].(string); ok && (v == "xray" || v == "tgws") {
+		s.TelegramMode = v
+	}
+	if v, ok := data["tgws_manual_off"].(bool); ok {
+		s.TgwsManualOff = v
+	}
 	return s
 }
 
@@ -106,7 +127,8 @@ func SettingsFrom(data map[string]any) Settings {
 func IsSettingsKey(key string) bool {
 	switch key {
 	case "routing_mode", "youtube_via_vpn", "discord_via", "xray_stream_fallback",
-		"xray_system_proxy", "zapret_user_off", "xray_port", "xray_stats_port", "xray_routes":
+		"xray_system_proxy", "zapret_user_off", "xray_port", "xray_stats_port", "xray_routes",
+		"health_minutes", "route_audit_minutes", "telegram_mode", "tgws_manual_off":
 		return true
 	}
 	return false
@@ -124,14 +146,24 @@ func ValidateKey(key string, value any) error {
 		if !ok || (s != "blocked" && s != "all") {
 			return errors.New("routing_mode: требуется blocked или all")
 		}
-	case "youtube_via_vpn", "xray_stream_fallback", "xray_system_proxy", "zapret_user_off":
+	case "youtube_via_vpn", "xray_stream_fallback", "xray_system_proxy", "zapret_user_off", "tgws_manual_off":
 		if _, ok := value.(bool); !ok {
 			return fmt.Errorf("%s: требуется bool", key)
+		}
+	case "health_minutes", "route_audit_minutes":
+		n, ok := toInt(value)
+		if !ok || n < 1 || n > 1440 {
+			return fmt.Errorf("%s: требуется целое 1..1440", key)
 		}
 	case "discord_via":
 		s, ok := value.(string)
 		if !ok || (s != "zapret" && s != "vpn") {
 			return errors.New("discord_via: требуется zapret или vpn")
+		}
+	case "telegram_mode":
+		s, ok := value.(string)
+		if !ok || (s != "xray" && s != "tgws") {
+			return errors.New("telegram_mode: требуется xray или tgws")
 		}
 	case "xray_port", "xray_stats_port":
 		n, ok := toInt(value)

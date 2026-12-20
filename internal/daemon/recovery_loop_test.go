@@ -64,21 +64,35 @@ func TestRecoveryThroughRestart(t *testing.T) {
 	if len(ex.starts) != 1 {
 		t.Fatalf("expected one restart: %+v", s.failover.last)
 	}
-	now = now.Add(time.Minute)
+	// Окно бюджета (10 мин) истекло — бюджет сброшен, первая попытка —
+	// переподключение текущего узла (кулдаун автосмены реконнект не
+	// блокирует).
+	now = now.Add(11 * time.Minute)
 	for i := 0; i < 3; i++ {
 		now = now.Add(time.Second)
 		sample()
 	}
 	st, _ := s.store.Load()
-	if len(ex.starts) != 2 || activeNodeOf(st) != "n2" || connStatus(st) != SessionRunning {
-		t.Fatalf("switch failed: %+v %v", s.failover.last, ex.starts)
+	if len(ex.starts) != 2 || activeNodeOf(st) != "n1" || connStatus(st) != SessionRunning {
+		t.Fatalf("reconnect after cooldown failed: %+v %v node=%s", s.failover.last, ex.starts, activeNodeOf(st))
+	}
+	// Следующее подтверждение деградации — переключение на альтернативу
+	// (пауза между действиями 30 с выдержана; кулдаун автосмены не
+	// мешает: автосмен ещё не было).
+	for i := 0; i < 3; i++ {
+		now = now.Add(15 * time.Second)
+		sample()
+	}
+	st, _ = s.store.Load()
+	if len(ex.starts) != 3 || activeNodeOf(st) != "n2" || connStatus(st) != SessionRunning {
+		t.Fatalf("switch failed: %+v %v node=%s", s.failover.last, ex.starts, activeNodeOf(st))
 	}
 	g.disconnect = true
 	for i := 0; i < 4; i++ {
 		now = now.Add(time.Minute)
 		sample()
 	}
-	if len(ex.starts) != 2 {
+	if len(ex.starts) != 3 {
 		t.Fatal("restart without guard")
 	}
 }

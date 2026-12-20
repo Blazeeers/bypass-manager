@@ -101,5 +101,29 @@ func (s *Server) networkTick() {
 	b.EscalationFailed = nil
 	b.MismatchSinceMS = 0
 	s.savePlanBudget(b)
+	s.applyRememberedStrategy(key)
 	s.bus.Publish("networks.changed", map[string]any{"key": key, "prev": prev})
+}
+
+// applyRememberedStrategy — сеть знакома и стратегия отличается от
+// запомненной: применить через DPI (P1.3, пункт 4). Запись стратегии
+// для ключа — rememberNetwork (zapret.sweep/set_strategy); zapret_bat —
+// P1.6 (миграция). Узел при смене сети выбирает только failover.
+func (s *Server) applyRememberedStrategy(key string) {
+	r, ok := s.loadNetworks()[key]
+	if !ok || r.Strategy == "" {
+		return
+	}
+	dpi := s.dpiController()
+	if dpi == nil {
+		return
+	}
+	ctx := context.Background()
+	if dpi.Status(ctx).Strategy == r.Strategy {
+		return
+	}
+	if err := dpi.SetStrategy(ctx, r.Strategy); err != nil {
+		return
+	}
+	s.bus.Publish("zapret.changed", map[string]any{"strategy": r.Strategy, "network": true})
 }

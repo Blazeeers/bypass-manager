@@ -3,8 +3,12 @@
 // через zapret, какие через VPN, и какие действия применить. Чистая
 // модель: без ОС, сети и системных часов — время передаётся явно
 // (Budgets.NowMS); вход не мутируется. Политика P0 — stream-fallback
-// (policy_fallback.go); слои оверрайдов — P1.1.
+// (policy_fallback.go); слои оверрайдов — P1.1; тумблер zapret,
+// self-heal и эскалация — P1.3 (policy_zapret/policy_heal/
+// policy_escalation, фиксированный порядок вызова в Plan).
 package routing
+
+import drouting "github.com/Blazeeers/bypass-manager/internal/domain/routing"
 
 // PathKind — путь, которым сервис обслуживается.
 type PathKind string
@@ -46,13 +50,15 @@ type Services struct {
 
 // Settings — намерения пользователя (настройки маршрутизации).
 type Settings struct {
-	Mode           string // routing_mode: "blocked"|"all"
-	YouTubeViaVPN  bool
-	DiscordVia     string // "zapret"|"vpn"
-	StreamFallback bool
-	TelegramMode   string // "xray"|"tgws"
-	ZapretUserOff  bool
-	TunEnabled     bool
+	Mode              string // routing_mode: "blocked"|"all"
+	YouTubeViaVPN     bool
+	DiscordVia        string // "zapret"|"vpn"
+	StreamFallback    bool
+	TelegramMode      string // "xray"|"tgws"
+	ZapretUserOff     bool
+	TunEnabled        bool
+	RouteAuditMinutes int    // route_audit_minutes: период аудита (0 — дефолт 60)
+	TgwsManualOff     bool   // tgws_manual_off: ручной выключ tg-ws-proxy
 }
 
 // Budgets — состояние бюджета планировщика между тактами; хранит
@@ -67,6 +73,10 @@ type Budgets struct {
 	EscalationAttempts                          int
 	EscalationFailed                            []string
 	NetworkKey, PrevNetworkKey                  string
+	LastEscalationAtMS                          int64 // время последней эскалации (бэкофф)
+	LastAuditMS                                 int64 // время последнего аудита маршрутов
+	LastZapretHealMS                            int64 // время последней попытки автоподъёма zapret
+	LastTgwsHealMS                              int64 // время последней попытки перезапуска tgws
 }
 
 // Trial — активная проба механизма (P1.2). Во время пробы zapret-
@@ -77,13 +87,17 @@ type Trial struct {
 	UntilMS int64
 }
 
-// Input — вход планировщика. P0: без Overrides (слои — P1.1.1).
+// Input — вход планировщика. Overrides — слои решений (P1.1.1; тумблер
+// и эскалация P1.3 читают их наличие); Broken — сломанные сервисы из
+// отчёта здоровья (policy.BrokenServices на стороне вызывающего).
 type Input struct {
-	Settings Settings
-	Services Services
-	Health   []Evidence
-	Budgets  Budgets
-	Trial    Trial
+	Settings  Settings
+	Services  Services
+	Health    []Evidence
+	Overrides drouting.Layers
+	Broken    []string
+	Budgets   Budgets
+	Trial     Trial
 }
 
 // ActionKind — вид действия, которое демон должен применить.
@@ -101,6 +115,7 @@ const (
 	ActRemoveOverrides ActionKind = "remove_overrides" // Source
 	ActTunStart        ActionKind = "tun_start"
 	ActTunStop         ActionKind = "tun_stop"
+	ActAuditRoutes     ActionKind = "audit_routes" // запуск задания аудита маршрутов (P1.3)
 )
 
 // Action — действие для применения демоном.
@@ -124,7 +139,13 @@ type Decision struct {
 	MismatchSinceMS int64
 }
 
-// Plan — чистое решение планировщика. P0: только stream-fallback.
+// Plan — чистое решение планировщика. Фиксированный порядок политик:
+// stream-fallback → тумблер zapret → self-heal → эскалация; действия
+// складываются в один список (демон применяет оверрайды до reconfigure).
 func Plan(in Input) Decision {
-	return policyStreamFallback(in)
+	d := policyStreamFallback(in)
+	d.Actions = append(d.Actions, policyZapretToggle(in)...)
+	d.Actions = append(d.Actions, policyHeal(in)...)
+	d.Actions = append(d.Actions, policyEscalation(in)...)
+	return d
 }

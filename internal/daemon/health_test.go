@@ -47,6 +47,7 @@ type fakeDPI struct {
 	mu       sync.Mutex
 	observed string
 	stops    int
+	starts   int
 }
 
 func (f *fakeDPI) Status(ctx context.Context) DPIState {
@@ -54,7 +55,12 @@ func (f *fakeDPI) Status(ctx context.Context) DPIState {
 	defer f.mu.Unlock()
 	return DPIState{Observed: f.observed}
 }
-func (f *fakeDPI) Start(ctx context.Context) error { return nil }
+func (f *fakeDPI) Start(ctx context.Context) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.starts++
+	return nil
+}
 func (f *fakeDPI) Stop(ctx context.Context) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -73,6 +79,11 @@ func (f *fakeDPI) stopCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.stops
+}
+func (f *fakeDPI) startCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.starts
 }
 
 type fakeTgws struct{ observed string }

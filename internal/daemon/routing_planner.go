@@ -7,7 +7,9 @@ import (
 	"strconv"
 	"sync"
 
+	"github.com/Blazeeers/bypass-manager/internal/domain/policy"
 	"github.com/Blazeeers/bypass-manager/internal/domain/routing"
+	"github.com/Blazeeers/bypass-manager/internal/kernel/jobs"
 	krouting "github.com/Blazeeers/bypass-manager/internal/kernel/routing"
 	"github.com/Blazeeers/bypass-manager/internal/storage"
 )
@@ -39,6 +41,10 @@ type routingPlanBudget struct {
 	PrevNetworkKey     string   `json:"prev_network_key"`
 	EscalationAttempts int      `json:"escalation_attempts"`
 	EscalationFailed   []string `json:"escalation_failed"`
+	LastEscalationAtMS int64    `json:"last_escalation_at_ms"`
+	// Самолечение (P1.3): кулдауны автоподъёма zapret и перезапуска tgws.
+	LastZapretHealMS int64 `json:"last_zapret_heal_ms"`
+	LastTgwsHealMS   int64 `json:"last_tgws_heal_ms"`
 }
 
 // routingAdvisorState — последнее решение планировщика (поток: такт
@@ -88,23 +94,28 @@ func (s *Server) routingTickPlanner(st *storage.State) {
 }
 
 // buildKernelInput — вход планировщика: настройки из state.Data, сервисы
-// из портов/сессии, здоровье из отчёта, бюджеты из routing-хранилища.
-// Trial пока неактивен (P1.2); TelegramMode в настройках P0 нет.
+// из портов/сессии, здоровье из отчёта, слои оверрайдов, бюджеты из
+// routing-хранилища (P1.3: Overrides/Broken/метки самолечения).
 func (s *Server) buildKernelInput(st *storage.State) krouting.Input {
 	settings := routing.SettingsFrom(st.Data)
 	b := s.loadPlanBudget()
 	now := s.nowFunc().UnixMilli()
 	return krouting.Input{
 		Settings: krouting.Settings{
-			Mode:           settings.Mode,
-			YouTubeViaVPN:  settings.YouTubeViaVPN,
-			DiscordVia:     settings.DiscordVia,
-			StreamFallback: settings.StreamFallback,
-			ZapretUserOff:  settings.ZapretUserOff,
+			Mode:              settings.Mode,
+			YouTubeViaVPN:     settings.YouTubeViaVPN,
+			DiscordVia:        settings.DiscordVia,
+			StreamFallback:    settings.StreamFallback,
+			ZapretUserOff:     settings.ZapretUserOff,
+			TelegramMode:      settings.TelegramMode,
+			RouteAuditMinutes: settings.RouteAuditMinutes,
+			TgwsManualOff:     settings.TgwsManualOff,
 		},
-		Services: s.servicesForPlan(),
-		Health:   s.healthEvidence(now),
-		Trial:    krouting.Trial{Active: s.trialActive(), UntilMS: s.trialUntil()},
+		Services:  s.servicesForPlan(),
+		Health:    s.healthEvidence(now),
+		Overrides: s.loadLayers(),
+		Broken:    s.brokenServices(),
+		Trial:     krouting.Trial{Active: s.trialActive(), UntilMS: s.trialUntil()},
 		Budgets: krouting.Budgets{
 			NowMS:              now,
 			GraceMS:            routingGraceMS,
@@ -119,8 +130,30 @@ func (s *Server) buildKernelInput(st *storage.State) krouting.Input {
 			EscalationAttempts: b.EscalationAttempts,
 			EscalationFailed:   b.EscalationFailed,
 			NetworkKey:         s.currentNetworkKey(),
+			LastEscalationAtMS: b.LastEscalationAtMS,
+			LastAuditMS:        s.lastAuditMS(),
+			LastZapretHealMS:   b.LastZapretHealMS,
+			LastTgwsHealMS:     b.LastTgwsHealMS,
 		},
 	}
+}
+
+// brokenServices — сломанные сервисы из отчёта здоровья (policy.
+// BrokenServices): эскалация уводит их через VPN.
+func (s *Server) brokenServices() []string {
+	saved, err := s.healthStore().Load()
+	if err != nil {
+		return nil
+	}
+	raw, ok := saved.Data["report"].(string)
+	if !ok || raw == "" {
+		return nil
+	}
+	var report map[string]any
+	if json.Unmarshal([]byte(raw), &report) != nil {
+		return nil
+	}
+	return policy.BrokenServices(report)
 }
 
 // servicesForPlan — механизмы: VPN из сеанса/исполнителя (running +
@@ -186,26 +219,85 @@ func (s *Server) healthEvidence(now int64) []krouting.Evidence {
 	return out
 }
 
-// applyRoutingDecision — эффекты решения: reconfigure Xray (с паузой
-// NextAllowedMS), событие automation.action на каждое действие.
+// applyRoutingDecision — эффекты решения: оверрайды и жизненный цикл
+// сервисов применяются в порядке списка, reconfigure — один раз на
+// решение (оверрайды применяются ДО него); аудит запускается заданием.
+// Событие automation.action на каждое действие (пропущенный аудит —
+// без события: такт повторяется, пока задание не запущено).
 func (s *Server) applyRoutingDecision(st *storage.State, d krouting.Decision) {
 	b := s.loadPlanBudget()
 	b.MismatchSinceMS = d.MismatchSinceMS
 	now := s.nowFunc().UnixMilli()
+	layers := s.loadLayers()
+	layersChanged := false
+	reconfigure, reconfigureReason := false, ""
 	for _, a := range d.Actions {
 		ok := false
 		switch a.Kind {
-		case krouting.ActReconfigureXray:
-			ok = s.routingReconfigure(st, d, &b, now)
+		case krouting.ActEnableOverrides:
+			source := routing.Source(a.Source)
+			layers = routing.EnableServiceProxy(layers, a.Target, source, routing.ServiceDomains(a.Target), now)
+			layersChanged = true
+			if source == routing.SourceEscalation {
+				b.EscalationAttempts++
+				b.EscalationFailed = appendUnique(b.EscalationFailed, a.Target)
+				b.LastEscalationAtMS = now
+			}
+			ok = true
+		case krouting.ActRemoveOverrides:
+			source := routing.Source(a.Source)
+			layers = routing.RemoveBySource(layers, source)
+			layersChanged = true
+			if source == routing.SourceEscalation {
+				b.EscalationAttempts = 0
+				b.EscalationFailed = nil
+				b.LastEscalationAtMS = 0
+			}
+			ok = true
 		case krouting.ActServiceStart, krouting.ActServiceStop, krouting.ActServiceRestart:
-			ok = s.routingServiceAction(a.Kind)
+			ok = s.routingServiceAction(a)
+			if a.Reason == "zapret_heal" {
+				b.LastZapretHealMS = now
+			}
+			if a.Reason == "tgws_heal" {
+				b.LastTgwsHealMS = now
+			}
+		case krouting.ActAuditRoutes:
+			if !s.startScheduledAudit(now) {
+				continue // аудит уже запущен: событие не дублируем
+			}
+			ok = true
+		case krouting.ActReconfigureXray:
+			if !reconfigure {
+				reconfigure, reconfigureReason = true, a.Reason
+			}
 		}
 		s.bus.Publish("automation.action", map[string]any{
 			"action": string(a.Kind), "target": a.Target, "source": a.Source,
 			"reason": a.Reason, "ok": ok,
 		})
 	}
+	if layersChanged {
+		s.saveLayers(layers)
+	}
+	if reconfigure {
+		ok := s.routingReconfigure(st, d, &b, now)
+		s.bus.Publish("automation.action", map[string]any{
+			"action": string(krouting.ActReconfigureXray), "target": "xray", "source": "",
+			"reason": reconfigureReason, "ok": ok,
+		})
+	}
 	s.savePlanBudget(b)
+}
+
+// appendUnique — дописать значение, если его ещё нет.
+func appendUnique(list []string, value string) []string {
+	for _, x := range list {
+		if x == value {
+			return list
+		}
+	}
+	return append(list, value)
 }
 
 // routingReconfigure — пересборка Xray через connection.restart; при
@@ -230,16 +322,32 @@ func (s *Server) routingReconfigure(st *storage.State, d krouting.Decision, b *r
 	return true
 }
 
-// routingServiceAction — действие жизненного цикла zapret через порт
-// DPIController (P1.2.1); адаптер не подключён — отказ.
-func (s *Server) routingServiceAction(kind krouting.ActionKind) bool {
+// routingServiceAction — действие жизненного цикла сервиса: zapret —
+// через DPIController (P1.2.1), tgws — через TgwsController (P1.3 heal);
+// адаптер не подключён — отказ.
+func (s *Server) routingServiceAction(a krouting.Action) bool {
+	ctx := context.Background()
+	var err error
+	if a.Target == "tgws" {
+		tgws := s.tgwsController()
+		if tgws == nil {
+			return false
+		}
+		switch a.Kind {
+		case krouting.ActServiceStart:
+			err = tgws.Start(ctx)
+		case krouting.ActServiceStop:
+			err = tgws.Stop(ctx)
+		case krouting.ActServiceRestart:
+			err = tgws.Restart(ctx)
+		}
+		return err == nil
+	}
 	dpi := s.dpiController()
 	if dpi == nil {
 		return false
 	}
-	ctx := context.Background()
-	var err error
-	switch kind {
+	switch a.Kind {
 	case krouting.ActServiceStart:
 		err = dpi.Start(ctx)
 	case krouting.ActServiceStop:
@@ -248,6 +356,48 @@ func (s *Server) routingServiceAction(kind krouting.ActionKind) bool {
 		err = dpi.Restart(ctx)
 	}
 	return err == nil
+}
+
+// startScheduledAudit — плановый запуск аудита (P1.3 heal): задание
+// класса "routes" (лимит 1), флаг auditPending — не более одного
+// активного аудита; операция в журнале.
+func (s *Server) startScheduledAudit(now int64) bool {
+	s.healthMu.Lock()
+	if s.auditPending {
+		s.healthMu.Unlock()
+		return false
+	}
+	s.auditPending = true
+	s.healthMu.Unlock()
+	id := fmt.Sprintf("routing-audit-%d", now)
+	s.operationMu.Lock()
+	defer s.operationMu.Unlock()
+	entry := map[string]any{"operation_id": id, "method": "routes.audit", "status": "pending"}
+	jobID, serr := s.jobsQueue.SubmitPrepared("routes",
+		func() error { return s.journal.Append(entry) },
+		func(ctx context.Context, j *jobs.Job) error {
+			defer s.setAuditPending(false)
+			result, rerr := s.runRoutesAudit(ctx, id, false, false)
+			if rerr != nil {
+				return rerr
+			}
+			j.SetResult(result)
+			return nil
+		})
+	if serr != nil {
+		s.setAuditPending(false)
+		return false
+	}
+	entry["status"] = "completed"
+	entry["result"] = map[string]any{"operation_id": id, "job_id": jobID, "state": "queued"}
+	_ = s.journal.Append(entry)
+	return true
+}
+
+func (s *Server) setAuditPending(v bool) {
+	s.healthMu.Lock()
+	s.auditPending = v
+	s.healthMu.Unlock()
 }
 
 // loadPlanBudget/savePlanBudget — бюджеты в routing-хранилище.
