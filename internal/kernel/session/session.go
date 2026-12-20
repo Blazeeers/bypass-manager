@@ -166,7 +166,7 @@ func DecideStart(snap Snapshot, cmd StartCommand, now time.Time) Decision {
 	switch cmd.Kind {
 	case CmdStart, CmdRestart:
 		// Неполная конфигурация отклоняется до запуска (S02): без эффектов.
-		if len(snap.ConfigMissing) > 0 {
+		if snap.State == Starting || snap.State == Stopping || len(snap.ConfigMissing) > 0 {
 			return Decision{Response: protocol.KindBusy}
 		}
 		return Decision{
@@ -176,7 +176,7 @@ func DecideStart(snap Snapshot, cmd StartCommand, now time.Time) Decision {
 		}
 	case ObsWorkerReady:
 		// Поздний Ready старого поколения игнорируется (S06).
-		if cmd.ObsGen < snap.Generation {
+		if snap.State != Starting || cmd.ObsGen != snap.Generation {
 			return Decision{}
 		}
 		return Decision{

@@ -364,7 +364,9 @@ func (s *Server) handleConnectionStart(params map[string]any) (map[string]any, *
 		return s.recordUnchanged(id, "connection.start", digest, SessionRunning, st.Revision)
 	}
 	// DS4-01: неполный профиль не создаёт ложный сеанс — отказ до записи.
-	if missing := missingSessionConfigAfterPending(st); len(missing) > 0 {
+	missing := missingSessionConfigAfterPending(st)
+	decision := session.DecideStart(session.Snapshot{State: normalizeSessionState(connStatus(st)), Generation: connGeneration(st), ConfigMissing: missing}, session.StartCommand{Kind: session.CmdStart}, s.nowFunc())
+	if decision.State != SessionStarting {
 		return nil, missingConfigError(missing)
 	}
 	entry := map[string]any{"operation_id": id, "method": "connection.start", "digest": digest, "status": "pending"}
@@ -403,7 +405,7 @@ func (s *Server) handleConnectionStart(params map[string]any) (map[string]any, *
 	if s.runningBarrier != nil {
 		s.runningBarrier(ctx, "post-claim")
 	}
-	running, err := s.saveSessionTransition(SessionRunning, ObsSupervisorWorker)
+	running, err := s.commitReady(connGeneration(savedStart))
 	if err != nil {
 		return nil, protocol.NewError(protocol.KindOutcomeUnknown, "итог старта требует сверки")
 	}
@@ -565,7 +567,9 @@ func (s *Server) handleConnectionRestart(params map[string]any) (map[string]any,
 	if !s.supervisorReady() {
 		return nil, protocol.NewError(protocol.KindBusy, "исполнитель не готов")
 	}
-	if missing := missingSessionConfigAfterPending(st); len(missing) > 0 {
+	missing := missingSessionConfigAfterPending(st)
+	decision := session.DecideStart(session.Snapshot{State: normalizeSessionState(connStatus(st)), Generation: connGeneration(st), ConfigMissing: missing}, session.StartCommand{Kind: session.CmdRestart}, s.nowFunc())
+	if decision.State != SessionStarting {
 		return nil, missingConfigError(missing)
 	}
 	entry := map[string]any{"operation_id": id, "method": "connection.restart", "digest": digest, "status": "pending"}
@@ -607,7 +611,7 @@ func (s *Server) handleConnectionRestart(params map[string]any) (map[string]any,
 	if s.runningBarrier != nil {
 		s.runningBarrier(ctx, "post-claim")
 	}
-	saved, err := s.saveSessionTransition(SessionRunning, ObsSupervisorWorker)
+	saved, err := s.commitReady(connGeneration(savedStart))
 	if err != nil {
 		return nil, protocol.NewError(protocol.KindOutcomeUnknown, "итог перезапуска требует сверки")
 	}
@@ -761,8 +765,7 @@ func (s *Server) handlePanicDisableAll(params map[string]any) (map[string]any, *
 			if conn["status"] == SessionStopped {
 				sessionAction = "skipped"
 			}
-			conn["status"] = SessionStopped
-			conn["observation"] = ObsPanic
+			conn["status"], conn["observation"] = session.DecidePanic(connStatus(st2))
 			if _, ok := conn["generation"]; !ok {
 				conn["generation"] = 0
 			}
@@ -970,4 +973,18 @@ func (s *Server) recordUnchanged(id, method, digest, status string, rev int) (ma
 		return nil, protocol.InternalError("запись результата операции")
 	}
 	return result, nil
+}
+
+// commitReady checks the attempt against the durable generation inside the
+// same storage transaction that publishes running.
+func (s *Server) commitReady(generation int) (*storage.State, error) {
+	return s.store.Update(func(st *storage.State) (bool, error) {
+		snap := session.Snapshot{State: normalizeSessionState(connStatus(st)), Generation: connGeneration(st)}
+		d := session.DecideStart(snap, session.StartCommand{Kind: session.ObsWorkerReady, ObsGen: generation}, s.nowFunc())
+		if d.State != SessionRunning {
+			return false, errors.New("stale session confirmation")
+		}
+		err := transitionSession(st, d.State, ObsSupervisorWorker)
+		return err == nil, err
+	})
 }
