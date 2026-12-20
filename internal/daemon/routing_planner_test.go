@@ -1,0 +1,257 @@
+package daemon
+
+import (
+	"encoding/json"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/Blazeeers/bypass-manager/internal/protocol"
+	"github.com/Blazeeers/bypass-manager/internal/storage"
+)
+
+// plannerServer — сервер для тестов планировщика: сеанс running+verified,
+// фейковый порт системного прокси и шов reconfigure (счётчик вызовов).
+func plannerServer(t *testing.T) (*Server, *fakeSysProxy, *int) {
+	t.Helper()
+	s, ex, sp := routingTestServer(t)
+	restarts := 0
+	s.routingRestartFn = func(map[string]any) (map[string]any, *protocol.Error) {
+		restarts++
+		return map[string]any{"ok": true}, nil
+	}
+	_ = ex
+	return s, sp, &restarts
+}
+
+func plannerNow(s *Server, now time.Time) {
+	s.nowFunc = func() time.Time { return now }
+}
+
+// TestPlannerAllGood — всё ок (zapret работает): reconfigure не вызывается,
+// группы — zapret.
+func TestPlannerAllGood(t *testing.T) {
+	s, _, restarts := plannerServer(t)
+	s.SetDPIController(fakeDPI{observed: "running"})
+	plannerNow(s, time.Now())
+	s.routingTick()
+	if *restarts != 0 {
+		t.Fatalf("reconfigure = %d, хотим 0", *restarts)
+	}
+	out, e := s.dispatch("routing.state", map[string]any{})
+	if e != nil {
+		t.Fatal(e)
+	}
+	groups, _ := out["groups"].(map[string]any)
+	if groups["youtube"] != "zapret" || groups["discord"] != "zapret" {
+		t.Errorf("groups = %v, хотим zapret/zapret", groups)
+	}
+}
+
+// TestPlannerZapretOffGrace — zapret off + fallback: первый тик только
+// фиксирует расхождение; через 45 с — ровно один reconfigure; группы и
+// автоматика видны; automation.action опубликовано.
+func TestPlannerZapretOffGrace(t *testing.T) {
+	s, _, restarts := plannerServer(t)
+	s.SetDPIController(fakeDPI{observed: "stopped"})
+	sub, e := s.bus.Subscribe(0, 64)
+	if e != nil {
+		t.Fatal(e)
+	}
+	now := time.Now()
+	plannerNow(s, now)
+	s.routingTick() // расхождение зафиксировано
+	if *restarts != 0 {
+		t.Fatalf("reconfigure до гистерезиса = %d, хотим 0", *restarts)
+	}
+	plannerNow(s, now.Add(45*time.Second))
+	s.routingTick()
+	if *restarts != 1 {
+		t.Fatalf("reconfigure = %d, хотим 1", *restarts)
+	}
+	out, _ := s.dispatch("routing.state", map[string]any{})
+	groups, _ := out["groups"].(map[string]any)
+	if groups["youtube"] != "vpn" || groups["discord"] != "vpn" {
+		t.Errorf("groups = %v, хотим vpn/vpn", groups)
+	}
+	automation, _ := out["automation"].(map[string]any)
+	if automation["last_action"] != "reconfigure_xray" || automation["state"] != "active" {
+		t.Errorf("automation = %v", automation)
+	}
+	var actionEvent bool
+	deadline := time.Now().Add(time.Second)
+	for !actionEvent && time.Now().Before(deadline) {
+		select {
+		case ev := <-sub.Events():
+			if ev.Type == "automation.action" {
+				actionEvent = true
+			}
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	if !actionEvent {
+		t.Error("automation.action не опубликовано")
+	}
+}
+
+// TestPlannerNoRepeatWithinBackoff — повторный тик в течение 30 с после
+// reconfigure: без нового reconfigure.
+func TestPlannerNoRepeatWithinBackoff(t *testing.T) {
+	s, _, restarts := plannerServer(t)
+	s.SetDPIController(fakeDPI{observed: "stopped"})
+	now := time.Now()
+	plannerNow(s, now)
+	s.routingTick()
+	plannerNow(s, now.Add(45*time.Second))
+	s.routingTick()
+	if *restarts != 1 {
+		t.Fatalf("reconfigure = %d, хотим 1", *restarts)
+	}
+	plannerNow(s, now.Add(55*time.Second)) // +10 с после первого reconfigure
+	s.routingTick()
+	if *restarts != 1 {
+		t.Fatalf("reconfigure в пределах паузы = %d, хотим 1", *restarts)
+	}
+}
+
+// TestPlannerRestartFailed — ошибка reconfigure: причина restart_failed,
+// следующий attempt не раньше next_allowed; после — повтор с новым
+// отсчётом гистерезиса.
+func TestPlannerRestartFailed(t *testing.T) {
+	s, _, _ := plannerServer(t)
+	s.SetDPIController(fakeDPI{observed: "stopped"})
+	attempts := 0
+	s.routingRestartFn = func(map[string]any) (map[string]any, *protocol.Error) {
+		attempts++
+		return nil, protocol.InternalError("тестовый отказ")
+	}
+	now := time.Now()
+	plannerNow(s, now)
+	s.routingTick()
+	plannerNow(s, now.Add(45*time.Second))
+	s.routingTick() // attempt 1 — отказ
+	if attempts != 1 {
+		t.Fatalf("attempts = %d, хотим 1", attempts)
+	}
+	out, _ := s.dispatch("routing.state", map[string]any{})
+	automation, _ := out["automation"].(map[string]any)
+	if automation["last_reason"] != "restart_failed" {
+		t.Errorf("last_reason = %v, хотим restart_failed", automation["last_reason"])
+	}
+	plannerNow(s, now.Add(55*time.Second)) // в пределах паузы (T+30 с)
+	s.routingTick()
+	if attempts != 1 {
+		t.Fatalf("attempts в пределах паузы = %d, хотим 1", attempts)
+	}
+	// Отказ на T+45 сбросил отсчёт: новый grace — от T+55 (тик 3),
+	// переход на T+100; пауза (T+75) уже прошла.
+	plannerNow(s, now.Add(100*time.Second))
+	s.routingTick()
+	if attempts != 2 {
+		t.Fatalf("attempts после паузы = %d, хотим 2", attempts)
+	}
+}
+
+// TestPlannerPanicDisabled — panic_disabled: reconfigure не вызывается,
+// системный прокси снят (безопасное состояние).
+func TestPlannerPanicDisabled(t *testing.T) {
+	s, sp, restarts := plannerServer(t)
+	s.SetDPIController(fakeDPI{observed: "stopped"})
+	plannerNow(s, time.Now())
+	s.routingTick() // включение прокси
+	if _, e := s.store.Save(func(st *storage.State) { st.Data["panic_disabled"] = true }); e != nil {
+		t.Fatal(e)
+	}
+	s.routingTick()
+	if *restarts != 0 {
+		t.Errorf("reconfigure при panic_disabled = %d, хотим 0", *restarts)
+	}
+	_, restores := sp.counts()
+	if restores != 1 {
+		t.Errorf("Restore = %d при panic_disabled, хотим 1", restores)
+	}
+}
+
+// TestPlannerUserIntentImmediate — youtube_via_vpn=true: reconfigure
+// сразу (без гистерезиса), причина user.
+func TestPlannerUserIntentImmediate(t *testing.T) {
+	s, _, restarts := plannerServer(t)
+	s.SetDPIController(fakeDPI{observed: "running"})
+	plannerNow(s, time.Now())
+	st, err := s.store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, e := s.dispatch("settings.patch", map[string]any{
+		"operation_id":        "op-planner-user-1",
+		"patch":               map[string]any{"youtube_via_vpn": true},
+		"expected_config_rev": json.Number(strconv.Itoa(int(st.Revision))),
+	}); e != nil {
+		t.Fatal(e)
+	}
+	s.routingTick()
+	if *restarts != 1 {
+		t.Fatalf("reconfigure = %d, хотим 1 (сразу)", *restarts)
+	}
+	out, _ := s.dispatch("routing.state", map[string]any{})
+	groups, _ := out["groups"].(map[string]any)
+	if groups["youtube"] != "vpn" {
+		t.Errorf("groups.youtube = %v, хотим vpn", groups["youtube"])
+	}
+}
+
+// TestPlannerEvidenceBad — свежий bad youtube (путь direct) при
+// работающем zapret: переход через гистерезис, причина evidence_bad.
+func TestPlannerEvidenceBad(t *testing.T) {
+	s, _, restarts := plannerServer(t)
+	s.SetDPIController(fakeDPI{observed: "running"})
+	now := time.Now()
+	report := map[string]any{
+		"at_ms":          now.UnixMilli(),
+		"fresh_until_ms": now.Add(time.Hour).UnixMilli(),
+		"items": []map[string]any{
+			{"id": "youtube", "path": "direct", "state": "bad", "at_ms": now.UnixMilli()},
+		},
+	}
+	raw, _ := json.Marshal(report)
+	if _, e := s.healthStore().Save(func(st *storage.State) { st.Data["report"] = string(raw) }); e != nil {
+		t.Fatal(e)
+	}
+	plannerNow(s, now)
+	s.routingTick()
+	if *restarts != 0 {
+		t.Fatalf("reconfigure до гистерезиса = %d, хотим 0", *restarts)
+	}
+	plannerNow(s, now.Add(45*time.Second))
+	s.routingTick()
+	if *restarts != 1 {
+		t.Fatalf("reconfigure = %d, хотим 1", *restarts)
+	}
+	out, _ := s.dispatch("routing.state", map[string]any{})
+	groups, _ := out["groups"].(map[string]any)
+	if groups["youtube"] != "vpn" {
+		t.Errorf("groups.youtube = %v, хотим vpn", groups["youtube"])
+	}
+}
+
+// TestPlannerBudgetPersisted — бюджеты в routing-хранилище: применённые
+// флаги и время изменения после reconfigure.
+func TestPlannerBudgetPersisted(t *testing.T) {
+	s, _, _ := plannerServer(t)
+	s.SetDPIController(fakeDPI{observed: "stopped"})
+	now := time.Now()
+	plannerNow(s, now)
+	s.routingTick()
+	plannerNow(s, now.Add(45*time.Second))
+	s.routingTick()
+	b := s.loadPlanBudget()
+	if !b.LastYouTubeVPN || !b.LastDiscordVPN {
+		t.Errorf("бюджет: %+v, хотим применённые vpn-флаги", b)
+	}
+	if b.LastChangeMS != now.Add(45*time.Second).UnixMilli() {
+		t.Errorf("LastChangeMS = %d, хотим %d", b.LastChangeMS, now.Add(45*time.Second).UnixMilli())
+	}
+	if b.NextAllowedMS != now.Add(45*time.Second).UnixMilli()+routingRestartBackoffMS {
+		t.Errorf("NextAllowedMS = %d", b.NextAllowedMS)
+	}
+}

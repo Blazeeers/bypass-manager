@@ -1,8 +1,10 @@
 # PROGRESS — QWEN-BYPASS-PLAN
 
-- Текущий подшаг: P0.6.2 (pending)
-- Последний зелёный коммит: eb84c28 — feat(routing): чистый планировщик stream-fallback [P0.6.1]
+- Текущий подшаг: P1.1.1 (pending)
+- Последний зелёный коммит: см. следующий chore (P0.6.2)
 - База проверена: go build / go vet / go test ./... / go test ./internal/depguard — зелёные на 22200aa (Windows/amd64, go1.27.4)
+
+**P0 завершён; следующий — P1.1.** Ядро: хранит намерения (settings.patch), само строит конфиг Xray и пересобирает его, само ставит/снимает системный прокси, само меряет сервисы и само переводит YouTube/Discord на VPN при падении zapret (stream-fallback) с grace 45 с и откатом.
 
 ## Сделано (кратко, по подшагам)
 
@@ -21,6 +23,7 @@
 - [x] P0.5.3 health: policy.Level (down/degraded/ok); daemon/health.go (health-хранилище, maybeHealthCycle из routingTick, runHealthCycle, health.get/health.run — класс очереди "health" лимит 1, реестр 57 методов); routing.state.services из адаптеров; тесты health_test.go (5) + TestLevel
 - [x] P0.5.4 bypass-ctl: подкоманды routing (routing.state) и health/health run (health.get/health.run, -items/-operation-id); usage + тесты аргументов
 - [x] P0.6.1 internal/kernel/routing: чистый планировщик (plan.go — типы §3.5; policy_fallback.go — stream-fallback: zapretOK, yt/dcNeed с evidence, гистерезис GraceMS (45 с), намерение пользователя сразу, Groups/Reasons, telegram tgws/xray); Decision.MismatchSinceMS — состояние гистерезиса для бюджета; таблица из 20 строк + тест немутации входа
+- [x] P0.6.2 интеграция планировщика: routing_planner.go (routingTickPlanner: вход из state/портов/отчёта здоровья → Plan → applyRoutingDecision: reconfigure через connection.restart с operation_id `routing-<rev>-<gen>-<ms>`, пауза 30 с, restart_failed; бюджеты Data["plan"]; события automation.action/routing.changed); effectiveRouting/healthEnv/applySystemProxy — из решения планировщика; routing.state: groups + automation{state,last_action,next_allowed_at_ms,last_change_ms,last_reason}; шов routingRestartFn; тесты routing_planner_test.go (7); фикс flake health_test (транзитная ошибка Load в waitFor)
 
 ## P0.1 — приёмка встройки Qwen (запись)
 
@@ -62,6 +65,7 @@
 - P0.4.2 Linux-минимум: `ignore-hosts` только запись (чтение списка gsettings не парсится — `Bypass` в `Read()` пусто); `PAC` не поддерживается; интерфейс `linux.Backend` не расширен (writeIgnoreHosts — метод ExecBackend через type-assert). Windows `RefreshWinINet` — реальная реализация (не заглушка).
 - P0.5.3: типы `HealthEnv/HealthProbeResult/HealthProber` объявлены в `adapters.go` (не в `health.go`, как в плане) — чтобы не дублировать; период проб — константа `healthCycleMinutes=5` (настройка `health_minutes` — P1.3); `tun`-пункт в P0 всегда `off` (TUN — P1.4).
 - P0.6.1: `Input` без поля `Overrides` (слои `routing.Layers` — P1.1.1); `Decision.MismatchSinceMS` добавлен (состояние гистерезиса для сохранения демоном — в §3.5 Decision его нет, но планировщик не мутирует вход); `Budgets.LastUserYouTube/LastUserDiscord` — намерение пользователя прошлого такта, чтобы возврат fallback-решения не считался «изменением пользователя» (иначе гистерезис обходился при возвращении zapret); `Trial.Active` игнорирует evidence (probe-данные недостоверны), но не блокирует переход при точно выключенном zapret; `GraceMS=0` трактуется как «не задан» → дефолт 45 с.
+- P0.6.2: шов `routingRestartFn` (тесты; по умолчанию — `handleConnectionRestart`); бюджет `Data["plan"]` расширен полями `last_user_youtube/discord`, `last_action`, `last_reason`; `servicesForPlan`: нет DPI-адаптера → `Zapret=false` (запасной путь переводит потоки на VPN — согласуется с health-пунктом «адаптер не подключён» → bad); `routing.changed` публикуется при изменении решения, включая первый такт; после отказа reconfigure отсчёт гистерезиса начинается заново (планировщик сбрасывает MismatchSinceMS при действии).
 
 ## Открытые вопросы к пользователю
 

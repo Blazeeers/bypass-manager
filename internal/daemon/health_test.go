@@ -191,7 +191,10 @@ func TestHealthGet(t *testing.T) {
 	}
 	s.maybeHealthCycle(st)
 	waitFor(t, func() bool {
-		saved, _ := s.healthStore().Load()
+		saved, err := s.healthStore().Load()
+		if err != nil {
+			return false // транзитный сбой чтения: продолжаем опрос
+		}
 		raw, _ := saved.Data["report"].(string)
 		return raw != ""
 	})

@@ -163,14 +163,14 @@ func (s *Server) runHealthCycle(ctx context.Context, items []map[string]any) {
 
 // healthEnv — окружение проб: адрес локального прокси (если сеанс running
 // и путь verified; иначе пусто — VPN-проба вернёт bad) и эффективные флаги
-// маршрутизации (P0: defaultEffective).
+// маршрутизации из последнего решения планировщика (P0.6).
 func (s *Server) healthEnv() HealthEnv {
 	env := HealthEnv{TelegramViaProxy: true}
 	st, err := s.store.Load()
 	if err != nil {
 		return env
 	}
-	eff := defaultEffective(st)
+	eff := s.effectiveRouting(st)
 	env.YouTubeViaProxy = eff.YouTubeViaVPN
 	env.DiscordViaProxy = eff.DiscordViaVPN
 	if normalizeSessionState(connStatus(st)) == SessionRunning {

@@ -53,6 +53,7 @@ func (s *Server) routingTick() {
 		return
 	}
 	s.maybeHealthCycle(st)
+	s.routingTickPlanner(st)
 	s.routingTickProxy(st)
 }
 
@@ -98,7 +99,7 @@ func (s *Server) applySystemProxy(port SystemProxyPort, st *storage.State, setti
 	if s.sysproxyBlocked(obs) {
 		return
 	}
-	eff := defaultEffective(st)
+	eff := s.effectiveRouting(st)
 	youtubeProxied := eff.YouTubeViaVPN || settings.StreamFallback
 	discordProxied := eff.DiscordViaVPN || settings.StreamFallback || settings.DiscordVia != "zapret"
 	var streamDirect []string

@@ -47,18 +47,49 @@ func (s *Server) routingSnapshot(st *storage.State) map[string]any {
 		},
 		"system_proxy": systemProxy,
 		"services":     s.servicesSnapshot(vpnDesired),
-		"groups": map[string]any{
-			"youtube":  "unknown",
-			"discord":  "unknown",
-			"telegram": "unknown",
-		},
+		"groups":       s.groupsSnapshot(),
 		"overrides": map[string]any{
 			"user":       0,
 			"audit":      0,
 			"escalation": 0,
 			"zapret_off": 0,
 		},
-		"automation": map[string]any{"state": "idle"},
+		"automation": s.automationSnapshot(),
+	}
+}
+
+// groupsSnapshot — группы из последнего решения планировщика (P0.6);
+// до первого такта — "unknown" (unknown != ok).
+func (s *Server) groupsSnapshot() map[string]any {
+	groups := map[string]any{
+		"youtube":  "unknown",
+		"discord":  "unknown",
+		"telegram": "unknown",
+	}
+	if d, ok := s.routingAdvisorLast(); ok {
+		for _, name := range []string{"youtube", "discord", "telegram"} {
+			if g, ok := d.Groups[name]; ok {
+				groups[name] = g
+			}
+		}
+	}
+	return groups
+}
+
+// automationSnapshot — состояние автоматики: последнее действие и его
+// время из бюджетов планировщика (routing-хранилище).
+func (s *Server) automationSnapshot() map[string]any {
+	b := s.loadPlanBudget()
+	state := "idle"
+	if b.LastAction != "" {
+		state = "active"
+	}
+	return map[string]any{
+		"state":              state,
+		"last_action":        b.LastAction,
+		"next_allowed_at_ms": b.NextAllowedMS,
+		"last_change_ms":     b.LastChangeMS,
+		"last_reason":        b.LastReason,
 	}
 }
 

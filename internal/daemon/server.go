@@ -70,6 +70,12 @@ type Server struct {
 	routingWake chan struct{}
 	// routingRun — блокировка такта оркестратора (такты не перекрываются).
 	routingRun sync.Mutex
+	// routingAdv — последнее решение планировщика маршрутизации (P0.6);
+	// читается IPC-обработчиками (routing.state, health).
+	routingAdv routingAdvisorState
+	// routingRestartFn — шов reconfigure планировщика (тесты); по умолчанию
+	// handleConnectionRestart.
+	routingRestartFn func(map[string]any) (map[string]any, *protocol.Error)
 	// sysproxy — порт системного прокси (P0.4.3): подключается cmd; nil —
 	// эффект не применяется. sysproxyBlock* — подавление повторов
 	// Foreign/Denied до изменения наблюдаемого состояния.
@@ -160,10 +166,10 @@ type Server struct {
 	// healthProber — порт проб (P0.5.3): подключается cmd; nil — пробы
 	// не запускаются. dpi/tgws — контроллеры механизмов для сервисных
 	// пунктов здоровья (адаптеры P1.2/P1.5; nil — «адаптер не подключён»).
-	healthProber HealthProber
-	dpi          DPIController
-	tgws         TgwsController
-	healthMu     sync.Mutex
+	healthProber  HealthProber
+	dpi           DPIController
+	tgws          TgwsController
+	healthMu      sync.Mutex
 	healthRunning bool
 }
 

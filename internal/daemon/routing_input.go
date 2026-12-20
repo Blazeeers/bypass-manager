@@ -23,8 +23,12 @@ func defaultEffective(st *storage.State) EffectiveRouting {
 }
 
 // effectiveRouting — эффективные флаги кандидата исполнителя (P0.3.2):
-// до P1.1 — прямое отображение настроек (defaultEffective).
+// последнее решение планировщика (P0.6); до первого такта — прямое
+// отображение настроек (defaultEffective).
 func (s *Server) effectiveRouting(st *storage.State) EffectiveRouting {
+	if d, ok := s.routingAdvisorLast(); ok {
+		return EffectiveRouting{YouTubeViaVPN: d.YouTubeViaVPN, DiscordViaVPN: d.DiscordViaVPN}
+	}
 	return defaultEffective(st)
 }
 
