@@ -5,6 +5,7 @@ package daemon
 // Откат по transaction_id использует локальную предыдущую версию.
 
 import (
+	"errors"
 	"github.com/Blazeeers/bypass-manager/internal/kernel/operations"
 	"github.com/Blazeeers/bypass-manager/internal/modulestore"
 	"github.com/Blazeeers/bypass-manager/internal/protocol"
@@ -47,6 +48,9 @@ func (s *Server) handleUpdaterModulesApply(params map[string]any) (map[string]an
 	}
 	e, err := s.moduleStore.PutSigned(kitDir, moduleID, "tx-"+opID, false)
 	if err != nil {
+		if errors.Is(err, modulestore.ErrPublished) {
+			return nil, protocol.NewError(protocol.KindOutcomeUnknown, "нужна сверка состояния модуля")
+		}
 		return s.failModuleOp(entry, "MODULE_INSTALL_FAILED", "установка модуля отклонена")
 	}
 	result := map[string]any{
@@ -101,6 +105,9 @@ func (s *Server) handleUpdaterModulesRollback(params map[string]any) (map[string
 		e, err = s.moduleStore.PutSigned(kitDir, moduleID, "tx-"+opID, true)
 	}
 	if err != nil {
+		if errors.Is(err, modulestore.ErrPublished) {
+			return nil, protocol.NewError(protocol.KindOutcomeUnknown, "нужна сверка состояния модуля")
+		}
 		return s.failModuleOp(entry, "MODULE_ROLLBACK_FAILED", "откат модуля отклонён")
 	}
 	result := map[string]any{

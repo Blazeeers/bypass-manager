@@ -79,3 +79,33 @@ func TestRejectMissingEntryAndWrongSize(t *testing.T) {
 		}
 	}
 }
+
+func TestModuleRevisionAndDigest(t *testing.T) {
+	pkg := t.TempDir()
+	makePackage(t, pkg, "diag")
+	s := New(t.TempDir())
+	e, err := s.Install(pkg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Disable("diag"); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.SetEnabledAt("diag", true, e.Revision); err != ErrRevision {
+		t.Fatal(err)
+	}
+	if cur, err := s.Get("diag"); err != nil || cur.State != StateDisabled {
+		t.Fatal(cur, err)
+	}
+	path := filepath.Join(s.dir, "diag", "manifest.json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(path, []byte(strings.Replace(string(raw), "1.0.0", "2.0.0", 1)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Get("diag"); err == nil {
+		t.Fatal("modified manifest accepted")
+	}
+}

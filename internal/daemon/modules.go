@@ -11,6 +11,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"runtime"
 	"strings"
@@ -110,7 +111,12 @@ func (s *Server) handleModulesPlan(params map[string]any) (map[string]any, *prot
 		for _, f := range e.Manifest.Files {
 			size += f.Size
 		}
-		planned = append(planned, map[string]any{
+		resolved, resolveErr := modulestore.CheckSet(entries, e.Manifest, true)
+		order := []string{}
+		for _, m := range resolved.StartOrder {
+			order = append(order, m.ID)
+		}
+		planned = append(planned, map[string]any{"can_enable": resolveErr == nil, "start_order": order,
 			"id": e.Manifest.ID, "action": action, "status": sum["status"],
 			"revision": e.Revision, "requires": e.Manifest.Requires, "size": size, "conflicts": e.Manifest.Conflicts, "permissions": e.Manifest.Permissions,
 		})
@@ -161,7 +167,10 @@ func (s *Server) moduleSetState(params map[string]any, method string, enable boo
 		if !ok {
 			return nil, protocol.InvalidParams("expected_revision: требуется integer")
 		}
-		exp, _ := num.Int64()
+		exp, parseErr := num.Int64()
+		if parseErr != nil || exp < 0 {
+			return nil, protocol.InvalidParams("expected_revision: требуется неотрицательное целое")
+		}
 		if exp != int64(e.Revision) {
 			return nil, protocol.NewError(protocol.KindStaleRevision,
 				fmt.Sprintf("ревизия модуля %s: текущая %d, запрошена %d", moduleID, e.Revision, exp))
@@ -181,24 +190,27 @@ func (s *Server) moduleSetState(params map[string]any, method string, enable boo
 	if err := s.journal.Append(entry); err != nil {
 		return nil, protocol.InternalError("фиксация намерения операции модуля")
 	}
-	if enable {
-		err = s.moduleStore.Enable(moduleID)
-	} else {
-		err = s.moduleStore.Disable(moduleID)
+	err = s.moduleStore.SetEnabledAt(moduleID, enable, e.Revision)
+	if errors.Is(err, modulestore.ErrPublished) {
+		return nil, protocol.NewError(protocol.KindOutcomeUnknown, "нужна сверка состояния модуля")
 	}
 	if err != nil {
+		kind := protocol.KindBusy
+		if errors.Is(err, modulestore.ErrRevision) {
+			kind = protocol.KindStaleRevision
+		}
 		entry["status"] = "failed"
-		entry["result"] = map[string]any{"reason_code": "MODULE_OP_FAILED", "reason": err.Error()}
-		_ = s.journal.Append(entry)
-		s.bus.Publish("module.failed", map[string]any{"module_id": moduleID, "reason": err.Error()})
-		return nil, protocol.NewError(protocol.KindBusy, "операция модуля не выполнена: "+err.Error())
+		entry["result"] = map[string]any{"reason_code": "MODULE_OP_FAILED", "reason": "изменение состояния отклонено"}
+		if err := s.journal.Append(entry); err != nil {
+			return nil, protocol.NewError(protocol.KindOutcomeUnknown, "нужна сверка журнала")
+		}
+		s.bus.Publish("module.failed", map[string]any{"module_id": moduleID, "reason": "изменение состояния отклонено"})
+		return nil, protocol.NewError(kind, "изменение состояния отклонено")
 	}
-	e, gerr := s.moduleStore.Get(moduleID)
-	if gerr != nil {
-		entry["status"] = "failed"
-		entry["result"] = map[string]any{"reason_code": "MODULE_OP_FAILED", "reason": gerr.Error()}
-		_ = s.journal.Append(entry)
-		return nil, protocol.NewError(protocol.KindOutcomeUnknown, "итог операции модуля требует сверки")
+	e.Revision++
+	e.State = modulestore.StateDisabled
+	if enable {
+		e.State = modulestore.StateInstalled
 	}
 	result := map[string]any{"operation_id": id, "module_id": moduleID, "module": s.observedModule(e)}
 	entry["status"] = "completed"

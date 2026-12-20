@@ -15,6 +15,7 @@ import (
 
 // state.json is the commit point. An empty slot refers to the original v1 layout.
 type pointer struct {
+	Digest         string `json:"digest,omitempty"`
 	Nonce          string `json:"nonce,omitempty"`
 	IndexTime      int64  `json:"index_time,omitempty"`
 	PreviousDigest string `json:"previous_digest,omitempty"`
@@ -69,8 +70,18 @@ func (s *Store) readPointer(id string) (pointer, error) {
 			return p, errors.New("invalid release slot")
 		}
 	}
+	if p.Slot != "" {
+		info, err := os.Lstat(filepath.Join(s.moduleDir(id), p.Slot))
+		if err != nil || !info.IsDir() {
+			return pointer{}, errors.New("invalid active directory")
+		}
+	}
 	return p, nil
 }
+
+var ErrPublished = errors.New("publication requires reconciliation")
+var ErrRevision = errors.New("module revision changed")
+
 func syncDir(dir string) error {
 	if runtime.GOOS == "windows" {
 		return nil
@@ -109,7 +120,10 @@ func publish(dir, name string, v any) error {
 	if err = os.Rename(f.Name(), path); err != nil {
 		return err
 	}
-	return syncDir(dir)
+	if err = syncDir(dir); err != nil {
+		return ErrPublished
+	}
+	return nil
 }
 
 // Put verifies the expected identity before creating or replacing a release.
@@ -193,6 +207,10 @@ func (s *Store) put(pkg, id string, replace bool, tx string, check func(mod.Mani
 		p.Previous, p.PreviousSource = p.Slot, p.Source
 		p.Slot = filepath.Base(tmp)
 	}
+	p.Digest, err = mod.ManifestDigest(m)
+	if err != nil {
+		return Entry{}, err
+	}
 	p.Transaction, p.Source = tx, pkg
 	if exists {
 		if err = syncDir(root); err != nil {
@@ -211,13 +229,25 @@ func (s *Store) put(pkg, id string, replace bool, tx string, check func(mod.Mani
 		}
 		keep = true
 		if err = syncDir(s.dir); err != nil {
-			return Entry{}, err
+			return Entry{}, ErrPublished
 		}
 	}
-	return s.Get(id)
+	e, err := s.Get(id)
+	if err != nil {
+		return Entry{}, ErrPublished
+	}
+	return e, nil
 }
 
-func (s *Store) change(id, state string) error {
+func (s *Store) change(id, state string) error { return s.set(id, state, nil) }
+func (s *Store) SetEnabledAt(id string, enabled bool, revision int) error {
+	state := StateDisabled
+	if enabled {
+		state = StateInstalled
+	}
+	return s.set(id, state, &revision)
+}
+func (s *Store) set(id, state string, revision *int) error {
 	unlock, err := s.lock()
 	if err != nil {
 		return err
@@ -226,6 +256,9 @@ func (s *Store) change(id, state string) error {
 	p, err := s.readPointer(id)
 	if err != nil {
 		return err
+	}
+	if revision != nil && *revision != p.Revision {
+		return ErrRevision
 	}
 	old, err := s.Get(id)
 	if err != nil {
@@ -263,11 +296,16 @@ func (s *Store) RestorePrevious(id, tx string) (Entry, error) {
 	if err = s.check(m, p.State == StateInstalled); err != nil {
 		return Entry{}, err
 	}
+	p.Digest, p.PreviousDigest = digest, ""
 	p.Slot, p.Source = p.Previous, p.PreviousSource
 	p.Transaction, p.Previous, p.PreviousSource = "", "", ""
 	p.Revision++
 	if err = publish(s.moduleDir(id), "state.json", p); err != nil {
 		return Entry{}, err
 	}
-	return s.Get(id)
+	e, err := s.Get(id)
+	if err != nil {
+		return Entry{}, ErrPublished
+	}
+	return e, nil
 }

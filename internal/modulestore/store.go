@@ -173,6 +173,12 @@ func (s *Store) Get(id string) (Entry, error) {
 	if err != nil || m.ID != id {
 		return Entry{}, errors.New("invalid installed manifest")
 	}
+	if p.Digest != "" {
+		d, err := mod.ManifestDigest(m)
+		if err != nil || d != p.Digest {
+			return Entry{}, errors.New("installed manifest changed")
+		}
+	}
 	return Entry{Manifest: m, State: p.State, Source: p.Source, Revision: p.Revision}, nil
 }
 
@@ -213,7 +219,8 @@ func (s *Store) Runnable(id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if m.ID != id {
+	d, err := mod.ManifestDigest(m)
+	if err != nil || (p.Digest != "" && p.Digest != d) || m.ID != id {
 		return "", errors.New("module id mismatch")
 	}
 	return filepath.Join(dir, filepath.FromSlash(m.Entry)), nil
