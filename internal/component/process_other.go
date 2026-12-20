@@ -3,8 +3,8 @@
 package component
 
 import (
-	"errors"
+	"github.com/Blazeeers/bypass-manager/internal/childproc"
 	"os/exec"
 )
 
-func startBound(cmd *exec.Cmd) (func(), error) { return nil, errors.New("unsupported OS") }
+func startBound(cmd *exec.Cmd) (func(), error) { return childproc.Start(cmd) }

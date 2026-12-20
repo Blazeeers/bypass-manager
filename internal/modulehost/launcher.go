@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Blazeeers/bypass-manager/internal/childproc"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -58,12 +59,14 @@ func Launch(ctx context.Context, spec Spec) (*Process, error) {
 	cmd := exec.Command(path, spec.Args...)
 	cmd.Dir = spec.Dir
 	cmd.Env = isolatedEnv(spec.Env)
-	if err := cmd.Start(); err != nil {
+	release, err := childproc.Start(cmd)
+	if err != nil {
 		return nil, fmt.Errorf("запуск модуля: %w", err)
 	}
 	p := &Process{cmd: cmd, done: make(chan struct{})}
 	go func() {
 		p.waitErr = cmd.Wait()
+		release()
 		p.once.Do(func() { close(p.done) })
 	}()
 	// Отмена во время spawn/сразу после: прерываем запущенный процесс.

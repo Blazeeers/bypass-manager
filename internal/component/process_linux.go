@@ -1,11 +1,8 @@
 package component
 
 import (
+	"github.com/Blazeeers/bypass-manager/internal/childproc"
 	"os/exec"
-	"syscall"
 )
 
-func startBound(cmd *exec.Cmd) (func(), error) {
-	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
-	return func() {}, cmd.Start()
-}
+func startBound(cmd *exec.Cmd) (func(), error) { return childproc.Start(cmd) }
