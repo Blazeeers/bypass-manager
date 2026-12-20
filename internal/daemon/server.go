@@ -1359,6 +1359,12 @@ func runService(dataDir string, log *observability.Logger, updaterOnly bool, pro
 		if g, ok := executor.(guardPort); ok && g.GuardEnabled() {
 			server.SetGuardAdapter(g)
 		}
+		if src, ok := executor.(interface {
+			StatsSource
+			EngineStatsEnabled() bool
+		}); ok && src.EngineStatsEnabled() {
+			server.SetStatsSource(src)
+		}
 	}
 	if reaper != nil {
 		server.SetExecutorReaper(reaper)

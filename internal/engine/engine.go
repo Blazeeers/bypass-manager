@@ -32,6 +32,7 @@ const (
 
 // Options — параметры запуска роли исполнителя.
 type Options struct {
+	StatsKey string
 	// ListenAddr адрес прослушивания исполнителя (порт 0 — свободный).
 	ListenAddr string
 	// UpstreamAddr адрес узла (тестовая точка контрольного сценария).
@@ -117,7 +118,13 @@ func Run(ctx context.Context, opts Options, stdout io.Writer) (string, error) {
 			r.Header.Set(MarkerHeader, fmt.Sprintf("%d:%s", opts.Generation, opts.Token))
 		},
 	}
-	srv := &http.Server{Handler: proxy, ReadHeaderTimeout: 10 * time.Second}
+	var handler http.Handler = proxy
+	if opts.StatsKey != "" {
+		meter := &meteredTransport{base: transport}
+		proxy.Transport = meter
+		handler = meter.handler(proxy, opts.StatsKey, opts.Generation)
+	}
+	srv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		if err := srv.Serve(ln); err != nil && ctx.Err() == nil {
 			// Ошибка прослушивания после Ready — родитель увидит обрыв.

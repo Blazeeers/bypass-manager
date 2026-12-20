@@ -4,9 +4,12 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Blazeeers/bypass-manager/internal/kernel/stats"
 	"io"
 	"net/http"
 	"os"
@@ -29,6 +32,9 @@ import (
 // кадром с проверкой версии, останавливает ждя выхода процесса.
 type processExecutor struct {
 	guardEnabled  bool
+	statsEnabled  bool
+	statsKey      string
+	lastStatsMS   int64
 	requireGuard  bool
 	advisor       advice
 	components    string
@@ -89,7 +95,16 @@ func (e *processExecutor) Start(ctx context.Context, cand daemon.ExecutorCandida
 		args = append(args, "-owned-file", cand.OwnedFile)
 	}
 	cmd := exec.Command(bin, args...)
-	input, err := json.Marshal(engineInput{Token: cand.Token, Upstream: cand.UpstreamAddr})
+	e.statsKey = ""
+	e.lastStatsMS = 0
+	if e.statsEnabled {
+		var secret [32]byte
+		if _, err := rand.Read(secret[:]); err != nil {
+			return e.status, err
+		}
+		e.statsKey = hex.EncodeToString(secret[:])
+	}
+	input, err := json.Marshal(engineInput{Token: cand.Token, Upstream: cand.UpstreamAddr, StatsKey: e.statsKey})
 	if err != nil || len(input) > 8192 {
 		return e.status, errors.New("invalid engine input")
 	}
@@ -327,3 +342,42 @@ func (e *processExecutor) GuardCall(q guardipc.Request) (guardipc.Report, error)
 }
 
 func (e *processExecutor) RequireNamespaceGuard() bool { return e.requireGuard }
+
+func (e *processExecutor) EngineStatsEnabled() bool { return e.statsEnabled }
+func (e *processExecutor) ReadStats() (stats.Measurement, bool) {
+	e.mu.Lock()
+	key, st, ext := e.statsKey, e.status, e.external
+	e.mu.Unlock()
+	if ext != nil || !st.Running || key == "" || !strings.HasPrefix(st.ListenAddr, "127.0.0.1:") {
+		return stats.Measurement{}, false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 750*time.Millisecond)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "GET", "http://"+st.ListenAddr+engine.MetricsPath, nil)
+	if err != nil {
+		return stats.Measurement{}, false
+	}
+	req.Header.Set(engine.MetricsHeader, key)
+	tr := &http.Transport{DisableKeepAlives: true, MaxResponseHeaderBytes: 4096}
+	resp, err := tr.RoundTrip(req)
+	if err != nil {
+		return stats.Measurement{}, false
+	}
+	defer resp.Body.Close()
+	var sample engine.Traffic
+	if resp.StatusCode != 200 || json.NewDecoder(io.LimitReader(resp.Body, 512)).Decode(&sample) != nil || sample.Generation != st.Generation {
+		return stats.Measurement{}, false
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.external != nil || e.statsKey != key || !e.status.Running {
+		return stats.Measurement{}, false
+	}
+	now := time.Now().UnixMilli()
+	dur := now - e.lastStatsMS
+	if e.lastStatsMS == 0 {
+		dur = 0
+	}
+	e.lastStatsMS = now
+	return stats.Measurement{Source: "http_body", Scope: stats.ScopeProcess, Generation: int(st.Generation), RX: sample.RX, TX: sample.TX, TimeMS: now, Seq: now, DurationMS: dur}, true
+}

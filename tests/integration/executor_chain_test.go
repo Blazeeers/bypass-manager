@@ -7,11 +7,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"github.com/Blazeeers/bypass-manager/internal/client"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -75,7 +77,7 @@ func TestExecutorChainQR07(t *testing.T) {
 	dir := t.TempDir()
 	// Демон: настоящий процесс с исполнительным потом (запускается первым —
 	// CLI-мутации требуют endpoint.json).
-	daemon := exec.Command(manager, "serve", "-data-dir", dir)
+	daemon := exec.Command(manager, "serve", "-engine-stats", "-data-dir", dir)
 	if err := daemon.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -138,6 +140,22 @@ func TestExecutorChainQR07(t *testing.T) {
 		t.Fatalf("идентификаторы опыта: %q %q", id1, id2)
 	}
 
+	stream, err := client.ResumeStats(dir, "", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	select {
+	case event := <-stream.Events():
+		data, _ := event["data"].(map[string]any)
+		rx, err := strconv.ParseUint(fmt.Sprint(data["rx_bytes"]), 10, 64)
+		if err != nil || rx == 0 || data["source"] != "http_body" || data["scope"] != "process" {
+			t.Fatal("missing process traffic")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("process statistics timeout")
+	}
+	stream.Close()
 	// Прямой запрос без исполнителя не удовлетворяет проверке.
 	resp, err := http.Get(cp.url + "/probe")
 	if err != nil {

@@ -45,6 +45,7 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	components := fs.String("components", "", "каталог внешних движков и nodes.json")
+	engineStats := fs.Bool("engine-stats", false, "учитывать байты HTTP-тел встроенного исполнителя")
 	requireGuard := fs.Bool("require-namespace-guard", false, "требовать подтверждённую защиту namespace перед запуском")
 	guardEnabled := fs.Bool("linux-guard", false, "подключить bypass-net в текущем пространстве сети")
 	noMonitor := fs.Bool("no-path-monitor", false, "отключить периодические пробы после запуска")
@@ -70,6 +71,7 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	exec.guardEnabled = *guardEnabled
+	exec.statsEnabled = *engineStats
 	exec.requireGuard = *requireGuard
 	exec.noMonitor = *noMonitor
 	if *allow != "" {
