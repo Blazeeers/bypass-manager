@@ -2,6 +2,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"github.com/Blazeeers/bypass-manager/internal/buildinfo"
 	"github.com/Blazeeers/bypass-manager/internal/daemon"
 	"github.com/Blazeeers/bypass-manager/internal/observability"
+	"github.com/Blazeeers/bypass-manager/internal/probe"
 	"github.com/Blazeeers/bypass-manager/internal/worker"
 )
 
@@ -100,12 +102,30 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 	// Порты эффектов ядра (P0.4.4/P1.2.1): системный прокси — из
 	// платформенного адаптера; DPI-обход — адаптер zapret2 (жизненный
 	// цикл — modules.runtime.*); остальные порты — P1.x.
-	adapters := daemon.Adapters{SystemProxy: systemProxyPort(), DPI: newZapretWire(*dataDir), Network: netInfoPort(), TrayDir: trayDirPort()}
+	adapters := daemon.Adapters{HealthProber: networkHealthProber{}, SystemProxy: systemProxyPort(), DPI: newZapretWire(*dataDir), Network: netInfoPort(), TrayDir: trayDirPort()}
 	if err := daemon.RunWithAdapters(*dataDir, log, platformProbe(), exec, executorReaper(*dataDir, exec.liveChild), elevated, release, adapters); err != nil {
 		fmt.Fprintln(stderr, "bypass-manager serve:", err)
 		return 1
 	}
 	return 0
+}
+
+type networkHealthProber struct{}
+
+func (networkHealthProber) Run(ctx context.Context, env daemon.HealthEnv, items []string) []daemon.HealthProbeResult {
+	if env.ProxyAddr == "" {
+		var skipped []daemon.HealthProbeResult
+		for _, id := range items {
+			skipped = append(skipped, daemon.HealthProbeResult{ID: id, Path: "none", State: "warn", Detail: "нет подтверждённого сеанса"})
+		}
+		return skipped
+	}
+	results := probe.Run(ctx, probe.Config(env), items)
+	out := make([]daemon.HealthProbeResult, 0, len(results))
+	for _, result := range results {
+		out = append(out, daemon.HealthProbeResult(result))
+	}
+	return out
 }
 
 // run исполняет команду и возвращает код выхода; потоки передаются

@@ -308,7 +308,7 @@ func TestBuildConfig_DiscordRouting(t *testing.T) {
 
 func TestBuildConfig_StreamFallback(t *testing.T) {
 	built, err := BuildConfig(Input{
-		Server: testServer(), Port: 10810, StreamFallback: true,
+		Server: testServer(), Port: 10810, StreamViaProxy: true, DiscordViaProxy: true,
 	})
 	if err != nil {
 		t.Fatal(err)

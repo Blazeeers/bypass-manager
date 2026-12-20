@@ -9,7 +9,7 @@ import (
 )
 
 // EffectiveRouting — эффективные (применённые) флаги маршрутизации
-// потоковых сервисов. P0: прямо из настроек (P1.1 добавит слои решений).
+// потоковых сервисов.
 type EffectiveRouting struct {
 	YouTubeViaVPN bool
 	DiscordViaVPN bool
@@ -24,29 +24,50 @@ func defaultEffective(st *storage.State) EffectiveRouting {
 	}
 }
 
-// effectiveRouting — эффективные флаги кандидата исполнителя (P0.3.2):
-// последнее решение планировщика (P0.6); до первого такта — прямое
-// отображение настроек (defaultEffective).
+// Системный прокси и диагностика используют подтверждённый маршрут.
 func (s *Server) effectiveRouting(st *storage.State) EffectiveRouting {
-	if d, ok := s.routingAdvisorLast(); ok {
-		return EffectiveRouting{YouTubeViaVPN: d.YouTubeViaVPN, DiscordViaVPN: d.DiscordViaVPN}
+	if eff, _, ok := s.confirmedRouting(); ok {
+		return eff
+	}
+	b := s.loadPlanBudget()
+	if b.AppliedSettings != "" || b.LastChangeMS != 0 {
+		return EffectiveRouting{YouTubeViaVPN: b.LastYouTubeVPN, DiscordViaVPN: b.LastDiscordVPN}
+	}
+	return initialRouting(st)
+}
+
+func initialRouting(st *storage.State) EffectiveRouting {
+	settings := routing.SettingsFrom(st.Data)
+	if settings.Mode == "all" || settings.TunEnabled {
+		return EffectiveRouting{true, true}
 	}
 	return defaultEffective(st)
 }
 
-// buildRoutingInput — чистое отображение «состояние → config.Input» (P0.3.1).
-// Port/Server/Servers/CurrentServer заполняет cmd (внешний исполнитель);
-// TunEnabled=false до P1.4; списки аудита/приоритета пустые до P1.1.
+// Called under operationMu. Only the current routing restart owns candidate.
+func (s *Server) executorRouting(st *storage.State) EffectiveRouting {
+	if candidate := s.routingAdv.candidate; candidate != nil {
+		return *candidate
+	}
+	eff := initialRouting(st)
+	if routing.SettingsFrom(st.Data).StreamFallback {
+		b := s.loadPlanBudget()
+		eff.YouTubeViaVPN = eff.YouTubeViaVPN || (b.LastYouTubeVPN && !b.LastUserYouTube)
+		eff.DiscordViaVPN = eff.DiscordViaVPN || (b.LastDiscordVPN && !b.LastUserDiscord)
+	}
+	return eff
+}
+
 func (s *Server) buildRoutingInput(st *storage.State, eff EffectiveRouting) (*config.Input, error) {
 	settings := routing.SettingsFrom(st.Data)
 	layers := s.loadLayers()
 	// Пользовательские маршруты: xray_routes ∪ user-слой решений.
-	userRoutes := map[string]any{}
-	for domain, route := range settings.UserRoutes {
-		userRoutes[domain] = route
+	userRoutes, err := routing.UserRoutePayload(st.Data["xray_routes"])
+	if err != nil {
+		return nil, err
 	}
 	for domain, path := range layers.User {
-		if path == routing.PathDirect || path == routing.PathProxy {
+		if _, exists := userRoutes[domain]; !exists && (path == routing.PathDirect || path == routing.PathProxy) {
 			userRoutes[domain] = string(path)
 		}
 	}
@@ -69,10 +90,9 @@ func (s *Server) buildRoutingInput(st *storage.State, eff EffectiveRouting) (*co
 	sort.Strings(priority)
 	return &config.Input{
 		RoutingMode:          settings.Mode,
-		StreamViaProxy:       eff.YouTubeViaVPN || eff.DiscordViaVPN,
+		StreamViaProxy:       eff.YouTubeViaVPN,
 		DiscordViaProxy:      eff.DiscordViaVPN,
 		DiscordVia:           settings.DiscordVia,
-		StreamFallback:       settings.StreamFallback,
 		UserRoutes:           userRoutes,
 		DirectDomains:        direct,
 		PriorityProxyDomains: priority,

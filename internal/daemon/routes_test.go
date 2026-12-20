@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -37,10 +38,10 @@ func (f *fakeDomainProber) count() int {
 }
 
 // restartCounter — шов reconfigure со счётчиком.
-func restartCounter() (func(map[string]any) (map[string]any, *protocol.Error), *int) {
-	n := 0
+func restartCounter() (func(map[string]any) (map[string]any, *protocol.Error), *atomic.Int32) {
+	var n atomic.Int32
 	return func(map[string]any) (map[string]any, *protocol.Error) {
-		n++
+		n.Add(1)
 		return map[string]any{"ok": true}, nil
 	}, &n
 }
@@ -103,7 +104,7 @@ func TestRoutesAuditWrites(t *testing.T) {
 	if _, e := s.dispatch("routes.audit", map[string]any{"operation_id": "op-routes-1"}); e != nil {
 		t.Fatal(e)
 	}
-	waitFor(t, func() bool { return *n == 1 })
+	waitFor(t, func() bool { return n.Load() == 1 })
 	layers := s.loadLayers()
 	byDomain := map[string]routing.Path{}
 	for _, o := range layers.Audit {
@@ -144,7 +145,10 @@ func TestRoutesUserStronger(t *testing.T) {
 	if _, e := s.dispatch("routes.audit", map[string]any{"operation_id": "op-routes-2"}); e != nil {
 		t.Fatal(e)
 	}
-	waitFor(t, func() bool { return *n == 1 })
+	waitFor(t, func() bool { return s.lastAuditMS() != 0 })
+	if n.Load() != 0 {
+		t.Fatal("перезапуск без изменений")
+	}
 	for _, o := range s.loadLayers().Audit {
 		if o.Domain == "github.com" {
 			t.Errorf("audit перезаписал user-домен: %v", o)
@@ -173,7 +177,10 @@ func TestRoutesModeAllNoDirect(t *testing.T) {
 	if _, e := s.dispatch("routes.audit", map[string]any{"operation_id": "op-routes-3"}); e != nil {
 		t.Fatal(e)
 	}
-	waitFor(t, func() bool { return *n == 1 })
+	waitFor(t, func() bool { return s.lastAuditMS() != 0 })
+	if n.Load() != 0 {
+		t.Fatal("перезапуск без изменений")
+	}
 	for _, o := range s.loadLayers().Audit {
 		if o.Path == routing.PathDirect {
 			t.Errorf("mode=all: direct-запись %v", o)
@@ -191,7 +198,7 @@ func TestRoutesRollback(t *testing.T) {
 	if _, e := s.dispatch("routes.audit", map[string]any{"operation_id": "op-routes-4"}); e != nil {
 		t.Fatal(e)
 	}
-	waitFor(t, func() bool { return *n == 1 })
+	waitFor(t, func() bool { return n.Load() == 1 })
 	if _, e := s.dispatch("routes.rollback", map[string]any{"operation_id": "op-routes-rb"}); e != nil {
 		t.Fatal(e)
 	}
@@ -201,8 +208,8 @@ func TestRoutesRollback(t *testing.T) {
 	if len(s.loadSnapshots()) != 0 {
 		t.Error("снимок не удалён")
 	}
-	if *n != 2 {
-		t.Errorf("reconfigure = %d, хотим 2 (audit + rollback)", *n)
+	if n.Load() != 2 {
+		t.Errorf("reconfigure = %d, хотим 2 (audit + rollback)", n.Load())
 	}
 }
 

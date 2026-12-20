@@ -21,7 +21,7 @@ func TestGoldenXrayConfigs(t *testing.T) {
 		"xray-basic":    {Server: server, Port: 10810},
 		"xray-all":      {Server: server, Port: 10810, RoutingMode: "all", DirectDomains: []string{"audit.example"}},
 		"xray-tun":      {Server: server, Port: 10810, TunEnabled: true, UserRoutes: map[string]any{"direct.example": "direct"}},
-		"xray-fallback": {Server: server, Port: 10810, StreamFallback: true, GameViaProxy: true},
+		"xray-fallback": {Server: server, Port: 10810, StreamViaProxy: true, DiscordViaProxy: true, GameViaProxy: true},
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {

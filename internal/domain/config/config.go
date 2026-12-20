@@ -127,7 +127,6 @@ type Input struct {
 	DroutePort           int
 	DiscordViaProxy      bool
 	DiscordVia           string
-	StreamFallback       bool
 	GameViaProxy         bool
 	TunEnabled           bool
 	XrayStatsPort        int
@@ -573,8 +572,8 @@ func BuildConfig(in Input) (BuiltConfig, error) {
 		}
 		extraDomains, priorityProxyDomains = filteredExtra, filteredPriority
 	}
-	youtubeProxied := in.StreamViaProxy || in.StreamFallback
-	discordProxied := in.DiscordViaProxy || in.StreamFallback || !discordZapret
+	youtubeProxied := in.StreamViaProxy
+	discordProxied := in.DiscordViaProxy || !discordZapret
 	if youtubeProxied {
 		proxyDomains = append(proxyDomains, YoutubeStreamDomains...)
 	}

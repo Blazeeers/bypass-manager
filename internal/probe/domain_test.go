@@ -36,3 +36,11 @@ func TestCheckDomainRefused(t *testing.T) {
 		t.Error("отказ: detail пуст")
 	}
 }
+
+func TestDomainMissingProxyNeverUsesDirect(t *testing.T) {
+	for _, addr := range []string{"", "localhost", ":80"} {
+		if ok, detail := CheckDomain(context.Background(), "example.invalid", addr, true, time.Second); ok || detail != "invalid_proxy" {
+			t.Fatal(addr, ok, detail)
+		}
+	}
+}

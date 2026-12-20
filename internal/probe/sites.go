@@ -39,6 +39,8 @@ func CheckYouTube(ctx context.Context, proxyAddr string, viaProxy bool, timeout 
 	path := "direct"
 	if viaProxy {
 		path = "proxy"
+	} else {
+		proxyAddr = ""
 	}
 	bad := func(detail string) Result {
 		return Result{ID: "youtube", Path: path, State: "bad", Detail: detail, MS: msSince(start), AtMS: at}
@@ -102,6 +104,8 @@ func CheckDiscord(ctx context.Context, proxyAddr string, viaProxy bool, timeout 
 	path := "direct"
 	if viaProxy {
 		path = "proxy"
+	} else {
+		proxyAddr = ""
 	}
 	client := HTTPClient(proxyAddr, timeout)
 	resp, err := client.Do(mustRequest(ctx, discordGateway))

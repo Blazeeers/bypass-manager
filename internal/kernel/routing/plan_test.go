@@ -189,7 +189,7 @@ func TestPlanStreamFallback(t *testing.T) {
 			wantYtRz: "ok", wantDcRz: "evidence_bad", wantAct: true, actRz: "stream_fallback",
 		},
 		{
-			name: "zapret вернулся — обратный переход по grace", services: Services{Zapret: true},
+			name: "zapret вернулся — обратный переход по grace", health: []Evidence{ev("youtube", "direct", HOK, true), ev("discord", "zapret", HOK, true)}, services: Services{Zapret: true},
 			settings: Settings{StreamFallback: true},
 			budgets:  withHealFresh(Budgets{NowMS: testNow, GraceMS: testGrace, LastAppliedYouTube: true, LastAppliedDiscord: true, MismatchSinceMS: testNow - 1000}),
 			wantYt:   false, wantDc: false, wantYtGr: "zapret", wantDcGr: "zapret", wantTgGr: "none",
@@ -301,5 +301,16 @@ func TestPlanDoesNotMutateInput(t *testing.T) {
 	}
 	if health[0] != ev("youtube", "zapret", HBad, true) {
 		t.Errorf("срез Health изменён: %+v", health)
+	}
+}
+
+func TestFallbackNeedsPrimaryConfirmation(t *testing.T) {
+	in := Input{Settings: Settings{StreamFallback: true}, Services: Services{Zapret: true, VPN: true}, Budgets: Budgets{LastAppliedYouTube: true, LastAppliedDiscord: true}}
+	for _, e := range []Evidence{ev("youtube", "proxy", HOK, true), ev("youtube", "direct", HOK, false), ev("youtube", "direct", HWarn, true), ev("youtube", "direct", HOK, true)} {
+		in.Health = []Evidence{e}
+		got := Plan(in)
+		if !got.DiscordViaVPN || got.YouTubeViaVPN == (e.Path == "direct" && e.Fresh && e.State == HOK) {
+			t.Fatalf("%+v => %+v", e, got)
+		}
 	}
 }

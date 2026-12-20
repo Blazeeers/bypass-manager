@@ -47,8 +47,26 @@ func (s *Server) routingSnapshot(st *storage.State) map[string]any {
 			tunObserved = "on"
 		}
 	}
+	layers := s.loadLayers()
+	eff := s.effectiveRouting(st)
+	userCount := len(settings.UserRoutes)
+	for domain := range layers.User {
+		if _, ok := settings.UserRoutes[domain]; !ok {
+			userCount++
+		}
+	}
+	suppressed := 0
+	if settings.TunEnabled {
+		for _, v := range settings.UserRoutes {
+			if v == "direct" {
+				suppressed++
+			}
+		}
+	}
 	return map[string]any{
-		"mode": settings.Mode,
+		"tun_suppressed_direct": suppressed,
+		"effective":             map[string]any{"youtube_via_vpn": eff.YouTubeViaVPN, "discord_via_vpn": eff.DiscordViaVPN},
+		"mode":                  settings.Mode,
 		"tun": map[string]any{
 			"desired":  settings.TunEnabled,
 			"observed": tunObserved,
@@ -57,10 +75,10 @@ func (s *Server) routingSnapshot(st *storage.State) map[string]any {
 		"services":     s.servicesSnapshot(vpnDesired, zapretDesired(settings), tgwsDesired(settings), drouteDesired(settings)),
 		"groups":       s.groupsSnapshot(),
 		"overrides": map[string]any{
-			"user":       0,
-			"audit":      0,
-			"escalation": 0,
-			"zapret_off": 0,
+			"user":       userCount,
+			"audit":      len(layers.Audit),
+			"escalation": len(layers.Escalation),
+			"zapret_off": len(layers.ZapretOff),
 		},
 		"automation": s.automationSnapshot(),
 	}

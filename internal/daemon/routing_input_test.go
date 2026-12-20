@@ -31,9 +31,6 @@ func TestBuildRoutingInputTable(t *testing.T) {
 				if in.DiscordVia != "zapret" {
 					t.Errorf("DiscordVia = %q", in.DiscordVia)
 				}
-				if !in.StreamFallback {
-					t.Errorf("StreamFallback = %v, хотим true (дефолт)", in.StreamFallback)
-				}
 				if in.XrayStatsPort != 10085 || in.DroutePort != config.DefaultDroutePort {
 					t.Errorf("порты: stats=%d droute=%d", in.XrayStatsPort, in.DroutePort)
 				}
@@ -61,10 +58,10 @@ func TestBuildRoutingInputTable(t *testing.T) {
 			},
 		},
 		{
-			name:  "discord_via=vpn → StreamViaProxy + DiscordViaProxy",
+			name:  "discord_via=vpn → только DiscordViaProxy",
 			patch: map[string]any{"discord_via": "vpn"},
 			want: func(t *testing.T, in *config.Input) {
-				if !in.StreamViaProxy || !in.DiscordViaProxy {
+				if in.StreamViaProxy || !in.DiscordViaProxy {
 					t.Errorf("StreamViaProxy/DiscordViaProxy = %v/%v", in.StreamViaProxy, in.DiscordViaProxy)
 				}
 				if in.DiscordVia != "vpn" {
@@ -195,7 +192,8 @@ func TestBuildRoutingInputGolden(t *testing.T) {
 	}{
 		{"xray-basic", map[string]any{"xray_stream_fallback": false}},
 		{"xray-all", map[string]any{"routing_mode": "all", "xray_stream_fallback": false}},
-		{"xray-fallback", nil}, // дефолты: StreamFallback=true
+		{"xray-basic", nil}, // fallback разрешён, но ещё не активен
+		{"xray-fallback", map[string]any{"youtube_via_vpn": true, "discord_via": "vpn"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.golden, func(t *testing.T) {
@@ -247,5 +245,54 @@ func TestBuildRoutingInputGolden(t *testing.T) {
 				t.Errorf("%s: структура расходится с эталонным JSON", tc.golden)
 			}
 		})
+	}
+}
+
+func TestRoutingCompiledStreams(t *testing.T) {
+	for _, tc := range []struct {
+		yt, dc           bool
+		youtube, discord string
+	}{
+		{false, false, "direct", "direct"}, {true, false, "proxy", "direct"}, {false, true, "direct", "proxy"}, {true, true, "proxy", "proxy"},
+	} {
+		s, err := NewServer(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		st, err := s.store.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		st.Data["xray_stream_fallback"] = true
+		st.Data["xray_routes"] = map[string]any{"example.org": map[string]any{"route": "proxy", "server": "B"}}
+		s.routingAdv.candidate = &EffectiveRouting{tc.yt, tc.dc}
+		in, err := s.buildRoutingInput(st, s.executorRouting(st))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if in.UserRoutes["example.org"].(map[string]any)["server"] != "B" {
+			t.Fatal("server lost")
+		}
+		in.Port = 10810
+		in.Server = config.Server{Name: "A", Outbound: map[string]any{"protocol": "vless"}}
+		built, err := config.BuildConfig(*in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := map[string]string{"domain:youtube.com": tc.youtube, "domain:googlevideo.com": tc.youtube, "domain:discord.com": tc.discord}
+		for _, rule := range built.Config["routing"].(map[string]any)["rules"].([]map[string]any) {
+			domains, _ := rule["domain"].([]string)
+			for _, domain := range domains {
+				if tag, ok := want[domain]; ok {
+					if rule["outboundTag"] != tag {
+						t.Errorf("%+v %s: got %v want %s", tc, domain, rule["outboundTag"], tag)
+					}
+					delete(want, domain)
+				}
+			}
+		}
+		if len(want) > 0 {
+			t.Fatal(want)
+		}
 	}
 }

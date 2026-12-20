@@ -90,7 +90,7 @@ func startExternal(ctx context.Context, dir, registry, alias string, gen int64, 
 	port := ln.Addr().(*net.TCPAddr).Port
 	addr := ln.Addr().String()
 	ln.Close()
-	cfg, err := engineConfig(node, alias, port, routing)
+	cfg, err := engineConfigFromDir(dir, node, alias, port, routing)
 	if err != nil {
 		return nil, err
 	}

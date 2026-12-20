@@ -25,9 +25,7 @@ func policyHeal(in Input) []Action {
 		actions = append(actions, Action{Kind: ActServiceStart, Target: "zapret", Reason: "zapret_heal"})
 	}
 	// (5) routes: расписание аудита (route_audit_minutes, дефолт 60).
-	// Метка отсутствует (0) — первый аудит не плановый: свежий сервер
-	// не запускает 13-доменный аудит на первом такте (отклонение от
-	// формулы плана зафиксировано в PROGRESS); первый аудит — routes.audit.
+	// До первого аудита демон передаёт время первой готовности VPN.
 	minutes := in.Settings.RouteAuditMinutes
 	if minutes <= 0 {
 		minutes = 60

@@ -215,9 +215,7 @@ func (s *Server) confirmSessionExecutor(ctx context.Context) *protocol.Error {
 			return protocol.NewError(protocol.KindBusy, "защита namespace не подтверждена")
 		}
 	}
-	// Маршрутный вход BuildConfig (P0.3.2): эффективные флаги пока —
-	// прямое отображение настроек (defaultEffective).
-	routingInput, rerr := s.buildRoutingInput(st, s.effectiveRouting(st))
+	routingInput, rerr := s.buildRoutingInput(st, s.executorRouting(st))
 	if rerr != nil {
 		return protocol.InternalError("сборка конфигурации маршрутизации")
 	}
@@ -250,6 +248,7 @@ func (s *Server) confirmSessionExecutor(ctx context.Context) *protocol.Error {
 			Data:    map[string]any{"reason_code": ReasonExecutorStartFailed},
 		}
 	}
+	s.recordRouting(EffectiveRouting{YouTubeViaVPN: routingInput.StreamViaProxy, DiscordViaVPN: routingInput.DiscordViaProxy}, routingSettingsKey(st))
 	// QR08: эффект запуска зафиксирован маркером владельца (пишет движок до
 	// кадра Ready); при аварии демон вернёт ресурс по маркеру и порту reaper.
 	return nil

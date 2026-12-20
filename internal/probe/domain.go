@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -14,16 +15,16 @@ import (
 
 // CheckDomain — HTTPS GET https://<domain>/ напрямую (viaProxy=false)
 // или через прокси (viaProxy=true, proxyAddr). Свой Transport: env-прокси
-// игнорируются (как в HTTPClient). TLS-верификация отключена только чтобы
-// отличить локальный сертификат от сетевой ошибки: издатель==субъект или
-// CN с «local»/«mitm» — tls_local; ошибка хендшейка — tls:<err>;
-// таймаут/отказ — ok=false; HTTP-статус получен — ok=true.
+// игнорируются. Невалидный прокси не должен приводить к прямой пробе.
 func CheckDomain(ctx context.Context, domain string, proxyAddr string, viaProxy bool, timeout time.Duration) (ok bool, detail string) {
-	transport := &http.Transport{Proxy: nil, TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
-	if viaProxy && proxyAddr != "" {
-		if u, err := url.Parse("http://" + proxyAddr); err == nil {
-			transport.Proxy = http.ProxyURL(u)
+	transport := &http.Transport{}
+	defer transport.CloseIdleConnections()
+	if viaProxy {
+		host, port, err := net.SplitHostPort(proxyAddr)
+		if err != nil || host == "" || port == "" {
+			return false, "invalid_proxy"
 		}
+		transport.Proxy = http.ProxyURL(&url.URL{Scheme: "http", Host: proxyAddr})
 	}
 	client := &http.Client{
 		Transport: transport,
@@ -35,6 +36,10 @@ func CheckDomain(ctx context.Context, domain string, proxyAddr string, viaProxy 
 	}
 	resp, err := client.Do(req)
 	if err != nil {
+		var verify *tls.CertificateVerificationError
+		if errors.As(err, &verify) && len(verify.UnverifiedCertificates) > 0 && localCert(verify.UnverifiedCertificates[0]) {
+			return false, "tls_local"
+		}
 		if strings.Contains(err.Error(), "handshake") {
 			return false, "tls:" + err.Error()
 		}
@@ -48,7 +53,7 @@ func CheckDomain(ctx context.Context, domain string, proxyAddr string, viaProxy 
 	if resp.TLS != nil && len(resp.TLS.PeerCertificates) > 0 && localCert(resp.TLS.PeerCertificates[0]) {
 		return false, "tls_local"
 	}
-	if resp.StatusCode < 600 {
+	if resp.StatusCode < 500 && resp.StatusCode != http.StatusUnavailableForLegalReasons && resp.StatusCode != http.StatusProxyAuthRequired {
 		return true, fmt.Sprintf("HTTP %d", resp.StatusCode)
 	}
 	return false, fmt.Sprintf("HTTP %d", resp.StatusCode)

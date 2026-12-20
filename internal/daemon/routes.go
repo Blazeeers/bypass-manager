@@ -149,11 +149,15 @@ func (s *Server) runRoutesAudit(ctx context.Context, id string, dryRun, full boo
 			}
 		}
 	}
+	settings := routing.SettingsFrom(st.Data)
 	verdicts := make([]routing.Verdict, 0, len(domains))
 	prober := s.domainProber()
 	for _, domain := range domains {
 		if ctx.Err() != nil {
 			return nil, protocol.InternalError("аудит прерван")
+		}
+		if _, explicit := settings.UserRoutes[domain]; explicit {
+			continue
 		}
 		directOK, directDetail := prober.Check(ctx, domain, "", false, auditProbeTimeout)
 		v := routing.Verdict{Domain: domain, DirectOK: directOK, DirectChecked: true}
@@ -169,7 +173,6 @@ func (s *Server) runRoutesAudit(ctx context.Context, id string, dryRun, full boo
 	layers := s.loadLayers()
 	// Пользовательские маршруты (xray_routes) — часть user-слоя для аудита;
 	// слияние временное, в хранилище сохраняется исходный user-слой.
-	settings := routing.SettingsFrom(st.Data)
 	userLayer := layers.User
 	if len(settings.UserRoutes) > 0 {
 		user := map[string]routing.Path{}
@@ -197,10 +200,27 @@ func (s *Server) runRoutesAudit(ctx context.Context, id string, dryRun, full boo
 			changed = append(changed, domain)
 		}
 	}
+	for domain := range before {
+		if _, exists := after[domain]; !exists {
+			changed = append(changed, domain)
+		}
+	}
 	sort.Strings(changed)
 	if dryRun {
 		return map[string]any{"applied": false, "changed": changed, "verdicts": verdicts}, nil
 	}
+	if ctx.Err() != nil {
+		return nil, protocol.InternalError("аудит прерван")
+	}
+	current, err := s.store.Load()
+	if err != nil || current.Revision != st.Revision {
+		return nil, protocol.NewError(protocol.KindStaleRevision, "состояние изменилось во время аудита")
+	}
+	if len(changed) == 0 && !full {
+		s.setLastAuditMS(s.nowFunc().UnixMilli())
+		return map[string]any{"applied": false, "changed": changed, "verdicts": verdicts}, nil
+	}
+	layers.User = userLayer
 	snapshots := routing.PushSnapshot(s.loadSnapshots(), routing.Snapshot{
 		AtMS: s.nowFunc().UnixMilli(), Layers: layers, Reason: "routes.audit",
 	}, 3)

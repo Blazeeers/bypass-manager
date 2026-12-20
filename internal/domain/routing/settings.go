@@ -271,8 +271,7 @@ func ValidateKey(key string, value any) error {
 // NormaliseUserRoutes — «xray_routes» в канонический вид domain→direct|proxy.
 // Строгая проверка: невалидный домен (не-ASCII, пустой), маршрут вне
 // direct|proxy (включая block) и неверный тип значения — ошибка. Объектная
-// форма {"route","server"} принимается; сервер отбрасывается (P0:
-// map[string]string; серверная форма — отклонение зафиксировано в PROGRESS).
+// форма читается как направление для аудита. Для Xray используется UserRoutePayload.
 func NormaliseUserRoutes(v any) (map[string]string, error) {
 	out := map[string]string{}
 	if v == nil {
@@ -305,6 +304,22 @@ func NormaliseUserRoutes(v any) (map[string]string, error) {
 		out[name] = route
 	}
 	return out, nil
+}
+
+// UserRoutePayload сохраняет привязку к узлу при импорте и сборке Xray.
+func UserRoutePayload(v any) (map[string]any, error) {
+	directions, err := NormaliseUserRoutes(v)
+	if err != nil {
+		return nil, err
+	}
+	raw, _ := v.(map[string]any)
+	servers := map[string]string{}
+	for _, e := range routes.NormaliseRoutes(raw) {
+		if e.Server != "" {
+			servers[e.Domain] = e.Server
+		}
+	}
+	return routes.RoutesPayload(directions, servers), nil
 }
 
 // toInt — целое из форм state.Data/IPC (int, int64, float64-целое, json.Number).

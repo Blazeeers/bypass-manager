@@ -1,8 +1,10 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -307,5 +309,124 @@ func TestPlannerBudgetPersisted(t *testing.T) {
 	}
 	if b.NextAllowedMS != now.Add(45*time.Second).UnixMilli()+routingRestartBackoffMS {
 		t.Errorf("NextAllowedMS = %d", b.NextAllowedMS)
+	}
+}
+
+func TestPlannerProxyTracksConfirmedRoute(t *testing.T) {
+	s, sp, n := plannerServer(t)
+	sp.state.Bypass = "intranet.example"
+	dpi := &fakeDPI{observed: "stopped"}
+	s.SetDPIController(dpi)
+	now := time.Now()
+	tick := func(sec int) string {
+		plannerNow(s, now.Add(time.Duration(sec)*time.Second))
+		s.routingTick()
+		obs, _ := sp.Read()
+		return obs.Bypass
+	}
+	if v := tick(0); !strings.Contains(v, "youtube.com") || strings.Contains(v, "domain:") || strings.Contains(v, "geosite:") {
+		t.Fatal(v)
+	}
+	if v := tick(46); strings.Contains(v, "youtube.com") || !strings.Contains(v, "intranet.example") {
+		t.Fatal(v)
+	}
+	s.SetDPIController(&fakeDPI{observed: "running"})
+	raw, err := json.Marshal(map[string]any{"fresh_until_ms": now.Add(time.Hour).UnixMilli(), "recovery": []map[string]any{{"id": "youtube", "path": "direct", "state": "ok"}, {"id": "discord", "path": "direct", "state": "ok"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.healthStore().Save(func(st *storage.State) { st.Data["report"] = string(raw) }); err != nil {
+		t.Fatal(err)
+	}
+	if v := tick(50); strings.Contains(v, "youtube.com") {
+		t.Fatal(v)
+	}
+	if v := tick(96); !strings.Contains(v, "youtube.com") {
+		t.Fatal(v)
+	}
+	if *n != 2 {
+		t.Fatal(*n)
+	}
+	prev, ok := s.loadProxyPrevious()
+	if !ok || prev.Bypass != "intranet.example" {
+		t.Fatal(prev)
+	}
+}
+
+func TestPlannerFirstAudit(t *testing.T) {
+	s, _, _ := plannerServer(t)
+	s.SetDPIController(&fakeDPI{observed: "running"})
+	prober := &fakeDomainProber{}
+	s.SetDomainProber(prober)
+	now := time.Now()
+	plannerNow(s, now)
+	s.routingTick()
+	if prober.count() != 0 {
+		t.Fatal("premature audit")
+	}
+	plannerNow(s, now.Add(time.Hour))
+	s.routingTick()
+	waitFor(t, func() bool {
+		s.healthMu.Lock()
+		defer s.healthMu.Unlock()
+		return !s.auditPending && s.lastAuditMS() != 0
+	})
+	if prober.count() != 2*auditDomains() {
+		t.Fatal(prober.count())
+	}
+}
+
+func TestPlannerRouteOnlyChange(t *testing.T) {
+	s, _, n := plannerServer(t)
+	s.SetDPIController(&fakeDPI{observed: "running"})
+	s.routingTick()
+	if _, err := s.store.Save(func(st *storage.State) { st.Data["xray_routes"] = map[string]any{"example.org": "proxy"} }); err != nil {
+		t.Fatal(err)
+	}
+	s.routingTick()
+	s.routingTick()
+	if *n != 1 {
+		t.Fatal(*n)
+	}
+}
+
+type recoveryCheck struct{ paths []bool }
+
+func (p *recoveryCheck) Run(_ context.Context, env HealthEnv, items []string) []HealthProbeResult {
+	p.paths = append(p.paths, env.YouTubeViaProxy)
+	if env.YouTubeViaProxy {
+		return []HealthProbeResult{{ID: "youtube", Path: "proxy", State: "ok"}}
+	}
+	return []HealthProbeResult{{ID: "youtube", Path: "direct", State: "bad"}}
+}
+
+func TestPlannerRecoveryRespectsForcedVPN(t *testing.T) {
+	for _, forced := range []bool{false, true} {
+		s, _, _ := plannerServer(t)
+		s.SetDPIController(&fakeDPI{observed: "running"})
+		st, err := s.store.Save(func(st *storage.State) { st.Data["youtube_via_vpn"] = forced })
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.recordRouting(EffectiveRouting{YouTubeViaVPN: true}, routingSettingsKey(st))
+		p := &recoveryCheck{}
+		s.SetHealthProber(p)
+		s.runHealthCycle(context.Background(), []map[string]any{{"probe": "youtube"}})
+		if len(p.paths) == 0 || !p.paths[0] {
+			t.Fatal(p.paths)
+		}
+		if forced {
+			if len(p.paths) != 1 {
+				t.Fatal("direct probe despite forced VPN")
+			}
+			continue
+		}
+		if len(p.paths) != 2 || p.paths[1] {
+			t.Fatal(p.paths)
+		}
+		evidence := s.healthEvidence(s.nowFunc().UnixMilli())
+		if len(evidence) != 2 || evidence[1].Path != "direct" || !evidence[1].Fresh {
+			t.Fatal(evidence)
+		}
 	}
 }

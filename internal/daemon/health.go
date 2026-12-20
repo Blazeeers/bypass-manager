@@ -140,6 +140,7 @@ func (s *Server) runHealthCycle(ctx context.Context, items []map[string]any) {
 		return
 	}
 	env := s.healthEnv()
+	trial := s.trialActive()
 	proberItems := []string{}
 	var serviceItems []string
 	for _, item := range items {
@@ -161,6 +162,38 @@ func (s *Server) runHealthCycle(ctx context.Context, items []map[string]any) {
 			"ms": r.MS, "at_ms": r.AtMS,
 		})
 	}
+	// Проверяем восстановление основного пути отдельно от состояния VPN.
+	// Не посылаем прямые пробы при явном выборе VPN.
+	var recovery []map[string]any
+	if st, err := s.store.Load(); err == nil && env.ProxyAddr != "" && !trial {
+		settings := routing.SettingsFrom(st.Data)
+		if settings.StreamFallback && !settings.TunEnabled && settings.Mode != "all" && !settings.ZapretUserOff {
+			var retry []string
+			for _, id := range proberItems {
+				if !(id == "youtube" && env.YouTubeViaProxy && !settings.YouTubeViaVPN || id == "discord" && env.DiscordViaProxy && settings.DiscordVia != "vpn") {
+					continue
+				}
+				forced := false
+				for _, domain := range routing.ServiceDomains(id) {
+					if settings.UserRoutes[domain] == "proxy" {
+						forced = true
+					}
+				}
+				if !forced {
+					retry = append(retry, id)
+				}
+			}
+			if len(retry) > 0 {
+				direct := env
+				direct.YouTubeViaProxy, direct.DiscordViaProxy = false, false
+				for _, r := range prober.Run(ctx, direct, retry) {
+					if r.Path == "direct" {
+						recovery = append(recovery, map[string]any{"id": r.ID, "path": r.Path, "state": r.State, "at_ms": r.AtMS})
+					}
+				}
+			}
+		}
+	}
 	for _, probe := range serviceItems {
 		outItems = append(outItems, s.healthServiceItem(ctx, probe))
 	}
@@ -173,7 +206,8 @@ func (s *Server) runHealthCycle(ctx context.Context, items []map[string]any) {
 		"fresh_until_ms": now.Add(time.Duration(s.healthCycleMS(st)) * time.Millisecond).UnixMilli(),
 		"verdict":        verdict,
 		"level":          level,
-		"trial":          s.trialActive(), // zapret.sweep (P1.2.3): вердикт не повышается
+		"recovery":       recovery,
+		"trial":          trial || s.trialActive(), // zapret.sweep (P1.2.3): вердикт не повышается
 		"items":          outItems,
 	}
 	raw, err := json.Marshal(report)
@@ -198,8 +232,19 @@ func (s *Server) healthEnv() HealthEnv {
 		return env
 	}
 	eff := s.effectiveRouting(st)
-	env.YouTubeViaProxy = eff.YouTubeViaVPN
-	env.DiscordViaProxy = eff.DiscordViaVPN
+	env.YouTubeViaProxy = eff.YouTubeViaVPN || initialRouting(st).YouTubeViaVPN
+	env.DiscordViaProxy = eff.DiscordViaVPN || initialRouting(st).DiscordViaVPN
+	settings := routing.SettingsFrom(st.Data)
+	for _, domain := range routing.ServiceDomains("youtube") {
+		if settings.UserRoutes[domain] == "proxy" {
+			env.YouTubeViaProxy = true
+		}
+	}
+	for _, domain := range routing.ServiceDomains("discord") {
+		if settings.UserRoutes[domain] == "proxy" {
+			env.DiscordViaProxy = true
+		}
+	}
 	if normalizeSessionState(connStatus(st)) == SessionRunning {
 		if ex := s.currentExecutor(); ex != nil {
 			if x := ex.Status(); x.Running && x.Path == "verified" {

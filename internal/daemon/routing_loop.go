@@ -6,7 +6,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Blazeeers/bypass-manager/internal/domain/config"
 	"github.com/Blazeeers/bypass-manager/internal/domain/routing"
 	"github.com/Blazeeers/bypass-manager/internal/storage"
 )
@@ -52,10 +51,14 @@ func (s *Server) routingTick() {
 		s.systemProxySafeOff()
 		return
 	}
-	s.maybeHealthCycle(st)
+	if normalizeSessionState(connStatus(st)) == SessionRunning && s.servicesForPlan().VPN {
+		s.maybeHealthCycle(st)
+	}
 	s.networkTick()
 	s.routingTickPlanner(st)
-	s.routingTickProxy(st)
+	if current, err := s.store.Load(); err == nil {
+		s.routingTickProxy(current)
+	}
 }
 
 // routingTickProxy — эффект системного прокси (P0.4): desired из настроек
@@ -81,11 +84,7 @@ func (s *Server) routingTickProxy(st *storage.State) {
 	if err != nil {
 		return
 	}
-	observed := obs.Enabled
-	if desired {
-		observed = obs.Enabled && obs.Server == x.ListenAddr
-	}
-	if desired == observed {
+	if !desired && !obs.Enabled {
 		return // уже в желаемом состоянии: повторный Apply не нужен
 	}
 	if desired {
@@ -103,18 +102,30 @@ func (s *Server) applySystemProxy(port SystemProxyPort, st *storage.State, setti
 		return
 	}
 	eff := s.effectiveRouting(st)
-	youtubeProxied := eff.YouTubeViaVPN || settings.StreamFallback
-	discordProxied := eff.DiscordViaVPN || settings.StreamFallback || settings.DiscordVia != "zapret"
 	var streamDirect []string
-	if !youtubeProxied {
-		streamDirect = append(streamDirect, config.YoutubeStreamDomains...)
+	for _, svc := range []struct {
+		name string
+		vpn  bool
+	}{{"youtube", eff.YouTubeViaVPN}, {"discord", eff.DiscordViaVPN}} {
+		if svc.vpn || settings.Mode == "all" || (svc.name == "youtube" && settings.YouTubeViaVPN) || (svc.name == "discord" && settings.DiscordVia == "vpn") {
+			continue
+		}
+		for _, domain := range routing.ServiceDomains(svc.name) {
+			if settings.UserRoutes[domain] != "proxy" {
+				streamDirect = append(streamDirect, domain)
+			}
+		}
 	}
-	if !discordProxied {
-		streamDirect = append(streamDirect, config.DiscordStreamDomains...)
+	prev, owned := s.loadProxyPrevious()
+	if !owned {
+		prev = obs
 	}
-	// P0: direct-списки аудита пусты (появятся в P1.1).
-	bypass := routing.BypassEntries(nil, streamDirect)
-	out, err := port.Apply(SystemProxyView{Enabled: true, Server: x.ListenAddr, Bypass: strings.Join(bypass, ";")})
+	bypass := routing.MergeBypass(strings.FieldsFunc(prev.Bypass, func(r rune) bool { return r == ';' }), routing.BypassEntries(nil, streamDirect))
+	value := strings.Join(bypass, ";")
+	if obs.Enabled && obs.Server == x.ListenAddr && (!owned || obs.Bypass == value || (obs.Bypass == "" && s.routingAdv.lastBypass == value)) {
+		return
+	}
+	out, err := port.Apply(SystemProxyView{Enabled: true, Server: x.ListenAddr, Bypass: value})
 	if err != nil {
 		return
 	}
@@ -123,7 +134,10 @@ func (s *Server) applySystemProxy(port SystemProxyPort, st *storage.State, setti
 		return
 	}
 	if out.OK {
-		s.saveProxyPrevious(out.Previous)
+		s.routingAdv.lastBypass = value
+		if !owned {
+			s.saveProxyPrevious(out.Previous)
+		}
 	}
 }
 

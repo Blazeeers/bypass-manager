@@ -444,6 +444,9 @@ func (s *Server) handleConnectionStop(params map[string]any) (map[string]any, *p
 }
 
 func (s *Server) handleConnectionRestart(params map[string]any) (map[string]any, *protocol.Error) {
+	return s.restartWithRouting(params, nil)
+}
+func (s *Server) restartWithRouting(params map[string]any, candidate *EffectiveRouting) (map[string]any, *protocol.Error) {
 	id, _ := params["operation_id"].(string)
 	expected, ok := intParam(params, "expected_config_rev")
 	if id == "" || !ok {
@@ -475,6 +478,8 @@ func (s *Server) handleConnectionRestart(params map[string]any) (map[string]any,
 	if decision.State != SessionStarting {
 		return nil, missingConfigError(missing)
 	}
+	s.routingAdv.candidate = candidate
+	defer func() { s.routingAdv.candidate = nil }()
 	return s.executeSessionPlan(decision, id, digest, "connection.restart", "перезапуска", false)
 }
 

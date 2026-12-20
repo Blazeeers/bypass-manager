@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -41,11 +43,10 @@ func TestEngineConfigNilRouting(t *testing.T) {
 func TestEngineConfigRouting(t *testing.T) {
 	node := testNode()
 	in := &config.Input{
-		RoutingMode:    "blocked",
-		DiscordVia:     "zapret",
-		StreamFallback: true,
-		DroutePort:     config.DefaultDroutePort,
-		XrayStatsPort:  config.DefaultXrayStatsPort,
+		RoutingMode:   "blocked",
+		DiscordVia:    "zapret",
+		DroutePort:    config.DefaultDroutePort,
+		XrayStatsPort: config.DefaultXrayStatsPort,
 	}
 	got, err := engineConfig(node, "test", 10810, in)
 	if err != nil {
@@ -104,7 +105,7 @@ func TestEngineConfigServerTag(t *testing.T) {
 		Outbound: map[string]any{"protocol": "vless", "settings": map[string]any{"vnext": []any{}}}}
 	in := config.Input{
 		Server: current, Servers: []config.Server{current, other}, CurrentServer: &current,
-		Port: 10810, RoutingMode: "blocked", DiscordVia: "zapret", StreamFallback: false,
+		Port: 10810, RoutingMode: "blocked", DiscordVia: "zapret",
 		DroutePort:    config.DefaultDroutePort,
 		XrayStatsPort: config.DefaultXrayStatsPort,
 		UserRoutes:    map[string]any{"example.com": map[string]any{"route": "proxy", "server": "other"}},
@@ -123,4 +124,44 @@ func TestEngineConfigServerTag(t *testing.T) {
 	if !found {
 		t.Errorf("нет outbound с тегом proxy-other-…: %v", built.Config["outbounds"])
 	}
+}
+
+func TestEngineConfigNamedServer(t *testing.T) {
+	dir := t.TempDir()
+	in := &config.Input{UserRoutes: map[string]any{"example.org": map[string]any{"route": "proxy", "server": "B"}}}
+	if _, err := engineConfigFromDir(dir, testNode(), "A", 10810, in); err == nil {
+		t.Fatal("missing node silently replaced")
+	}
+	b := testNode()
+	b.Outbound = json.RawMessage(`{"protocol":"socks","settings":{"servers":[{"address":"example.invalid","port":9999}]}}`)
+	raw, err := json.Marshal(map[string]component.Node{"B": b})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(dir, "nodes.json"), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := engineConfigFromDir(dir, testNode(), "A", 10810, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := got.(map[string]any)
+	tag := ""
+	for _, ob := range cfg["outbounds"].([]map[string]any) {
+		if ob["protocol"] == "socks" {
+			tag = ob["tag"].(string)
+		}
+	}
+	if tag == "" || tag == "proxy" {
+		t.Fatal(tag)
+	}
+	for _, rule := range cfg["routing"].(map[string]any)["rules"].([]map[string]any) {
+		ds, _ := rule["domain"].([]string)
+		for _, d := range ds {
+			if d == "domain:example.org" && rule["outboundTag"] == tag {
+				return
+			}
+		}
+	}
+	t.Fatal("missing named outbound rule")
 }

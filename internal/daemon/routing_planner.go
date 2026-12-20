@@ -4,13 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"strconv"
 	"sync"
 
 	"github.com/Blazeeers/bypass-manager/internal/domain/policy"
 	"github.com/Blazeeers/bypass-manager/internal/domain/routing"
 	"github.com/Blazeeers/bypass-manager/internal/kernel/jobs"
+	"github.com/Blazeeers/bypass-manager/internal/kernel/operations"
 	krouting "github.com/Blazeeers/bypass-manager/internal/kernel/routing"
+	"github.com/Blazeeers/bypass-manager/internal/protocol"
 	"github.com/Blazeeers/bypass-manager/internal/storage"
 )
 
@@ -28,6 +31,8 @@ const routingRestartBackoffMS int64 = 30 * 1000
 // routingPlanBudget — бюджеты планировщика в routing-хранилище
 // (Data["plan"], JSON). Ревизию пользовательских настроек не двигает.
 type routingPlanBudget struct {
+	AuditStartMS    int64  `json:"audit_start_ms"`
+	AppliedSettings string `json:"applied_settings"`
 	LastYouTubeVPN  bool   `json:"last_youtube_vpn"`
 	LastDiscordVPN  bool   `json:"last_discord_vpn"`
 	LastUserYouTube bool   `json:"last_user_youtube"`
@@ -50,9 +55,13 @@ type routingPlanBudget struct {
 // routingAdvisorState — последнее решение планировщика (поток: такт
 // пишет, IPC-обработчики читают).
 type routingAdvisorState struct {
-	mu   sync.Mutex
-	last krouting.Decision
-	set  bool
+	confirmed    *EffectiveRouting // guarded by mu
+	confirmedKey string
+	lastBypass   string            // guarded by routingRun
+	candidate    *EffectiveRouting // guarded by operationMu
+	mu           sync.Mutex
+	last         krouting.Decision
+	set          bool
 }
 
 func (s *Server) routingAdvisorLast() (krouting.Decision, bool) {
@@ -67,6 +76,26 @@ func (s *Server) setRoutingAdvisor(d krouting.Decision) {
 	s.routingAdv.last, s.routingAdv.set = d, true
 }
 
+func (s *Server) confirmedRouting() (EffectiveRouting, string, bool) {
+	s.routingAdv.mu.Lock()
+	defer s.routingAdv.mu.Unlock()
+	if s.routingAdv.confirmed == nil {
+		return EffectiveRouting{}, "", false
+	}
+	return *s.routingAdv.confirmed, s.routingAdv.confirmedKey, true
+}
+
+func (s *Server) recordRouting(eff EffectiveRouting, key string) {
+	s.routingAdv.mu.Lock()
+	defer s.routingAdv.mu.Unlock()
+	s.routingAdv.confirmed = &eff
+	s.routingAdv.confirmedKey = key
+}
+
+func routingSettingsKey(st *storage.State) string {
+	return operations.Fingerprint(map[string]any{"routes": st.Data["xray_routes"], "mode": st.Data["routing_mode"], "stats": st.Data["xray_stats_port"]})
+}
+
 // routingTickPlanner — шаг планировщика такта: вход → Plan → применить
 // → сохранить бюджеты → советник. События: automation.action (на каждое
 // действие), routing.changed (при изменении решения).
@@ -75,14 +104,42 @@ func (s *Server) routingTickPlanner(st *storage.State) {
 	in := s.buildKernelInput(st)
 	prev, hadPrev := s.routingAdvisorLast()
 	d := krouting.Plan(in)
+	appliedKey := s.loadPlanBudget().AppliedSettings
+	if _, key, ok := s.confirmedRouting(); ok {
+		appliedKey = key
+	}
+	if appliedKey != "" && appliedKey != routingSettingsKey(st) {
+		d.Actions = append(d.Actions, krouting.Action{Kind: krouting.ActReconfigureXray, Target: "xray", Reason: "settings"})
+	}
 	s.applyRoutingDecision(st, d)
 	// Намерение пользователя текущего такта — в бюджет (сравнение
 	// «пользователь изменил намерение» на следующий такт).
 	b := s.loadPlanBudget()
-	b.LastUserYouTube = settings.YouTubeViaVPN || settings.Mode == "all"
-	b.LastUserDiscord = settings.DiscordVia == "vpn" || settings.Mode == "all"
+	if b.AppliedSettings == "" && b.LastReason != "restart_failed" {
+		b.AppliedSettings = routingSettingsKey(st)
+	}
+	if in.Services.VPN && normalizeSessionState(connStatus(st)) == SessionRunning && b.AuditStartMS == 0 {
+		b.AuditStartMS = in.Budgets.NowMS
+	}
+	// Keep pending user intent actionable across restart cooldown and failure.
+	if b.LastYouTubeVPN == d.YouTubeViaVPN {
+		b.LastUserYouTube = settings.YouTubeViaVPN || settings.Mode == "all" || settings.TunEnabled
+	}
+	if b.LastDiscordVPN == d.DiscordViaVPN {
+		b.LastUserDiscord = settings.DiscordVia == "vpn" || settings.Mode == "all" || settings.TunEnabled
+	}
 	s.savePlanBudget(b)
-	if !hadPrev || prev.YouTubeViaVPN != d.YouTubeViaVPN || prev.DiscordViaVPN != d.DiscordViaVPN {
+	eff := s.effectiveRouting(st)
+	if eff.YouTubeViaVPN != d.YouTubeViaVPN {
+		d.Groups["youtube"] = "pending"
+		d.YouTubeViaVPN = eff.YouTubeViaVPN
+	}
+	if eff.DiscordViaVPN != d.DiscordViaVPN {
+		d.Groups["discord"] = "pending"
+		d.DiscordViaVPN = eff.DiscordViaVPN
+	}
+	s.setRoutingAdvisor(d)
+	if !hadPrev || !maps.Equal(prev.Groups, d.Groups) || prev.YouTubeViaVPN != d.YouTubeViaVPN || prev.DiscordViaVPN != d.DiscordViaVPN {
 		s.bus.Publish("routing.changed", map[string]any{
 			"youtube_via_vpn": d.YouTubeViaVPN,
 			"discord_via_vpn": d.DiscordViaVPN,
@@ -90,7 +147,6 @@ func (s *Server) routingTickPlanner(st *storage.State) {
 			"reasons":         d.Reasons,
 		})
 	}
-	s.setRoutingAdvisor(d)
 }
 
 // buildKernelInput — вход планировщика: настройки из state.Data, сервисы
@@ -100,6 +156,13 @@ func (s *Server) buildKernelInput(st *storage.State) krouting.Input {
 	settings := routing.SettingsFrom(st.Data)
 	b := s.loadPlanBudget()
 	now := s.nowFunc().UnixMilli()
+	if eff, _, ok := s.confirmedRouting(); ok {
+		b.LastYouTubeVPN, b.LastDiscordVPN = eff.YouTubeViaVPN, eff.DiscordViaVPN
+	}
+	lastAudit := s.lastAuditMS()
+	if lastAudit == 0 {
+		lastAudit = b.AuditStartMS
+	}
 	return krouting.Input{
 		Settings: krouting.Settings{
 			Mode:              settings.Mode,
@@ -132,7 +195,7 @@ func (s *Server) buildKernelInput(st *storage.State) krouting.Input {
 			EscalationFailed:   b.EscalationFailed,
 			NetworkKey:         s.currentNetworkKey(),
 			LastEscalationAtMS: b.LastEscalationAtMS,
-			LastAuditMS:        s.lastAuditMS(),
+			LastAuditMS:        lastAudit,
 			LastZapretHealMS:   b.LastZapretHealMS,
 			LastTgwsHealMS:     b.LastTgwsHealMS,
 		},
@@ -152,6 +215,10 @@ func (s *Server) brokenServices() []string {
 	}
 	var report map[string]any
 	if json.Unmarshal([]byte(raw), &report) != nil {
+		return nil
+	}
+	until, _ := report["fresh_until_ms"].(float64)
+	if int64(until) <= s.nowFunc().UnixMilli() || report["trial"] == true {
 		return nil
 	}
 	return policy.BrokenServices(report)
@@ -190,22 +257,25 @@ func (s *Server) healthEvidence(now int64) []krouting.Evidence {
 	if raw == "" {
 		return nil
 	}
+	type sample struct {
+		ID    string `json:"id"`
+		Path  string `json:"path"`
+		State string `json:"state"`
+		AtMS  int64  `json:"at_ms"`
+	}
 	var report struct {
-		FreshUntilMS int64 `json:"fresh_until_ms"`
-		Items        []struct {
-			ID    string `json:"id"`
-			Path  string `json:"path"`
-			State string `json:"state"`
-			AtMS  int64  `json:"at_ms"`
-		} `json:"items"`
+		Trial        bool     `json:"trial"`
+		FreshUntilMS int64    `json:"fresh_until_ms"`
+		Recovery     []sample `json:"recovery"`
+		Items        []sample `json:"items"`
 	}
 	if json.Unmarshal([]byte(raw), &report) != nil {
 		return nil
 	}
-	fresh := now < report.FreshUntilMS
+	fresh := !report.Trial && now < report.FreshUntilMS
 	out := []krouting.Evidence{}
-	for _, it := range report.Items {
-		if it.ID != "youtube" && it.ID != "discord" {
+	for _, it := range append(report.Items, report.Recovery...) {
+		if it.ID != "youtube" && it.ID != "discord" && it.ID != "vpn" && it.ID != "telegram" {
 			continue
 		}
 		state := krouting.HUnknown
@@ -229,6 +299,9 @@ func (s *Server) healthEvidence(now int64) []krouting.Evidence {
 // без события: такт повторяется, пока задание не запущено).
 func (s *Server) applyRoutingDecision(st *storage.State, d krouting.Decision) {
 	b := s.loadPlanBudget()
+	if eff, key, ok := s.confirmedRouting(); ok {
+		b.LastYouTubeVPN, b.LastDiscordVPN, b.AppliedSettings = eff.YouTubeViaVPN, eff.DiscordViaVPN, key
+	}
 	b.MismatchSinceMS = d.MismatchSinceMS
 	now := s.nowFunc().UnixMilli()
 	layers := s.loadLayers()
@@ -266,7 +339,9 @@ func (s *Server) applyRoutingDecision(st *storage.State, d krouting.Decision) {
 				b.LastTgwsHealMS = now
 			}
 		case krouting.ActAuditRoutes:
-			if !s.startScheduledAudit(now) {
+			settings := routing.SettingsFrom(st.Data)
+			if settings.TunEnabled || settings.Mode == "all" || normalizeSessionState(connStatus(st)) != SessionRunning ||
+				!s.servicesForPlan().VPN || !s.startScheduledAudit(now) {
 				continue // аудит уже запущен: событие не дублируем
 			}
 			ok = true
@@ -281,6 +356,9 @@ func (s *Server) applyRoutingDecision(st *storage.State, d krouting.Decision) {
 				reconfigure, reconfigureReason = true, a.Reason
 			}
 		}
+		if a.Kind == krouting.ActReconfigureXray {
+			continue
+		}
 		s.bus.Publish("automation.action", map[string]any{
 			"action": string(a.Kind), "target": a.Target, "source": a.Source,
 			"reason": a.Reason, "ok": ok,
@@ -290,6 +368,11 @@ func (s *Server) applyRoutingDecision(st *storage.State, d krouting.Decision) {
 		s.saveLayers(layers)
 	}
 	if reconfigure {
+		if d.MismatchSinceMS != 0 {
+			// A separate reconfiguration must not bypass stream grace.
+			d.YouTubeViaVPN = b.LastYouTubeVPN
+			d.DiscordViaVPN = b.LastDiscordVPN
+		}
 		ok := s.routingReconfigure(st, d, &b, now)
 		s.bus.Publish("automation.action", map[string]any{
 			"action": string(krouting.ActReconfigureXray), "target": "xray", "source": "",
@@ -313,17 +396,29 @@ func appendUnique(list []string, value string) []string {
 // отказе — причина restart_failed и пауза; при успехе — применённые
 // флаги и пауза.
 func (s *Server) routingReconfigure(st *storage.State, d krouting.Decision, b *routingPlanBudget, now int64) bool {
-	if now < b.NextAllowedMS {
+	if normalizeSessionState(connStatus(st)) != SessionRunning || now < b.NextAllowedMS {
 		return false
 	}
 	id := fmt.Sprintf("routing-%d-%d-%d", st.Revision, connGeneration(st), now)
 	rev := json.Number(strconv.Itoa(st.Revision))
-	if _, perr := s.restartSession(map[string]any{"operation_id": id, "expected_config_rev": rev}); perr != nil {
+	params := map[string]any{"operation_id": id, "expected_config_rev": rev}
+	candidate := EffectiveRouting{YouTubeViaVPN: d.YouTubeViaVPN, DiscordViaVPN: d.DiscordViaVPN}
+	var perr *protocol.Error
+	if s.routingRestartFn != nil {
+		_, perr = s.routingRestartFn(params)
+	} else {
+		_, perr = s.restartWithRouting(params, &candidate)
+	}
+	if perr != nil {
 		b.LastReason = "restart_failed"
 		b.NextAllowedMS = now + routingRestartBackoffMS
 		return false
 	}
 	b.LastYouTubeVPN, b.LastDiscordVPN = d.YouTubeViaVPN, d.DiscordViaVPN
+	b.AppliedSettings = routingSettingsKey(st)
+	if s.routingRestartFn != nil {
+		s.recordRouting(candidate, b.AppliedSettings)
+	}
 	b.LastChangeMS = now
 	b.NextAllowedMS = now + routingRestartBackoffMS
 	b.LastAction = string(krouting.ActReconfigureXray)

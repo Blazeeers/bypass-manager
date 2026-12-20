@@ -10,7 +10,7 @@ package routing
 const graceMSDefault int64 = 45 * 1000
 
 func policyStreamFallback(in Input) Decision {
-	modeAll := in.Settings.Mode == "all"
+	modeAll := in.Settings.Mode == "all" || in.Settings.TunEnabled
 	// Намерение пользователя (применяется сразу, без гистерезиса):
 	// явный флаг сервиса или режим «all».
 	ytUser := in.Settings.YouTubeViaVPN || modeAll
@@ -24,6 +24,22 @@ func policyStreamFallback(in Input) Decision {
 	ytNeed := ytUser || modeAll || (in.Settings.StreamFallback && (!zapretOK || ytBad))
 	dcNeed := dcUser || modeAll || (in.Settings.StreamFallback && (!zapretOK || dcBad))
 
+	// Возврат с автоматического резерва требует подтверждения основного пути.
+	hold := func(id string, applied, forced bool) bool {
+		if !applied || forced || !in.Settings.StreamFallback || !zapretOK {
+			return false
+		}
+		for _, e := range in.Health {
+			if !in.Trial.Active && e.Fresh && e.Item == id && e.State == HOK && (e.Path == "direct" || e.Path == "zapret") {
+				return false
+			}
+		}
+		return true
+	}
+	waitYT := !ytNeed && hold("youtube", in.Budgets.LastAppliedYouTube, in.Budgets.LastUserYouTube)
+	waitDC := !dcNeed && hold("discord", in.Budgets.LastAppliedDiscord, in.Budgets.LastUserDiscord)
+	ytNeed = ytNeed || waitYT
+	dcNeed = dcNeed || waitDC
 	actions := hysteresisActions(in, ytUser, dcUser, ytNeed, dcNeed)
 
 	groups := map[string]string{}
@@ -32,6 +48,12 @@ func policyStreamFallback(in Input) Decision {
 	reasons["youtube"] = streamReason(modeAll, ytUser, zapretOK, ytBad)
 	groups["discord"] = streamGroup(dcNeed, zapretOK)
 	reasons["discord"] = streamReason(modeAll, dcUser, zapretOK, dcBad)
+	if waitYT {
+		reasons["youtube"] = "awaiting_primary"
+	}
+	if waitDC {
+		reasons["discord"] = "awaiting_primary"
+	}
 	// Telegram (P1.5.1): tgws-режим при работающем tg-ws-proxy и не
 	// выключенном вручную; иначе откат на xray (reason tgws_down); в
 	// xray-режиме при выключенном Xray пути нет (none).

@@ -124,7 +124,7 @@ func TestZapretSweepWinner(t *testing.T) {
 	if _, e := s.dispatch("zapret.sweep", map[string]any{"operation_id": "op-sweep-1"}); e != nil {
 		t.Fatal(e)
 	}
-	waitFor(t, func() bool { return !s.trialActive() })
+	waitFor(t, func() bool { return len(dpi.settled()) > 0 && !s.trialActive() })
 	if got := dpi.settled(); len(got) != 1 || got[0] != "fast" {
 		t.Errorf("SetStrategy = %v, хотим [fast]", got)
 	}
