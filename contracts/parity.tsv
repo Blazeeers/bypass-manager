@@ -1,12 +1,12 @@
 id	category	name	description	source_app	oses	expected_behavior	go_location	go_plan_task	port_status	test_status	known_divergences
-IPC-CORE-HELLO	ipc-method	core.hello	рукопожатие клиента	core (daemon)	linux;windows	согласование api_versions/required/channel; API_INCOMPATIBLE при несовместимости	internal/daemon	G01.core.hello	IN_PROGRESS	TESTED	-
-IPC-CORE-HEALTH	ipc-method	core.health	готовность службы	core (daemon)	linux;windows	готовность хранилища и обработчиков без интернета	internal/daemon	G01.core.health	IN_PROGRESS	TESTED	-
-IPC-STATE-GET	ipc-method	state.get	снимок профиля	core (daemon)	linux;windows	согласованный снимок: instance_id, seq, config_rev, catalog_rev, level, connection, активные jobs	internal/daemon	G01.state.get	IN_PROGRESS	TESTED	-
-IPC-EVENTS-SUBSCRIBE	ipc-method	events.subscribe	подписка на события	core (daemon)	linux;windows	канал событий; after_seq; RESYNC_REQUIRED при пропуске/чужом instance_id	internal/daemon	G01.events.subscribe	IN_PROGRESS	TESTED	-
-IPC-JOBS-LIST	ipc-method	jobs.list	список заданий	core (daemon)	linux;windows	фильтр limit/state; состояния из job_states	internal/daemon	G01.jobs.list	IN_PROGRESS	TESTED	-
-IPC-JOBS-GET	ipc-method	jobs.get	задание по ID	core (daemon)	linux;windows	статус и результат задания	internal/daemon	G01.jobs.get	IN_PROGRESS	TESTED	-
-IPC-JOBS-CANCEL	ipc-method	jobs.cancel	отмена задания	core (daemon)	linux;windows	BUSY/OPERATION_CONFLICT при гонках	internal/daemon	G01.jobs.cancel	IN_PROGRESS	TESTED	-
-IPC-OPERATIONS-GET	ipc-method	operations.get	результат операции	core (daemon)	linux;windows	последний подтверждённый результат; маскирование params	internal/daemon	G01.operations.get	IN_PROGRESS	TESTED	-
+IPC-CORE-HELLO	ipc-method	core.hello	рукопожатие клиента	core (daemon)	linux;windows	согласование api_versions/required/channel; API_INCOMPATIBLE при несовместимости	internal/daemon	G01.core.hello	DONE	TESTED	-
+IPC-CORE-HEALTH	ipc-method	core.health	готовность службы	core (daemon)	linux;windows	готовность хранилища и обработчиков без интернета	internal/daemon	G01.core.health	DONE	TESTED	-
+IPC-STATE-GET	ipc-method	state.get	снимок профиля	core (daemon)	linux;windows	согласованный снимок: instance_id, seq, config_rev, catalog_rev, level, connection, активные jobs	internal/daemon	G01.state.get	DONE	TESTED	-
+IPC-EVENTS-SUBSCRIBE	ipc-method	events.subscribe	подписка на события	core (daemon)	linux;windows	канал событий; after_seq; RESYNC_REQUIRED при пропуске/чужом instance_id	internal/daemon	G01.events.subscribe	DONE	TESTED	-
+IPC-JOBS-LIST	ipc-method	jobs.list	список заданий	core (daemon)	linux;windows	фильтр limit/state; состояния из job_states	internal/daemon	G01.jobs.list	DONE	TESTED	-
+IPC-JOBS-GET	ipc-method	jobs.get	задание по ID	core (daemon)	linux;windows	статус и результат задания	internal/daemon	G01.jobs.get	DONE	TESTED	-
+IPC-JOBS-CANCEL	ipc-method	jobs.cancel	отмена задания	core (daemon)	linux;windows	BUSY/OPERATION_CONFLICT при гонках	internal/daemon	G01.jobs.cancel	DONE	TESTED	-
+IPC-OPERATIONS-GET	ipc-method	operations.get	результат операции	core (daemon)	linux;windows	последний подтверждённый результат; маскирование params	internal/daemon	G01.operations.get	DONE	TESTED	-
 IPC-SETTINGS-GET	ipc-method	settings.get	чтение настроек	core (daemon)	linux;windows	выборка keys; маскирование secret	internal/daemon	G01.settings.get	DONE	TESTED	-
 IPC-SETTINGS-PATCH	ipc-method	settings.patch	точечное изменение настроек	core (daemon)	linux;windows	требует expected_config_rev; STALE_REVISION при гонке	internal/daemon	G01.settings.patch	DONE	TESTED	-
 IPC-PROFILES-LIST	ipc-method	profiles.list	список профилей	core (daemon)	linux;windows	профили маршрутов/настроек	internal/daemon	G01.profiles.list	DONE	TESTED	-

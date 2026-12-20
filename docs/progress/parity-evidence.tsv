@@ -1,12 +1,12 @@
 id	test	oses	result	note
-IPC-CORE-HELLO	TestDaemonEndToEnd;TestHandleHelloToken;TestDaemonTokenAuth	linux;windows	pass	согласование версий, возможности, токен
-IPC-CORE-HEALTH	TestDaemonEndToEnd	linux;windows	pass	готовность хранилища и worker
-IPC-STATE-GET	TestDaemonStorageComposition;TestResumeFromSnapshot;TestSDKLiveDaemon	linux;windows	pass	снимок, ревизия, курсор
-IPC-EVENTS-SUBSCRIBE	TestDaemonEventChannel;TestDaemonEventResync;TestJobEventsTwoClients;TestSlowReaderDisconnected	linux;windows	pass	канал, resync, два клиента, медленный читатель
-IPC-JOBS-LIST	TestDaemonEndToEnd;TestExecutionMapGap	linux;windows	pass	фильтрация и лимит
-IPC-JOBS-GET	TestChecksRunSeparateClientProcess;TestJobSurvivesClientClose	linux;windows	pass	чтение задания отдельным процессом
-IPC-JOBS-CANCEL	TestCancelOperationReplay;TestIncompleteCancellationDoesNotRepeat	linux;windows	pass	идемпотентность отмены, повтор после перезапуска
-IPC-OPERATIONS-GET	TestCancelOperationReplay;TestDaemonEndToEnd	linux;windows	pass	поиск по operation_id, unknown
+IPC-CORE-HELLO	TestDaemonEndToEnd;TestHandleHelloToken;TestDaemonTokenAuth	linux;windows	pass	согласование версий, возможности, токен; перепроверено на 2d2ea71
+IPC-CORE-HEALTH	TestDaemonEndToEnd	linux;windows	pass	готовность хранилища и worker; перепроверено на 2d2ea71
+IPC-STATE-GET	TestDaemonStorageComposition;TestResumeFromSnapshot;TestSDKLiveDaemon	linux;windows	pass	снимок, ревизия, курсор; перепроверено на 2d2ea71
+IPC-EVENTS-SUBSCRIBE	TestDaemonEventChannel;TestDaemonEventResync;TestJobEventsTwoClients;TestSlowReaderDisconnected	linux;windows	pass	канал, resync, два клиента, медленный читатель; перепроверено на 2d2ea71
+IPC-JOBS-LIST	TestDaemonEndToEnd;TestExecutionMapGap	linux;windows	pass	фильтрация и лимит; перепроверено на 2d2ea71
+IPC-JOBS-GET	TestChecksRunSeparateClientProcess;TestJobSurvivesClientClose	linux;windows	pass	чтение задания отдельным процессом; перепроверено на 2d2ea71
+IPC-JOBS-CANCEL	TestCancelOperationReplay;TestIncompleteCancellationDoesNotRepeat	linux;windows	pass	идемпотентность отмены, повтор после перезапуска; перепроверено на 2d2ea71
+IPC-OPERATIONS-GET	TestCancelOperationReplay;TestDaemonEndToEnd	linux;windows	pass	поиск по operation_id, unknown; перепроверено на 2d2ea71
 AGENT-JOBS-LIST	-	-	-	не начато: та же очередь, что jobs.list; отдельного теста нет
 FMT-VLESS	TestParsers_MatchFixtures	linux;windows	pass	золотые фикстуры
 FMT-VMESS	TestParsers_MatchFixtures	linux;windows	pass	золотые фикстуры
