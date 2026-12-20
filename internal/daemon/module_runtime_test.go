@@ -9,10 +9,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -55,6 +57,16 @@ type testSvcAdapter struct {
 	workDir     string          // задан PrepareLaunch (под rt.mu рантайма)
 	failProfile string          // профиль, запуск с которым падает (тест отката)
 	profileOK   map[string]bool // валидные профили (nil — все отклоняются)
+	secretPipe  bool            // PrepareLaunch объявляет SecretPipe="stdin"
+	controlSec  string          // контрольный секрет для теста отсутствия утечки
+}
+
+// EnsureSecret — SecretProvider: контрольный секрет (тест отсутствия утечки).
+func (a *testSvcAdapter) EnsureSecret(ctx context.Context) (string, error) {
+	if a.controlSec == "" {
+		return "", errors.New("тест: секрет не задан")
+	}
+	return a.controlSec, nil
 }
 
 func (a *testSvcAdapter) ID() string   { return testSvcID }
@@ -83,12 +95,16 @@ func (a *testSvcAdapter) PrepareLaunch(ctx context.Context, req service.LaunchRe
 		return nil, fmt.Errorf("тестовый отказ профиля %q", req.ProfileID)
 	}
 	a.workDir = req.WorkDir
-	return &service.LaunchPlan{
+	plan := &service.LaunchPlan{
 		Binary: os.Args[0],
 		Args:   []string{"-test.run=TestModuleHelperProcess", "--"},
 		Env:    []string{"GO_WANT_HELPER_PROCESS=1", "HELPER_MODE=" + a.mode},
 		Dir:    req.WorkDir,
-	}, nil
+	}
+	if a.secretPipe {
+		plan.SecretPipe = "stdin"
+	}
+	return plan, nil
 }
 
 func (a *testSvcAdapter) Readiness(ctx context.Context) service.Readiness {
@@ -408,5 +424,55 @@ func TestModuleProfilesSelectRollback(t *testing.T) {
 	st := s.moduleRT.state(testSvcID)
 	if st.observed != ModRTRunning {
 		t.Errorf("observed = %v (%s)", st.observed, st.reason)
+	}
+}
+
+func TestModuleSecretNotLeaked(t *testing.T) {
+	// P4.7: контрольный секрет не появляется в обычных ответах, событиях,
+	// диагностике и argv (передаётся только приватным каналом stdin).
+	s := newTestServer(t, "sleep")
+	ad, ok := s.moduleRT.Adapter(testSvcID).(*testSvcAdapter)
+	if !ok {
+		t.Fatal("адаптер не testSvcAdapter")
+	}
+	ad.secretPipe = true
+	ad.controlSec = "00112233445566778899aabbccddeeff"
+	ch, unsub := subscribeUpdateEvents(t, s)
+	defer unsub()
+	if _, perr := s.dispatch("modules.runtime.start", map[string]any{
+		"operation_id": "op-secret-1", "module_id": testSvcID,
+	}); perr != nil {
+		t.Fatal(perr)
+	}
+	// Статус — без секрета.
+	res, perr := s.dispatch("modules.runtime.status", map[string]any{"module_id": testSvcID})
+	if perr != nil {
+		t.Fatal(perr)
+	}
+	if strings.Contains(fmt.Sprint(res), ad.controlSec) {
+		t.Error("секрет в ответе runtime.status")
+	}
+	// События перехода — без секрета.
+	deadline := time.After(2 * time.Second)
+	for {
+		select {
+		case ev := <-ch:
+			if strings.Contains(fmt.Sprint(ev.data), ad.controlSec) {
+				t.Errorf("секрет в событии %s", ev.topic)
+			}
+		case <-deadline:
+			goto eventsDone
+		}
+	}
+eventsDone:
+	// Диагностика адаптера — только наличие секрета, не значение.
+	if d := ad.Diagnostics(context.Background()); strings.Contains(fmt.Sprint(d), ad.controlSec) {
+		t.Error("секрет в диагностике")
+	}
+	// Остановка.
+	if _, perr := s.dispatch("modules.runtime.stop", map[string]any{
+		"operation_id": "op-secret-stop", "module_id": testSvcID,
+	}); perr != nil {
+		t.Fatal(perr)
 	}
 }
