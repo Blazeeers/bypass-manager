@@ -192,7 +192,7 @@ func (s *Store) put(pkg, id string, replace bool, tx string, repair bool, check 
 		if err = os.MkdirAll(filepath.Dir(dst), 0700); err != nil {
 			return Entry{}, err
 		}
-		if err = copyFile(filepath.Join(pkg, rel), dst); err != nil {
+		if err = copyFile(filepath.Join(pkg, rel), dst, file.Size); err != nil {
 			return Entry{}, err
 		}
 		if err = syncDir(filepath.Dir(dst)); err != nil {

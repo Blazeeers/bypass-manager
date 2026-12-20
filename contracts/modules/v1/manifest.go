@@ -322,10 +322,10 @@ func validFiles(files []FileEntry) error {
 		if f.Size < 0 {
 			return fmt.Errorf("манифест: отрицательный размер %q", f.Path)
 		}
-		total += f.Size
-		if total > MaxTotalSize {
+		if f.Size > MaxTotalSize-total {
 			return fmt.Errorf("манифест: общий объём %d > предел %d", total, MaxTotalSize)
 		}
+		total += f.Size
 	}
 	return nil
 }

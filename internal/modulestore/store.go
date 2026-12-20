@@ -106,12 +106,17 @@ func validatePackage(pkgDir string) (mod.Manifest, error) {
 		if err != nil || !st.Mode().IsRegular() || st.Size() != f.Size {
 			return mod.Manifest{}, errors.New("invalid package size")
 		}
-		data, err := os.ReadFile(filepath.Join(pkgDir, filepath.FromSlash(f.Path)))
+		in, err := os.Open(name)
 		if err != nil {
-			return mod.Manifest{}, fmt.Errorf("файл пакета %q: %w", f.Path, err)
+			return mod.Manifest{}, err
 		}
-		sum := sha256.Sum256(data)
-		if hex.EncodeToString(sum[:]) != f.SHA256 {
+		h := sha256.New()
+		n, readErr := io.Copy(h, io.LimitReader(in, f.Size+1))
+		closeErr := in.Close()
+		if readErr != nil || closeErr != nil || n != f.Size {
+			return mod.Manifest{}, errors.New("package read or size mismatch")
+		}
+		if hex.EncodeToString(h.Sum(nil)) != f.SHA256 {
 			return mod.Manifest{}, fmt.Errorf("файл %q: digest не совпадает с манифестом", f.Path)
 		}
 	}
@@ -250,19 +255,19 @@ func idsIn(dir string) ([]string, error) {
 	return ids, nil
 }
 
-func copyFile(src, dst string) error {
+func copyFile(src, dst string, size int64) error {
 	in, err := os.Open(src)
 	if err != nil {
 		return err
 	}
 	defer in.Close()
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o700)
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o700)
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(out, in); err != nil {
+	if n, err := io.Copy(out, io.LimitReader(in, size+1)); err != nil || n != size {
 		out.Close()
-		return err
+		return errors.New("copy failed or module changed")
 	}
 	if err := out.Sync(); err != nil {
 		out.Close()
