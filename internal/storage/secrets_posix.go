@@ -43,6 +43,9 @@ func (s *FileSecretsStore) acquireLockContext(ctx context.Context, limit time.Du
 // (Lstat) до открытия; отдельная проверка не требуется.
 func checkReparsePoint(string) error { return nil }
 
+// enforceDirMode — права только владельца (0700) на каталоге секретов.
+func enforceDirMode(dir string) error { return os.Chmod(dir, secretsDirMode) }
+
 // checkDirOwnership — Linux: каталог должен принадлежать текущему
 // пользователю и не давать прав группе/остальным (0700).
 func checkDirOwnership(_ string, info os.FileInfo) error {

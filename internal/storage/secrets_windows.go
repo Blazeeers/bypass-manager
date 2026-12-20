@@ -88,6 +88,10 @@ func checkReparsePoint(path string) error {
 // Отдельная проверка владельца не выполняется (ACL пользователя и службы).
 func checkDirOwnership(_ string, _ os.FileInfo) error { return nil }
 
+// enforceDirMode — Windows: права наследуются ACL каталога профиля;
+// отдельной установки нет.
+func enforceDirMode(string) error { return nil }
+
 // checkFileOwnership — Windows: ACL наследуется от каталога пользователя.
 func checkFileOwnership(_ string, _ os.FileInfo) error { return nil }
 

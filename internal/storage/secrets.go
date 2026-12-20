@@ -108,6 +108,11 @@ func (s *FileSecretsStore) ensureDir() error {
 	if err := os.MkdirAll(s.dir, secretsDirMode); err != nil {
 		return fmt.Errorf("%w: каталог: %v", ErrSecretsInsecure, err)
 	}
+	// Принудительные права только владельца: MkdirAll не меняет права уже
+	// существующего каталога (например, t.TempDir), а umask сужает mode.
+	if err := enforceDirMode(s.dir); err != nil {
+		return fmt.Errorf("%w: права каталога: %v", ErrSecretsInsecure, err)
+	}
 	info, err := os.Lstat(s.dir)
 	if err != nil {
 		return fmt.Errorf("%w: каталог: %v", ErrSecretsInsecure, err)
