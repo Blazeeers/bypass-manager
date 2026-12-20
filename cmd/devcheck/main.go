@@ -252,12 +252,14 @@ func cmdArch(args []string, stdout io.Writer) (report, error) {
 // run разбирает аргументы и выполняет подкоманду; возвращает код выхода.
 func run(args []string, stdout io.Writer, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "devcheck: укажите подкоманду (arch | contracts | smoke | bench | recovery | parity | package | acceptance | inc)")
+		fmt.Fprintln(stderr, "devcheck: укажите подкоманду (arch | contracts | smoke | bench | recovery | parity | package | acceptance | inc | replay)")
 		return 2
 	}
 	name, rest := args[0], args[1:]
 	start := time.Now()
 	switch name {
+	case "replay":
+		return replayFile(rest, stdout, stderr)
 	case "arch", "parity":
 		var rep report
 		var err error

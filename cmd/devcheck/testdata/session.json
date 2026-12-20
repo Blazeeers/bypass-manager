@@ -1,0 +1,14 @@
+{
+ "rules":"session-v1","initial":"stopped","generation":0,
+ "steps":[
+  {"ms":0,"action":"start","state":"starting","generation":1,"journal":"pending"},
+  {"ms":1,"action":"worker_ready","observed":0,"state":"starting","generation":1},
+  {"ms":2,"action":"worker_ready","observed":1,"state":"running","generation":1,"journal":"completed"},
+  {"ms":3,"action":"stop","state":"stopping","generation":1,"branch":"proceed"},
+  {"ms":4,"action":"stop","state":"stopping","generation":1,"branch":"unknown"},
+  {"ms":5,"action":"recover","state":"recovery","generation":1},
+  {"ms":6,"action":"start","state":"starting","generation":2,"journal":"pending"},
+  {"ms":7,"action":"outcome_lost","state":"starting","generation":2,"journal":"pending"},
+  {"ms":8,"action":"panic","state":"stopped","generation":2}
+ ]
+}
