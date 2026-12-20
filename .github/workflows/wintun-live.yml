@@ -62,4 +62,5 @@ jobs:
           chmod 755 xray sing-box
           cd "$GITHUB_WORKSPACE"
           go test -v -count=1 -tags "integration components" -run '^TestExternalComponents$' ./tests/integration
+          bash tools/lab/linux-guard.sh
           go test -race -count=1 -tags integration -timeout 180s ./...

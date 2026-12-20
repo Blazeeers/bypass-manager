@@ -1,0 +1,64 @@
+package main
+
+import (
+	"errors"
+	"strings"
+	"testing"
+)
+
+const example = `{"nftables":[{"metainfo":{"json_schema_version":1}},
+{"table":{"family":"ip","name":"bm_guard_v1","handle":23}},
+{"chain":{"family":"ip","table":"bm_guard_v1","name":"outbound","type":"filter","hook":"output","prio":-150,"policy":"accept","handle":1}},
+{"rule":{"family":"ip","table":"bm_guard_v1","chain":"outbound","handle":2,"comment":"bypass-manager-guard-v1","expr":[{"match":{"op":"==","left":{"payload":{"protocol":"ip","field":"daddr"}},"right":"192.0.2.1"}},{"match":{"op":"!=","left":{"meta":{"key":"oifname"}},"right":"bypass-tun-bm"}},{"drop":null}]}}]}`
+
+func TestGuard(t *testing.T) {
+	var calls []string
+	g := guard{"192.0.2.1", func(input string, args ...string) ([]byte, error) {
+		calls = append(calls, strings.Join(args, " ")+input)
+		return []byte(example), nil
+	}}
+	if err := g.arm(); err != nil {
+		t.Fatal(err)
+	}
+	if len(calls) != 2 || !strings.Contains(calls[0], `ip daddr 192.0.2.1 oifname != "bypass-tun-bm" drop`) || !strings.Contains(calls[0], "create table") {
+		t.Fatal(calls)
+	}
+	if g.release(22) == nil || len(calls) != 3 {
+		t.Fatal("stale handle")
+	}
+	if err := g.release(23); err != nil || calls[len(calls)-1] != "delete table ip handle 23" {
+		t.Fatal(calls, err)
+	}
+}
+func TestGuardRefusesForeignRules(t *testing.T) {
+	for _, pair := range [][2]string{{"192.0.2.1", "192.0.2.2"}, {"drop", "accept"}, {"!=", "=="}, {"outbound", "other"}, {"bypass-tun-bm", "eth0"}, {"-150", "100"}, {"bypass-manager-guard-v1", "foreign"}, {"metainfo", "set"}} {
+		raw := strings.Replace(example, pair[0], pair[1], 1)
+		g := guard{"192.0.2.1", func(input string, args ...string) ([]byte, error) {
+			if args[0] != "-j" {
+				t.Fatal("unexpected mutation")
+			}
+			return []byte(raw), nil
+		}}
+		if !errors.Is(g.release(23), conflict) {
+			t.Fatal(pair)
+		}
+	}
+}
+func TestGuardScope(t *testing.T) {
+	for _, host := range []string{"0.0.0.0/0", "127.0.0.1", "192.168.1.1", "::1", "224.0.0.2", "192.0.2.1;flush ruleset", "example.org"} {
+		if validHost(host) {
+			t.Fatal(host)
+		}
+	}
+	for _, name := range []string{"", "host", "bypass-../test", "../bypass-a"} {
+		if validNS.MatchString(name) {
+			t.Fatal(name)
+		}
+	}
+	for _, dev := range []string{"eth0", device} {
+		err := checkRoute(func(_ string, _ ...string) ([]byte, error) { return []byte(`[{"dev":"` + dev + `"}]`), nil }, "192.0.2.1")
+		if (err == nil) != (dev == device) {
+			t.Fatal(dev)
+		}
+	}
+}
