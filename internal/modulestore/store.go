@@ -42,7 +42,8 @@ type Entry struct {
 
 // Store — реестр модулей в каталоге dir.
 type Store struct {
-	dir string
+	switchHook func(string) // crash-test barrier, nil in production
+	dir        string
 }
 
 func New(dir string) *Store {

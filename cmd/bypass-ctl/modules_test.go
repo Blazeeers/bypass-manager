@@ -32,7 +32,7 @@ func makeCLIPackage(t *testing.T, dir, id string) {
 	}
 	m := map[string]any{
 		"schema": 1, "id": id, "version": "1.0.0", "kind": "oneshot",
-		"os": "linux", "arch": "amd64", "host_api": map[string]int{"min": 1, "max": 1},
+		"os": runtime.GOOS, "arch": runtime.GOARCH, "host_api": map[string]int{"min": 1, "max": 1},
 		"module_api": 1, "entry": "bin/" + id, "provides": []string{id + ".feat"},
 		"files": []map[string]any{{"path": "bin/" + id, "sha256": hex.EncodeToString(sum[:]), "size": len(content)}},
 	}
@@ -188,7 +188,7 @@ func TestModulesCLITimeoutLinux(t *testing.T) {
 	sum := sha256.Sum256(script)
 	m := map[string]any{
 		"schema": 1, "id": "sleeper", "version": "1.0.0", "kind": "service",
-		"os": "linux", "arch": "amd64", "host_api": map[string]int{"min": 1, "max": 1},
+		"os": runtime.GOOS, "arch": runtime.GOARCH, "host_api": map[string]int{"min": 1, "max": 1},
 		"module_api": 1, "entry": "bin/sleeper", "provides": []string{"sleeper.feat"},
 		"files": []map[string]any{{"path": "bin/sleeper", "sha256": hex.EncodeToString(sum[:]), "size": len(script)}},
 	}

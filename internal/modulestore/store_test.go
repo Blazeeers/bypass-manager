@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	mod "github.com/Blazeeers/bypass-manager/contracts/modules/v1"
@@ -29,7 +30,7 @@ func makePackage(t *testing.T, dir, id string) {
 	}
 	m := mod.Manifest{
 		Schema: 1, ID: id, Version: "1.0.0", Kind: mod.KindOneshot,
-		OS: "linux", Arch: "amd64", HostAPI: mod.APIRange{Min: 1, Max: 1},
+		OS: runtime.GOOS, Arch: runtime.GOARCH, HostAPI: mod.APIRange{Min: 1, Max: 1},
 		ModuleAPI: 1, Entry: "bin/" + id,
 		Provides: []string{id + ".feat"},
 		Files:    []mod.FileEntry{{Path: "bin/" + id, SHA256: digest, Size: int64(len(content))}},

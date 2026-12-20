@@ -229,9 +229,15 @@ func (s *Store) put(pkg, id string, replace bool, tx string, repair bool, check 
 		if err = syncDir(root); err != nil {
 			return Entry{}, err
 		}
+		if s.switchHook != nil {
+			s.switchHook("before")
+		}
 		keep = true // publication may have succeeded even when directory sync fails
 		if err = publish(root, "state.json", p); err != nil {
 			return Entry{}, err
+		}
+		if s.switchHook != nil {
+			s.switchHook("after")
 		}
 	} else {
 		if err = publish(tmp, "state.json", p); err != nil {
