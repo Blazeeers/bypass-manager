@@ -345,8 +345,8 @@ AGENT-TGWS-X	-	linux;windows	external	строка приложения (tray/om
 AGENT-ZAPRET-X	-	linux;windows	external	строка приложения (tray/omarchy); ядерный контракт = ipc-method строки (36/36 DONE)
 BG-GUARD	TestVpnBackoff;TestGuardActivation;TestGuardIntervals;TestSupervisor_BackoffDelay	linux;windows	pass	эскалация с бэкоффами: domain/policy TestVpnBackoff + guard intervals + supervisor backoff
 BG-UPDATER-POLICY	TestSchedulerPolicyChangeDuringCheck;TestUpdaterPolicyPersistedAcrossRestartQR13	linux;windows	pass	политика автообновлений: смена во время проверки + персистентность после рестарта
-BG-ZAPRET2	-	linux;windows	external	оркестрация приложения (tray/omarchy); ядерные примитивы покрыты тестами своих пакетов
-BG-TGWS	-	linux;windows	external	оркестрация приложения (tray/omarchy); ядерные примитивы покрыты тестами своих пакетов
+BG-ZAPRET2	TestModuleRuntimeLifecycle;TestModuleProfilesSelectRollback;TestServiceModuleE2E;internal/service/zapret2	linux;windows	external	ядерная часть покрыта (адаптер, рантайм, IPC, откат профиля); оркестрация приложения (tray/omarchy) — external; перепроверено на Go-migration
+BG-TGWS	TestServiceModuleE2E;TestServiceModuleSignedApplyRollback;TestUpstreamPin;TestModuleSecretNotLeaked;internal/service/tgwsproxy	linux;windows	external	ядерная часть покрыта (адаптер, рантайм, IPC, пин upstream, отсутствие утечки секрета); оркестрация приложения (tray/omarchy) — external; перепроверено на Go-migration
 BG-HEALTH	-	linux;windows	external	оркестрация приложения (tray/omarchy); ядерные примитивы покрыты тестами своих пакетов
 SCEN-CONNECT	-	linux;windows	external	оркестрация приложения (tray/omarchy); ядерные примитивы покрыты тестами своих пакетов
 SCEN-DISCONNECT	-	linux;windows	external	оркестрация приложения (tray/omarchy); ядерные примитивы покрыты тестами своих пакетов
