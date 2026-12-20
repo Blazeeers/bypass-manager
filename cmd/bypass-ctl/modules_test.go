@@ -8,9 +8,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -200,6 +203,26 @@ func TestModulesCLITimeoutLinux(t *testing.T) {
 	var out, errb bytes.Buffer
 	if code := run([]string{"modules", "install", "-modules-dir", store, pkg}, &out, &errb); code != exitOK {
 		t.Fatalf("install code=%d stderr=%s", code, errb.String())
+	}
+	reader, writer := io.Pipe()
+	defer reader.Close()
+	result := make(chan int, 1)
+	go func() { result <- ownModule(store, "sleeper", "6s", writer); writer.Close() }()
+	var pid int
+	if _, err := fmt.Fscanln(reader, &pid); err != nil || pid <= 0 {
+		t.Fatal(err)
+	}
+	if code := stopOwned(store, "sleeper", &out, &errb); code != exitOK {
+		t.Fatal(code, errb.String())
+	}
+	if code := <-result; code != exitOK {
+		t.Fatal(code)
+	}
+	if err := os.WriteFile(filepath.Join(store, "sleeper.pid"), []byte(strconv.Itoa(pid)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if code := stopOwned(store, "sleeper", &out, &errb); code != exitRefused {
+		t.Fatal("unverified PID accepted")
 	}
 	start := time.Now()
 	out.Reset()

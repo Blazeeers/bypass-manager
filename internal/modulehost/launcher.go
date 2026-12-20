@@ -26,9 +26,10 @@ type Spec struct {
 
 // Process — запущенный процесс модуля.
 type Process struct {
-	cmd  *exec.Cmd
-	done chan struct{}
-	once sync.Once
+	cmd     *exec.Cmd
+	done    chan struct{}
+	once    sync.Once
+	waitErr error
 }
 
 // ErrModuleMissing — модуль отсутствует (graceful: не паника, основной демон
@@ -62,7 +63,7 @@ func Launch(ctx context.Context, spec Spec) (*Process, error) {
 	}
 	p := &Process{cmd: cmd, done: make(chan struct{})}
 	go func() {
-		_ = cmd.Wait()
+		p.waitErr = cmd.Wait()
 		p.once.Do(func() { close(p.done) })
 	}()
 	// Отмена во время spawn/сразу после: прерываем запущенный процесс.
@@ -103,6 +104,8 @@ func isolatedEnv(spec []string) []string {
 }
 
 // Done — канал завершения процесса (закрыть после Wait).
+func (p *Process) Wait() error { <-p.done; return p.waitErr }
+
 func (p *Process) Done() <-chan struct{} { return p.done }
 
 // PID — идентификатор процесса.
@@ -118,7 +121,7 @@ func (p *Process) Stop() error {
 	if p.cmd.Process == nil {
 		return nil
 	}
-	if err := p.terminate(); err != nil {
+	if err := p.terminate(); err != nil && !errors.Is(err, os.ErrProcessDone) {
 		return err
 	}
 	<-p.done

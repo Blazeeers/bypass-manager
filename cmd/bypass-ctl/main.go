@@ -13,7 +13,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strconv"
+
 	"strings"
 	"time"
 
@@ -195,6 +195,9 @@ const usageText = `bypass-ctl — клиент публичного API ядра
 `
 
 func main() {
+	if len(os.Args) == 5 && os.Args[1] == "module-owner" {
+		os.Exit(ownModule(os.Args[2], os.Args[3], os.Args[4], os.Stdout))
+	}
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
@@ -1665,22 +1668,19 @@ func runModules(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "bypass-ctl modules run: %v\n", err)
 			return exitRefused
 		}
+		if *bg {
+			return background(store.Dir(), id, *timeout, stdout, stderr)
+		}
+		entry, err = filepath.Abs(entry)
+		if err != nil {
+			return exitRefused
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		p, err := modulehost.Launch(ctx, modulehost.Spec{Binary: entry, Dir: filepath.Dir(entry)})
 		if err != nil {
 			fmt.Fprintf(stderr, "bypass-ctl modules run: %v\n", err)
 			return exitDaemonDown
-		}
-		if *bg {
-			// Фон: pid-файл в каталоге реестра; процесс переживает выход CLI.
-			pidFile := filepath.Join(store.Dir(), id+".pid")
-			if err := os.WriteFile(pidFile, []byte(strconv.Itoa(p.PID())), 0o600); err != nil {
-				fmt.Fprintf(stderr, "bypass-ctl modules run: pid-файл: %v\n", err)
-				return exitDaemonDown
-			}
-			fmt.Fprintf(stdout, "run %s: фон (PID %d)\n", id, p.PID())
-			return exitOK
 		}
 		// M05.1: предел времени жизни процесса — зависание не блокирует;
 		// по превышению предела процесс останавливается.
@@ -1697,6 +1697,10 @@ func runModules(args []string, stdout, stderr io.Writer) int {
 		} else {
 			<-p.Done()
 		}
+		if p.Wait() != nil {
+			fmt.Fprintln(stderr, "модуль завершился с ошибкой")
+			return exitRefused
+		}
 		fmt.Fprintf(stdout, "run %s: завершено\n", id)
 		return exitOK
 	case "cancel", "stop":
@@ -1705,26 +1709,7 @@ func runModules(args []string, stdout, stderr io.Writer) int {
 			return exitArgs
 		}
 		id := fs.Arg(0)
-		pidFile := filepath.Join(store.Dir(), id+".pid")
-		data, err := os.ReadFile(pidFile)
-		if err != nil {
-			fmt.Fprintf(stderr, "bypass-ctl modules %s: модуль %q не запущен в фоне\n", sub, id)
-			return exitRefused
-		}
-		pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
-		if err != nil || pid <= 0 {
-			_ = os.Remove(pidFile)
-			fmt.Fprintf(stderr, "bypass-ctl modules %s: некорректный pid-файл\n", sub)
-			return exitRefused
-		}
-		// Остановка фонового процесса. Ограничение: pid-файл доверенному
-		// процессу не проверяется (риск переиспользования pid) — для CLI.
-		if proc, err := os.FindProcess(pid); err == nil {
-			_ = proc.Kill()
-		}
-		_ = os.Remove(pidFile)
-		fmt.Fprintf(stdout, "%s %s: фоновый процесс %d остановлен\n", sub, id, pid)
-		return exitOK
+		return stopOwned(store.Dir(), id, stdout, stderr)
 	case "reinstall":
 		if fs.NArg() != 2 {
 			fmt.Fprintln(stderr, "bypass-ctl modules reinstall: нужны ID модуля и каталог пакета")
