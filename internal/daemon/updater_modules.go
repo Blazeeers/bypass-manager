@@ -10,7 +10,6 @@ package daemon
 
 import (
 	"github.com/Blazeeers/bypass-manager/internal/kernel/operations"
-	"github.com/Blazeeers/bypass-manager/internal/modulestore"
 	"github.com/Blazeeers/bypass-manager/internal/protocol"
 )
 
@@ -38,14 +37,9 @@ func (s *Server) handleUpdaterModulesApply(params map[string]any) (map[string]an
 	if err := s.journal.Append(entry); err != nil {
 		return nil, protocol.InternalError("фиксация намерения установки модуля")
 	}
-	e, err := s.moduleStore.Install(kitDir)
+	e, err := s.moduleStore.Put(kitDir, moduleID, false, "tx-"+opID)
 	if err != nil {
 		return s.failModuleOp(entry, "MODULE_INSTALL_FAILED", "установка модуля: "+err.Error())
-	}
-	if e.Manifest.ID != moduleID {
-		// Пакет не соответствует запрошенному модулю — убираем установку.
-		_ = s.moduleStore.Remove(e.Manifest.ID)
-		return s.failModuleOp(entry, "MODULE_ID_MISMATCH", "пакет "+e.Manifest.ID+" не соответствует "+moduleID)
 	}
 	result := map[string]any{
 		"operation_id": opID, "module_id": e.Manifest.ID, "version": e.Manifest.Version,
@@ -79,13 +73,7 @@ func (s *Server) handleUpdaterModulesRollback(params map[string]any) (map[string
 	if err := s.journal.Append(entry); err != nil {
 		return nil, protocol.InternalError("фиксация намерения отката модуля")
 	}
-	// Валидация пакета до удаления — битый пакет не запускает деструктивную
-	// операцию (иначе модуль остался бы удалённым без восстановления).
-	if err := modulestore.ValidatePackage(kitDir); err != nil {
-		return s.failModuleOp(entry, "MODULE_ROLLBACK_INVALID_PACKAGE", "битый пакет отката: "+err.Error())
-	}
-	_ = s.moduleStore.Remove(moduleID) // отсутствующий модуль — не ошибка отката
-	e, err := s.moduleStore.Install(kitDir)
+	e, err := s.moduleStore.Put(kitDir, moduleID, true, "tx-"+opID)
 	if err != nil {
 		return s.failModuleOp(entry, "MODULE_ROLLBACK_FAILED", "откат модуля: "+err.Error())
 	}

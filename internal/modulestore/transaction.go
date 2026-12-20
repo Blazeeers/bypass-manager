@@ -1,0 +1,245 @@
+package modulestore
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+
+	mod "github.com/Blazeeers/bypass-manager/contracts/modules/v1"
+	"github.com/Blazeeers/bypass-manager/internal/transport"
+)
+
+// state.json is the commit point. An empty slot refers to the original v1 layout.
+type pointer struct {
+	State          string `json:"state"`
+	Source         string `json:"source"`
+	Revision       int    `json:"revision"`
+	Slot           string `json:"slot,omitempty"`
+	Previous       string `json:"previous,omitempty"`
+	PreviousSource string `json:"previous_source,omitempty"`
+	Transaction    string `json:"transaction,omitempty"`
+}
+
+func (s *Store) lock() (func(), error) {
+	if err := os.MkdirAll(s.dir, 0700); err != nil {
+		return nil, err
+	}
+	l := transport.NewProfileLock(s.dir)
+	if err := l.Acquire(); err != nil {
+		return nil, err
+	}
+	return l.Release, nil
+}
+func (s *Store) readPointer(id string) (pointer, error) {
+	if !mod.ValidName(id) || !filepath.IsLocal(id) {
+		return pointer{}, errors.New("invalid module id")
+	}
+	var p pointer
+	if info, err := os.Lstat(s.moduleDir(id)); err != nil {
+		if os.IsNotExist(err) {
+			return p, ErrNotFound
+		}
+		return p, err
+	} else if !info.IsDir() {
+		return p, errors.New("invalid module directory")
+	}
+	raw, err := os.ReadFile(s.statePath(id))
+	if os.IsNotExist(err) {
+		return pointer{State: StateInstalled}, nil
+	}
+	if err != nil {
+		return p, err
+	}
+	if err = json.Unmarshal(raw, &p); err != nil {
+		return p, err
+	}
+	if p.State != StateDisabled && p.State != StateInstalled {
+		return p, errors.New("invalid module state")
+	}
+	for _, slot := range []string{p.Slot, p.Previous} {
+		if slot != "" && (!strings.HasPrefix(slot, ".release-") || filepath.Base(slot) != slot || !filepath.IsLocal(slot)) {
+			return p, errors.New("invalid release slot")
+		}
+	}
+	return p, nil
+}
+func syncDir(dir string) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	f, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return f.Sync()
+}
+func publish(dir, name string, v any) error {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(dir, name)
+	if st, err := os.Lstat(path); err == nil && (!st.Mode().IsRegular() || st.Mode().Perm()&0200 == 0) {
+		return os.ErrPermission
+	}
+	f, err := os.CreateTemp(dir, ".meta-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	_, err = f.Write(raw)
+	if err == nil {
+		err = f.Sync()
+	}
+	if e := f.Close(); err == nil {
+		err = e
+	}
+	if err != nil {
+		return err
+	}
+	if err = os.Rename(f.Name(), path); err != nil {
+		return err
+	}
+	return syncDir(dir)
+}
+
+// Put verifies the expected identity before creating or replacing a release.
+// Existing releases are never removed during staging or on failure.
+func (s *Store) Put(pkg, id string, replace bool, tx string) (Entry, error) {
+	m, err := validatePackage(pkg)
+	if err != nil {
+		return Entry{}, err
+	}
+	if id != "" && id != m.ID {
+		return Entry{}, errors.New("module id mismatch")
+	}
+	id = m.ID
+	unlock, err := s.lock()
+	if err != nil {
+		return Entry{}, err
+	}
+	defer unlock()
+	root := s.moduleDir(id)
+	p, err := s.readPointer(id)
+	exists := err == nil
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return Entry{}, err
+	}
+	if exists && !replace {
+		return Entry{}, fmt.Errorf("модуль %q уже установлен", id)
+	}
+	parent := s.dir
+	if exists {
+		if _, err = s.Get(id); err != nil {
+			return Entry{}, err
+		}
+		parent = root
+	} else {
+		p.State = StateInstalled
+	}
+	tmp, err := os.MkdirTemp(parent, ".release-")
+	if err != nil {
+		return Entry{}, err
+	}
+	keep := false
+	defer func() {
+		if !keep {
+			_ = os.RemoveAll(tmp)
+		}
+	}()
+	for _, file := range m.Files {
+		rel := filepath.FromSlash(file.Path)
+		dst := filepath.Join(tmp, rel)
+		if err = os.MkdirAll(filepath.Dir(dst), 0700); err != nil {
+			return Entry{}, err
+		}
+		if err = copyFile(filepath.Join(pkg, rel), dst); err != nil {
+			return Entry{}, err
+		}
+		if err = syncDir(filepath.Dir(dst)); err != nil {
+			return Entry{}, err
+		}
+	}
+	if err = publish(tmp, "manifest.json", m); err != nil {
+		return Entry{}, err
+	}
+	if _, err = validatePackage(tmp); err != nil {
+		return Entry{}, err
+	}
+	p.Revision++
+	if exists {
+		p.Previous, p.PreviousSource = p.Slot, p.Source
+		p.Slot = filepath.Base(tmp)
+	}
+	p.Transaction, p.Source = tx, pkg
+	if exists {
+		if err = syncDir(root); err != nil {
+			return Entry{}, err
+		}
+		keep = true // publication may have succeeded even when directory sync fails
+		if err = publish(root, "state.json", p); err != nil {
+			return Entry{}, err
+		}
+	} else {
+		if err = publish(tmp, "state.json", p); err != nil {
+			return Entry{}, err
+		}
+		if err = os.Rename(tmp, root); err != nil {
+			return Entry{}, err
+		}
+		keep = true
+		if err = syncDir(s.dir); err != nil {
+			return Entry{}, err
+		}
+	}
+	return s.Get(id)
+}
+
+func (s *Store) change(id, state string) error {
+	unlock, err := s.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	p, err := s.readPointer(id)
+	if err != nil {
+		return err
+	}
+	if _, err = s.Get(id); err != nil {
+		return err
+	}
+	p.Revision++
+	p.State = state
+	return publish(s.moduleDir(id), "state.json", p)
+}
+
+func (s *Store) RestorePrevious(id, tx string) (Entry, error) {
+	unlock, err := s.lock()
+	if err != nil {
+		return Entry{}, err
+	}
+	defer unlock()
+	p, err := s.readPointer(id)
+	if err != nil {
+		return Entry{}, err
+	}
+	if tx == "" || p.Transaction != tx || p.Slot == "" {
+		return Entry{}, errors.New("unknown module transaction")
+	}
+	m, err := validatePackage(filepath.Join(s.moduleDir(id), p.Previous))
+	if err != nil || m.ID != id {
+		return Entry{}, errors.New("previous release unavailable")
+	}
+	p.Slot, p.Source = p.Previous, p.PreviousSource
+	p.Transaction, p.Previous, p.PreviousSource = "", "", ""
+	p.Revision++
+	if err = publish(s.moduleDir(id), "state.json", p); err != nil {
+		return Entry{}, err
+	}
+	return s.Get(id)
+}

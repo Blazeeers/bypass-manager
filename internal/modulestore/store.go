@@ -9,13 +9,13 @@ package modulestore
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 
 	mod "github.com/Blazeeers/bypass-manager/contracts/modules/v1"
 )
@@ -64,46 +64,15 @@ func (s *Store) statePath(id string) string {
 // Проверяет манифест (contracts/modules/v1) и digest каждого файла; копирует
 // файлы в реестр. Повторная установка того же ID отклоняется (сначала Remove).
 func (s *Store) Install(pkgDir string) (Entry, error) {
-	m, err := validatePackage(pkgDir)
-	if err != nil {
-		return Entry{}, err
-	}
-	target := s.moduleDir(m.ID)
-	if _, err := os.Stat(target); err == nil {
-		return Entry{}, fmt.Errorf("модуль %q уже установлен (сначала remove)", m.ID)
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return Entry{}, err
-	}
-	// Копирование файлов пакета в реестр (только файлы из манифеста).
-	if err := os.MkdirAll(target, 0o700); err != nil {
-		return Entry{}, err
-	}
-	for _, f := range m.Files {
-		src := filepath.Join(pkgDir, filepath.FromSlash(f.Path))
-		dst := filepath.Join(target, filepath.FromSlash(f.Path))
-		if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
-			return Entry{}, err
-		}
-		if err := copyFile(src, dst); err != nil {
-			return Entry{}, err
-		}
-	}
-	// Манифест + состояние.
-	manifestBytes, err := json.Marshal(m)
-	if err != nil {
-		return Entry{}, err
-	}
-	if err := os.WriteFile(filepath.Join(target, "manifest.json"), manifestBytes, 0o600); err != nil {
-		return Entry{}, err
-	}
-	if err := s.setState(m.ID, StateInstalled, pkgDir, 1); err != nil {
-		return Entry{}, err
-	}
-	return Entry{Manifest: m, State: StateInstalled, Source: pkgDir, Revision: 1}, nil
+	return s.Put(pkgDir, "", false, "")
 }
 
 // validatePackage — чтение и проверка манифеста пакета + digest каждого файла.
 func validatePackage(pkgDir string) (mod.Manifest, error) {
+	info, err := os.Lstat(filepath.Join(pkgDir, "manifest.json"))
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 1<<20 {
+		return mod.Manifest{}, errors.New("invalid package manifest")
+	}
 	raw, err := os.ReadFile(filepath.Join(pkgDir, "manifest.json"))
 	if err != nil {
 		return mod.Manifest{}, fmt.Errorf("манифест пакета: %w", err)
@@ -112,7 +81,30 @@ func validatePackage(pkgDir string) (mod.Manifest, error) {
 	if err != nil {
 		return mod.Manifest{}, err
 	}
+	if !filepath.IsLocal(m.ID) {
+		return mod.Manifest{}, errors.New("invalid module id")
+	}
+	found := false
 	for _, f := range m.Files {
+		if f.Path == m.Entry {
+			found = true
+		}
+		rel := filepath.FromSlash(f.Path)
+		if !filepath.IsLocal(rel) || strings.HasPrefix(rel, ".") || strings.EqualFold(rel, "manifest.json") || strings.EqualFold(rel, "state.json") {
+			return mod.Manifest{}, errors.New("reserved package path")
+		}
+		name := pkgDir
+		for _, part := range strings.Split(f.Path, "/") {
+			name = filepath.Join(name, part)
+			st, err := os.Lstat(name)
+			if err != nil || st.Mode()&os.ModeSymlink != 0 {
+				return mod.Manifest{}, errors.New("invalid package file")
+			}
+		}
+		st, err := os.Stat(name)
+		if err != nil || !st.Mode().IsRegular() || st.Size() != f.Size {
+			return mod.Manifest{}, errors.New("invalid package size")
+		}
 		data, err := os.ReadFile(filepath.Join(pkgDir, filepath.FromSlash(f.Path)))
 		if err != nil {
 			return mod.Manifest{}, fmt.Errorf("файл пакета %q: %w", f.Path, err)
@@ -121,6 +113,9 @@ func validatePackage(pkgDir string) (mod.Manifest, error) {
 		if hex.EncodeToString(sum[:]) != f.SHA256 {
 			return mod.Manifest{}, fmt.Errorf("файл %q: digest не совпадает с манифестом", f.Path)
 		}
+	}
+	if !found {
+		return mod.Manifest{}, errors.New("entry missing from file list")
 	}
 	return m, nil
 }
@@ -135,6 +130,11 @@ func ValidatePackage(pkgDir string) error {
 
 // Remove — удалить модуль из реестра.
 func (s *Store) Remove(id string) error {
+	unlock, err := s.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	if _, err := s.Get(id); err != nil {
 		return err
 	}
@@ -143,25 +143,21 @@ func (s *Store) Remove(id string) error {
 
 // Enable — включить модуль (state → installed), увеличив ревизию.
 func (s *Store) Enable(id string) error {
-	e, err := s.Get(id)
-	if err != nil {
-		return err
-	}
-	return s.setState(id, StateInstalled, e.Source, e.Revision+1)
+	return s.change(id, StateInstalled)
 }
 
 // Disable — отключить модуль (state → disabled), увеличив ревизию.
 func (s *Store) Disable(id string) error {
-	e, err := s.Get(id)
-	if err != nil {
-		return err
-	}
-	return s.setState(id, StateDisabled, e.Source, e.Revision+1)
+	return s.change(id, StateDisabled)
 }
 
 // Get — запись реестра по ID.
 func (s *Store) Get(id string) (Entry, error) {
-	target := s.moduleDir(id)
+	p, err := s.readPointer(id)
+	if err != nil {
+		return Entry{}, err
+	}
+	target := filepath.Join(s.moduleDir(id), p.Slot)
 	raw, err := os.ReadFile(filepath.Join(target, "manifest.json"))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -169,15 +165,11 @@ func (s *Store) Get(id string) (Entry, error) {
 		}
 		return Entry{}, err
 	}
-	var m mod.Manifest
-	if err := json.Unmarshal(raw, &m); err != nil {
-		return Entry{}, fmt.Errorf("манифест %q: %w", id, err)
+	m, err := mod.Parse(raw)
+	if err != nil || m.ID != id {
+		return Entry{}, errors.New("invalid installed manifest")
 	}
-	state, source, revision, err := s.getState(id)
-	if err != nil {
-		return Entry{}, err
-	}
-	return Entry{Manifest: m, State: state, Source: source, Revision: revision}, nil
+	return Entry{Manifest: m, State: p.State, Source: p.Source, Revision: p.Revision}, nil
 }
 
 // List — записи реестра, отсортированные по ID.
@@ -208,41 +200,19 @@ func (s *Store) Runnable(id string) (string, error) {
 	if e.State != StateInstalled {
 		return "", fmt.Errorf("модуль %q отключён (включи сначала)", id)
 	}
-	return filepath.Join(s.moduleDir(id), filepath.FromSlash(e.Manifest.Entry)), nil
-}
-
-func (s *Store) getState(id string) (state, source string, revision int, err error) {
-	raw, err := os.ReadFile(s.statePath(id))
+	p, err := s.readPointer(id)
+	if err != nil || p.Revision != e.Revision || p.State != StateInstalled {
+		return "", errors.New("module changed")
+	}
+	dir := filepath.Join(s.moduleDir(id), p.Slot)
+	m, err := validatePackage(dir)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return StateInstalled, "", 0, nil // без state.json — установлен по умолчанию
-		}
-		return "", "", 0, err
+		return "", err
 	}
-	var st struct {
-		State    string `json:"state"`
-		Source   string `json:"source"`
-		Revision int    `json:"revision"`
+	if m.ID != id {
+		return "", errors.New("module id mismatch")
 	}
-	if err := json.Unmarshal(raw, &st); err != nil {
-		return "", "", 0, fmt.Errorf("state %q: %w", id, err)
-	}
-	if st.State != StateInstalled && st.State != StateDisabled {
-		return "", "", 0, fmt.Errorf("state %q: неизвестное состояние %q", id, st.State)
-	}
-	return st.State, st.Source, st.Revision, nil
-}
-
-func (s *Store) setState(id, state, source string, revision int) error {
-	raw, err := json.Marshal(struct {
-		State    string `json:"state"`
-		Source   string `json:"source"`
-		Revision int    `json:"revision"`
-	}{State: state, Source: source, Revision: revision})
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(s.statePath(id), raw, 0o600)
+	return filepath.Join(dir, filepath.FromSlash(m.Entry)), nil
 }
 
 func idsIn(dir string) ([]string, error) {
@@ -255,7 +225,7 @@ func idsIn(dir string) ([]string, error) {
 	}
 	var ids []string
 	for _, e := range ents {
-		if e.IsDir() {
+		if e.IsDir() && mod.ValidName(e.Name()) {
 			ids = append(ids, e.Name())
 		}
 	}
@@ -274,6 +244,10 @@ func copyFile(src, dst string) error {
 		return err
 	}
 	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		return err
+	}
+	if err := out.Sync(); err != nil {
 		out.Close()
 		return err
 	}

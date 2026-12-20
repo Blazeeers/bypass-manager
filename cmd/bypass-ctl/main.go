@@ -8,7 +8,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -1732,11 +1731,7 @@ func runModules(args []string, stdout, stderr io.Writer) int {
 			return exitArgs
 		}
 		id, pkg := fs.Arg(0), fs.Arg(1)
-		if err := store.Remove(id); err != nil && !errors.Is(err, modulestore.ErrNotFound) {
-			fmt.Fprintf(stderr, "bypass-ctl modules reinstall: %v\n", err)
-			return exitRefused
-		}
-		e, err := store.Install(pkg)
+		e, err := store.Put(pkg, id, true, "")
 		if err != nil {
 			fmt.Fprintf(stderr, "bypass-ctl modules reinstall: %v\n", err)
 			return exitRefused
