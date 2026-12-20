@@ -16,3 +16,6 @@ func systemProxyPort() daemon.SystemProxyPort { return nil }
 // elevatedOpExecutor для ОС без elevated-помощника: elevated-операции
 // недоступны (system.elevated → FEATURE_UNAVAILABLE).
 func elevatedOpExecutor() (daemon.ElevatedOpExecutor, func() error) { return nil, nil }
+
+// trayDirPort для ОС без Tray: импорт настроек недоступен → FEATURE_UNAVAILABLE.
+func trayDirPort() func() (string, error) { return nil }

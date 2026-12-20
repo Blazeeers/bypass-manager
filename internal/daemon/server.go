@@ -170,6 +170,9 @@ type Server struct {
 	dpi          DPIController
 	tgws         TgwsController
 	droute       DRouteController
+	// trayDirFn — шов каталога настроек Tray (P1.6.2): cmd связывает на
+	// Windows (%APPDATA%\bypass-tray); nil — импорт Tray недоступен.
+	trayDirFn func() (string, error)
 	// domainProbe — порт пробы доменов для аудита (P1.1.2); nil — по умолчанию.
 	domainProbe DomainProber
 	// networkDetector — порт определения сети (P1.2.2); nil — сеть неизвестна.
@@ -508,6 +511,10 @@ func (s *Server) handlerFor(name string) func(params map[string]any) (map[string
 		return s.handleDRouteInstall
 	case "droute.uninstall":
 		return s.handleDRouteUninstall
+	case "migration.tray.plan":
+		return s.handleMigrationTrayPlan
+	case "migration.tray.apply":
+		return s.handleMigrationTrayApply
 	case "health.get":
 		return s.handleHealthGet
 	case "health.run":
@@ -1507,6 +1514,9 @@ func runService(dataDir string, log *observability.Logger, updaterOnly bool, pro
 	}
 	if adapters.DRoute != nil {
 		server.SetDRouteController(adapters.DRoute)
+	}
+	if adapters.TrayDir != nil {
+		server.SetTrayDirFn(adapters.TrayDir)
 	}
 	if err := server.Start(); err != nil {
 		return fmt.Errorf("демон не запущен: %w", err)

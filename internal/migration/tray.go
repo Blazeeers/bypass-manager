@@ -87,7 +87,13 @@ func TrayConfig(raw map[string]any) (map[string]any, []string, error) {
 		if err != nil {
 			return nil, nil, fmt.Errorf("xray_routes: %w", err)
 		}
-		patch["xray_routes"] = normalised
+		// Канонический вид для settings.patch/состояния — map[string]any
+		// (NormaliseUserRoutes возвращает map[string]string).
+		asAny := make(map[string]any, len(normalised))
+		for domain, path := range normalised {
+			asAny[domain] = path
+		}
+		patch["xray_routes"] = asAny
 	}
 
 	sort.Strings(notes)

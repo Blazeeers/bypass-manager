@@ -75,3 +75,7 @@ func outcomeOf(out linux.SystemProxyResult) daemon.SystemProxyOutcome {
 // (адаптер DS3-03), а не через helper/UAC-канал (это Windows-механизм W2);
 // триггер system.elevated на Linux не подключён → FEATURE_UNAVAILABLE.
 func elevatedOpExecutor() (daemon.ElevatedOpExecutor, func() error) { return nil, nil }
+
+// trayDirPort для Linux: импорт настроек Tray не реализован (bypass-tray —
+// Windows-приложение) → daemon вернёт FEATURE_UNAVAILABLE.
+func trayDirPort() func() (string, error) { return nil }

@@ -12,6 +12,9 @@ type Adapters struct {
 	Tgws         TgwsController
 	DRoute       DRouteController
 	Network      NetworkDetector
+	// TrayDir — шов каталога настроек Tray (P1.6.2): cmd связывает на
+	// Windows (%APPDATA%\bypass-tray); nil — импорт Tray недоступен.
+	TrayDir func() (string, error)
 }
 
 // ---- порты механизмов (§3.5; реализации — P0.5/P1.2/P1.5) ----

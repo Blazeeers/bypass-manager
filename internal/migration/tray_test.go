@@ -33,11 +33,12 @@ func TestTrayConfigFull(t *testing.T) {
 		t.Errorf("patch[xray_port] = %v, хотим 12334", patch["xray_port"])
 	}
 	// xray_routes: extra→proxy, direct→direct, существующие маршруты сохранены.
-	routes, ok := patch["xray_routes"].(map[string]string)
+	// Канонический вид — map[string]any (совместим с settings.patch).
+	routes, ok := patch["xray_routes"].(map[string]any)
 	if !ok {
-		t.Fatalf("xray_routes не map[string]string: %T", patch["xray_routes"])
+		t.Fatalf("xray_routes не map[string]any: %T", patch["xray_routes"])
 	}
-	wantRoutes := map[string]string{
+	wantRoutes := map[string]any{
 		"extra.example.com":  "proxy",
 		"more.example.com":   "proxy",
 		"direct.example.com": "direct",

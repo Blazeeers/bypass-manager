@@ -703,6 +703,48 @@
       ],
       "masking": []
     },
+    "migration.tray.plan": {
+      "service": "core",
+      "family": "migration",
+      "min_api": 1,
+      "capability": "migration",
+      "op_type": "read",
+      "channels": [
+        "commands"
+      ],
+      "params": {},
+      "errors": [
+        "FEATURE_UNAVAILABLE"
+      ],
+      "masking": []
+    },
+    "migration.tray.apply": {
+      "service": "core",
+      "family": "migration",
+      "min_api": 1,
+      "capability": "migration",
+      "op_type": "mutate",
+      "channels": [
+        "commands"
+      ],
+      "params": {
+        "operation_id": {
+          "type": "string",
+          "required": true
+        },
+        "expected_config_rev": {
+          "type": "integer",
+          "required": true
+        }
+      },
+      "errors": [
+        "STALE_REVISION",
+        "OPERATION_CONFLICT",
+        "OUTCOME_UNKNOWN",
+        "FEATURE_UNAVAILABLE"
+      ],
+      "masking": []
+    },
     "routes.apply": {
       "service": "core",
       "family": "routes",

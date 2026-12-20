@@ -5,10 +5,12 @@ package main
 import (
 	"errors"
 	"os"
+	"strings"
 
 	"github.com/Blazeeers/bypass-manager/internal/daemon"
 	"github.com/Blazeeers/bypass-manager/internal/helper"
 	"github.com/Blazeeers/bypass-manager/internal/platform"
+	"github.com/Blazeeers/bypass-manager/internal/platform/paths"
 	"github.com/Blazeeers/bypass-manager/internal/platform/windows"
 )
 
@@ -111,4 +113,18 @@ func elevatedOpExecutor() (daemon.ElevatedOpExecutor, func() error) {
 		}
 		return nil
 	}, owner.ReleaseAll
+}
+
+// trayDirPort — шов каталога настроек Tray (P1.6.2): %APPDATA%\bypass-tray.
+// Путь резолвится в момент вызова (окружение не кэшируется при связывании).
+func trayDirPort() func() (string, error) {
+	return func() (string, error) {
+		environ := map[string]string{}
+		for _, kv := range os.Environ() {
+			if k, v, ok := strings.Cut(kv, "="); ok {
+				environ[k] = v
+			}
+		}
+		return paths.FromAppData("bypass-tray", environ).DataDir, nil
+	}
 }
