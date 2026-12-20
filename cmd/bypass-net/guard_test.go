@@ -62,3 +62,16 @@ func TestGuardScope(t *testing.T) {
 		}
 	}
 }
+
+func TestInterfaceStats(t *testing.T) {
+	raw := "lo: 987 0 0 0 0 0 0 0 6 0 0 0 0 0 0 0\n bypass-tun-bm: 101 0 0 0 0 0 0 0 250 0 0 0 0 0 0 0"
+	v, err := parseStats(strings.NewReader(raw))
+	if err != nil || v.RX != 101 || v.TX != 250 {
+		t.Fatal(v, err)
+	}
+	for _, bad := range []string{"", device + ": 2", strings.Replace(raw, "101", "bad", 1), strings.Replace(raw, device, "other", 1)} {
+		if _, err := parseStats(strings.NewReader(bad)); err == nil {
+			t.Fatal("unavailable counters reported as zero")
+		}
+	}
+}

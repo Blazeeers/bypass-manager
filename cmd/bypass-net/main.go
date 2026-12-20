@@ -25,7 +25,7 @@ func main() {
 	}
 }
 func run(args []string) error {
-	usage := errors.New("bypass-net arm|status|bridge|release -namespace bypass-NAME -host IPv4 [-port SOCKS_PORT] [-confirm-handle ID]")
+	usage := errors.New("bypass-net arm|status|stats|bridge|release -namespace bypass-NAME -host IPv4 [-port SOCKS_PORT] [-confirm-handle ID]")
 	if len(args) == 0 {
 		return usage
 	}
@@ -44,12 +44,23 @@ func run(args []string) error {
 		return err
 	}
 	g := guard{*host, binary("/usr/sbin/nft")}
+	if args[0] == "arm" || args[0] == "release" || args[0] == "bridge" {
+		ifaces, err := net.Interfaces()
+		if err != nil {
+			return err
+		}
+		for _, i := range ifaces {
+			if i.Name == device {
+				return errors.New("stop the existing bridge before changing protection")
+			}
+		}
+	}
 	switch args[0] {
 	case "arm":
 		if err := g.arm(); err != nil {
 			return err
 		}
-	case "status":
+	case "status", "stats":
 	case "release":
 		if *confirm <= 0 {
 			return usage
@@ -72,6 +83,13 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
+	if args[0] == "stats" {
+		stats, err := snapshot(g, h)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(stats)
+	}
 	return json.NewEncoder(os.Stdout).Encode(map[string]any{"state": "armed", "handle": h, "scope": "ipv4-host", "host": *host, "interface": device})
 }
 
@@ -84,15 +102,6 @@ func bridge(ctx context.Context, g guard, port int, ip command) error {
 	}
 	if _, err := os.Stat("/dev/net/tun"); err != nil {
 		return err
-	}
-	ifaces, err := net.Interfaces()
-	if err != nil {
-		return err
-	}
-	for _, i := range ifaces {
-		if i.Name == device {
-			return errors.New("interface already in use")
-		}
 	}
 	existing, err := ip("", "-4", "route", "show", "exact", g.host+"/32")
 	if err != nil || len(existing) != 0 {
@@ -145,7 +154,7 @@ func bridge(ctx context.Context, g guard, port int, ip command) error {
 			if index == 0 && (err != nil || iface.Flags&net.FlagUp == 0) {
 				continue
 			}
-			if err != nil || index != 0 && iface.Index != index {
+			if err != nil || iface.Flags&net.FlagUp == 0 || index != 0 && iface.Index != index {
 				return errors.New("interface changed")
 			}
 			if actual, err := g.inspect(); err != nil || actual != h {

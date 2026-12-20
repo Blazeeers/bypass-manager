@@ -84,6 +84,12 @@ with socketserver.ThreadingTCPServer(("127.0.0.1", 0), Socks) as socks:
                 conn.sendall(b"test")
                 if conn.recv(4, socket.MSG_WAITALL) != b"TEST":
                     raise RuntimeError("payload mismatch")
+            if subprocess.run(args("release", "-confirm-handle", str(status["handle"]))).returncode == 0:
+                raise RuntimeError("guard released under active tunnel")
+            stats = json.loads(subprocess.check_output(args("stats")))
+            if stats["rx_bytes"] <= 0 or stats["tx_bytes"] <= 0:
+                raise RuntimeError("no tunnel traffic recorded")
+            print("PASS active release refused, interface counters", stats)
         finally:
             if crash:
                 child.kill()
