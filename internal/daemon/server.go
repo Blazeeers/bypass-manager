@@ -1204,6 +1204,7 @@ func (s *Server) handleHealth() (map[string]any, *protocol.Error) {
 		"readiness":      readiness,
 		"session":        session,
 		"executor":       executorState,
+		"graph":          healthGraph(session, executorState),
 		"config_missing": missing,
 		"platform":       platformHealth(s.platformProbe),
 	}

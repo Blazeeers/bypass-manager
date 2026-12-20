@@ -80,3 +80,10 @@ func TestExecutorHealthStaleNotHttpPath(t *testing.T) {
 		t.Error("устаревший verified не должен подтверждать путь")
 	}
 }
+func TestExecutorHealthFuture(t *testing.T) {
+	ex := freshFakeExecutor{st: ExecutorStatus{Running: true, Path: "verified", PathMeasuredAt: time.Now().Add(time.Hour), ProbeCycles: 2, LastCycle: time.Second}}
+	h := executorHealth(ex, true)
+	if h["path"] != "unknown" || h["probe_cycles"] != 2 || h["last_cycle_ms"] != int64(1000) {
+		t.Fatal(h)
+	}
+}

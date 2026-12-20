@@ -22,7 +22,7 @@ const usageText = `bypass-manager — ядро на Go (сборка разра�
 Команды:
   version                     версия и сведения о сборке
   help                        эта справка
-  serve -data-dir <каталог> [-components <каталог>] [-managed-engines]   запустить демон (JSON-RPC API v1)
+  serve -data-dir <каталог> [-components <каталог>] [-managed-engines] [-no-path-monitor]   запустить демон (JSON-RPC API v1)
   worker                      внутренняя роль: дочерний процесс диагностики
                               (запускается демоном, не для ручного вызова)
   engine                      внутренняя роль: исполнитель сеанса
@@ -44,6 +44,7 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	components := fs.String("components", "", "каталог внешних движков и nodes.json")
+	noMonitor := fs.Bool("no-path-monitor", false, "отключить периодические пробы после запуска")
 	managed := fs.Bool("managed-engines", false, "только установленные модули движков")
 	dataDir := fs.String("data-dir", "", "каталог данных профиля (обязательно)")
 	if err := fs.Parse(args); err != nil {
@@ -61,6 +62,7 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 	// Windows; на других ОС nil → system.elevated возвращает FEATURE_UNAVAILABLE.
 	exec := newProcessExecutor()
 	exec.registry = filepath.Join(*dataDir, "modules")
+	exec.noMonitor = *noMonitor
 	exec.managed = *managed
 	if *components != "" {
 		dir, err := filepath.Abs(*components)

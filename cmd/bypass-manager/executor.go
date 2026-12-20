@@ -26,14 +26,16 @@ import (
 // ролью engine (путь — сам бинарник, не из запроса), подтверждает Ready
 // кадром с проверкой версии, останавливает ждя выхода процесса.
 type processExecutor struct {
-	components string
-	registry   string
-	managed    bool
-	external   *externalSession
-	mu         sync.Mutex
-	cmd        *exec.Cmd
-	done       chan struct{}
-	status     daemon.ExecutorStatus
+	components    string
+	registry      string
+	managed       bool
+	noMonitor     bool
+	cancelMonitor context.CancelFunc
+	external      *externalSession
+	mu            sync.Mutex
+	cmd           *exec.Cmd
+	done          chan struct{}
+	status        daemon.ExecutorStatus
 }
 
 func newProcessExecutor() *processExecutor {
@@ -61,7 +63,7 @@ func (e *processExecutor) Start(ctx context.Context, cand daemon.ExecutorCandida
 		return e.status, errors.New("исполнитель уже запущен")
 	}
 	if alias, ok := strings.CutPrefix(cand.UpstreamAddr, "external:"); ok {
-		ext, err := startExternal(ctx, e.components, e.registry, alias, cand.Generation, e.managed)
+		ext, err := startExternal(ctx, e.components, e.registry, alias, cand.Generation, e.managed, e.noMonitor)
 		if err != nil {
 			return daemon.ExecutorStatus{}, err
 		}
@@ -93,8 +95,11 @@ func (e *processExecutor) Start(ctx context.Context, cand daemon.ExecutorCandida
 	done := make(chan struct{})
 	e.cmd = cmd
 	e.done = done
+	monitorCtx, cancelMonitor := context.WithCancel(context.Background())
+	e.cancelMonitor = cancelMonitor
 	go func() {
 		err := cmd.Wait()
+		cancelMonitor()
 		// close(done) до блокировки за mutex: Start ждёт выхода процесса
 		// и не должен упираться в собственный захват.
 		close(done)
@@ -130,7 +135,9 @@ func (e *processExecutor) Start(ctx context.Context, cand daemon.ExecutorCandida
 		Running: true, Path: "verified", PathMeasuredAt: time.Now(), Generation: cand.Generation, ListenAddr: ready.Listen,
 		PID: cmd.Process.Pid,
 	}
-	go e.monitorPath(cmd, done, ready.Listen)
+	if !e.noMonitor {
+		go e.monitorPath(monitorCtx, cmd, done, ready.Listen)
+	}
 	return e.status, nil
 }
 
@@ -155,7 +162,7 @@ func probePath(ctx context.Context, addr string) error {
 	return nil
 }
 
-func (e *processExecutor) monitorPath(cmd *exec.Cmd, done <-chan struct{}, addr string) {
+func (e *processExecutor) monitorPath(parent context.Context, cmd *exec.Cmd, done <-chan struct{}, addr string) {
 	// Единая оценка пути (pathquality): внутреннему наблюдателю доступна одна
 	// локальная цель (адрес пересылки) — одиночный режим. Поток данных не
 	// ожидается — простой допустим.
@@ -175,7 +182,8 @@ func (e *processExecutor) monitorPath(cmd *exec.Cmd, done <-chan struct{}, addr 
 		case <-ticker.C:
 			// Контекст с предельным временем на проверку (M01): зависшая
 			// проба ограничена бюджетом наблюдателя.
-			ctx, cancel := context.WithTimeout(context.Background(), pathProbeBudget)
+			started := time.Now()
+			ctx, cancel := context.WithTimeout(parent, pathProbeBudget)
 			state := mon.tick(ctx, time.Now())
 			if suspect && state == "suspect" {
 				state = mon.recheck(ctx, time.Now())
@@ -187,6 +195,12 @@ func (e *processExecutor) monitorPath(cmd *exec.Cmd, done <-chan struct{}, addr 
 				e.mu.Unlock()
 				return
 			}
+			if parent.Err() != nil {
+				e.mu.Unlock()
+				return
+			}
+			e.status.ProbeCycles++
+			e.status.LastCycle = time.Since(started)
 			e.status.Path = state
 			e.status.PathMeasuredAt = time.Now()
 			e.status.Reason = ""
@@ -216,6 +230,9 @@ func (e *processExecutor) Stop(ctx context.Context) (daemon.ExecutorStatus, erro
 	}
 	cmd := e.cmd
 	done := e.done
+	if e.cancelMonitor != nil {
+		e.cancelMonitor()
+	}
 	e.mu.Unlock()
 	if cmd == nil {
 		e.mu.Lock()

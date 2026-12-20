@@ -36,6 +36,8 @@ type ExecutorCandidate struct {
 // PathMeasuredAt — время последнего измерения пути (снимок свежести, M01):
 // читатель health проверяет свежесть независимо от живости наблюдателя.
 type ExecutorStatus struct {
+	ProbeCycles    int
+	LastCycle      time.Duration
 	Engine         string
 	TUN            bool
 	Path           string // verified, unavailable or empty when no HTTP probe exists
@@ -284,7 +286,12 @@ func executorHealth(e SessionExecutor, sessionRunning bool) map[string]any {
 	// Устаревшее измерение не подтверждает путь: до нового результата путь
 	// unknown (не verified), если только отказ не подтверждён ранее.
 	measured := st.PathMeasuredAt
-	stale := measured.IsZero() || time.Since(measured) > pathFreshnessWindow
+	age := time.Since(measured)
+	stale := measured.IsZero() || age < 0 || age > pathFreshnessWindow
+	out["probe_cycles"] = st.ProbeCycles
+	if st.ProbeCycles > 0 {
+		out["last_cycle_ms"] = st.LastCycle.Milliseconds()
+	}
 	out["path_measured_at"] = ""
 	if !measured.IsZero() {
 		out["path_measured_at"] = measured.UTC().Format(time.RFC3339)
@@ -302,4 +309,18 @@ func executorHealth(e SessionExecutor, sessionRunning bool) map[string]any {
 		out["reason"] = st.Reason
 	}
 	return out
+}
+
+// Offline graph snapshot. IDs are local to the daemon instance and generation.
+func healthGraph(s, e map[string]any) map[string]any {
+	state := "inactive"
+	if e["ready"] == true {
+		state = "ready"
+	}
+	return map[string]any{"generation": s["generation"],
+		"nodes": []map[string]any{
+			{"id": "session", "state": s["state"]},
+			{"id": "executor", "state": state},
+			{"id": "http_path", "state": e["path"]}},
+		"edges": []map[string]string{{"from": "session", "to": "executor"}, {"from": "executor", "to": "http_path"}}}
 }

@@ -45,7 +45,7 @@ func (s *externalSession) health() daemon.ExecutorStatus {
 	return st
 }
 
-func startExternal(ctx context.Context, dir, registry, alias string, gen int64, managed bool) (*externalSession, error) {
+func startExternal(ctx context.Context, dir, registry, alias string, gen int64, managed, noMonitor bool) (*externalSession, error) {
 	node, err := component.Load(dir, alias)
 	if err != nil {
 		return nil, err
@@ -118,7 +118,7 @@ func startExternal(ctx context.Context, dir, registry, alias string, gen int64, 
 	s.state.Path = "verified"
 	s.state.PathMeasuredAt = time.Now()
 	s.watchCtx, s.watchCancel = context.WithCancel(context.Background())
-	go s.watch()
+	go s.watch(noMonitor)
 	return s, nil
 }
 
@@ -142,10 +142,14 @@ func (s *externalSession) waitPath(ctx context.Context, addr string) error {
 	}
 }
 
-func (s *externalSession) watch() {
+func (s *externalSession) watch(disabled bool) {
 	defer close(s.finished)
-	t := time.NewTicker(s.path.interval)
-	defer t.Stop()
+	var ticks <-chan time.Time
+	if !disabled {
+		t := time.NewTicker(s.path.interval)
+		ticks = t.C
+		defer t.Stop()
+	}
 	suspect := false
 	for {
 		select {
@@ -157,7 +161,8 @@ func (s *externalSession) watch() {
 			s.state = daemon.ExecutorStatus{Reason: "внешний процесс завершился", Path: "unavailable", Engine: s.node.Engine}
 			s.mu.Unlock()
 			return
-		case <-t.C:
+		case <-ticks:
+			started := time.Now()
 			// Контекст поколения с предельным временем на проверку (M01):
 			// зависшая проба ограничена бюджетом, Stop отменяет контекст.
 			ctx, cancel := context.WithTimeout(s.watchCtx, pathProbeBudget)
@@ -169,6 +174,12 @@ func (s *externalSession) watch() {
 			cancel()
 			suspect = state == "suspect"
 			s.mu.Lock()
+			if s.watchCtx.Err() != nil {
+				s.mu.Unlock()
+				continue
+			}
+			s.state.ProbeCycles++
+			s.state.LastCycle = time.Since(started)
 			s.state.Path = state
 			s.state.PathMeasuredAt = time.Now()
 			s.state.Reason = ""
