@@ -165,3 +165,26 @@ func TestPackUnknownKit(t *testing.T) {
 		t.Errorf("справка не перечисляет комплекты: %q", stderr.String())
 	}
 }
+func TestPackHeadlessSelection(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux kit")
+	}
+	src, out := t.TempDir(), t.TempDir()
+	for _, bin := range []string{"bypass-manager", "bypass-updater", "bypass-ctl", "bypass-import", "xray", "sing-box"} {
+		writeFake(t, src, bin)
+	}
+	var b bytes.Buffer
+	if run([]string{"-kit", "headless", "-engine", "sing-box", "-with-import", "-src", src, "-out", out}, &b, &b) != 0 {
+		t.Fatal(b.String())
+	}
+	data, err := os.ReadFile(filepath.Join(out, "manifest.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(data, []byte("xray")) || !bytes.Contains(data, []byte("sing-box")) || !bytes.Contains(data, []byte("bypass-import")) {
+		t.Fatal(string(data))
+	}
+	if run([]string{"-kit", "core-only", "-with-import"}, &b, &b) != 2 {
+		t.Fatal("minimal kit accepted extra program")
+	}
+}

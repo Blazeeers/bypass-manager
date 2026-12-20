@@ -69,6 +69,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	version := fs.String("version", "", "версия пакета (по умолчанию — версия сборки)")
 	buildID := fs.String("build-id", "", "идентификатор сборки (по умолчанию — версия сборки)")
 	kit := fs.String("kit", "", "комплект: "+joinNames(kitNames())+" (по умолчанию — все программы + wintun на Windows)")
+	engine := fs.String("engine", "", "headless: xray или sing-box")
+	importer := fs.Bool("with-import", false, "добавить bypass-import")
 	wintun := fs.String("wintun", "", "путь к wintun.dll (AMD64) для комплекта Windows; по умолчанию <src>/wintun.dll")
 	wintunLicense := fs.String("wintun-license", "third_party/wintun/LICENSE.txt", "путь к LICENSE.txt wintun (включается в комплект рядом с DLL)")
 	if err := fs.Parse(args); err != nil {
@@ -105,6 +107,20 @@ func run(args []string, stdout, stderr io.Writer) int {
 		wanted = runtime.GOOS == "windows"
 	}
 
+	if *engine != "" {
+		if *kit != "headless" || (*engine != "xray" && *engine != "sing-box") {
+			fmt.Fprintln(stderr, "-engine requires headless and xray or sing-box")
+			return 2
+		}
+		external = []string{*engine}
+	}
+	if *importer {
+		if *kit == "core-only" || *kit == "minimal-linux" {
+			fmt.Fprintln(stderr, "import excluded from minimal kits")
+			return 2
+		}
+		programs = append(append([]string(nil), programs...), "bypass-import")
+	}
 	suffix := ""
 	if runtime.GOOS == "windows" {
 		suffix = ".exe"
