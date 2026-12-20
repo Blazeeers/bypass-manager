@@ -1,7 +1,7 @@
 # PROGRESS — QWEN-BYPASS-PLAN
 
-- Текущий подшаг: P1.7 (pending)
-- Последний зелёный коммит: f0a83f0 — feat(migration): TrayConfig — маппинг config.json Tray в настройки ядра [P1.6.1]
+- Текущий подшаг: P2.1 (pending)
+- Последний зелёный коммит: c26f7a8 — feat(migration): migration.tray.plan/apply — импорт настроек Tray [P1.6.2]
 - База проверена: go build / go vet / go test ./... / go test ./internal/depguard — зелёные на 22200aa (Windows/amd64, go1.27.4)
 
 **P0 завершён; следующий — P1.1.** Ядро: хранит намерения (settings.patch), само строит конфиг Xray и пересобирает его, само ставит/снимает системный прокси, само меряет сервисы и само переводит YouTube/Discord на VPN при падении zapret (stream-fallback) с grace 45 с и откатом.
@@ -37,6 +37,7 @@
 - [x] P1.5.2 Droute: настройки droute_enabled/droute_socks_port (дефолт 10819)/droute_game_enabled (валидация); порт DRouteController (Status/Install/Uninstall) + SetDRouteController/drouteController; методы droute.install/droute.uninstall (mutate, operation_id, журнал с result, FEATURE_UNAVAILABLE без адаптера); routing.state.services.droute.desired из droute_enabled; buildRoutingInput: DroutePort из droute_socks_port, GameViaProxy из droute_game_enabled; реестр 68 методов (59 core + 9 updater), capability "droute"; тесты: daemon droute_test (3). Перезапуск Discord — не автоматически (см. открытые вопросы)
 - [x] P1.6.1 migration.TrayConfig: чистая функция `TrayConfig(raw) → (patch, notes, err)` — маппинг config.json Tray в настройки ядра; ключи ядра через routing.IsSettingsKey + routing.ValidateKey; legacy `xray_extra_domains`/`xray_direct_domains` → `xray_routes` (proxy/direct) + слияние с существующим `xray_routes`, нормализация NormaliseUserRoutes (принимает map[string]any и map[string]string — идемпотентность); устаревшие `discord_switch_on_zapret`/`blocked_list_enabled` отброшены с заметкой; неизвестные и Tray-специфичные ключи без аналога в ядре (`zapret_dir`, `youtube_ws_mode`, `game_filter_mode`, `guard_minutes`, `zapret_bat`) — в notes, не в patch; заметки сортируются; фикстура `testdata/migrations/tray-routing-full.json` (синтетическая, без секретов) + тесты (полный конфиг, идемпотентность, невалидное значение, legacy-список не массив)
 - [x] P1.6.2 методы `migration.tray.plan`/`migration.tray.apply`: шов `Adapters.TrayDir func() (string, error)` (cmd связывает на Windows через `paths.FromAppData("bypass-tray")`, на Linux/other — nil → FEATURE_UNAVAILABLE; путь от клиента не принимается); `plan` (read) возвращает `{patch, notes, conflicts}` (conflicts — ключи patch, отличающиеся от текущих настроек, нормализованное сравнение); `apply` (mutate: operation_id + expected_config_rev) пишет через тот же путь settings.patch (идемпотентность по operation_id, журнал, рост rev); `state.json.zapret_user_off` → `zapret_user_off`; `route_overrides.json` — заметка (перенос в audit-слой отложен, P2); реестр 70 методов (61 core + 9 updater), capability "migration"; TrayConfig отдаёт xray_routes как map[string]any (совместимость с validPatch/NormaliseUserRoutes); тесты migration_tray_test (4: no-seam, plan+state, conflicts, apply+идемпотентность)
+- [x] P1.7.1 Linux-пробелы зафиксированы в PROGRESS.md (секция «Linux-паритет»): TUN-Linux (sing-box), zapret-Linux (nft/NFQUEUE), системный прокси для DE кроме GNOME, детект сети (nmcli/ip route), привилегии через sudo/polkit — всё через те же порты §3.5 (не блокирует)
 
 ## P0.1 — приёмка встройки Qwen (запись)
 
@@ -90,6 +91,18 @@
 - P1.4.3: `tun_dns` дефолт «198.18.0.1» (пример плана); ключ пока не потребляется `FullBridgeConfig` (в конфиге P1.4.1 нет DNS-поля). `tun_bypass_subnets` дефолт — RFC1918 (10/8, 172.16/12, 192.168/16). IP сервера в exclude — best-effort через `node.Target()` (если IPv4); разбор сервера из outbound протокольно-зависим — не реализован. `ActTunStart/Stop` применяются через reconfigure (перезапуск исполнителя с `FullTunnel`), отдельного жизненного цикла TUN нет. Живой TUN не проверялся (нет VM/разрешения).
 - P1.5.1: адаптер TgwsController в cmd не подключён (Qwen — внешний компонент), `tgws_port` пока не потребляется адаптером; `tgws.restart` без адаптера → FEATURE_UNAVAILABLE (как `zapret.*`). «Xray off» в правиле none — `Services.VPN==false` (сеанс не running+verified); табличный тест P0.6.1 обновлён под это правило (xray-режим без VPN → telegram=none, 18 строк). `tgws.restart` пишет `result` в журнал (идемпотентный повтор как у `jobs.cancel`); `zapret.restart` этого не делает (повтор → OUTCOME_UNKNOWN) — расхождение сохранено как есть.
 - P1.5.2: адаптер DRouteController в cmd не подключён (Windows-only; реализация — отдельная работа), `droute.install/uninstall` без адаптера → FEATURE_UNAVAILABLE. Capability "droute" объявляется всегда (IsFeatureUnavailable статичен, как у zapret/tgws); на Linux адаптер nil → методы недоступны. `droute_socks_port` подключён в buildRoutingInput.DroutePort, `droute_game_enabled` → GameViaProxy (дефолты совпадают с прежними константами — голдены не меняются).
+
+## Linux-паритет (P1.7.1 — пометки, не блокирует)
+
+Отдельная дорожка (план §P1.7): адаптеры Linux подставляются в те же порты §3.5, код уже написан так, чтобы реализации подменялись. Пробелы (не реализовано в этой сессии):
+
+- **TUN-Linux** — на Windows TUN через elevated-мост (windivert); на Linux нужен sing-box (или иной TUN-стек). Порт `ActTunStart/Stop` и `FullTunnel` уже есть — нужна Linux-реализация моста.
+- **zapret-Linux** — на Windows стратегии `.bat`-каталог; на Linux — nft/NFQUEUE как root-служба, другие стратегии. Порт `DPIController` есть — нужна Linux-реализация (не `.bat`).
+- **Системный прокси для DE кроме GNOME** — Linux-минимум P0.4.2 пишет gsettings (GNOME-ветка); для других DE (KDE и др.) нужен свой бэкенд. Порт `SystemProxyPort` есть.
+- **Детект сети** — `nmcli`/`ip route` (Linux) против netsh/route (Windows); `NetworkDetector`-порт есть, `netinfo_linux.go` — базовая версия.
+- **Привилегированный помощник** — sudo/polkit-помощник вместо UAC (Windows `helper`/`DelegateElevatedOp`); `elevatedOpExecutor` на Linux возвращает nil → `system.elevated` → FEATURE_UNAVAILABLE.
+
+Всё — через те же порты §3.5; Linux-реализации не требуют изменения контрактов ядра.
 
 ## Открытые вопросы к пользователю
 
