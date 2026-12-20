@@ -83,6 +83,7 @@ func TestUsageDocumentsAllCommands(t *testing.T) {
 		"start", "stop", "restart", "panic", "resume", "elevated", "events",
 		"catalog", "transfer-analyze", "transfer-export", "transfer-import",
 		"transfer-restore", "updater-status", "updater-check", "updater-policy",
+		"routing", "health",
 	}
 	for _, cmd := range commands {
 		if !strings.Contains(usageText, "  "+cmd+" ") && !strings.Contains(usageText, "  "+cmd+"\n") {
@@ -104,6 +105,9 @@ func TestCommandsArgValidation(t *testing.T) {
 		{"job без job-id", []string{"job", "-data-dir", "x"}},
 		{"cancel без operation-id", []string{"cancel", "-data-dir", "x", "-job-id", "j"}},
 		{"operation без operation-id", []string{"operation", "-data-dir", "x"}},
+		{"routing без data-dir", []string{"routing"}},
+		{"health без data-dir", []string{"health"}},
+		{"health run без operation-id", []string{"health", "run", "-data-dir", "x"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

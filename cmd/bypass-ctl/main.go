@@ -46,6 +46,12 @@ const usageText = `bypass-ctl — клиент публичного API ядра
   doctor -data-dir <каталог>       read-only проверка готовности: core.health + state.get
     -timeout <предел>              по умолчанию 5s
   state -data-dir <каталог>        состояние профиля: state.get
+  routing -data-dir <каталог>      снимок маршрутизации: routing.state
+  health -data-dir <каталог>       отчёт проб: health.get
+    -items <k1,k2,...>             только перечисленные пункты
+  health run -data-dir <каталог>   запуск цикла проб: health.run
+    -operation-id <id>             ключ операции (обязательно)
+    -items <k1,k2,...>             пункты через запятую (необязательно)
   nodes -data-dir <каталог>        каталог узлов: connection.nodes
     -catalog-rev <n>               ожидаемая ревизия каталога (необязательно)
   events -data-dir <каталог>       поток событий (канал events)
@@ -264,6 +270,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runExplain(args[1:], stdout, stderr)
 	case "state":
 		return runState(args[1:], stdout, stderr)
+	case "routing":
+		return runRouting(args[1:], stdout, stderr)
+	case "health":
+		return runHealth(args[1:], stdout, stderr)
 	case "settings":
 		return runSettings(args[1:], stdout, stderr)
 	case "set":
@@ -1057,6 +1067,73 @@ func runState(args []string, stdout, stderr io.Writer) int {
 		return exitArgs
 	}
 	return callMethod(*dataDir, *timeout, "state.get", nil, stdout, stderr)
+}
+
+// runRouting — снимок маршрутизации: routing.state (P0.5.4).
+func runRouting(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("routing", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dataDir := fs.String("data-dir", "", "каталог данных профиля (обязательно)")
+	timeout := fs.Duration("timeout", 5*time.Second, "предел на чтение/запись")
+	if err := fs.Parse(args); err != nil {
+		return exitArgs
+	}
+	if *dataDir == "" {
+		fmt.Fprintln(stderr, "bypass-ctl routing: укажите -data-dir")
+		return exitArgs
+	}
+	return callMethod(*dataDir, *timeout, "routing.state", nil, stdout, stderr)
+}
+
+// runHealth — отчёт проб: health.get; `health run` — запуск цикла: health.run.
+func runHealth(args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == "run" {
+		fs := flag.NewFlagSet("health run", flag.ContinueOnError)
+		fs.SetOutput(stderr)
+		dataDir := fs.String("data-dir", "", "каталог данных профиля (обязательно)")
+		timeout := fs.Duration("timeout", 35*time.Second, "предел на чтение/запись")
+		opID := fs.String("operation-id", "", "ключ операции (обязательно)")
+		items := fs.String("items", "", "пункты через запятую (необязательно)")
+		if err := fs.Parse(args[1:]); err != nil {
+			return exitArgs
+		}
+		if *dataDir == "" || *opID == "" {
+			fmt.Fprintln(stderr, "bypass-ctl health run: укажите -data-dir и -operation-id")
+			return exitArgs
+		}
+		params := map[string]any{"operation_id": *opID}
+		if list := splitList(*items); len(list) > 0 {
+			params["items"] = list
+		}
+		return callMethod(*dataDir, *timeout, "health.run", params, stdout, stderr)
+	}
+	fs := flag.NewFlagSet("health", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dataDir := fs.String("data-dir", "", "каталог данных профиля (обязательно)")
+	timeout := fs.Duration("timeout", 5*time.Second, "предел на чтение/запись")
+	items := fs.String("items", "", "только перечисленные пункты через запятую")
+	if err := fs.Parse(args); err != nil {
+		return exitArgs
+	}
+	if *dataDir == "" {
+		fmt.Fprintln(stderr, "bypass-ctl health: укажите -data-dir")
+		return exitArgs
+	}
+	var params map[string]any
+	if list := splitList(*items); len(list) > 0 {
+		params = map[string]any{"items": list}
+	}
+	return callMethod(*dataDir, *timeout, "health.get", params, stdout, stderr)
+}
+
+func splitList(csv string) []any {
+	out := []any{}
+	for _, item := range strings.Split(csv, ",") {
+		if item = strings.TrimSpace(item); item != "" {
+			out = append(out, item)
+		}
+	}
+	return out
 }
 
 func runSettings(args []string, stdout, stderr io.Writer) int {

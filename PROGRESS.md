@@ -1,7 +1,7 @@
 # PROGRESS — QWEN-BYPASS-PLAN
 
-- Текущий подшаг: P0.5.4 (pending)
-- Последний зелёный коммит: e18c09d — feat(probe): пробы YouTube, Discord, DeepSeek, Telegram [P0.5.2]
+- Текущий подшаг: P0.6.1 (pending)
+- Последний зелёный коммит: ef5333d — feat(health): раннер проб, кэш, health.get/health.run [P0.5.3]
 - База проверена: go build / go vet / go test ./... / go test ./internal/depguard — зелёные на 22200aa (Windows/amd64, go1.27.4)
 
 ## Сделано (кратко, по подшагам)
@@ -19,6 +19,7 @@
 - [x] P0.5.1 internal/probe: Result/Config, Socks5Dialer (RFC1928, ATYP ipv4/domain, без авторизации), HTTPClient (Proxy=nil, env игнорируется), CheckVPN (≥131072 байт, 2 попытки; url-переменная для офлайн-теста), Run; тесты с мини-SOCKS5-сервером
 - [x] P0.5.2 internal/probe/sites.go: CheckYouTube (playability + Range-GET ≥64 КиБ), CheckDiscord (HTTP+TCP), CheckDeepSeek (напрямую→прокси), CheckTelegram; Run: дедлайн 60 с, Path по флагу; httptest-тесты (url/re regexp — швы для офлайна)
 - [x] P0.5.3 health: policy.Level (down/degraded/ok); daemon/health.go (health-хранилище, maybeHealthCycle из routingTick, runHealthCycle, health.get/health.run — класс очереди "health" лимит 1, реестр 57 методов); routing.state.services из адаптеров; тесты health_test.go (5) + TestLevel
+- [x] P0.5.4 bypass-ctl: подкоманды routing (routing.state) и health/health run (health.get/health.run, -items/-operation-id); usage + тесты аргументов
 
 ## P0.1 — приёмка встройки Qwen (запись)
 
