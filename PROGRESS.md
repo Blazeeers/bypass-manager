@@ -1,7 +1,7 @@
 # PROGRESS — QWEN-BYPASS-PLAN
 
 - Текущий подшаг: P1.4 (pending)
-- Последний зелёный коммит: eb977d0 — feat(zapret): перебор стратегий, trial, set_strategy/restart [P1.2.3]
+- Последний зелёный коммит: 46e6081 — feat(routing): heal, эскалация, тумблер zapret, сети; выравнивание failover [P1.3]
 - База проверена: go build / go vet / go test ./... / go test ./internal/depguard — зелёные на 22200aa (Windows/amd64, go1.27.4)
 
 **P0 завершён; следующий — P1.1.** Ядро: хранит намерения (settings.patch), само строит конфиг Xray и пересобирает его, само ставит/снимает системный прокси, само меряет сервисы и само переводит YouTube/Discord на VPN при падении zapret (stream-fallback) с grace 45 с и откатом.
