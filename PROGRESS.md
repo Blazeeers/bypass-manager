@@ -1,0 +1,54 @@
+# PROGRESS — QWEN-BYPASS-PLAN
+
+- Текущий подшаг: P0.2.1 (pending)
+- Последний зелёный коммит: 22200aa — docs(modules): импорт/миграция (P5.6), результаты батареи и интеграция origin
+- База проверена: go build / go vet / go test ./... / go test ./internal/depguard — зелёные на 22200aa (Windows/amd64, go1.27.4)
+
+## Сделано (кратко, по подшагам)
+
+- [x] P0.1.1 инвентаризация ветки/встройки, таблица совместимости (ниже), PROGRESS.md создан
+
+## P0.1 — приёмка встройки Qwen (запись)
+
+Ветка `Go-migration`, HEAD до начала: `22200aa` (15 коммитов поверх базы плана `d55b095`).
+Встройка есть: это работа предыдущей сессии (модули zapret2/tg-ws-proxy, коммиты 85d00b8…22200aa).
+
+### Таблица «есть у Qwen → наш порт/тип»
+
+| Что добавил Qwen (пакет/функция/метод) | Какой наш порт он реализует / чего не хватает |
+|---|---|
+| `internal/service` — Adapter, Detection, Profile, LaunchPlan, Readiness, SecretProvider | Основа для `DPIController`/`TgwsController`: Detect→Status, PrepareLaunch→Start, runtime stop→Stop. Чего не хватает: Strategies/SetStrategy/LaunchTrial (P1.2.3), сетевой детект (P1.2.2) |
+| `internal/service/zapret2` — Detect (external/managed), Profiles, ValidateProfile, PrepareLaunch, Readiness | Адаптер `DPIController` для zapret: Status из Detect+runtime, Start/Stop через `modules.runtime.*`. Стратегий нет — нужны `.bat`-каталог/адаптер (P1.2.3) |
+| `internal/service/tgwsproxy` — Detect, EnsureSecret, PortConflict, Readiness, ConnectionParams | Адаптер `TgwsController`: Status (порт 1443, MTProto), Start/Stop/Restart через `modules.runtime.*` |
+| `internal/daemon/module_runtime.go` — жизненный цикл (lease, поколение, death-watcher, reconcile) | Механизм Start/Stop/Restart сервисов; рестарт демона не плодит второй процесс и не усыновляет чужой (критерий 6) |
+| `internal/daemon/module_ipc.go` — `modules.runtime.*`, `modules.profiles.*`, `modules.settings.*`, `modules.credentials.get` | Готовый путь управления из оболочек; operation_id+журнал (критерий 4) |
+| `internal/modulehost` — Launch (stdin-канал секрета), GracefulStop | Исполнение сервисов вне Xray-контура (критерий 2: не «узел») |
+| `tools/module-tgws/run_proxy.py`, `cmd/pack-module`, рецепты сборки | Поставка пакетов; вне области трафикового ядра |
+
+### Критерии приёмки (P0.1)
+
+1. Реализация не в `internal/daemon` как бизнес-логика: адаптеры в `internal/service/*`, в daemon — только рантайм-оркестрация; `depguard` зелёный — **да**.
+2. zapret/tgws не проходят как «узел» через `component.Load`/`Node.Compile`/`SessionExecutor` (KindService, не движок) — **да**.
+3. Привилегии: только read-проверки (Windivert.sys, isAdmin через advapi32); произвольных команд нет — **да**.
+4. Мутации с `operation_id` и журналом операций — **да** (`moduleOpJournal`).
+5. Состояние видно через API (`modules.runtime.status`) — **да**.
+6. Рестарт демона не плодит второй winws и не гасит чужой (reconcile: lease-сверка, external→blocked) — **да**.
+7. Пути/конфиг не принимаются от клиента (только module_id/profile_id/типизированные настройки) — **да**.
+8. tgws — MTProto-порт 1443, не SOCKS-инбаунд — **да**.
+9. 44 старых метода и тесты зелёные; изменения аддитивны — **да** (реестр сейчас 54: 44 базы + 10 аддитивных модульных методов предыдущей сессии; контрактные тесты согласованы).
+10. Нет второго генератора Xray-конфига мимо `config.BuildConfig` — **да** (модули конфиг Xray не строят).
+
+Вывод: встройка пригодна как адаптерный слой для P1.2 (zapret) и P1.5 (tgws); порты `DPIController`/`TgwsController` оборачивают её в `cmd/bypass-manager`; стратегий zapret у встройки нет — P1.2.3 фиксирует это как «адаптер нужен».
+
+## Отклонения от плана
+
+- План говорит «44 существующих метода»; факт: реестр содержит 54 (44 базы d55b095 + 10 аддитивных `modules.*` из предыдущей сессии). Старые 44 не менялись; новые правила плана (аддитивность) соблюдаем.
+- План (§1.1) ожидает встройку «Qwen» — фактически это коммиты той же ветки от предыдущей сессии (22200aa). Считаем встройку присутствующей.
+
+## Открытые вопросы к пользователю
+
+- нет
+
+## Живые проверки, которые не выполнялись (и почему)
+
+- Живые проверки не выполнялись: пользователь явного разрешения не давал; по правилам плана — только временный профиль и только по явному разрешению. Все проверки — юнит/интеграционные с фейками.
