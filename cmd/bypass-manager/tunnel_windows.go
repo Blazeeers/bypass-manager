@@ -33,3 +33,28 @@ func openTunnel(target string, port int, routes []string) (func() error, error) 
 	}
 	return owner.ReleaseAll, nil
 }
+
+// openFullTunnel — полный туннель (P1.4.2): TUN ловит весь трафик кроме
+// exclude; финальный outbound — локальный SOCKS-прокси на port.
+func openFullTunnel(port int, exclude []string) (func() error, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	var id [6]byte
+	if _, err := rand.Read(id[:]); err != nil {
+		return nil, err
+	}
+	name := fmt.Sprintf("bypass-tun-%x", id)
+	var owner helper.TUNOwner
+	result, err := owner.Request(helper.Request{Type: helper.OpTUNCreate, Name: name, Port: port, Full: true, Exclude: exclude}, func() (*helper.ChannelServer, error) {
+		return windows.OpenChannel(exe, windows.ElevatedLauncher(exe))
+	})
+	if err != nil {
+		return nil, err
+	}
+	if !result.OK {
+		return nil, errors.New(result.Error)
+	}
+	return owner.ReleaseAll, nil
+}

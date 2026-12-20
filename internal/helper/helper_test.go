@@ -74,6 +74,44 @@ func TestExecuteRejectsUnknownAndForeign(t *testing.T) {
 	}
 }
 
+// fakeFullBackend — бэкенд с StartFullBridge (P1.4.2): запись вызова.
+type fakeFullBackend struct {
+	fakeBackend
+	fullName    string
+	fullPort    int
+	fullExclude []string
+}
+
+func (f *fakeFullBackend) StartFullBridge(name string, port int, exclude []string) error {
+	f.fullName, f.fullPort, f.fullExclude = name, port, exclude
+	return nil
+}
+
+// TestExecuteFullTunnel — tun_create с Full вызывает StartFullBridge
+// (не TUNCreate), передавая имя/порт/exclude.
+func TestExecuteFullTunnel(t *testing.T) {
+	b := &fakeFullBackend{}
+	res := Execute(b, Request{Type: OpTUNCreate, Name: "bypass-tun-full", Port: 1080, Full: true, Exclude: []string{"10.0.0.0/8"}})
+	if !res.OK {
+		t.Fatalf("full tun_create: %+v", res)
+	}
+	if b.fullName != "bypass-tun-full" || b.fullPort != 1080 || len(b.fullExclude) != 1 || b.fullExclude[0] != "10.0.0.0/8" {
+		t.Errorf("StartFullBridge: %v %d %v", b.fullName, b.fullPort, b.fullExclude)
+	}
+	if len(b.tunCreated) != 0 {
+		t.Errorf("TUNCreate не должен вызываться при full: %v", b.tunCreated)
+	}
+}
+
+// TestExecuteFullTunnelNoBridge — бэкенд без StartFullBridge — отказ.
+func TestExecuteFullTunnelNoBridge(t *testing.T) {
+	b := &fakeBackend{}
+	res := Execute(b, Request{Type: OpTUNCreate, Name: "x", Port: 1080, Full: true})
+	if res.OK || res.Error == "" {
+		t.Errorf("full без StartFullBridge: %+v", res)
+	}
+}
+
 func TestServeProtocol(t *testing.T) {
 	b := &fakeBackend{}
 	in := strings.NewReader(`{"type":"tun_create","name":"bypass-tun"}` + "\n" +

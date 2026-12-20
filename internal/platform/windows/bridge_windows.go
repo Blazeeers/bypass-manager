@@ -22,6 +22,23 @@ func (b helperBackend) StartBridge(name, target string, port int, routes []strin
 	if err != nil {
 		return err
 	}
+	return b.startBridgeChild(name, cfg)
+}
+
+// StartFullBridge — мост полного туннеля (P1.4.2): TUN ловит весь трафик
+// кроме exclude, финальный outbound — локальный SOCKS-прокси на port.
+func (b helperBackend) StartFullBridge(name string, port int, exclude []string) error {
+	cfg, err := component.FullBridgeConfig(component.FullTunnel{Name: name, ProxyPort: port, Exclude: exclude})
+	if err != nil {
+		return err
+	}
+	return b.startBridgeChild(name, cfg)
+}
+
+// startBridgeChild — общий запуск sing-box-моста: один мост на хэлпер,
+// интерфейс не должен существовать, TUN-адрес свободен; подтверждение —
+// появление интерфейса с TunnelIP.
+func (b helperBackend) startBridgeChild(name string, cfg any) error {
 	if b.bridge == nil || b.bridge.child != nil {
 		return errors.New("bridge unavailable")
 	}

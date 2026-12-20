@@ -34,14 +34,18 @@ type Backend interface {
 	ServiceControl(name, cmd string) error
 }
 
-// Request — запрос операции (кадр stdin хэлпера).
+// Request — запрос операции (кадр stdin хэлпера). Full/Exclude — полный
+// туннель (P1.4.2): TUN ловит весь трафик кроме Exclude, финальный
+// outbound — локальный SOCKS-прокси на Port.
 type Request struct {
-	Routes []string `json:"routes,omitempty"`
-	Target string   `json:"target,omitempty"`
-	Port   int      `json:"port,omitempty"`
-	Type   string   `json:"type"`
-	Name   string   `json:"name,omitempty"`
-	V      int      `json:"v,omitempty"`
+	Routes  []string `json:"routes,omitempty"`
+	Target  string   `json:"target,omitempty"`
+	Port    int      `json:"port,omitempty"`
+	Type    string   `json:"type"`
+	Name    string   `json:"name,omitempty"`
+	V       int      `json:"v,omitempty"`
+	Full    bool     `json:"full,omitempty"`
+	Exclude []string `json:"exclude,omitempty"`
 }
 
 // Result — результат операции (кадр stdout хэлпера).
@@ -61,7 +65,17 @@ func Execute(b Backend, req Request) Result {
 	case OpTUNCreate:
 		res.OK = true
 		var err error
-		if req.Target != "" || req.Port != 0 || len(req.Routes) > 0 {
+		if req.Full {
+			full, ok := b.(interface {
+				StartFullBridge(string, int, []string) error
+			})
+			if !ok {
+				res.OK = false
+				res.Error = "TUN bridge unavailable"
+				return res
+			}
+			err = full.StartFullBridge(req.Name, req.Port, req.Exclude)
+		} else if req.Target != "" || req.Port != 0 || len(req.Routes) > 0 {
 			bridge, ok := b.(interface {
 				StartBridge(string, string, int, []string) error
 			})
