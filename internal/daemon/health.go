@@ -146,7 +146,7 @@ func (s *Server) runHealthCycle(ctx context.Context, items []map[string]any) {
 		"fresh_until_ms": now.Add(healthCycleMinutes * time.Minute).UnixMilli(),
 		"verdict":        verdict,
 		"level":          level,
-		"trial":          false, // trial — P1.2
+		"trial":          s.trialActive(), // zapret.sweep (P1.2.3): вердикт не повышается
 		"items":          outItems,
 	}
 	raw, err := json.Marshal(report)

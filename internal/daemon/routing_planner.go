@@ -104,6 +104,7 @@ func (s *Server) buildKernelInput(st *storage.State) krouting.Input {
 		},
 		Services: s.servicesForPlan(),
 		Health:   s.healthEvidence(now),
+		Trial:    krouting.Trial{Active: s.trialActive(), UntilMS: s.trialUntil()},
 		Budgets: krouting.Budgets{
 			NowMS:              now,
 			GraceMS:            routingGraceMS,

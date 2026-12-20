@@ -173,8 +173,10 @@ type Server struct {
 	domainProbe DomainProber
 	// networkDetector — порт определения сети (P1.2.2); nil — сеть неизвестна.
 	networkDetector NetworkDetector
-	healthMu        sync.Mutex
-	healthRunning   bool
+	// streamProbe — пробы YouTube/Discord для zapret.sweep (P1.2.3).
+	streamProbe   StreamProbe
+	healthMu      sync.Mutex
+	healthRunning bool
 }
 
 // SetLogger устанавливает журнал событий (B04.1: зависимости передаются
@@ -350,7 +352,7 @@ func NewServer(dataDir string) (*Server, error) {
 		// история очереди. Префикс instance_id в job_id: нумерация после
 		// перезапуска не переиспользует идентификаторы прошлого
 		// экземпляра (Q4-D04).
-		jobsQueue: jobs.NewLimited(context.Background(), 32, map[string]int{"checks": 8, "health": 1, "routes": 1}, 1, 128, instanceID),
+		jobsQueue: jobs.NewLimited(context.Background(), 32, map[string]int{"checks": 8, "health": 1, "routes": 1, "zapret": 1}, 1, 128, instanceID),
 
 		instanceID: instanceID,
 		profileID:  "default",
@@ -491,6 +493,12 @@ func (s *Server) handlerFor(name string) func(params map[string]any) (map[string
 		return s.handleRoutesApply
 	case "networks.list":
 		return s.handleNetworksList
+	case "zapret.sweep":
+		return s.handleZapretSweep
+	case "zapret.set_strategy":
+		return s.handleZapretSetStrategy
+	case "zapret.restart":
+		return s.handleZapretRestart
 	case "health.get":
 		return s.handleHealthGet
 	case "health.run":

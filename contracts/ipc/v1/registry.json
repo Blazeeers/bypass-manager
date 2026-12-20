@@ -28,6 +28,7 @@
     "routing",
     "routes",
     "networks",
+    "zapret",
     "health",
     "update",
     "transfer",
@@ -546,6 +547,88 @@
       ],
       "params": {},
       "errors": [],
+      "masking": []
+    },
+    "zapret.sweep": {
+      "service": "core",
+      "family": "zapret",
+      "min_api": 1,
+      "capability": "zapret",
+      "op_type": "long",
+      "channels": [
+        "commands"
+      ],
+      "resources": [
+        "zapret"
+      ],
+      "params": {
+        "operation_id": {
+          "type": "string",
+          "required": true
+        },
+        "bats": {
+          "type": "array",
+          "required": false,
+          "items": "string"
+        }
+      },
+      "errors": [
+        "BUSY",
+        "OPERATION_CONFLICT",
+        "FEATURE_UNAVAILABLE"
+      ],
+      "masking": []
+    },
+    "zapret.set_strategy": {
+      "service": "core",
+      "family": "zapret",
+      "min_api": 1,
+      "capability": "zapret",
+      "op_type": "mutate",
+      "channels": [
+        "commands"
+      ],
+      "resources": [
+        "zapret"
+      ],
+      "params": {
+        "operation_id": {
+          "type": "string",
+          "required": true
+        },
+        "name": {
+          "type": "string",
+          "required": true
+        }
+      },
+      "errors": [
+        "OPERATION_CONFLICT",
+        "FEATURE_UNAVAILABLE"
+      ],
+      "masking": []
+    },
+    "zapret.restart": {
+      "service": "core",
+      "family": "zapret",
+      "min_api": 1,
+      "capability": "zapret",
+      "op_type": "mutate",
+      "channels": [
+        "commands"
+      ],
+      "resources": [
+        "zapret"
+      ],
+      "params": {
+        "operation_id": {
+          "type": "string",
+          "required": true
+        }
+      },
+      "errors": [
+        "OPERATION_CONFLICT",
+        "FEATURE_UNAVAILABLE"
+      ],
       "masking": []
     },
     "routes.apply": {
