@@ -140,7 +140,7 @@ TRAY-VPN-SAVE	gui-action	vpn_save	сохранение VPN	tray	windows	сохр
 TRAY-VPN-SERVERS	gui-action	vpn_servers	список серверов VPN	tray	windows	список серверов VPN	internal/kernel	J02	NOT_STARTED	NOT_TESTED	-
 TRAY-VPN-CLEAR	gui-action	vpn_clear	очистка VPN	tray	windows	очистка VPN	internal/kernel	J02	NOT_STARTED	NOT_TESTED	-
 TRAY-VPN-SUBSCRIPTION-REFRESH	gui-action	vpn_subscription_refresh	обновление подписки VPN	tray	windows	обновление подписки VPN	internal/kernel	J02	NOT_STARTED	NOT_TESTED	-
-EVT-JOB-FINISHED	event	job.finished	завершение задания: job_id, operation_id, status, config_rev, changed	core (daemon)	linux;windows	завершение задания: job_id, operation_id, status, config_rev, changed	internal/kernel/events	D07	DONE	TESTED	-
+EVT-JOB-FINISHED	event	job.finished	завершение задания: job_id, operation_id, status, config_rev, changed	core (daemon)	linux;windows	завершение задания: job_id, operation_id, status, config_rev, changed	internal/kernel	D07	DONE	TESTED	-
 EVT-UPDATE-COMMITTED	event	update.committed	фиксация обновления при изменении публичной ревизии	core (daemon)	linux;windows	фиксация обновления при изменении публичной ревизии	internal/kernel/events	D07	NOT_STARTED	NOT_TESTED	-
 EVT-UPDATE-RESUME_FAILED	event	update.resume_failed	отказ возобновления соединения после обновления	core (daemon)	linux;windows	отказ возобновления соединения после обновления	internal/kernel/events	D07	NOT_STARTED	NOT_TESTED	-
 EVT-UPDATE-ABORTED	event	update.aborted	откат транзакции обновления при изменении ревизии	core (daemon)	linux;windows	откат транзакции обновления при изменении ревизии	internal/kernel/events	D07	NOT_STARTED	NOT_TESTED	-
@@ -162,11 +162,11 @@ SYS-NET-SLEEP	system-component	omavpn-net-sleep	omavpn-net-sleep	apps	linux	ин
 SYS-PANEL-PLUGIN	system-component	PanelV4.qml + manifest.json	PanelV4.qml + manifest.json	apps	linux	инсталляционный артефакт; сценарий H	internal/platform	H02/H03	NOT_STARTED	NOT_TESTED	-
 SYS-TRAY-AUTOSTART	system-component	Автозапуск	Автозапуск	apps	windows	инсталляционный артефакт; сценарий H	internal/platform	H02/H03	NOT_STARTED	NOT_TESTED	-
 SYS-TRAY-SCHEDULED	system-component	Задача планировщика	Задача планировщика	apps	windows	инсталляционный артефакт; сценарий H	internal/platform	H02/H03	NOT_STARTED	NOT_TESTED	-
-BG-GUARD	background-scenario	guard	эскалация переключения серверов с бэкоффами	core+apps	linux;windows	эскалация переключения серверов с бэкоффами	internal/kernel	H02/H03	NOT_STARTED	NOT_TESTED	-
+BG-GUARD	background-scenario	guard	эскалация переключения серверов с бэкоффами	core+apps	linux;windows	эскалация переключения серверов с бэкоффами	internal/kernel	H02/H03	DONE	TESTED	-
 BG-HEALTH	background-scenario	healthprobe	фоновые health-пробы дашборда	core+apps	linux;windows	фоновые health-пробы дашборда	internal/kernel	H02/H03	NOT_STARTED	NOT_TESTED	-
 BG-ZAPRET2	background-scenario	zapret2	установка и управление zapret2 (linux)	core+apps	linux;windows	установка и управление zapret2 (linux)	internal/kernel	H02/H03	NOT_STARTED	NOT_TESTED	-
 BG-TGWS	background-scenario	tgwsproxy	tg-ws-proxy (linux)	core+apps	linux;windows	tg-ws-proxy (linux)	internal/kernel	H02/H03	NOT_STARTED	NOT_TESTED	-
-BG-UPDATER-POLICY	background-scenario	policy	политика автоматических обновлений	core+apps	linux;windows	политика автоматических обновлений	internal/kernel	H02/H03	NOT_STARTED	NOT_TESTED	-
+BG-UPDATER-POLICY	background-scenario	policy	политика автоматических обновлений	core+apps	linux;windows	политика автоматических обновлений	internal/kernel	H02/H03	DONE	TESTED	-
 SCEN-CONNECT	user-scenario	CONNECT	подключение: выбрать профиль/узел, включить VPN	apps	linux;windows	подключение: выбрать профиль/узел, включить VPN	-	K01	NOT_STARTED	NOT_TESTED	-
 SCEN-DISCONNECT	user-scenario	DISCONNECT	отключение VPN	apps	linux;windows	отключение VPN	-	K01	NOT_STARTED	NOT_TESTED	-
 SCEN-SUBSCRIPTION	user-scenario	SUBSCRIPTION	обновление подписки и перезапуск туннеля	apps	linux;windows	обновление подписки и перезапуск туннеля	-	K01	NOT_STARTED	NOT_TESTED	-
@@ -245,10 +245,10 @@ SET-OMARCHY-BLOCKED_LIST_ENABLED	setting	omarchy:blocked_list_enabled	ключ �
 SET-OMARCHY-ROUTING_MODE	setting	omarchy:routing_mode	ключ настроек omarchy	omarchy	linux	валидация normalize_settings; SETTINGS_SCHEMA=2; LEGACY_KEYS (refilter, refilter_enabled) мигрируют в blocked_list_enabled	internal/domain/model	E01	NOT_STARTED	NOT_TESTED	ключ omarchy_*; MTU 1280-8999
 SET-OMARCHY-SCENARIO_SNAPSHOT	setting	omarchy:scenario_snapshot	ключ настроек omarchy	omarchy	linux	валидация normalize_settings; SETTINGS_SCHEMA=2; LEGACY_KEYS (refilter, refilter_enabled) мигрируют в blocked_list_enabled	internal/domain/model	E01	NOT_STARTED	NOT_TESTED	ключ omarchy_*; MTU 1280-8999
 SET-OMARCHY-SCHEMA	setting	omarchy:schema	ключ настроек omarchy	omarchy	linux	валидация normalize_settings; SETTINGS_SCHEMA=2; LEGACY_KEYS (refilter, refilter_enabled) мигрируют в blocked_list_enabled	internal/domain/model	E01	NOT_STARTED	NOT_TESTED	ключ omarchy_*; MTU 1280-8999
-SET-DAEMON-SETTINGS	setting	настройки профиля (словарь ключей)	настройки профиля (словарь ключей)	core (daemon)	linux;windows	patch_settings: произвольные ключи; ревизия +1 на правку; запись на диск до публикации в памяти (D08); сравнение с учётом типа (D10)	internal/storage	D02	NOT_STARTED	NOT_TESTED	-
-SET-DAEMON-CONNECTION	setting	соединение: selected, mode, desired	соединение: selected, mode, desired	core (daemon)	linux;windows	select/set_desired повышают config_rev	internal/storage	D02	NOT_STARTED	NOT_TESTED	-
-SET-DAEMON-CONFIG-REV	setting	публичная ревизия конфигурации	публичная ревизия конфигурации	core (daemon)	linux;windows	монотонная; клиенты сверяют expected_config_rev (STALE_REVISION)	internal/storage	D02	NOT_STARTED	NOT_TESTED	-
-SET-DAEMON-CATALOG	setting	каталог узлов: nodes, catalog_rev	каталог узлов: nodes, catalog_rev	core (daemon)	linux;windows	replace_nodes повышает catalog_rev	internal/storage	D02	NOT_STARTED	NOT_TESTED	-
+SET-DAEMON-SETTINGS	setting	настройки профиля (словарь ключей)	настройки профиля (словарь ключей)	core (daemon)	linux;windows	patch_settings: произвольные ключи; ревизия +1 на правку; запись на диск до публикации в памяти (D08); сравнение с учётом типа (D10)	internal/storage	D02	DONE	TESTED	-
+SET-DAEMON-CONNECTION	setting	соединение: selected, mode, desired	соединение: selected, mode, desired	core (daemon)	linux;windows	select/set_desired повышают config_rev	internal/storage	D02	DONE	TESTED	-
+SET-DAEMON-CONFIG-REV	setting	публичная ревизия конфигурации	публичная ревизия конфигурации	core (daemon)	linux;windows	монотонная; клиенты сверяют expected_config_rev (STALE_REVISION)	internal/storage	D02	DONE	TESTED	-
+SET-DAEMON-CATALOG	setting	каталог узлов: nodes, catalog_rev	каталог узлов: nodes, catalog_rev	core (daemon)	linux;windows	replace_nodes повышает catalog_rev	internal/storage	D02	DONE	TESTED	-
 CLI-OMAVPNCTL-STATUS	cli-command	omavpnctl status	напечатать снапшот JSON	omarchy	linux	напечатать снапшот JSON	internal/kernel	J01	NOT_STARTED	NOT_TESTED	-
 CLI-OMAVPNCTL-WATCH	cli-command	omavpnctl watch	поток событий NDJSON	omarchy	linux	поток событий NDJSON	internal/kernel	J01	NOT_STARTED	NOT_TESTED	-
 CLI-OMAVPNCTL-ACTION	cli-command	omavpnctl action	вызвать метод API агента	omarchy	linux	вызвать метод API агента	internal/kernel	J01	NOT_STARTED	NOT_TESTED	-
