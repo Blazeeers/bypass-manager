@@ -2,7 +2,9 @@
 
 Ветка: Go-migration. Старт сессии: 10bdb20 (origin/Go-migration).
 План: два опциональных модуля (bypass-manager-qwen4-modules-d55b095.md).
-Контрольная точка d55b095 в локальной истории отсутствует — работа с актуальной вершиной.
+Контрольная точка d55b095 появилась в origin во время сессии — интегрирована
+merge-коммитом (совместимые изменения: appguard, session intents, WFP, recovery
+loop; конфликт modulelimits/limits.go разрешён: JSON-теги + семантика CPU origin).
 
 Формат строк: задача | исходное состояние | изменение | тест/артефакт | Linux | Windows | остаток.
 
@@ -61,7 +63,7 @@
 | Задача | Исходное состояние | Изменение | Тест/артефакт | Linux | Windows | Остаток |
 |---|---|---|---|---|---|---|
 | Сквозной сценарий IPC | нет | готово: установка/запуск/события/второй клиент/остановка/откат через живой RPC (ffb3784) | TestServiceModuleE2E | ok | ok | нет |
-| Полный прогон проверок | — | в работе | battery-логи .qwen-tmp-* | | | результат в итоговом отчёте |
+| Полный прогон проверок | — | готово (post-merge): vet pass, unit 64 пакета ok, integration ok, devcheck arch/contracts/parity/recovery/smoke/inc A/B/replay pass, finalrun current pass, strict 18 PASS + M16 NA (контрольный базис) | battery-логи .qwen-tmp-* | ok | ok | race недоступен (нет cgo/C-компилятора в среде) |
 
 ## P7 — документация и сдача
 
