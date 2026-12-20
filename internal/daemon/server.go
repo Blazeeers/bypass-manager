@@ -68,7 +68,16 @@ type Server struct {
 	// routingWake — пробуждение оркестратора маршрутизации после мутаций
 	// настроек (буфер 1; такт — routingLoop, P0.4.3).
 	routingWake chan struct{}
-	operationMu sync.Mutex
+	// routingRun — блокировка такта оркестратора (такты не перекрываются).
+	routingRun sync.Mutex
+	// sysproxy — порт системного прокси (P0.4.3): подключается cmd; nil —
+	// эффект не применяется. sysproxyBlock* — подавление повторов
+	// Foreign/Denied до изменения наблюдаемого состояния.
+	sysproxy           SystemProxyPort
+	sysproxyMu         sync.Mutex
+	sysproxyBlockObs   SystemProxyView
+	sysproxyBlockText  string
+	operationMu        sync.Mutex
 	// journalAppendFn — шов записи журнала операций (тесты двойного сбоя).
 	journalAppendFn func(map[string]any) error
 	token           string // токен локального сеанса (TCP-loopback)
@@ -675,6 +684,9 @@ func (s *Server) Start() error {
 	s.acceptDone = make(chan struct{})
 	if !s.updaterOnly && s.failoverEnabled && s.failover.permit != nil {
 		go s.recoveryLoop()
+	}
+	if !s.updaterOnly {
+		go s.routingLoop()
 	}
 	go s.acceptLoop(tr, lock)
 	return nil

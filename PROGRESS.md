@@ -1,7 +1,7 @@
 # PROGRESS — QWEN-BYPASS-PLAN
 
-- Текущий подшаг: P0.4.3 (pending)
-- Последний зелёный коммит: c15307d — feat(routing): bypass-лист системного прокси и слияние чужих записей [P0.4.1]
+- Текущий подшаг: P0.4.4 (pending)
+- Последний зелёный коммит: e155d9a — feat(platform): системный прокси с bypass-листом, refresh и владельцем [P0.4.2]
 - База проверена: go build / go vet / go test ./... / go test ./internal/depguard — зелёные на 22200aa (Windows/amd64, go1.27.4)
 
 ## Сделано (кратко, по подшагам)
@@ -14,6 +14,7 @@
 - [x] P0.3.2 ExecutorCandidate.Routing + engineConfig (cmd/bypass-manager/engine_config.go): внешний исполнитель стартует по BuildConfig(Input); routing==nil — старое поведение; живьём не проверено (нет xray-стенда)
 - [x] P0.4.1 internal/domain/routing/bypass.go: MergeBypass (чужие записи, дедуп, «<local>»), BypassEntries (локальные адреса + домены); табличные тесты
 - [x] P0.4.2 Windows: ProxyState.Bypass, ProxyGet/ProxySet (ProxyOverride), Backend.RefreshWinINet (InternetSetOptionW 39+37, ленивая DLL), windows/sysproxy.go (SystemProxy Read/Apply/Restore, владелец); Linux-минимум: linux/sysproxy.go + writeIgnoreHosts (gsettings). Тесты с фейковыми Backend.
+- [x] P0.4.3 daemon: sysproxy.go (SystemProxyView/Outcome/Port, SetSystemProxyPort), adapters.go (Adapters + порты §3.5), routing_loop.go (routingLoop/routingTick, эффект system_proxy, previous в routing-хранилище, подавление Foreign/Denied + reason в routing.state); Start() → go routingLoop(); тесты routing_loop_test.go (6)
 
 ## P0.1 — приёмка встройки Qwen (запись)
 

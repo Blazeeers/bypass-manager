@@ -29,16 +29,21 @@ func (s *Server) routingSnapshot(st *storage.State) map[string]any {
 	if normalizeSessionState(connStatus(st)) == SessionRunning {
 		vpnDesired = "up"
 	}
+	systemProxy := map[string]any{
+		"desired":  settings.SystemProxy,
+		"observed": "unknown",
+	}
+	// Причина подавления повторов (Foreign/Denied, P0.4.3) видна клиенту.
+	if reason := s.sysproxyBlockReasonText(); reason != "" {
+		systemProxy["reason"] = reason
+	}
 	return map[string]any{
 		"mode": settings.Mode,
 		"tun": map[string]any{
 			"desired":  false, // TUN до P1.4
 			"observed": "unavailable",
 		},
-		"system_proxy": map[string]any{
-			"desired":  settings.SystemProxy,
-			"observed": "unknown",
-		},
+		"system_proxy": systemProxy,
 		"services": map[string]any{
 			"vpn":    map[string]any{"desired": vpnDesired, "observed": "stopped"},
 			"zapret": map[string]any{"desired": "off", "observed": "unavailable"},
@@ -51,10 +56,10 @@ func (s *Server) routingSnapshot(st *storage.State) map[string]any {
 			"telegram": "unknown",
 		},
 		"overrides": map[string]any{
-			"user":        0,
-			"audit":       0,
-			"escalation":  0,
-			"zapret_off":  0,
+			"user":       0,
+			"audit":      0,
+			"escalation": 0,
+			"zapret_off": 0,
 		},
 		"automation": map[string]any{"state": "idle"},
 	}

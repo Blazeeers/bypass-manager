@@ -1,0 +1,85 @@
+package daemon
+
+import "context"
+
+// Adapters — набор ОС-адаптеров для ядра (P0.4.3, §3.5): передаётся из cmd
+// при запуске; пустые поля — соответствующий эффект не применяется.
+// Портируемые типы — без ОС-имён (реализации — cmd/платформа).
+type Adapters struct {
+	SystemProxy  SystemProxyPort
+	HealthProber HealthProber
+	DPI          DPIController
+	Tgws         TgwsController
+	DRoute       DRouteController
+}
+
+// ---- порты механизмов (§3.5; реализации — P0.5/P1.2/P1.5) ----
+
+// HealthEnv — окружение проб: адрес локального прокси и эффективные
+// флаги маршрутизации потоковых сервисов.
+type HealthEnv struct {
+	ProxyAddr        string
+	YouTubeViaProxy  bool
+	DiscordViaProxy  bool
+	TelegramViaProxy bool
+}
+
+// HealthProbeResult — результат одной пробы.
+type HealthProbeResult struct {
+	ID     string
+	Path   string
+	State  string
+	Detail string
+	MS     int
+	AtMS   int64
+}
+
+// HealthProber — пробы доступности (internal/probe, P0.5).
+type HealthProber interface {
+	Run(ctx context.Context, env HealthEnv, items []string) []HealthProbeResult
+}
+
+// DPIState — состояние DPI-обхода (zapret).
+type DPIState struct {
+	Observed string
+	Core     string
+	Strategy string
+	UserOff  bool
+}
+
+// DPIController — управление DPI-обходом (P1.2).
+type DPIController interface {
+	Status(ctx context.Context) DPIState
+	Start(ctx context.Context) error
+	Stop(ctx context.Context) error
+	Restart(ctx context.Context) error
+	Strategies(ctx context.Context) ([]string, error)
+	SetStrategy(ctx context.Context, name string) error
+	LaunchTrial(ctx context.Context, name string) (stop func(), err error)
+}
+
+// TgwsState — состояние tg-ws-proxy.
+type TgwsState struct {
+	Observed string
+	Endpoint string
+}
+
+// TgwsController — управление tg-ws-proxy (P1.5).
+type TgwsController interface {
+	Status(ctx context.Context) TgwsState
+	Start(ctx context.Context) error
+	Stop(ctx context.Context) error
+	Restart(ctx context.Context) error
+}
+
+// DRouteState — состояние droute.
+type DRouteState struct {
+	Observed string
+}
+
+// DRouteController — управление droute.
+type DRouteController interface {
+	Status(ctx context.Context) DRouteState
+	Install(ctx context.Context) error
+	Uninstall(ctx context.Context) error
+}
