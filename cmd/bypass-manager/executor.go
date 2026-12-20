@@ -27,6 +27,7 @@ import (
 // ролью engine (путь — сам бинарник, не из запроса), подтверждает Ready
 // кадром с проверкой версии, останавливает ждя выхода процесса.
 type processExecutor struct {
+	advisor       advice
 	components    string
 	registry      string
 	managed       bool
@@ -63,8 +64,9 @@ func (e *processExecutor) Start(ctx context.Context, cand daemon.ExecutorCandida
 	if e.cmd != nil {
 		return e.status, errors.New("исполнитель уже запущен")
 	}
+	sampleRef := daemon.ExecutorCandidate{NodeID: cand.NodeID, CatalogRevision: cand.CatalogRevision}
 	if alias, ok := strings.CutPrefix(cand.UpstreamAddr, "external:"); ok {
-		ext, err := startExternal(ctx, e.components, e.registry, alias, cand.Generation, e.managed, e.noMonitor)
+		ext, err := startExternal(ctx, e.components, e.registry, alias, cand.Generation, e.managed, e.noMonitor, func(state string, cost time.Duration) { e.advisor.observe(sampleRef, state, cost, time.Now()) })
 		if err != nil {
 			return daemon.ExecutorStatus{}, err
 		}
@@ -141,7 +143,7 @@ func (e *processExecutor) Start(ctx context.Context, cand daemon.ExecutorCandida
 		PID: cmd.Process.Pid,
 	}
 	if !e.noMonitor {
-		go e.monitorPath(monitorCtx, cmd, done, ready.Listen)
+		go e.monitorPath(monitorCtx, cmd, done, ready.Listen, sampleRef)
 	}
 	return e.status, nil
 }
@@ -167,7 +169,7 @@ func probePath(ctx context.Context, addr string) error {
 	return nil
 }
 
-func (e *processExecutor) monitorPath(parent context.Context, cmd *exec.Cmd, done <-chan struct{}, addr string) {
+func (e *processExecutor) monitorPath(parent context.Context, cmd *exec.Cmd, done <-chan struct{}, addr string, cand daemon.ExecutorCandidate) {
 	// Единая оценка пути (pathquality): внутреннему наблюдателю доступна одна
 	// локальная цель (адрес пересылки) — одиночный режим. Поток данных не
 	// ожидается — простой допустим.
@@ -206,6 +208,7 @@ func (e *processExecutor) monitorPath(parent context.Context, cmd *exec.Cmd, don
 			}
 			e.status.ProbeCycles++
 			e.status.LastCycle = time.Since(started)
+			e.advisor.observe(cand, state, e.status.LastCycle, time.Now())
 			e.status.Path = state
 			e.status.PathMeasuredAt = time.Now()
 			e.status.Reason = ""

@@ -45,7 +45,7 @@ func (s *externalSession) health() daemon.ExecutorStatus {
 	return st
 }
 
-func startExternal(ctx context.Context, dir, registry, alias string, gen int64, managed, noMonitor bool) (*externalSession, error) {
+func startExternal(ctx context.Context, dir, registry, alias string, gen int64, managed, noMonitor bool, observe func(string, time.Duration)) (*externalSession, error) {
 	node, err := component.Load(dir, alias)
 	if err != nil {
 		return nil, err
@@ -122,7 +122,7 @@ func startExternal(ctx context.Context, dir, registry, alias string, gen int64, 
 	s.state.Path = "verified"
 	s.state.PathMeasuredAt = time.Now()
 	s.watchCtx, s.watchCancel = context.WithCancel(context.Background())
-	go s.watch(noMonitor)
+	go s.watch(noMonitor, observe)
 	return s, nil
 }
 
@@ -146,7 +146,7 @@ func (s *externalSession) waitPath(ctx context.Context, addr string) error {
 	}
 }
 
-func (s *externalSession) watch(disabled bool) {
+func (s *externalSession) watch(disabled bool, observe func(string, time.Duration)) {
 	defer close(s.finished)
 	var ticks <-chan time.Time
 	if !disabled {
@@ -184,6 +184,7 @@ func (s *externalSession) watch(disabled bool) {
 			}
 			s.state.ProbeCycles++
 			s.state.LastCycle = time.Since(started)
+			observe(state, s.state.LastCycle)
 			s.state.Path = state
 			s.state.PathMeasuredAt = time.Now()
 			s.state.Reason = ""

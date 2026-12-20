@@ -158,7 +158,18 @@ func (s *Server) handleConnectionNodes(params map[string]any) (map[string]any, *
 		}
 		public = append(public, map[string]any{"id": obj["id"], "name": obj["name"]})
 	}
-	return map[string]any{"nodes": observability.MaskDTO(public), "catalog_rev": rev, "config_rev": st.Revision, "active_node": st.Data["active_node"]}, nil
+	result := map[string]any{"nodes": observability.MaskDTO(public), "catalog_rev": rev, "config_rev": st.Revision, "active_node": st.Data["active_node"]}
+	if advisor, ok := s.currentExecutor().(interface{ Recommendation(int) string }); ok {
+		if id := advisor.Recommendation(rev); id != "" {
+			for _, item := range public {
+				if item.(map[string]any)["id"] == id {
+					result["recommended_node"] = observability.MaskDTO(id)
+					break
+				}
+			}
+		}
+	}
+	return result, nil
 }
 
 // handleConnectionSelect — выбор узла (Q4-G04, DS2-03): проверяются три

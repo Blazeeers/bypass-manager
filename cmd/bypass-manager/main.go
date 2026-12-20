@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/Blazeeers/bypass-manager/internal/buildinfo"
 	"github.com/Blazeeers/bypass-manager/internal/daemon"
@@ -45,6 +46,7 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	components := fs.String("components", "", "каталог внешних движков и nodes.json")
 	noMonitor := fs.Bool("no-path-monitor", false, "отключить периодические пробы после запуска")
+	allow := fs.String("recommend-nodes", "", "разрешённые ID для пассивных рекомендаций через запятую")
 	managed := fs.Bool("managed-engines", false, "только установленные модули движков")
 	dataDir := fs.String("data-dir", "", "каталог данных профиля (обязательно)")
 	if err := fs.Parse(args); err != nil {
@@ -63,6 +65,19 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 	exec := newProcessExecutor()
 	exec.registry = filepath.Join(*dataDir, "modules")
 	exec.noMonitor = *noMonitor
+	if *allow != "" {
+		ids := strings.Split(*allow, ",")
+		if len(ids) > 500 || *noMonitor {
+			return 2
+		}
+		exec.advisor.allow = map[string]bool{}
+		for _, id := range ids {
+			if len(id) == 0 || len(id) > 256 {
+				return 2
+			}
+			exec.advisor.allow[id] = true
+		}
+	}
 	exec.managed = *managed
 	if *components != "" {
 		dir, err := filepath.Abs(*components)

@@ -24,11 +24,13 @@ import (
 // сеанса, адрес прослушивания, адрес узла, токен цепочки и путь маркера
 // владельца (QR08).
 type ExecutorCandidate struct {
-	Generation   int64
-	ListenAddr   string
-	UpstreamAddr string
-	Token        string
-	OwnedFile    string
+	NodeID          string
+	CatalogRevision int
+	Generation      int64
+	ListenAddr      string
+	UpstreamAddr    string
+	Token           string
+	OwnedFile       string
 }
 
 // ExecutorStatus — наблюдаемый статус исполнителя: запуск, поколение,
@@ -194,7 +196,8 @@ func (s *Server) confirmSessionExecutor(ctx context.Context) *protocol.Error {
 	}
 	runCtx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
-	est, serr := ex.Start(runCtx, ExecutorCandidate{
+	catalog, _ := st.Data["catalog"].(map[string]any)
+	est, serr := ex.Start(runCtx, ExecutorCandidate{NodeID: applied, CatalogRevision: intFromValue(catalog["rev"]),
 		Generation: int64(gen), ListenAddr: "127.0.0.1:0", UpstreamAddr: upstream, Token: token,
 		OwnedFile: s.ownedMarkerFile(),
 	})
