@@ -1,7 +1,7 @@
 # PROGRESS — QWEN-BYPASS-PLAN
 
-- Текущий подшаг: P0.5.1 (pending)
-- Последний зелёный коммит: 3d68f62 — feat(routing): такт оркестратора и эффект системного прокси [P0.4.3]
+- Текущий подшаг: P0.5.2 (pending)
+- Последний зелёный коммит: 57de555 — feat(routing): проводка системного прокси в cmd [P0.4.4]
 - База проверена: go build / go vet / go test ./... / go test ./internal/depguard — зелёные на 22200aa (Windows/amd64, go1.27.4)
 
 ## Сделано (кратко, по подшагам)
@@ -16,6 +16,7 @@
 - [x] P0.4.2 Windows: ProxyState.Bypass, ProxyGet/ProxySet (ProxyOverride), Backend.RefreshWinINet (InternetSetOptionW 39+37, ленивая DLL), windows/sysproxy.go (SystemProxy Read/Apply/Restore, владелец); Linux-минимум: linux/sysproxy.go + writeIgnoreHosts (gsettings). Тесты с фейковыми Backend.
 - [x] P0.4.3 daemon: sysproxy.go (SystemProxyView/Outcome/Port, SetSystemProxyPort), adapters.go (Adapters + порты §3.5), routing_loop.go (routingLoop/routingTick, эффект system_proxy, previous в routing-хранилище, подавление Foreign/Denied + reason в routing.state); Start() → go routingLoop(); тесты routing_loop_test.go (6)
 - [x] P0.4.4 проводка cmd: RunWithAdapters (runService + Adapters), systemProxyPort() в platform_probe_{windows,linux,other}.go (конвертация типов), main.go → RunWithAdapters; тест конвертации с фейковым Backend (windows-тег)
+- [x] P0.5.1 internal/probe: Result/Config, Socks5Dialer (RFC1928, ATYP ipv4/domain, без авторизации), HTTPClient (Proxy=nil, env игнорируется), CheckVPN (≥131072 байт, 2 попытки; url-переменная для офлайн-теста), Run; тесты с мини-SOCKS5-сервером
 
 ## P0.1 — приёмка встройки Qwen (запись)
 
