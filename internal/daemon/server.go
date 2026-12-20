@@ -19,6 +19,7 @@ import (
 	"github.com/Blazeeers/bypass-manager/internal/kernel"
 	"github.com/Blazeeers/bypass-manager/internal/kernel/jobs"
 	"github.com/Blazeeers/bypass-manager/internal/kernel/session"
+	"github.com/Blazeeers/bypass-manager/internal/kernel/stats"
 	"github.com/Blazeeers/bypass-manager/internal/modulestore"
 	"github.com/Blazeeers/bypass-manager/internal/observability"
 	"github.com/Blazeeers/bypass-manager/internal/protocol"
@@ -43,6 +44,11 @@ const journalRetention = 7 * 24 * time.Hour
 type Server struct {
 	guard       guardPort
 	guardSeries series
+	statsSource StatsSource
+	statsSeries *stats.Series
+	statsMu     sync.Mutex
+	statsSubs   int
+	statsDone   chan struct{}
 	dataDir     string
 	store       *storage.Store
 	journal     *storage.Journal
@@ -949,6 +955,10 @@ func (s *Server) serveEvents(conn transport.Connection, reader *protocol.Message
 		return
 	}
 	defer s.bus.Unsubscribe(sub)
+	// M12: жизненный цикл сборщика статистики — запуск после первой
+	// подписки, остановка после последней (один сборщик на источник).
+	s.statsSubscriberAdded()
+	defer s.statsSubscriberRemoved()
 	resp, _ := successResponse(id, map[string]any{
 		"instance_id": s.instanceID, "after_seq": afterSeq, "accepted": true,
 	})

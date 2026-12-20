@@ -56,7 +56,13 @@ func (s *series) record(r guardipc.Report) map[string]any {
 // операции щита не зависят от запуска TUN и исполнителя. Вызывается cmd до
 // Start. Пустой адаптер — щит недоступен (явный FEATURE_UNAVAILABLE, тихого
 // возврата к режиму только TUN нет).
-func (s *Server) SetGuardAdapter(g guardPort) { s.guard = g }
+func (s *Server) SetGuardAdapter(g guardPort) {
+	s.guard = g
+	// M12: щит — источник статистики интерфейса (когда включён).
+	if g != nil && g.GuardEnabled() {
+		s.SetStatsSource(&guardStatsSource{g: g})
+	}
+}
 
 func (s *Server) guardPort() guardPort {
 	// Отдельный порт щита (приоритет): щит не зависит от исполнителя/TUN.
