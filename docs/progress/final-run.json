@@ -1,12 +1,13 @@
 {
-  "run": "finish-40e3d27",
+  "run": "integration-after-10bdb20",
   "plan": "bypass-manager-qwen4-40e3d27.md",
   "base_sha": "40e3d27505e613fe82417eb093f3f29dece0da53",
   "branch": "Go-migration",
-  "code": "644c48f",
+  "code": "057f7a5",
   "environment": {
-    "host": "windows/amd64",
-    "go": "go1.27.4"
+    "host": "linux/amd64",
+    "go": "go1.27.5",
+    "ci": "Windows amd64, Linux amd64"
   },
   "milestones": [
     {
@@ -24,9 +25,9 @@
     },
     {
       "id": "M02",
-      "status": "PARTIAL",
-      "evidence": "40e3d27+644c48f: единый код решения возобновления session.DecideResume (демон resumeEligible вызывает модель); ADR-022 — карта слоёв и владелец сохраняемого состояния; DecideStart/DecideStop/DecidePanic/DecideRecover/DecideResume — один код для ручного контроля, восстановления и автоматики. Тест: TestDecideResume (таблица состояний)",
-      "remaining": "Полная миграция всех эффектов демона на намерения модели (ADR-022 сохраняет источник истины в демон-оболочке)"
+      "status": "PASS",
+      "evidence": "internal/kernel/session.Admit и DecideStart, internal/daemon/session_plan.go. Старт, перезапуск, восстановление и возврат после обновления используют единый исполнитель. TestRestartOrdersStopBeforeSpawn, TestRecoveryThroughRestart, TestDispatchStopRace, replay 9 шагов.",
+      "remaining": "-"
     },
     {
       "id": "M03",
@@ -44,9 +45,9 @@
     },
     {
       "id": "M05",
-      "status": "PARTIAL",
-      "evidence": "40e3d27+3690b27: internal/modulelimits — Windows Job Objects (память задания, предел процессов, kill-on-close без breakaway), Linux cgroups v2 (memory.max/cpu.max/pids.max, unified); платформа без поддержки — явный отказ/диагностика. modulehost.Spec.Limits. Тесты (Windows): TestModuleMemoryLimitWindows, TestModuleSpawnLimitWindows, TestModuleCleanupAfterParent, TestModuleCPUDiagnosticWindows, TestModuleLimitsInvalidRejected, TestModuleLimitsValidate",
-      "remaining": "Linux-тесты лимитов (cgroups v2) — за Linux CI; ставка CPU на Windows (JOBOBJECT_CPU_RATE_CONTROL) — явная диагностика «не применено», follow-up",
+      "status": "PASS",
+      "evidence": "3e7513a. cmd/bypass-ctl, modulehost, childproc и modulelimits. Лимиты переданы передним и фоновым запускам. Linux CLONE_INTO_CGROUP, Windows CREATE_SUSPENDED и Job Object CPU hard cap. TestModuleLimitsValidate, TestModuleCPUDiagnosticWindows.",
+      "remaining": "-",
       "excluded_tests": "Смерть владельца на отдельном стенде"
     },
     {
@@ -87,22 +88,21 @@
     {
       "id": "M11",
       "status": "PARTIAL",
-      "evidence": "40e3d27+b106e98: отдельный DI-порт щита (SetGuardAdapter) — операции щита не зависят от исполнителя сеанса и запуска TUN; щит без адаптера — явный FEATURE_UNAVAILABLE (тихого возврата к TUN-only нет). Тесты: TestGuardIndependentOfExecutor, TestGuardUnavailableExplicit. Компиляция политик SOCKS для двух движков зелёная (policy_test)",
-      "remaining": "Полный Kill Switch за пределами проверенной области guard; WFP callout (Windows) — платформозависимое принуждение, реальные ОС-тесты",
+      "evidence": "5f3706e. Linux проверяет namespace и прежний handle до и после старта. Windows WFP для приложения с локальным прокси. TestStrictExecutorRejectsNarrowGuard, TestAtomicPair, TestWFPLayout. Проверка структуры WFP и транзакций на модели не подтверждает реальную фильтрацию трафика.",
+      "remaining": "Ограниченные области namespace и выбранное приложение. Системная защита Windows для всего компьютера не реализована.",
       "excluded_tests": "Проверка маршрута и утечек на отдельной ВМ"
     },
     {
       "id": "M12",
-      "status": "PARTIAL",
-      "evidence": "40e3d27+0d35098: internal/kernel/stats — формализованные метрики (source/scope/generation/seq/time/duration/rx/tx/rate/valid), кольцевой буфер 60, проверка дельт; демон: StatsSource DI + один сборщик на источник (жизненный цикл по подписчикам), публикация stats.updated через шину (без опроса core.health); адаптер от щита. Тесты: stats TestSeries* (10), integration TestStatsStream* (3)",
-      "remaining": "Счётчики приложения/процесса (Scope=process) — источник интерфейса (linux_tun) общий; persistence истории",
-      "excluded_tests": "-"
+      "status": "PASS",
+      "evidence": "057f7a5. ResumeStats, CLI events -stats, независимая очередь и остановка после последнего клиента. Счётчики интерфейса и HTTP-тел встроенного процесса. TestStatsDoesNotPollLegacySubscribers, TestExecutorChainQR07, TestPrivateTraffic, TestGuardGenerationChange.",
+      "remaining": "-"
     },
     {
       "id": "M13",
-      "status": "PARTIAL",
-      "evidence": "40e3d27+644c48f: internal/kernel/failover — чистая модель политики восстановления (состояния, консервативные пороги 3/1/2/10мин/30с, бюджет не обнуляется рестартом, фильтр кандидатов профиль/движок/защита/закрепление, детерминированный tie-break); демон: диагностика в core.health (mode/reason/budget/next_allowed), активный исполнитель по умолчанию выключен (инъекция разрешения — только тест). Тесты: failover TestDecide*/TestApply* (10), daemon TestFailoverDiagnostics* (2)",
-      "remaining": "Активное переключение узлов — исполнитель выключен по умолчанию; persistence бюджета; replay-сценарии-end-to-end с исполнителем",
+      "status": "PASS",
+      "evidence": "5f3706e. recovery_loop.go, failover.Sample и хранилище бюджета. TestRecoveryThroughRestart исполняет restart и select с тестовым разрешением. Активация для конечных пользователей закрыта, M16 исключён.",
+      "remaining": "-",
       "excluded_tests": "Дополнительные сетевые испытания на стенде"
     },
     {
@@ -135,13 +135,12 @@
     },
     {
       "id": "M18",
-      "status": "PARTIAL",
-      "evidence": "40e3d27+8a8cdb5+1a15edb: события транзакций обновления update.committed/aborted/resume_failed (D07) — публикация после успешного сохранения, resume_intent при prepare, автоматическое возобновление после commit, update.resume_failed при реальной неудаче; FileSecretsStore (F02) — защищённый каталог секретов, межпроцессная блокировка (flock/LockFileEx), атомарная замена, повторяемая миграция, sensitive_refs. parity: EVT-UPDATE-* и FMT-SECRETS DONE (56 DONE). Тесты: TestUpdateEvents* (daemon), TestUpdate*/Resume*/ReconnectIPC (integration), TestSecrets* (storage/daemon), TestSecretsTwoProcesses (integration)",
-      "remaining": "Согласование внешних контрактов и решение о выпуске (RELEASE не выставляется автоматически)",
-      "excluded_tests": "-"
+      "status": "PASS",
+      "evidence": "Контроль множества исходных ID, исключений, статусов, наличия тестов P0–P8. TestScopeRejectsFailedJournalAndMissingTest и TestScopeRejectsReplacedObligation. API и границы режимов отражены в docs/api.md.",
+      "remaining": "-"
     }
   ],
   "decision": "HOLD",
   "previous": "final-run-2d2ea71.json",
-  "scope": "20.12.2026 · доступное оборудование владельца. Прогон finish-40e3d27 (база 40e3d27, код 644c48f). Исключённые испытания не возвращались; M16 — NA. Статус PASS относится только к оставшемуся объёму. RELEASE не выставляется автоматически."
+  "scope": "Приёмка реализации для заявленных областей. M16 исключён. Публичный выпуск и активация автоматических действий не разрешены. code указывает на проверенную базу последующего рефакторинга session_plan.go. Итоговый SHA см. в GitHub Actions."
 }

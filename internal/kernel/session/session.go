@@ -127,6 +127,7 @@ const (
 // Намерения эффектов: упорядоченный список; исполняются адаптерами
 // (диск, сеть, процессы) вне чистой модели.
 const (
+	IntentStopExecutor = "stop_executor"
 	IntentSaveIntent   = "save_intent"
 	IntentSpawnWorker  = "spawn_worker"
 	IntentConfirmReady = "confirm_ready"
@@ -169,9 +170,13 @@ func DecideStart(snap Snapshot, cmd StartCommand, now time.Time) Decision {
 		if snap.State == Starting || snap.State == Stopping || len(snap.ConfigMissing) > 0 {
 			return Decision{Response: protocol.KindBusy}
 		}
+		intents := []string{IntentSaveIntent}
+		if cmd.Kind == CmdRestart {
+			intents = append(intents, IntentStopExecutor)
+		}
+		intents = append(intents, IntentSpawnWorker, IntentConfirmReady, IntentSaveRunning, IntentJournalDone)
 		return Decision{
-			State:   Starting,
-			Intents: []string{IntentSaveIntent, IntentSpawnWorker, IntentConfirmReady, IntentSaveRunning, IntentJournalDone},
+			State: Starting, Intents: intents,
 			Journal: "pending",
 		}
 	case ObsWorkerReady:

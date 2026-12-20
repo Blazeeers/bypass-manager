@@ -132,3 +132,16 @@ func TestDecideStartPure(t *testing.T) {
 		t.Errorf("вход мутирован: %+v", snap)
 	}
 }
+
+func TestRestartOrdersStopBeforeSpawn(t *testing.T) {
+	got := DecideStart(Snapshot{State: Running}, StartCommand{Kind: CmdRestart}, decideNow)
+	want := []string{IntentSaveIntent, IntentStopExecutor, IntentSpawnWorker, IntentConfirmReady, IntentSaveRunning, IntentJournalDone}
+	if len(got.Intents) != len(want) {
+		t.Fatal(got.Intents)
+	}
+	for i, v := range want {
+		if got.Intents[i] != v {
+			t.Fatal(got.Intents)
+		}
+	}
+}

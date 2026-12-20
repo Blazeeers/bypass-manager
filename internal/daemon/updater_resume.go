@@ -84,41 +84,7 @@ func (s *Server) attemptSessionResume(txID string) (string, *protocol.Error) {
 	if len(missing) > 0 {
 		return id, missingConfigError(missing)
 	}
-	entry := map[string]any{"operation_id": id, "method": "connection.start", "digest": digest, "status": "pending"}
-	if err := s.appendJournal(entry); err != nil {
-		return id, protocol.InternalError("фиксация намерения возобновления")
-	}
-	before := s.workerGen.Load()
-	ctx, cleanup := s.beginSessionOp()
-	defer cleanup()
-	if s.sessionCancelled(ctx) {
-		// Принятая отмена (Stop/остановка демона) приоритетна: отказ —
-		// не сбой возобновления, событие update.resume_failed не нужно.
-		_ = s.failCancelledBeforeStart(entry, id, "итог возобновления требует сверки")
-		return id, nil
-	}
-	savedStart, err := s.saveSessionStart()
-	if err != nil {
-		return id, protocol.InternalError("запись возобновления")
-	}
-	s.sessionRecordGeneration(connGeneration(savedStart))
-	if perr := s.confirmSessionAttempt(ctx, entry, id, before, "итог возобновления требует сверки"); perr != nil {
-		return id, perr
-	}
-	if s.sessionFinalizeOrdered(ctx) {
-		return id, s.failSessionAttempt(ctx, entry, id, ReasonWorkerStartCancelled, "итог возобновления требует сверки")
-	}
-	saved, err := s.commitReady(connGeneration(savedStart))
-	if err != nil {
-		return id, protocol.NewError(protocol.KindOutcomeUnknown, "итог возобновления требует сверки")
-	}
-	entry["status"] = "completed"
-	entry["result"] = map[string]any{
-		"operation_id": id, "status": SessionRunning, "config_rev": saved.Revision,
-		"generation": connGeneration(saved), "observation": ObsSupervisorWorker,
-	}
-	if err := s.appendJournal(entry); err != nil {
-		return id, protocol.NewError(protocol.KindOutcomeUnknown, "итог возобновления требует сверки")
-	}
-	return id, nil
+	plan := session.DecideStart(session.Snapshot{State: normalizeSessionState(connStatus(st)), Generation: connGeneration(st), ConfigMissing: missing}, session.StartCommand{Kind: session.CmdStart}, s.nowFunc())
+	_, perr := s.executeSessionPlan(plan, id, digest, "connection.start", "возобновления", true)
+	return id, perr
 }
