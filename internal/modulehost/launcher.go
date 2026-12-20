@@ -9,13 +9,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/Blazeeers/bypass-manager/internal/childproc"
-	"github.com/Blazeeers/bypass-manager/internal/modulelimits"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"sync"
+
+	"github.com/Blazeeers/bypass-manager/internal/childproc"
+	"github.com/Blazeeers/bypass-manager/internal/modulelimits"
 )
 
 // ErrModuleLimitsUnsupported — платформа не поддерживает запрошенные
@@ -32,6 +34,10 @@ type Spec struct {
 	// ограничений (только kill-on-close). Платформа без поддержки —
 	// явный отказ ErrModuleLimitsUnsupported до запуска.
 	Limits modulelimits.Limits
+	// Secret — данные, передаваемые модулю приватным каналом stdin (P4:
+	// секрет tg-ws-proxy). Записываются в pipe и закрываются после старта;
+	// в argv, окружении и файлах не попадают. nil — stdin не создаётся.
+	Secret []byte
 }
 
 // Process — запущенный процесс модуля.
@@ -72,6 +78,16 @@ func Launch(ctx context.Context, spec Spec) (*Process, error) {
 	cmd := exec.Command(path, spec.Args...)
 	cmd.Dir = spec.Dir
 	cmd.Env = isolatedEnv(spec.Env)
+	// Приватный канал секрета (P4): pipe stdin создаётся до старта, секрет
+	// записывается и закрывается после успешного старта. При ошибке старта
+	// pipe закрывается; в argv/окружении/файлах секрет не появляется.
+	var secretPipe io.WriteCloser
+	if spec.Secret != nil {
+		secretPipe, err = cmd.StdinPipe()
+		if err != nil {
+			return nil, fmt.Errorf("канал секрета: %w", err)
+		}
+	}
 	// Ресурсные лимиты (M05): при заданных лимитах — платформенное задание
 	// (Job/cgroups); отказ платформы — явный ErrModuleLimitsUnsupported
 	// до запуска процесса. Без лимитов — kill-on-close (childproc).
@@ -83,16 +99,33 @@ func Launch(ctx context.Context, spec Spec) (*Process, error) {
 	if spec.Limits.Empty() {
 		release, err = childproc.Start(cmd)
 		if err != nil {
+			if secretPipe != nil {
+				_ = secretPipe.Close()
+			}
 			return nil, fmt.Errorf("запуск модуля: %w", err)
 		}
 	} else {
 		release, applied, diag, err = modulelimits.StartLimited(cmd, spec.Limits)
 		if err != nil {
+			if secretPipe != nil {
+				_ = secretPipe.Close()
+			}
 			if errors.Is(err, modulelimits.ErrUnsupported) {
 				return nil, fmt.Errorf("%w: %v", ErrModuleLimitsUnsupported, err)
 			}
 			return nil, fmt.Errorf("запуск модуля: %w", err)
 		}
+	}
+	if secretPipe != nil {
+		go func() {
+			if _, werr := secretPipe.Write(spec.Secret); werr != nil {
+				// Ошибка записи: закрываем канал — модуль увидит EOF и
+				// завершится с явной ошибкой, а не будет ждать вечно.
+				_ = secretPipe.Close()
+				return
+			}
+			_ = secretPipe.Close()
+		}()
 	}
 	p := &Process{cmd: cmd, done: make(chan struct{}), Applied: applied, Diag: diag}
 	go func() {

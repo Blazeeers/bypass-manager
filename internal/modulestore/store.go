@@ -210,6 +210,20 @@ func (s *Store) List() ([]Entry, error) {
 	return out, nil
 }
 
+// Slot — активный каталог пакета модуля в реестре (корень состава:
+// файлы манифеста + manifest.json). Для модулей без слотов (v1-раскладка)
+// возвращает каталог модуля. Ошибки: модуль не установлен / запись невалидна.
+func (s *Store) Slot(id string) (string, error) {
+	p, err := s.readPointer(id)
+	if err != nil {
+		return "", err
+	}
+	if p.Slot == "" {
+		return s.moduleDir(id), nil
+	}
+	return filepath.Join(s.moduleDir(id), p.Slot), nil
+}
+
 // Runnable — абсолютный путь к точке входа модуля, если он установлен и
 // включён; иначе ошибка (не установлен / отключён). Точка входа — из
 // манифеста (entry), относительно каталога модуля.

@@ -15,14 +15,14 @@ import (
 // Limits — ресурсные лимиты процесса модуля. Ноль — без ограничения.
 type Limits struct {
 	// MaxMemoryBytes — предел памяти (задание на Linux / Job на Windows).
-	MaxMemoryBytes int64
+	MaxMemoryBytes int64 `json:"max_memory_bytes,omitempty"`
 	// MaxCPUPercent — квота процессорного времени, процент одного ядра.
 	// Linux: cpu.max (unified). Windows: JOBOBJECT_CPU_RATE_CONTROL
 	// требует точного формата, не подтверждённого для этой реализации, —
 	// процент не применяется, возвращается явная диагностика (Applied).
-	MaxCPUPercent int
+	MaxCPUPercent int `json:"max_cpu_percent,omitempty"`
 	// MaxProcesses — предел числа процессов (включая потомков).
-	MaxProcesses int
+	MaxProcesses int `json:"max_processes,omitempty"`
 }
 
 // Ошибки лимитов (диагностируемые отказы).
