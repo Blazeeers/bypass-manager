@@ -861,6 +861,7 @@ func (s *Server) Stop() {
 		// Отменить текущий start/restart до ожидания надзора и исполнителя.
 		s.preemptSession()
 		s.routingWG.Wait()
+		s.systemProxySafeOff()
 		for _, id := range []string{zapret2.ID, tgwsproxy.ID} {
 			if s.moduleRT != nil && s.moduleRT.moduleRunning(id) {
 				_, _ = s.moduleRuntimeStop(nil, "shutdown", id)

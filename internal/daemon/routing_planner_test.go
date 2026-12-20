@@ -408,7 +408,7 @@ func TestPlannerRecoveryRespectsForcedVPN(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		s.recordRouting(EffectiveRouting{YouTubeViaVPN: true}, routingSettingsKey(st))
+		s.recordRouting(EffectiveRouting{YouTubeViaVPN: true}, s.routingSettingsKey(st))
 		p := &recoveryCheck{}
 		s.SetHealthProber(p)
 		s.runHealthCycle(context.Background(), []map[string]any{{"probe": "youtube"}})

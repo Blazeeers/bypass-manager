@@ -6,6 +6,7 @@ import (
 	"errors"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Blazeeers/bypass-manager/internal/domain/routing"
@@ -150,6 +151,9 @@ func (s *Server) runRoutesAudit(ctx context.Context, id string, dryRun, full boo
 		}
 	}
 	settings := routing.SettingsFrom(st.Data)
+	if strings.HasPrefix(id, "profile-routing-audit-") {
+		domains = nil
+	}
 	seen := map[string]bool{}
 	for _, domain := range domains {
 		seen[domain] = true
@@ -163,7 +167,7 @@ func (s *Server) runRoutesAudit(ctx context.Context, id string, dryRun, full boo
 	verdicts := make([]routing.Verdict, 0, len(domains))
 	prober := s.domainProber()
 	for _, domain := range domains {
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || s.stopping() {
 			return nil, protocol.InternalError("аудит прерван")
 		}
 		if _, explicit := settings.UserRoutes[domain]; explicit {
@@ -219,7 +223,7 @@ func (s *Server) runRoutesAudit(ctx context.Context, id string, dryRun, full boo
 	if dryRun {
 		return map[string]any{"applied": false, "changed": changed, "verdicts": verdicts}, nil
 	}
-	if ctx.Err() != nil {
+	if ctx.Err() != nil || s.stopping() {
 		return nil, protocol.InternalError("аудит прерван")
 	}
 	current, err := s.store.Load()

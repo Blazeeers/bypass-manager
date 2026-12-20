@@ -36,6 +36,7 @@ func singConfig(dir string, node component.Node, alias string, port int, in *con
 	listeners := cfg["inbounds"].([]any)
 	section, _ := cfg["route"].(map[string]any)
 	rules, _ := section["rules"].([]map[string]any)
+	rules = append(rules, map[string]any{"action": "route", "source_ip_cidr": []string{"127.0.0.2/32"}, "outbound": "proxy"})
 	tags := map[string]string{alias: "proxy", "": "proxy"}
 	for _, entry := range entries {
 		rule := map[string]any{"action": "route", "outbound": entry.Path}

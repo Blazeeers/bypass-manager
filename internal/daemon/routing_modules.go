@@ -139,6 +139,10 @@ func (m *managedTG) Status(ctx context.Context) TgwsState {
 		return TgwsState{Observed: "degraded"}
 	}
 	host, port, _ := ad.HostPort()
+	expected := m.s.tgSettings()
+	if expected["host"] != host || fmt.Sprint(expected["port"]) != strconv.Itoa(port) {
+		return TgwsState{Observed: "degraded"}
+	}
 	return TgwsState{Observed: "running", Endpoint: net.JoinHostPort(host, strconv.Itoa(port))}
 }
 func (s *Server) wireRoutingModules(external DPIController) {
@@ -153,6 +157,24 @@ func (s *Server) tgSettings() map[string]any {
 	}
 	if st, err := s.store.Load(); err == nil && st.Data["tgws_port"] != nil {
 		cfg["port"] = routing.SettingsFrom(st.Data).TgwsPort
+	}
+	return cfg
+}
+
+// An enabled local proxy supplies the default only for an unconfigured client.
+func (s *Server) plannerSettings(data map[string]any) routing.Settings {
+	cfg := routing.SettingsFrom(data)
+	if data["telegram_mode"] != nil || cfg.TgwsManualOff || s.moduleRT == nil {
+		return cfg
+	}
+	for _, r := range cfg.Selection.Rules {
+		if r.Service == "telegram" {
+			return cfg
+		}
+	}
+	fields, _ := s.moduleRT.settings.Get(tgwsproxy.ID)
+	if fields["launch_policy"] == "on" || s.moduleRT.moduleRunning(tgwsproxy.ID) {
+		cfg.TelegramMode = "tgws"
 	}
 	return cfg
 }

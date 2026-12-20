@@ -178,6 +178,9 @@ func (r *moduleRuntime) snapshot(st *moduleRunState, entry modulestore.Entry, en
 
 // moduleRuntimeStart — запуск сервисного модуля (IPC modules.runtime.start).
 func (s *Server) moduleRuntimeStart(params map[string]any, opID, moduleID string) (map[string]any, *protocol.Error) {
+	if s.stopping() {
+		return nil, protocol.NewError(protocol.KindBusy, "daemon stopping")
+	}
 	profileID, _ := params["profile_id"].(string)
 	rt := s.moduleRT
 	if profileID == "" {
@@ -201,6 +204,9 @@ func (s *Server) moduleRuntimeStart(params map[string]any, opID, moduleID string
 	st := rt.state(entry.Manifest.ID)
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
+	if s.stopping() {
+		return nil, protocol.NewError(protocol.KindBusy, "daemon stopping")
+	}
 	// Повтор при живом экземпляре — прежний результат (без второго запуска).
 	if st.observed == ModRTRunning || st.observed == ModRTDegraded {
 		return rt.snapshot(st, entry, true), nil
@@ -243,6 +249,10 @@ func (s *Server) moduleRuntimeStart(params map[string]any, opID, moduleID string
 	if err := os.MkdirAll(workDir, 0700); err != nil {
 		release()
 		return nil, protocol.InternalError("рабочий каталог модуля: " + err.Error())
+	}
+	if err := os.Remove(filepath.Join(workDir, "ready")); err != nil && !os.IsNotExist(err) {
+		release()
+		return nil, protocol.InternalError("не удалось очистить маркер готовности")
 	}
 	if ws, ok := ad.(service.WorkDirSetter); ok {
 		ws.SetWorkDir(workDir)

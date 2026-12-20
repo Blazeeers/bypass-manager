@@ -65,8 +65,14 @@ func (m *moduleSettingsStore) Update(id string, fields map[string]any, expectedR
 		return 0, fmt.Errorf("%w: текущая %d, запрошена %d", ErrSettingsRevision, cur, expectedRev)
 	}
 	rev := cur + 1
+	prev, exists := m.data[id]
 	m.data[id] = moduleSettingsEntry{Revision: rev, Fields: fields}
 	if err := m.writeLocked(); err != nil {
+		if exists {
+			m.data[id] = prev
+		} else {
+			delete(m.data, id)
+		}
 		return 0, err
 	}
 	return rev, nil

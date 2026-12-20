@@ -27,7 +27,7 @@ func (s *Server) handleRoutingState(params map[string]any) (map[string]any, *pro
 // vpn из статуса сеанса, system_proxy.desired из xray_system_proxy;
 // группы/автоматика — пустые/«unknown» до P0.6.
 func (s *Server) routingSnapshot(st *storage.State) map[string]any {
-	settings := routing.SettingsFrom(st.Data)
+	settings := s.plannerSettings(st.Data)
 	vpnDesired := "stopped"
 	if normalizeSessionState(connStatus(st)) == SessionRunning {
 		vpnDesired = "up"
@@ -77,7 +77,10 @@ func (s *Server) routingSnapshot(st *storage.State) map[string]any {
 		}
 	}
 	return map[string]any{
-		"routing_active": settings.Selection.ID, "profile_routes": paths, "game_routes": games,
+		"routing_active":        settings.Selection.ID,
+		"profile_routes":        paths,
+		"game_routes":           games,
+		"profile_pending":       settings.Selection.ID != "" && s.loadPlanBudget().AppliedSettings != s.routingSettingsKey(st),
 		"tun_suppressed_direct": suppressed,
 		"effective":             map[string]any{"youtube_via_vpn": eff.YouTubeViaVPN, "discord_via_vpn": eff.DiscordViaVPN},
 		"mode":                  settings.Mode,

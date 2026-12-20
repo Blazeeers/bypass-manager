@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"net/url"
+
 	"strings"
 	"time"
 )
@@ -24,7 +24,21 @@ func CheckDomain(ctx context.Context, domain string, proxyAddr string, viaProxy 
 		if err != nil || host == "" || port == "" {
 			return false, "invalid_proxy"
 		}
-		transport.Proxy = http.ProxyURL(&url.URL{Scheme: "http", Host: proxyAddr})
+		// Source-specific engine rule isolates VPN checks from current direct rules.
+		transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			dialer := net.Dialer{LocalAddr: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 2)}, Timeout: timeout}
+			conn, err := dialer.DialContext(ctx, "tcp4", proxyAddr)
+			if err != nil {
+				return nil, err
+			}
+			_ = conn.SetDeadline(time.Now().Add(timeout))
+			if err = socks5Connect(conn, addr); err != nil {
+				conn.Close()
+				return nil, err
+			}
+			_ = conn.SetDeadline(time.Time{})
+			return conn, nil
+		}
 	}
 	client := &http.Client{
 		Transport: transport,

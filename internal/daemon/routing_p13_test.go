@@ -164,5 +164,9 @@ func TestPlannerScheduledAudit(t *testing.T) {
 	})
 	plannerNow(s, now)
 	s.routingTick()
-	waitFor(t, func() bool { return prober.count() > 0 })
+	waitFor(t, func() bool {
+		s.healthMu.Lock()
+		defer s.healthMu.Unlock()
+		return !s.auditPending && prober.count() > 0
+	})
 }

@@ -92,10 +92,14 @@ func (s *Server) recordRouting(eff EffectiveRouting, key string) {
 	s.routingAdv.confirmedKey = key
 }
 
-func routingSettingsKey(st *storage.State) string {
+func (s *Server) routingSettingsKey(st *storage.State) string {
+	settings := routing.SettingsFrom(st.Data)
 	keys := map[string]any{}
 	for _, key := range []string{"xray_routes", "routing_mode", "xray_stats_port", "routing_catalog", "routing_active", "routing_profiles", "droute_socks_port", "droute_game_enabled"} {
 		keys[key] = st.Data[key]
+	}
+	if settings.Selection.ID != "" {
+		keys["resolved"] = settings.Selection.Compile(s.loadLayers(), s.servicesForPlan().Zapret && !settings.ZapretUserOff, settings.Mode == "all" || settings.TunEnabled)
 	}
 	return operations.Fingerprint(keys)
 }
@@ -104,15 +108,22 @@ func routingSettingsKey(st *storage.State) string {
 // → сохранить бюджеты → советник. События: automation.action (на каждое
 // действие), routing.changed (при изменении решения).
 func (s *Server) routingTickPlanner(st *storage.State) {
-	settings := routing.SettingsFrom(st.Data)
+	settings := s.plannerSettings(st.Data)
 	in := s.buildKernelInput(st)
 	prev, hadPrev := s.routingAdvisorLast()
 	d := krouting.Plan(in)
+	if _, managed := s.tgwsController().(*managedTG); managed && s.moduleRT.moduleRunning("tg-ws-proxy") && (settings.TgwsManualOff || settings.TelegramMode != "tgws") {
+		d.Actions = append(d.Actions, krouting.Action{Kind: krouting.ActServiceStop, Target: "tgws", Reason: "user_off"})
+	}
+	if in.Trial.Active {
+		d.Actions = nil
+	}
 	appliedKey := s.loadPlanBudget().AppliedSettings
 	if _, key, ok := s.confirmedRouting(); ok {
 		appliedKey = key
 	}
-	if appliedKey != "" && appliedKey != routingSettingsKey(st) {
+	wantedKey := s.routingSettingsKey(st)
+	if !in.Trial.Active && appliedKey != "" && appliedKey != wantedKey {
 		d.Actions = append(d.Actions, krouting.Action{Kind: krouting.ActReconfigureXray, Target: "xray", Reason: "settings"})
 	}
 	s.applyRoutingDecision(st, d)
@@ -120,7 +131,7 @@ func (s *Server) routingTickPlanner(st *storage.State) {
 	// «пользователь изменил намерение» на следующий такт).
 	b := s.loadPlanBudget()
 	if b.AppliedSettings == "" && b.LastReason != "restart_failed" {
-		b.AppliedSettings = routingSettingsKey(st)
+		b.AppliedSettings = s.routingSettingsKey(st)
 	}
 	if in.Services.VPN && normalizeSessionState(connStatus(st)) == SessionRunning && b.AuditStartMS == 0 {
 		b.AuditStartMS = in.Budgets.NowMS
@@ -133,6 +144,13 @@ func (s *Server) routingTickPlanner(st *storage.State) {
 		b.LastUserDiscord = settings.DiscordVia == "vpn" || settings.Mode == "all" || settings.TunEnabled
 	}
 	s.savePlanBudget(b)
+	if !in.Trial.Active && in.Services.VPN && !settings.TunEnabled && settings.Mode != "all" && normalizeSessionState(connStatus(st)) == SessionRunning && len(settings.Selection.AuditTargets()) > 0 && b.AppliedSettings == wantedKey {
+		id := operations.Fingerprint(map[string]any{"profile": settings.Selection, "network": in.Budgets.NetworkKey})
+		saved, err := s.routingStore().Load()
+		if err == nil && saved.Data["profile_audit"] != id && !s.stopping() {
+			s.startScheduledAudit(in.Budgets.NowMS, id)
+		}
+	}
 	eff := s.effectiveRouting(st)
 	if eff.YouTubeViaVPN != d.YouTubeViaVPN {
 		d.Groups["youtube"] = "pending"
@@ -157,7 +175,7 @@ func (s *Server) routingTickPlanner(st *storage.State) {
 // из портов/сессии, здоровье из отчёта, слои оверрайдов, бюджеты из
 // routing-хранилища (P1.3: Overrides/Broken/метки самолечения).
 func (s *Server) buildKernelInput(st *storage.State) krouting.Input {
-	settings := routing.SettingsFrom(st.Data)
+	settings := s.plannerSettings(st.Data)
 	b := s.loadPlanBudget()
 	now := s.nowFunc().UnixMilli()
 	if eff, _, ok := s.confirmedRouting(); ok {
@@ -345,7 +363,7 @@ func (s *Server) applyRoutingDecision(st *storage.State, d krouting.Decision) {
 		case krouting.ActAuditRoutes:
 			settings := routing.SettingsFrom(st.Data)
 			if settings.TunEnabled || settings.Mode == "all" || normalizeSessionState(connStatus(st)) != SessionRunning ||
-				!s.servicesForPlan().VPN || !s.startScheduledAudit(now) {
+				!s.servicesForPlan().VPN || !s.startScheduledAudit(now, "") {
 				continue // аудит уже запущен: событие не дублируем
 			}
 			ok = true
@@ -419,7 +437,7 @@ func (s *Server) routingReconfigure(st *storage.State, d krouting.Decision, b *r
 		return false
 	}
 	b.LastYouTubeVPN, b.LastDiscordVPN = d.YouTubeViaVPN, d.DiscordViaVPN
-	b.AppliedSettings = routingSettingsKey(st)
+	b.AppliedSettings = s.routingSettingsKey(st)
 	if s.routingRestartFn != nil {
 		s.recordRouting(candidate, b.AppliedSettings)
 	}
@@ -450,6 +468,12 @@ func (s *Server) routingServiceAction(a krouting.Action) bool {
 	}
 	var err error
 	if a.Target == "tgws" {
+		if _, managed := s.tgwsController().(*managedTG); managed && a.Kind != krouting.ActServiceStop {
+			st, err := s.store.Load()
+			if err != nil || normalizeSessionState(connStatus(st)) != SessionRunning {
+				return false
+			}
+		}
 		tgws := s.tgwsController()
 		if tgws == nil {
 			return false
@@ -482,7 +506,7 @@ func (s *Server) routingServiceAction(a krouting.Action) bool {
 // startScheduledAudit — плановый запуск аудита (P1.3 heal): задание
 // класса "routes" (лимит 1), флаг auditPending — не более одного
 // активного аудита; операция в журнале.
-func (s *Server) startScheduledAudit(now int64) bool {
+func (s *Server) startScheduledAudit(now int64, profile string) bool {
 	s.healthMu.Lock()
 	if s.auditPending {
 		s.healthMu.Unlock()
@@ -491,6 +515,9 @@ func (s *Server) startScheduledAudit(now int64) bool {
 	s.auditPending = true
 	s.healthMu.Unlock()
 	id := fmt.Sprintf("routing-audit-%d", now)
+	if profile != "" {
+		id = "profile-" + id
+	}
 	s.operationMu.Lock()
 	defer s.operationMu.Unlock()
 	entry := map[string]any{"operation_id": id, "method": "routes.audit", "status": "pending"}
@@ -498,9 +525,21 @@ func (s *Server) startScheduledAudit(now int64) bool {
 		func() error { return s.journal.Append(entry) },
 		func(ctx context.Context, j *jobs.Job) error {
 			defer s.setAuditPending(false)
+			ctx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			go func() {
+				select {
+				case <-s.stopCh:
+					cancel()
+				case <-ctx.Done():
+				}
+			}()
 			result, rerr := s.runRoutesAudit(ctx, id, false, false)
 			if rerr != nil {
 				return rerr
+			}
+			if profile != "" && result["reason"] == nil && !s.stopping() {
+				_, _ = s.routingStore().Save(func(st *storage.State) { st.Data["profile_audit"] = profile })
 			}
 			j.SetResult(result)
 			return nil

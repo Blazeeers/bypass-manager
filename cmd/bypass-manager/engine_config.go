@@ -140,6 +140,7 @@ func prepareXrayRuntime(cfg map[string]any, dir string, node component.Node, por
 		}
 		result = append(result, rule)
 	}
+	result = append(result, map[string]any{"type": "field", "inboundTag": []string{"in"}, "sourceIP": []string{"127.0.0.2/32"}, "outboundTag": "proxy"})
 	for _, rule := range rules[1:] {
 		if filter(rule, "domain") && filter(rule, "ip") {
 			result = append(result, rule)

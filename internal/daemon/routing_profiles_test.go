@@ -114,3 +114,39 @@ func TestRoutingTGPortAndMissingModule(t *testing.T) {
 		t.Fatal("missing service advertised")
 	}
 }
+
+func TestRoutingInitialProfileAudit(t *testing.T) {
+	s, _, _ := plannerServer(t)
+	s.SetDPIController(&fakeDPI{observed: "running"})
+	p := &fakeDomainProber{proxy: map[string]bool{"test.example": true}}
+	s.SetDomainProber(p)
+	_, err := s.store.Save(func(st *storage.State) {
+		st.Data["routing_active"] = "games"
+		st.Data["routing_profiles"] = map[string]any{"games": map[string]any{"rules": []any{map[string]any{"domains": []string{"test.example"}, "path": "auto", "game_port": 10830}}}}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.routingTick()
+	waitFor(t, func() bool { s.healthMu.Lock(); defer s.healthMu.Unlock(); return !s.auditPending && p.count() == 2 })
+	if s.loadLayers().Effective()["test.example"] != routing.PathProxy {
+		t.Fatal("failed primary not promoted")
+	}
+	s.routingTick()
+	if p.count() != 2 {
+		t.Fatal("duplicate profile audit")
+	}
+}
+
+func TestRoutingTelegramPreference(t *testing.T) {
+	s, err := NewServer(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, e := s.updateModuleSettings("tg-ws-proxy", map[string]any{"launch_policy": "on"}, nil); e != nil {
+		t.Fatal(e)
+	}
+	if s.plannerSettings(nil).TelegramMode != "tgws" || s.plannerSettings(map[string]any{"telegram_mode": "xray"}).TelegramMode != "xray" {
+		t.Fatal("incorrect proxy priority")
+	}
+}
