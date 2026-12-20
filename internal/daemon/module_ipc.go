@@ -209,17 +209,57 @@ func (s *Server) handleModulesProfilesSelect(params map[string]any) (map[string]
 	if repeated != nil {
 		return repeated, nil
 	}
+	// Последняя исправная конфигурация: прежний профиль — для отката.
+	prevFields, _ := s.moduleRT.settings.Get(id)
+	prevProfile, _ := prevFields["profile_id"].(string)
 	rev, perr := s.updateModuleSettings(id, map[string]any{"profile_id": profileID}, params["expected_revision"])
 	if perr != nil {
 		finish(nil, perr)
 		return nil, perr
 	}
 	result := map[string]any{"module_id": id, "profile_id": profileID, "revision": rev}
+	// Живой экземпляр: перезапустить только этот сервис с новым профилем и
+	// дождаться готовности; при неудаче — восстановить прежний профиль.
+	if s.moduleRT.moduleRunning(id) {
+		switchRes := s.moduleProfileSwitch(id, profileID, prevProfile, opID)
+		for k, v := range switchRes {
+			result[k] = v
+		}
+	}
 	finish(result, nil)
 	s.bus.Publish("module.profiles", map[string]any{
 		"module_id": id, "profile_id": profileID, "operation_id": opID, "revision": rev,
 	})
 	return result, nil
+}
+
+// moduleProfileSwitch — перезапуск сервиса с новым профилем. При неудаче
+// восстановление прежнего профиля (настройки + перезапуск); обе ошибки
+// фиксируются явно, если откат тоже не удался.
+func (s *Server) moduleProfileSwitch(id, newProfile, prevProfile, opID string) map[string]any {
+	out := map[string]any{"restart": "ok"}
+	if _, serr := s.moduleRuntimeStop(map[string]any{"module_id": id}, opID, id); serr != nil {
+		out["restart"] = "failed"
+		out["reason"] = serr.Message
+		return out
+	}
+	if _, kerr := s.moduleRuntimeStart(map[string]any{"module_id": id, "profile_id": newProfile}, opID, id); kerr != nil {
+		out["restart"] = "failed"
+		out["reason"] = kerr.Message
+		// Откат: прежний профиль в настройки, затем перезапуск с ним.
+		if _, rerr := s.updateModuleSettings(id, map[string]any{"profile_id": prevProfile}, nil); rerr != nil {
+			out["rollback"] = "failed"
+			out["rollback_error"] = rerr.Message
+			return out
+		}
+		if _, rerr := s.moduleRuntimeStart(map[string]any{"module_id": id, "profile_id": prevProfile}, opID, id); rerr != nil {
+			out["rollback"] = "failed"
+			out["rollback_error"] = rerr.Message
+			return out
+		}
+		out["rollback"] = "restored"
+	}
+	return out
 }
 
 // updateModuleSettings — запись настроек с проверкой ревизии (общее ядро

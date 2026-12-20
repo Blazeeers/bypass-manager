@@ -111,6 +111,15 @@ func (r *moduleRuntime) Adapter(id string) service.Adapter {
 	return r.adapters[service.CanonicalID(id)]
 }
 
+// moduleRunning — жив ли экземпляр модуля (running/degraded). Одна
+// блокировка: state() внутри берёт rt.mu, поэтому снаружи его держать нельзя.
+func (r *moduleRuntime) moduleRunning(id string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	st, ok := r.states[id]
+	return ok && (st.observed == ModRTRunning || st.observed == ModRTDegraded)
+}
+
 func (r *moduleRuntime) state(id string) *moduleRunState {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -170,6 +179,13 @@ func (r *moduleRuntime) snapshot(st *moduleRunState, entry modulestore.Entry, en
 func (s *Server) moduleRuntimeStart(params map[string]any, opID, moduleID string) (map[string]any, *protocol.Error) {
 	profileID, _ := params["profile_id"].(string)
 	rt := s.moduleRT
+	if profileID == "" {
+		// Выбранный профиль — постоянная настройка: следующий запуск (в т.ч.
+		// автозапуск при сверке) использует его без явного профиля в запросе.
+		if fields, _ := rt.settings.Get(moduleID); fields != nil {
+			profileID, _ = fields["profile_id"].(string)
+		}
+	}
 	entry, err := s.moduleStore.Get(service.CanonicalID(moduleID))
 	if err != nil {
 		return nil, protocol.InvalidParams("модуль не установлен: " + moduleID)

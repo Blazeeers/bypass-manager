@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -49,9 +50,11 @@ func TestModuleHelperProcess(t *testing.T) {
 // Готовность — по сигналу helper-процесса (файл ready в рабочем каталоге),
 // как у реального tg-ws-proxy: PID недостаточен.
 type testSvcAdapter struct {
-	store   *modulestore.Store
-	mode    string // режим helper-процесса
-	workDir string // задан PrepareLaunch (под rt.mu рантайма)
+	store       *modulestore.Store
+	mode        string          // режим helper-процесса
+	workDir     string          // задан PrepareLaunch (под rt.mu рантайма)
+	failProfile string          // профиль, запуск с которым падает (тест отката)
+	profileOK   map[string]bool // валидные профили (nil — все отклоняются)
 }
 
 func (a *testSvcAdapter) ID() string   { return testSvcID }
@@ -69,10 +72,16 @@ func (a *testSvcAdapter) Detect(ctx context.Context) service.Detection {
 func (a *testSvcAdapter) Profiles() []service.Profile { return nil }
 
 func (a *testSvcAdapter) ValidateProfile(ctx context.Context, id string) error {
+	if a.profileOK != nil && a.profileOK[id] {
+		return nil
+	}
 	return context.Canceled
 }
 
 func (a *testSvcAdapter) PrepareLaunch(ctx context.Context, req service.LaunchRequest) (*service.LaunchPlan, error) {
+	if a.failProfile != "" && req.ProfileID == a.failProfile {
+		return nil, fmt.Errorf("тестовый отказ профиля %q", req.ProfileID)
+	}
 	a.workDir = req.WorkDir
 	return &service.LaunchPlan{
 		Binary: os.Args[0],
@@ -355,5 +364,49 @@ func TestModuleRuntimeAlias(t *testing.T) {
 	})
 	if perr == nil || perr.Kind != protocol.KindInvalidParams {
 		t.Fatalf("псевдоним без пакета: %v", perr)
+	}
+}
+
+func TestModuleProfilesSelectRollback(t *testing.T) {
+	// P3.6: смена профиля живого сервиса — перезапуск только этого сервиса;
+	// при неудаче восстановление прежнего профиля и явный результат отката.
+	s := newTestServer(t, "sleep")
+	ad, ok := s.moduleRT.Adapter(testSvcID).(*testSvcAdapter)
+	if !ok {
+		t.Fatal("адаптер не testSvcAdapter")
+	}
+	ad.profileOK = map[string]bool{"good": true, "bad": true}
+	ad.failProfile = "bad"
+	// Выбор good; запуск без profile_id — профиль берётся из настроек.
+	if _, perr := s.dispatch("modules.profiles.select", map[string]any{
+		"operation_id": "sel-good", "module_id": testSvcID, "profile_id": "good",
+	}); perr != nil {
+		t.Fatal(perr)
+	}
+	if _, perr := s.dispatch("modules.runtime.start", map[string]any{
+		"operation_id": "start-1", "module_id": testSvcID,
+	}); perr != nil {
+		t.Fatalf("запуск с профилем из настроек: %v", perr)
+	}
+	// Выбор bad: перезапуск падает → откат на good, сервис снова жив.
+	res, perr := s.dispatch("modules.profiles.select", map[string]any{
+		"operation_id": "sel-bad", "module_id": testSvcID, "profile_id": "bad",
+	})
+	if perr != nil {
+		t.Fatal(perr)
+	}
+	if res["restart"] != "failed" {
+		t.Errorf("restart = %v (%v), хотим failed", res["restart"], res["reason"])
+	}
+	if res["rollback"] != "restored" {
+		t.Errorf("rollback = %v (%v)", res["rollback"], res["rollback_error"])
+	}
+	fields, _ := s.moduleRT.settings.Get(testSvcID)
+	if fields["profile_id"] != "good" {
+		t.Errorf("profile_id после отката = %v", fields["profile_id"])
+	}
+	st := s.moduleRT.state(testSvcID)
+	if st.observed != ModRTRunning {
+		t.Errorf("observed = %v (%s)", st.observed, st.reason)
 	}
 }
