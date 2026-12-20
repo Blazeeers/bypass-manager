@@ -1,7 +1,11 @@
 package main
 
 import (
+	"github.com/Blazeeers/bypass-manager/internal/component"
 	"github.com/Blazeeers/bypass-manager/internal/daemon"
+	"reflect"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 )
@@ -70,3 +74,31 @@ func (a *advice) best(rev int, now time.Time) string {
 	return id
 }
 func (e *processExecutor) Recommendation(rev int) string { return e.advisor.best(rev, time.Now()) }
+
+// A distinct recently verified node is evidence that the whole network
+// has not disappeared. A passive recommendation alone never triggers I/O.
+func (e *processExecutor) RecoveryCandidates(rev int, current string) (bool, string) {
+	if !e.requireGuard || !e.guardEnabled || !e.advisor.allow[current] {
+		return false, ""
+	}
+	best := e.Recommendation(rev)
+	if best == "" || best == current {
+		return false, ""
+	}
+	return true, best
+}
+
+// Candidate endpoints must use the same installed engine and route policy.
+// The daemon supplies only a previously selected catalog entry.
+func (e *processExecutor) RecoveryCompatible(current, candidate string) bool {
+	a, err := component.Load(e.components, strings.TrimPrefix(current, "external:"))
+	if err != nil || !a.TUN {
+		return false
+	}
+	b, err := component.Load(e.components, strings.TrimPrefix(candidate, "external:"))
+	if err != nil || !b.TUN || a.Engine != b.Engine || a.Target() != b.Target() || !slices.Equal(a.Routes, b.Routes) || !reflect.DeepEqual(a.Policy, b.Policy) {
+		return false
+	}
+	_, err = engineDir(e.components, e.registry, b.Engine, e.managed)
+	return err == nil
+}

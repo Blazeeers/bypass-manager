@@ -70,6 +70,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	buildID := fs.String("build-id", "", "идентификатор сборки (по умолчанию — версия сборки)")
 	kit := fs.String("kit", "", "комплект: "+joinNames(kitNames())+" (по умолчанию — все программы + wintun на Windows)")
 	engine := fs.String("engine", "", "headless: xray или sing-box")
+	appGuard := fs.Bool("with-appguard", false, "добавить отдельный фильтр приложения Windows amd64")
 	importer := fs.Bool("with-import", false, "добавить bypass-import")
 	wintun := fs.String("wintun", "", "путь к wintun.dll (AMD64) для комплекта Windows; по умолчанию <src>/wintun.dll")
 	wintunLicense := fs.String("wintun-license", "third_party/wintun/LICENSE.txt", "путь к LICENSE.txt wintun (включается в комплект рядом с DLL)")
@@ -113,6 +114,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 		external = []string{*engine}
+	}
+	if *appGuard {
+		if runtime.GOOS != "windows" || runtime.GOARCH != "amd64" || (*kit != "desktop-windows" && *kit != "expanded") {
+			fmt.Fprintln(stderr, "appguard requires desktop-windows or expanded on windows/amd64")
+			return 2
+		}
+		programs = append(append([]string(nil), programs...), "bypass-appguard")
 	}
 	if *importer {
 		if *kit == "core-only" || *kit == "minimal-linux" {

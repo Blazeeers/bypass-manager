@@ -126,3 +126,41 @@ func TestStatsStreamNoSourceNoPolling(t *testing.T) {
 		}
 	}
 }
+
+func TestStatsDoesNotPollLegacySubscribers(t *testing.T) {
+	srv, dir := startServer(t)
+	src := &fakeStatsSource{}
+	srv.SetStatsSource(src)
+	legacy, err := client.DialEvents(dir, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer legacy.Close()
+	time.Sleep(1100 * time.Millisecond)
+	src.mu.Lock()
+	seq := src.seq
+	src.mu.Unlock()
+	if seq != 0 {
+		t.Fatal("legacy stream started collector")
+	}
+	statsClient, err := client.ResumeStats(dir, "", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer statsClient.Close()
+	select {
+	case msg := <-statsClient.Events():
+		if msg["topic"] != "stats.updated" {
+			t.Fatal("missing initial measurement")
+		}
+	case <-time.After(4 * time.Second):
+		t.Fatal("missing statistics")
+	}
+	select {
+	case msg := <-legacy.Events():
+		if msg["topic"] == "stats.updated" {
+			t.Fatal("legacy subscriber received statistics")
+		}
+	case <-time.After(200 * time.Millisecond):
+	}
+}

@@ -24,7 +24,17 @@ type StatsSource interface {
 const statsInterval = time.Second
 
 // SetStatsSource задаёт источник статистики (DI из cmd/адаптера щита).
-func (s *Server) SetStatsSource(src StatsSource) { s.statsSource = src }
+func (s *Server) SetStatsSource(src StatsSource) {
+	s.statsMu.Lock()
+	defer s.statsMu.Unlock()
+	if s.statsDone != nil {
+		close(s.statsDone)
+		s.statsDone = nil
+	}
+	s.statsSource = src
+	s.statsSeries = nil
+	s.startStatsLocked()
+}
 
 // guardStatsSource — адаптер источника статистики от щита (M12): счётчики
 // RX/TX интерфейса TUN из отчёта щита. Щит — общий счётчик интерфейса
@@ -73,10 +83,15 @@ func (s *Server) statsSubscriberAdded() {
 	s.statsMu.Lock()
 	s.statsSubs++
 	defer s.statsMu.Unlock()
-	if s.statsSubs == 1 && s.statsSource != nil && !s.statsStopping() {
+	s.startStatsLocked()
+}
+func (s *Server) startStatsLocked() {
+	if s.statsDone == nil && s.statsSubs > 0 && s.statsSource != nil && !s.statsStopping() {
+		src := s.statsSource
 		done := make(chan struct{})
 		s.statsDone = done
 		go func() {
+			s.collectStats(src, done)
 			ticker := time.NewTicker(statsInterval)
 			defer ticker.Stop()
 			for {
@@ -86,7 +101,7 @@ func (s *Server) statsSubscriberAdded() {
 				case <-s.stopCh:
 					return
 				case <-ticker.C:
-					s.collectStats()
+					s.collectStats(src, done)
 				}
 			}
 		}()
@@ -112,17 +127,21 @@ func (s *Server) statsStopping() bool {
 
 // collectStats — один сбор с источника; публикация stats.updated.
 // Недоступный источник — без события (тихого ложного нуля нет).
-func (s *Server) collectStats() {
-	if s.statsSource == nil {
+func (s *Server) collectStats(src StatsSource, done chan struct{}) {
+	select {
+	case <-done:
 		return
+	case <-s.stopCh:
+		return
+	default:
 	}
-	m, ok := s.statsSource.ReadStats()
+	m, ok := src.ReadStats()
 	if !ok {
 		return
 	}
 	s.statsMu.Lock()
 	defer s.statsMu.Unlock()
-	if s.statsSubs == 0 {
+	if s.statsSubs == 0 || s.statsDone != done || s.statsStopping() {
 		return
 	}
 	if s.statsSeries == nil {

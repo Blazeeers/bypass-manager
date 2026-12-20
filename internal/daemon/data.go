@@ -236,6 +236,8 @@ func (s *Server) handleConnectionSelect(params map[string]any) (map[string]any, 
 		st2.Data["active_node"] = nodeID
 		if mode, ok := params["mode"].(string); ok {
 			st2.Data["selection_mode"] = mode
+		} else if st2.Data["selection_mode"] == "auto" {
+			st2.Data["selection_mode"] = "manual"
 		}
 		if deferred {
 			st2.Data["pending_node"] = nodeID

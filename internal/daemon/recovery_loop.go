@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Blazeeers/bypass-manager/internal/kernel/failover"
@@ -102,7 +103,7 @@ func (s *Server) recoveryTick() {
 	id := fmt.Sprintf("recovery-%d-%d-%d", rev, x.Generation, now.UnixMilli())
 	if d.Action == "check_ready" {
 		cat, _ := st.Data["catalog"].(map[string]any)
-		out, perr := s.handleConnectionSelect(map[string]any{"operation_id": id + "-select", "node_id": d.Node, "expected_config_rev": number(rev), "catalog_rev": number(intFromValue(cat["rev"]))})
+		out, perr := s.handleConnectionSelect(map[string]any{"operation_id": id + "-select", "node_id": d.Node, "mode": "auto", "expected_config_rev": number(rev), "catalog_rev": number(intFromValue(cat["rev"]))})
 		if perr != nil {
 			return
 		}
@@ -120,4 +121,35 @@ func (s *Server) recoveryTick() {
 		a.last.Reason = "restart_confirmed"
 	}
 	a.last.NextAllowedMS = next.LastActionMS + a.policy.PauseMS
+}
+
+// Only explicitly authorized candidates with recent advisory evidence can
+// participate. Binding sources does not grant permission to run recovery.
+func (s *Server) bindRecoveryPolicy(ex SessionExecutor) {
+	source, ok := ex.(interface {
+		RecoveryCandidates(int, string) (bool, string)
+		RecoveryCompatible(string, string) bool
+	})
+	if !ok {
+		return
+	}
+	s.failover.permit = func(st *storage.State, x ExecutorStatus) (bool, map[string]bool) {
+		cat, _ := st.Data["catalog"].(map[string]any)
+		current := activeNodeOf(st)
+		network, alt := source.RecoveryCandidates(intFromValue(cat["rev"]), current)
+		allowed := map[string]bool{}
+		if !network || current == "" || st.Data["applied_node"] != current {
+			return false, allowed
+		}
+		endpoint, e := nodeEndpoint(st.Data, current)
+		if e != nil {
+			return false, allowed
+		}
+		allowed[current] = true
+		// Never downgrade an encrypted external path to a plain endpoint.
+		if candidate, e := nodeEndpoint(st.Data, alt); e == nil && alt != "" && strings.HasPrefix(candidate, "external:") && strings.HasPrefix(endpoint, "external:") && x.TUN && source.RecoveryCompatible(endpoint, candidate) {
+			allowed[alt] = true
+		}
+		return true, allowed
+	}
 }

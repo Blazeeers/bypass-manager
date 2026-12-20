@@ -19,11 +19,6 @@ type failoverAdvisor struct {
 	policy failover.Policy
 }
 
-// SetFailoverEnabled включает активную ветку политики (только тестовый
-// режим: инъекция тестового разрешения; производственного обхода нет).
-// По умолчанию выключена — пользователь получает прежнее поведение.
-func (s *Server) SetFailoverEnabled(enabled bool) { s.failoverEnabled = enabled }
-
 // failoverDiagnostics — блок диагностики политики для core.health.
 func (s *Server) failoverDiagnostics(st *storage.State) map[string]any {
 	s.failover.mu.Lock()

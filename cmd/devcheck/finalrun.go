@@ -1,6 +1,7 @@
 package main
 
 import (
+	_ "embed"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -61,6 +62,7 @@ type finalRunJSON struct {
 		Status    string `json:"status"`
 		Evidence  string `json:"evidence"`
 		Remaining string `json:"remaining"`
+		Excluded  string `json:"excluded_tests"`
 	} `json:"milestones"`
 }
 
@@ -159,7 +161,27 @@ var currentScopeIDs = []string{
 	"EVT-UPDATE-COMMITTED", "EVT-UPDATE-ABORTED", "EVT-UPDATE-RESUME_FAILED", "FMT-SECRETS",
 }
 
-// currentScopeMilestones — шесть открытых里程碑 текущего объёма.
+// Original obligations at 40e3d27. Changing the journal cannot silently
+// remove a contract or grant another hardware exception.
+//
+//go:embed testdata/current-scope.json
+var scopeManifest []byte
+
+type scopeBaseline struct {
+	IDs      []string
+	Excluded map[string]string
+	Steps    map[string]string
+}
+
+func loadScopeBaseline() scopeBaseline {
+	var b scopeBaseline
+	if err := json.Unmarshal(scopeManifest, &b); err != nil {
+		panic(err)
+	}
+	return b
+}
+
+// currentScopeMilestones — этапы текущего объёма.
 var currentScopeMilestones = []string{"M02", "M05", "M11", "M12", "M13", "M18"}
 
 // currentScopeParityLines — исходное число строк parity (знаменатель сохранён).
@@ -188,7 +210,11 @@ func checkCurrentScope(moduleDir string) []finalRunProblem {
 		return append(found, finalRunProblem{"", err.Error()})
 	}
 	found = append(found, problems...)
+	baseline := loadScopeBaseline()
 	for _, m := range doc.Milestones {
+		if m.Excluded != baseline.Excluded[m.ID] {
+			found = append(found, finalRunProblem{m.ID, "изменены исключения владельца"})
+		}
 		if m.Status != "PASS" && !(m.ID == "M16" && m.Status == "NA") {
 			found = append(found, finalRunProblem{m.ID, "текущий этап не завершён: " + m.Status})
 		}
@@ -218,6 +244,11 @@ func checkCurrentScope(moduleDir string) []finalRunProblem {
 	if err != nil {
 		return append(found, finalRunProblem{"", err.Error()})
 	}
+	for id, name := range baseline.Steps {
+		if !tests[name] {
+			found = append(found, finalRunProblem{id, "нет регрессионного теста " + name})
+		}
+	}
 	evByM := map[string]string{}
 	for _, m := range doc.Milestones {
 		evByM[strings.TrimSpace(m.ID)] = strings.TrimSpace(m.Evidence)
@@ -245,6 +276,11 @@ func checkCurrentScope(moduleDir string) []finalRunProblem {
 			found = append(found, finalRunProblem{id, "пустой или повторный ID"})
 		}
 		seen[id] = true
+	}
+	for _, id := range baseline.IDs {
+		if !seen[id] {
+			found = append(found, finalRunProblem{id, "исходный ID отсутствует"})
+		}
 	}
 	if dataLines != currentScopeParityLines {
 		found = append(found, finalRunProblem{"", "parity-знаменатель " + fmt.Sprint(dataLines) + " ≠ " + fmt.Sprint(currentScopeParityLines)})
@@ -300,6 +336,9 @@ func cmdFinalRun(args []string, stdout io.Writer) (report, error) {
 	scope := fs.String("scope", "", "область проверки: current — текущий объём (база, ID, M, parity)")
 	if err := fs.Parse(args); err != nil {
 		return rep, err
+	}
+	if *scope != "" && *scope != "current" || *scope == "current" && (*strict || *file != "") {
+		return rep, fmt.Errorf("несовместимые параметры области проверки")
 	}
 	if *scope == "current" {
 		moduleDir := *dir

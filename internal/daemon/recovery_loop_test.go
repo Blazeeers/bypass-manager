@@ -111,3 +111,27 @@ func TestGuardGenerationChange(t *testing.T) {
 		t.Fatal("host rule accepted as namespace protection")
 	}
 }
+
+type strictExecutor struct{ fakeExecutor }
+
+func (*strictExecutor) RequireNamespaceGuard() bool { return true }
+func TestStrictExecutorRejectsNarrowGuard(t *testing.T) {
+	s, e := NewServer(t.TempDir())
+	if e != nil {
+		t.Fatal(e)
+	}
+	f := &strictExecutor{}
+	s.SetSessionExecutor(f)
+	g := &testGuard{scope: "ipv4-host", armed: 1}
+	s.SetGuardAdapter(g)
+	if _, e = s.store.Save(func(st *storage.State) { fullSessionConfig(st); setSessionState(st, SessionStarting, ObsPending, 1) }); e != nil {
+		t.Fatal(e)
+	}
+	if s.confirmSessionExecutor(nil) == nil || len(f.starts) != 0 {
+		t.Fatal("started without strict scope")
+	}
+	g.scope = "namespace"
+	if pe := s.confirmSessionExecutor(nil); pe != nil || len(f.starts) != 1 {
+		t.Fatalf("expected protected start: %v", pe)
+	}
+}

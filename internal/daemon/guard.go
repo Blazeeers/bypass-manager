@@ -61,6 +61,8 @@ func (s *Server) SetGuardAdapter(g guardPort) {
 	// M12: щит — источник статистики интерфейса (когда включён).
 	if g != nil && g.GuardEnabled() {
 		s.SetStatsSource(&guardStatsSource{g: g})
+	} else {
+		s.SetStatsSource(nil)
 	}
 }
 

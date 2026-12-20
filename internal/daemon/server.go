@@ -297,12 +297,13 @@ func NewServer(dataDir string) (*Server, error) {
 	}
 	instanceID := hex.EncodeToString(idBytes)
 	srv := &Server{
-		dataDir:    dataDir,
-		profileDir: dataDir,
-		store:      storage.NewStore(dataDir),
-		journal:    storage.NewJournal(dataDir),
-		secrets:    storage.NewFileSecretsStore(filepath.Join(dataDir, "secrets")),
-		bus:        kernel.NewBus(), statsBus: kernel.NewBus(),
+		dataDir:     dataDir,
+		profileDir:  dataDir,
+		store:       storage.NewStore(dataDir),
+		journal:     storage.NewJournal(dataDir),
+		secrets:     storage.NewFileSecretsStore(filepath.Join(dataDir, "secrets")),
+		bus:         kernel.NewBus(),
+		statsBus:    kernel.NewBus(),
 		kernel:      kernel.NewRegistry(),
 		moduleStore: modulestore.New(filepath.Join(dataDir, "modules")),
 		// Лимиты очереди (Q4-R05): GO-PLAN §C04 — первая версия обрабатывает
@@ -1354,6 +1355,7 @@ func runService(dataDir string, log *observability.Logger, updaterOnly bool, pro
 	}
 	if executor != nil {
 		server.SetSessionExecutor(executor)
+		server.bindRecoveryPolicy(executor)
 		if g, ok := executor.(guardPort); ok && g.GuardEnabled() {
 			server.SetGuardAdapter(g)
 		}
