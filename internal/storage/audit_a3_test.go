@@ -32,6 +32,9 @@ func TestAuditJournalChainFate(t *testing.T) {
 	dir := t.TempDir()
 	j := NewJournal(dir)
 	now := time.Now()
+	// Часы Compact фиксированы на момент теста: классификация ±1 с не
+	// зависит от длительности прогона (нагруженный раннер не сдвигает срок).
+	j.nowFn = func() time.Time { return now }
 	expired := now.Add(-auditRetention - time.Second).UnixNano() // вне срока
 	fresh := now.Add(-auditRetention + time.Second).UnixNano()   // внутри срока
 	auditWrite(t, j,

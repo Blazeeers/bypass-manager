@@ -200,8 +200,11 @@ func TestJournalCompactRetentionBoundary(t *testing.T) {
 	// Внутри срока: ts = now - (retention - 1s) → на момент Compact
 	// now2-ts = retention-1s+ε ≤ retention → намерение сохраняется.
 	// После срока: ts = now - (retention + 1s) → намерение удаляется.
+	// Часы Compact фиксированы на момент теста: классификация ±1 с
+	// детерминирована независимо от длительности прогона.
 	dir := t.TempDir()
 	j := NewJournal(dir)
+	j.nowFn = func() time.Time { return now }
 	auditWriteBoundary(t, j,
 		map[string]any{"operation_id": "in", "status": "pending", "ts": now.Add(-(retention - time.Second)).UnixNano()},
 		map[string]any{"operation_id": "in", "status": "completed", "ts": now.Add(-(retention - time.Second)).UnixNano()},

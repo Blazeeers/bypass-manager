@@ -151,6 +151,7 @@ type Journal struct {
 	syncFn   func(f *os.File) error      // шов тестов: сбой синхронизации (nil — f.Sync)
 	renameFn func(src, dst string) error // шов тестов: сбой замены файла (nil — os.Rename)
 	closeFn  func(f *os.File) error      // шов тестов: сбой закрытия файла (nil — f.Close)
+	nowFn    func() time.Time            // шов тестов: фиксированные часы срока хранения (nil — time.Now)
 }
 
 // NewJournal создаёт журнал в каталоге dir.
@@ -338,6 +339,9 @@ func (j *Journal) Compact(retention time.Duration) (int, error) {
 		return 0, err
 	}
 	now := time.Now().UnixNano()
+	if j.nowFn != nil {
+		now = j.nowFn().UnixNano()
+	}
 	type chain struct {
 		idx     []int
 		digests map[string]bool
