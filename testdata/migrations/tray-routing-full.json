@@ -1,0 +1,18 @@
+{
+  "routing_mode": "all",
+  "xray_port": 12334,
+  "telegram_mode": "tgws",
+  "droute_enabled": true,
+  "zapret_user_off": false,
+  "youtube_via_vpn": true,
+  "discord_via": "vpn",
+  "tun_enabled": false,
+  "xray_extra_domains": ["extra.example.com", "more.example.com"],
+  "xray_direct_domains": ["direct.example.com"],
+  "xray_routes": { "routes.example.com": "direct" },
+  "discord_switch_on_zapret": true,
+  "blocked_list_enabled": true,
+  "zapret_dir": "C:\\zapret",
+  "youtube_ws_mode": "auto",
+  "unknown_key": "value"
+}
