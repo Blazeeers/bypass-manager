@@ -51,7 +51,19 @@ func (s *series) record(r guardipc.Report) map[string]any {
 	out["traffic"] = map[string]any{"source": "linux_tun", "ifindex": c.Index, "rx_bytes": c.RX, "tx_bytes": c.TX, "intervals": append([]map[string]any{}, s.points...)}
 	return out
 }
+
+// SetGuardAdapter задаёт адаптер щита отдельно от исполнителя сеанса (M11):
+// операции щита не зависят от запуска TUN и исполнителя. Вызывается cmd до
+// Start. Пустой адаптер — щит недоступен (явный FEATURE_UNAVAILABLE, тихого
+// возврата к режиму только TUN нет).
+func (s *Server) SetGuardAdapter(g guardPort) { s.guard = g }
+
 func (s *Server) guardPort() guardPort {
+	// Отдельный порт щита (приоритет): щит не зависит от исполнителя/TUN.
+	if s.guard != nil && s.guard.GuardEnabled() {
+		return s.guard
+	}
+	// Совместимость: щит может быть предоставлен исполнителем сеанса.
 	g, ok := s.currentExecutor().(guardPort)
 	if !ok || !g.GuardEnabled() {
 		return nil

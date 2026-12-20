@@ -32,6 +32,42 @@ func (g *testGuard) GuardCall(q guardipc.Request) (guardipc.Report, error) {
 	}
 	return r, nil
 }
+
+// TestGuardIndependentOfExecutor — M11: щит работает через отдельный порт,
+// не завися от исполнителя сеанса и запуска TUN. Адаптер щита задан отдельно;
+// исполнителя сеанса нет.
+func TestGuardIndependentOfExecutor(t *testing.T) {
+	s, err := NewServer(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := &testGuard{}
+	s.SetGuardAdapter(g) // отдельный порт щита; SetSessionExecutor не вызывается
+	if s.currentExecutor() != nil {
+		t.Fatal("исполнитель сеанса не должен быть задан")
+	}
+	p := map[string]any{"operation_id": "guard-only", "instance_id": guardID}
+	result, e := s.dispatch("guard.arm", p)
+	if e != nil || result["state"] != "armed" || g.armed != 1 {
+		t.Fatal(result, e, g.armed)
+	}
+}
+
+// TestGuardUnavailableExplicit — щит без адаптера: явный FEATURE_UNAVAILABLE,
+// тихого возврата к режиму только TUN нет.
+func TestGuardUnavailableExplicit(t *testing.T) {
+	s, err := NewServer(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Ни адаптера щита, ни исполнителя — щит недоступен.
+	if _, e := s.dispatch("guard.arm", map[string]any{
+		"operation_id": "no-guard", "instance_id": guardID,
+	}); e == nil || e.Kind != protocol.KindFeatureUnavailable {
+		t.Fatalf("ожидался FEATURE_UNAVAILABLE: %v", e)
+	}
+}
+
 func TestGuardActivation(t *testing.T) {
 	s, err := NewServer(t.TempDir())
 	if err != nil {

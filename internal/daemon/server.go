@@ -41,6 +41,7 @@ const journalRetention = 7 * 24 * time.Hour
 // Server — JSON-RPC сервер ядра: транспорт, состояние, реестр модулей,
 // шина событий.
 type Server struct {
+	guard       guardPort
 	guardSeries series
 	dataDir     string
 	store       *storage.Store
