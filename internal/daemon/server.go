@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/Blazeeers/bypass-manager/internal/kernel"
+	"github.com/Blazeeers/bypass-manager/internal/kernel/failover"
 	"github.com/Blazeeers/bypass-manager/internal/kernel/jobs"
 	"github.com/Blazeeers/bypass-manager/internal/kernel/session"
 	"github.com/Blazeeers/bypass-manager/internal/kernel/stats"
@@ -42,22 +43,24 @@ const journalRetention = 7 * 24 * time.Hour
 // Server — JSON-RPC сервер ядра: транспорт, состояние, реестр модулей,
 // шина событий.
 type Server struct {
-	guard       guardPort
-	guardSeries series
-	statsSource StatsSource
-	statsSeries *stats.Series
-	statsMu     sync.Mutex
-	statsSubs   int
-	statsDone   chan struct{}
-	dataDir     string
-	store       *storage.Store
-	journal     *storage.Journal
-	secrets     *storage.FileSecretsStore
-	bus         *kernel.Bus
-	kernel      *kernel.Registry
-	jobsQueue   *jobs.Queue
-	moduleStore *modulestore.Store
-	operationMu sync.Mutex
+	guard           guardPort
+	guardSeries     series
+	statsSource     StatsSource
+	statsSeries     *stats.Series
+	statsMu         sync.Mutex
+	statsSubs       int
+	statsDone       chan struct{}
+	failoverEnabled bool
+	failover        failoverAdvisor
+	dataDir         string
+	store           *storage.Store
+	journal         *storage.Journal
+	secrets         *storage.FileSecretsStore
+	bus             *kernel.Bus
+	kernel          *kernel.Registry
+	jobsQueue       *jobs.Queue
+	moduleStore     *modulestore.Store
+	operationMu     sync.Mutex
 	// journalAppendFn — шов записи журнала операций (тесты двойного сбоя).
 	journalAppendFn func(map[string]any) error
 	token           string // токен локального сеанса (TCP-loopback)
@@ -315,6 +318,9 @@ func NewServer(dataDir string) (*Server, error) {
 		connSem:    make(chan struct{}, protocol.MaxConnections),
 		stopCh:     make(chan struct{}),
 	}
+	// M13: политика восстановления (консервативные пороги; активный
+	// исполнитель по умолчанию выключен).
+	srv.failover.policy = failover.DefaultPolicy()
 	// События жизненного цикла заданий (Q4-R06): запуск, прогресс,
 	// завершение/отмена — с идентификаторами задания.
 	srv.jobsQueue.SetObserver(func(id, class string, st jobs.State) {
@@ -1237,6 +1243,11 @@ func (s *Server) handleHealth() (map[string]any, *protocol.Error) {
 		out["guard"] = g
 		graph := out["graph"].(map[string]any)
 		graph["nodes"] = append(graph["nodes"].([]map[string]any), map[string]any{"id": "linux_guard", "state": g["state"], "scope": "ipv4-host"})
+	}
+	// M13: диагностика политики восстановления (активный исполнитель
+	// по умолчанию выключен; пассивные рекомендации отделены).
+	if st != nil {
+		out["failover"] = s.failoverDiagnostics(st)
 	}
 	return out, nil
 }
