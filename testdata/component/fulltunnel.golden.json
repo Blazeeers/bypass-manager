@@ -1,0 +1,17 @@
+{
+  "inbounds": [
+    {
+      "type": "tun",
+      "interface_name": "bypass-tun-full",
+      "address": ["198.18.0.1/30"],
+      "mtu": 1400,
+      "stack": "gvisor",
+      "auto_route": true,
+      "route_exclude_address": ["10.0.0.0/8", "192.168.0.0/16", "127.0.0.0/8", "172.16.0.0/12", "198.18.0.0/30", "203.0.113.7/32"]
+    }
+  ],
+  "outbounds": [
+    {"type": "socks", "tag": "local", "server": "127.0.0.1", "server_port": 1080, "version": "5"}
+  ],
+  "route": {"final": "local"}
+}
