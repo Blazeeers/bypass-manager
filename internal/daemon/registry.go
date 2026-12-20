@@ -51,7 +51,7 @@ func loadRegistry() map[string]MethodSpec {
 
 func IsFeatureUnavailable(name string) bool {
 	switch name {
-	case "core.hello", "core.health", "state.get", "jobs.list", "jobs.get", "jobs.cancel", "operations.get", "events.subscribe", "checks.run", "settings.get", "settings.patch", "profiles.list", "profiles.apply", "connection.nodes", "connection.select", "connection.start", "connection.stop", "connection.restart", "panic.disable_all", "panic.resume", "updater.hello", "updater.status", "updater.check", "updater.policy.get", "updater.policy.set", "core.prepare_update", "core.abort_update", "core.commit_update", "transfer.analyze", "transfer.export", "transfer.import", "transfer.restore", "catalog.update", "updater.install", "updater.rollback", "system.elevated", "modules.list", "modules.get", "modules.plan", "modules.enable", "modules.disable", "updater.modules.apply", "updater.modules.rollback":
+	case "guard.arm", "core.hello", "core.health", "state.get", "jobs.list", "jobs.get", "jobs.cancel", "operations.get", "events.subscribe", "checks.run", "settings.get", "settings.patch", "profiles.list", "profiles.apply", "connection.nodes", "connection.select", "connection.start", "connection.stop", "connection.restart", "panic.disable_all", "panic.resume", "updater.hello", "updater.status", "updater.check", "updater.policy.get", "updater.policy.set", "core.prepare_update", "core.abort_update", "core.commit_update", "transfer.analyze", "transfer.export", "transfer.import", "transfer.restore", "catalog.update", "updater.install", "updater.rollback", "system.elevated", "modules.list", "modules.get", "modules.plan", "modules.enable", "modules.disable", "updater.modules.apply", "updater.modules.rollback":
 		return false
 	}
 	_, known := REGISTRY[name]

@@ -32,7 +32,7 @@ JSON. Источник истины — [contracts/ipc/v1/](../contracts/ipc/v1/
 
 ## Доступность в Go
 
-Демон встраивает схемы 43 методов из `contracts/ipc/v1/registry.json`. Установка и возврат комплекта требуют свободной блокировки профиля. Остановите основной демон и используйте отдельный updater. При занятом профиле операция вернёт `BUSY`. [Формат пакета и команды](INSTALL.md).
+Демон встраивает схемы 44 методов из `contracts/ipc/v1/registry.json`. Установка и возврат комплекта требуют свободной блокировки профиля. Остановите основной демон и используйте отдельный updater. При занятом профиле операция вернёт `BUSY`. [Формат пакета и команды](INSTALL.md).
 
 - core.health содержит platform {available, resources:[{resource, enabled, owner?, error?}], reason?}: в Linux-сборке через DI из cmd подключён реальный ExecBackend/linux.Adapter (чтение system_proxy, autostart, tun, service), в сборках без продакшн-адаптера platform.available=false с причиной (DS3-02).
 - core.hello открывает канал. core.health разделяет виды готовности (DS4-01): readiness.api (демон отвечает), readiness.storage, readiness.worker и readiness.diagnostics_worker (надзор worker в состоянии running), readiness.config (профиль настроен: mode, активный профиль из списка, непустой каталог и выбранный узел) и readiness.session (сеанс подтверждён живым worker). status=ok означает готовность диагностики и не требует настроенного профиля; top-level session {state, generation, observation, reason?} и config_missing показывают состояние сеанса и чего не хватает.
@@ -66,7 +66,7 @@ JSON. Источник истины — [contracts/ipc/v1/](../contracts/ipc/v1/
 ## Целевые семейства методов
 
 Реестр — [contracts/ipc/v1/registry.json](../contracts/ipc/v1/registry.json)
-(43 метода: 34 core + 9 updater). Демон вызывает обработчики через `internal/rpc`.
+(44 метода, 35 core + 9 updater). Демон вызывает обработчики через `internal/rpc`.
 
 | Семейство | Методы | Назначение |
 |---|---|---|
@@ -78,6 +78,7 @@ JSON. Источник истины — [contracts/ipc/v1/](../contracts/ipc/v1/
 | settings | settings.get, settings.patch | чтение/точечное изменение настроек |
 | profiles | profiles.list, profiles.apply | профили маршрутов/настроек |
 | connection | connection.nodes, connection.select, connection.start, connection.stop, connection.restart | управление соединением |
+| guard | guard.arm | Однократное включение защиты заранее выбранного адреса Linux через bypass-net |
 | checks | checks.run | проверки (долгая задача) |
 | panic | panic.disable_all, panic.resume | аварийная остановка и явное возобновление |
 | transfer | transfer.analyze, transfer.export, transfer.import, transfer.restore | перенос профиля: анализ, экспорт/импорт, восстановление резерва |
@@ -165,3 +166,20 @@ SDK `ResumeEvents` поддерживает сохранённый `instance_id`
 ### Дополнительные поля наблюдения
 
 В core.health поле graph содержит generation, nodes и edges. Для сброса кэша используется также instance_id. executor.probe_cycles считает завершённые циклы наблюдателя, last_cycle_ms показывает длительность последнего цикла. connection.nodes может вернуть recommended_node при явно разрешённых рекомендациях. Клиент сохраняет ручной выбор.
+
+### Управление защитой Linux и граф TUN
+
+Функция экспериментальная. Предварительные условия и снятие защиты описаны в [ADR-023](adr/ADR-023-linux-guard.md). Канал ограничен одним выделенным сетевым пространством. Оператор запускает доверенную службу с правами root внутри него. Значение 1000 в примере заменяют на UID непривилегированного пользователя демона.
+
+~~~sh
+bypass-net serve -namespace bypass-lab -host 192.0.2.1 -client-uid 1000 -allow-arm -stats
+~~~
+
+В том же пространстве пользователь запускает демон с параметром `serve -linux-guard -data-dir PROFILE`. Права администратора демону не нужны. В отсутствие флага нет соединений со службой и поля guard. При включённом флаге `bypass-ctl status -data-dir PROFILE` возвращает health.guard. В прямом ответе core.health это поле guard.
+
+- state равен armed, unarmed или unknown. Отсутствие связи, ошибка чтения и изменённые правила не подтверждают защиту. Статус armed относится только к одному выбранному адресу IPv4. Он независим от состояния сеанса и не гарантирует наличие маршрута.
+- Служба принимает только запрос состояния и включение. Оператор задаёт адрес до запуска. GUI не передаёт адрес, команды ОС или имена интерфейсов. Без -allow-arm доступно только наблюдение.
+- Только если can_arm=true и пользователь подтвердил действие, вызвать `guard.arm` с operation_id и instance_id из guard. Через CLI использовать `bypass-ctl guard-arm -data-dir PROFILE -operation-id OP -instance ID`. Один запуск службы разрешает не более одной активации. Если служба уже увидела активную защиту, разрешение исчерпано. При OUTCOME_UNKNOWN сверить operations.get и core.health. Повтор с прежними параметрами возвращает записанный результат, текущее состояние проверять отдельно.
+- Снятие защиты через API отсутствует. Остановить мост и использовать локальную процедуру из ADR-023. Остановка службы наблюдения сама по себе не снимает защиту.
+- Без -stats счётчики не запрашиваются. Если stats_available=false, не рисовать нулевую скорость. При наличии traffic его rx_bytes и tx_bytes включают служебный обмен интерфейса. intervals хранит до 60 завершённых интервалов в памяти. Каждая запись содержит end_ms, duration_ms и приращения rx_bytes и tx_bytes. Скорость в байтах в секунду равна приращению, умноженному на 1000 и делённому на duration_ms.
+- Запрашивать core.health примерно раз в секунду при открытом графе. При потере данных, смене службы, таблицы или интерфейса, уменьшении счётчиков и паузе свыше 30 секунд история сбрасывается. Отдельного фонового опроса и записи истории на диск нет.

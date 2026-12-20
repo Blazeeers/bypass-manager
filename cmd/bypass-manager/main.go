@@ -23,7 +23,7 @@ const usageText = `bypass-manager — ядро на Go (сборка разра�
 Команды:
   version                     версия и сведения о сборке
   help                        эта справка
-  serve -data-dir <каталог> [-components <каталог>] [-managed-engines] [-no-path-monitor]   запустить демон (JSON-RPC API v1)
+  serve -data-dir <каталог> [-components <каталог>] [-managed-engines] [-linux-guard] [-no-path-monitor]   запустить демон (JSON-RPC API v1)
   worker                      внутренняя роль: дочерний процесс диагностики
                               (запускается демоном, не для ручного вызова)
   engine                      внутренняя роль: исполнитель сеанса
@@ -45,6 +45,7 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	components := fs.String("components", "", "каталог внешних движков и nodes.json")
+	guardEnabled := fs.Bool("linux-guard", false, "подключить bypass-net в текущем пространстве сети")
 	noMonitor := fs.Bool("no-path-monitor", false, "отключить периодические пробы после запуска")
 	allow := fs.String("recommend-nodes", "", "разрешённые ID для пассивных рекомендаций через запятую")
 	managed := fs.Bool("managed-engines", false, "только установленные модули движков")
@@ -64,6 +65,7 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 	// Windows; на других ОС nil → system.elevated возвращает FEATURE_UNAVAILABLE.
 	exec := newProcessExecutor()
 	exec.registry = filepath.Join(*dataDir, "modules")
+	exec.guardEnabled = *guardEnabled
 	exec.noMonitor = *noMonitor
 	if *allow != "" {
 		ids := strings.Split(*allow, ",")

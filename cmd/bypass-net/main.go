@@ -25,11 +25,14 @@ func main() {
 	}
 }
 func run(args []string) error {
-	usage := errors.New("bypass-net arm|status|stats|bridge|release -namespace bypass-NAME -host IPv4 [-port SOCKS_PORT] [-confirm-handle ID]")
+	usage := errors.New("bypass-net arm|status|stats|bridge|release|serve -namespace bypass-NAME -host IPv4 [-port SOCKS_PORT] [-confirm-handle ID]")
 	if len(args) == 0 {
 		return usage
 	}
 	fs := flag.NewFlagSet("bypass-net", flag.ContinueOnError)
+	uid := fs.Int("client-uid", -1, "allowed local daemon UID")
+	allow := fs.Bool("allow-arm", false, "allow one API activation")
+	stats := fs.Bool("stats", false, "include interface counters on request")
 	ns := fs.String("namespace", "", "dedicated Linux namespace")
 	host := fs.String("host", "", "single IPv4 destination")
 	port := fs.Int("port", 0, "local SOCKS port for bridge")
@@ -45,15 +48,14 @@ func run(args []string) error {
 	}
 	g := guard{*host, binary("/usr/sbin/nft")}
 	if args[0] == "arm" || args[0] == "release" || args[0] == "bridge" {
-		ifaces, err := net.Interfaces()
-		if err != nil {
+		if err := checkIdle(); err != nil {
 			return err
 		}
-		for _, i := range ifaces {
-			if i.Name == device {
-				return errors.New("stop the existing bridge before changing protection")
-			}
-		}
+	}
+	if args[0] == "serve" {
+		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer cancel()
+		return serve(ctx, g, *uid, *allow, *stats)
 	}
 	switch args[0] {
 	case "arm":

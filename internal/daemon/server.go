@@ -41,6 +41,7 @@ const journalRetention = 7 * 24 * time.Hour
 // Server — JSON-RPC сервер ядра: транспорт, состояние, реестр модулей,
 // шина событий.
 type Server struct {
+	guardSeries series
 	dataDir     string
 	store       *storage.Store
 	journal     *storage.Journal
@@ -376,6 +377,8 @@ func (s *Server) handlerFor(name string) func(params map[string]any) (map[string
 	switch name {
 	case "core.hello":
 		return s.handleHello
+	case "guard.arm":
+		return s.handleGuardArm
 	case "core.health":
 		return func(params map[string]any) (map[string]any, *protocol.Error) { return s.handleHealth() }
 	case "state.get":
@@ -1207,6 +1210,11 @@ func (s *Server) handleHealth() (map[string]any, *protocol.Error) {
 		"graph":          healthGraph(session, executorState),
 		"config_missing": missing,
 		"platform":       platformHealth(s.platformProbe),
+	}
+	if g := s.guardHealth(); g != nil {
+		out["guard"] = g
+		graph := out["graph"].(map[string]any)
+		graph["nodes"] = append(graph["nodes"].([]map[string]any), map[string]any{"id": "linux_guard", "state": g["state"], "scope": "ipv4-host"})
 	}
 	return out, nil
 }

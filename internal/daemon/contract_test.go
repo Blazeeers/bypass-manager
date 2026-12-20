@@ -110,7 +110,7 @@ func TestIncompleteCancellationDoesNotRepeat(t *testing.T) {
 	}
 }
 
-// TestAllMethodsReachable — все 43 метода контракта достижимы единственным
+// TestAllMethodsReachable — все 44 метода контракта достижимы единственным
 // путём диспетчеризации (rpc.Registry): ни METHOD_NOT_FOUND, ни
 // «обработчик не реализован» (Q4-G01).
 func TestAllMethodsReachable(t *testing.T) {
@@ -118,8 +118,8 @@ func TestAllMethodsReachable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(AllMethods()) != 43 {
-		t.Fatalf("методов = %d, хотим 43", len(AllMethods()))
+	if len(AllMethods()) != 44 {
+		t.Fatalf("методов = %d, хотим 44", len(AllMethods()))
 	}
 	for _, name := range AllMethods() {
 		_, e := s.dispatch(name, map[string]any{})

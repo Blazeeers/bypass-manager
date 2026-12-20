@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"github.com/Blazeeers/bypass-manager/internal/guardipc"
 	"strings"
 	"testing"
 )
@@ -73,5 +74,21 @@ func TestInterfaceStats(t *testing.T) {
 		if _, err := parseStats(strings.NewReader(bad)); err == nil {
 			t.Fatal("unavailable counters reported as zero")
 		}
+	}
+}
+func TestServerScope(t *testing.T) {
+	calls := 0
+	s := service{id: "1234567890abcdef1234567890abcdef", g: guard{"192.0.2.1", func(input string, args ...string) ([]byte, error) { calls++; return nil, conflict }}}
+	for _, a := range []string{"release", "bridge", "arm", "invalid"} {
+		if _, err := s.execute(guardipc.Request{Action: a, Instance: s.id}); err == nil {
+			t.Fatal(a)
+		}
+	}
+	s.allow = true
+	if _, err := s.execute(guardipc.Request{Action: "arm", Instance: "old"}); err == nil || calls != 0 {
+		t.Fatal(err, calls)
+	}
+	if r := s.read(); r.State != "unknown" || r.CanArm {
+		t.Fatal(r)
 	}
 }

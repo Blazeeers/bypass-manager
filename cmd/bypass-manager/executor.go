@@ -20,6 +20,7 @@ import (
 	"github.com/Blazeeers/bypass-manager/internal/component/pathquality"
 	"github.com/Blazeeers/bypass-manager/internal/daemon"
 	"github.com/Blazeeers/bypass-manager/internal/engine"
+	"github.com/Blazeeers/bypass-manager/internal/guardipc"
 )
 
 // processExecutor — реализация жизненного цикла исполнительного процесса
@@ -27,6 +28,7 @@ import (
 // ролью engine (путь — сам бинарник, не из запроса), подтверждает Ready
 // кадром с проверкой версии, останавливает ждя выхода процесса.
 type processExecutor struct {
+	guardEnabled  bool
 	advisor       advice
 	components    string
 	registry      string
@@ -316,4 +318,9 @@ func readReadyFrame(ctx context.Context, r io.Reader) (engine.Ready, error) {
 	case <-ctx.Done():
 		return engine.Ready{}, ctx.Err()
 	}
+}
+
+func (e *processExecutor) GuardEnabled() bool { return e.guardEnabled }
+func (e *processExecutor) GuardCall(q guardipc.Request) (guardipc.Report, error) {
+	return guardipc.Call(q)
 }

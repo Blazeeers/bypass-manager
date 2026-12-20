@@ -308,6 +308,21 @@
       ],
       "masking": []
     },
+    "guard.arm": {
+      "service": "core",
+      "family": "connection",
+      "min_api": 1,
+      "capability": "connection.control",
+      "op_type": "transaction",
+      "channels": ["commands"],
+      "resources": ["guard"],
+      "params": {
+        "operation_id": {"type": "string", "required": true},
+        "instance_id": {"type": "string", "required": true}
+      },
+      "errors": ["BUSY", "STALE_REVISION", "PERMISSION_DENIED", "OPERATION_CONFLICT", "OUTCOME_UNKNOWN", "FEATURE_UNAVAILABLE"],
+      "masking": []
+    },
     "core.health": {
       "service": "core",
       "family": "discovery",
