@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -76,14 +77,18 @@ func (e *processExecutor) Start(ctx context.Context, cand daemon.ExecutorCandida
 	}
 	args := []string{"engine",
 		"-listen", cand.ListenAddr,
-		"-upstream", cand.UpstreamAddr,
+		"-config-stdin",
 		"-gen", strconv.FormatInt(cand.Generation, 10),
-		"-token", cand.Token,
 	}
 	if cand.OwnedFile != "" {
 		args = append(args, "-owned-file", cand.OwnedFile)
 	}
 	cmd := exec.Command(bin, args...)
+	input, err := json.Marshal(engineInput{Token: cand.Token, Upstream: cand.UpstreamAddr})
+	if err != nil || len(input) > 8192 {
+		return e.status, errors.New("invalid engine input")
+	}
+	cmd.Stdin = bytes.NewReader(input)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return e.status, err

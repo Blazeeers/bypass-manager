@@ -1,9 +1,11 @@
 package main
 
 import (
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
+	"os"
 
 	"github.com/Blazeeers/bypass-manager/internal/buildinfo"
 	"github.com/Blazeeers/bypass-manager/internal/engine"
@@ -19,9 +21,18 @@ func runEngine(args []string, stdout, stderr io.Writer) int {
 	upstream := fs.String("upstream", "", "адрес узла (обязательно)")
 	gen := fs.Int64("gen", 0, "поколение сеанса")
 	token := fs.String("token", "", "токен цепочки (обязательно)")
+	private := fs.Bool("config-stdin", false, "прочитать параметры сеанса из stdin")
 	ownedFile := fs.String("owned-file", "", "путь маркера владельца (QR08)")
 	if err := fs.Parse(args); err != nil {
 		return 2
+	}
+	if *private {
+		cfg, ok := readEngineInput(os.Stdin)
+		if !ok || *token != "" || *upstream != "" {
+			fmt.Fprintln(stderr, "invalid private engine input")
+			return 2
+		}
+		*token, *upstream = cfg.Token, cfg.Upstream
 	}
 	if *upstream == "" || *token == "" {
 		fmt.Fprintln(stderr, "bypass-manager engine: укажите -upstream и -token")
@@ -39,4 +50,15 @@ func runEngine(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+type engineInput struct{ Token, Upstream string }
+
+func readEngineInput(r io.Reader) (engineInput, bool) {
+	var cfg engineInput
+	b, err := io.ReadAll(io.LimitReader(r, 8193))
+	if err != nil || len(b) > 8192 || json.Unmarshal(b, &cfg) != nil || cfg.Token == "" || cfg.Upstream == "" {
+		return engineInput{}, false
+	}
+	return cfg, true
 }
