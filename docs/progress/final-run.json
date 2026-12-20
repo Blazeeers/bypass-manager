@@ -3,7 +3,7 @@
   "plan": "bypass-manager-qwen4-finish-2d2ea71.md",
   "base_sha": "2d2ea7199bb76b4b514a3ba145afe403e682dd17",
   "branch": "Go-migration",
-  "code": "27a874a",
+  "code": "f0b3a0a",
   "environment": {
     "host": "windows/amd64",
     "go": "go1.27.4"
@@ -120,8 +120,8 @@
     {
       "id": "M18",
       "status": "PARTIAL",
-      "evidence": "Журнал и приёмка обновлены в этом прогоне; devcheck finalrun — контроль полноты",
-      "remaining": "Повтор CI на новом SHA (после push), решение о выпуске — владелец"
+      "evidence": "Журнал и приёмка обновлены в этом прогоне; devcheck finalrun — контроль полноты; CI на f0b3a0a зелёный (Go CI, Process tests, Wintun live); CI-сбой c9bbcf1 (нестабильный граничный тест storage) исправлен в f0b3a0a",
+      "remaining": "Решение о выпуске — владелец; построчная перепроверка parity — отдельная работа"
     }
   ],
   "decision": "HOLD",

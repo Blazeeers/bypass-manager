@@ -7,7 +7,8 @@
 ## Прогон 20.12.2026 · finish-2d2ea71 — HOLD (без выпуска)
 
 База `2d2ea7199bb76b4b514a3ba145afe403e682dd17` (origin/Go-migration, контрольная точка плана);
-код прогона `27a874a` (devcheck finalrun + parity), журнал — отдельным коммитом.
+код прогона `f0b3a0a` (devcheck finalrun + parity + фикс нестабильного теста storage),
+журнал — отдельными коммитами.
 Хост: Windows/amd64, go1.27.4. Полный набор тестов, integration, devcheck-батарея
 (arch/parity/contracts/recovery/smoke/inc A/B/replay) и кросс-сборки — зелёные.
 `-race` локально недоступен (нет gcc), покрытие в CI.
