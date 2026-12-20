@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/Blazeeers/bypass-manager/internal/childproc"
+	"github.com/Blazeeers/bypass-manager/internal/modulelimits"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,12 +18,20 @@ import (
 	"sync"
 )
 
+// ErrModuleLimitsUnsupported — платформа не поддерживает запрошенные
+// ресурсные лимиты модуля (явный отказ до эффекта, не ложный успех).
+var ErrModuleLimitsUnsupported = errors.New("ресурсные лимиты модуля не поддерживаются")
+
 // Spec — описание модуля для запуска.
 type Spec struct {
 	Binary string   // путь к бинарнику модуля (относительно каталога или абсолютный)
 	Args   []string // аргументы
 	Dir    string   // изолированный рабочий каталог (обязателен, абсолютный)
 	Env    []string // окружение; nil — минимальное изолированное (не наследуется)
+	// Limits — ресурсные лимиты процесса модуля (M05). Пустые — без
+	// ограничений (только kill-on-close). Платформа без поддержки —
+	// явный отказ ErrModuleLimitsUnsupported до запуска.
+	Limits modulelimits.Limits
 }
 
 // Process — запущенный процесс модуля.
@@ -31,6 +40,10 @@ type Process struct {
 	done    chan struct{}
 	once    sync.Once
 	waitErr error
+	// Applied — какие измерения лимита применены платформой.
+	Applied modulelimits.Applied
+	// Diag — диагностика лимитов (доступна после Wait).
+	Diag *modulelimits.Diagnostics
 }
 
 // ErrModuleMissing — модуль отсутствует (graceful: не паника, основной демон
@@ -59,11 +72,29 @@ func Launch(ctx context.Context, spec Spec) (*Process, error) {
 	cmd := exec.Command(path, spec.Args...)
 	cmd.Dir = spec.Dir
 	cmd.Env = isolatedEnv(spec.Env)
-	release, err := childproc.Start(cmd)
-	if err != nil {
-		return nil, fmt.Errorf("запуск модуля: %w", err)
+	// Ресурсные лимиты (M05): при заданных лимитах — платформенное задание
+	// (Job/cgroups); отказ платформы — явный ErrModuleLimitsUnsupported
+	// до запуска процесса. Без лимитов — kill-on-close (childproc).
+	var (
+		release func()
+		applied modulelimits.Applied
+		diag    *modulelimits.Diagnostics
+	)
+	if spec.Limits.Empty() {
+		release, err = childproc.Start(cmd)
+		if err != nil {
+			return nil, fmt.Errorf("запуск модуля: %w", err)
+		}
+	} else {
+		release, applied, diag, err = modulelimits.StartLimited(cmd, spec.Limits)
+		if err != nil {
+			if errors.Is(err, modulelimits.ErrUnsupported) {
+				return nil, fmt.Errorf("%w: %v", ErrModuleLimitsUnsupported, err)
+			}
+			return nil, fmt.Errorf("запуск модуля: %w", err)
+		}
 	}
-	p := &Process{cmd: cmd, done: make(chan struct{})}
+	p := &Process{cmd: cmd, done: make(chan struct{}), Applied: applied, Diag: diag}
 	go func() {
 		p.waitErr = cmd.Wait()
 		release()
