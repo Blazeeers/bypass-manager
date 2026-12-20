@@ -29,6 +29,7 @@ type planCase struct {
 	wantYtRz string
 	wantDcRz string
 	wantAct  bool
+	wantKind ActionKind // пустое — ActReconfigureXray
 	actRz    string
 	wantMS   int64 // ожидаемый MismatchSinceMS
 }
@@ -117,11 +118,12 @@ func TestPlanStreamFallback(t *testing.T) {
 			wantYtRz: "mode_all", wantDcRz: "mode_all", wantAct: true, actRz: "user",
 		},
 		{
-			name: "ZapretUserOff — переход по grace", services: Services{Zapret: true},
+			name: "ZapretUserOff — stop службы + переход по grace", services: Services{Zapret: true},
 			settings: Settings{StreamFallback: true, ZapretUserOff: true},
 			budgets:  Budgets{NowMS: testNow, GraceMS: testGrace, MismatchSinceMS: testNow - testGrace},
 			wantYt:   true, wantDc: true, wantYtGr: "vpn", wantDcGr: "vpn", wantTgGr: "xray",
-			wantYtRz: "zapret_off", wantDcRz: "zapret_off", wantAct: true, actRz: "stream_fallback",
+			wantYtRz: "zapret_off", wantDcRz: "zapret_off", wantAct: true,
+			wantKind: ActServiceStop, actRz: "user_off",
 		},
 		{
 			name: "после reconfigure (lastApplied совпадает) — без действия", services: Services{},
@@ -210,8 +212,12 @@ func TestPlanStreamFallback(t *testing.T) {
 				t.Fatalf("actions = %v, хотим действие=%v", d.Actions, tc.wantAct)
 			}
 			if acted {
-				if d.Actions[0].Kind != ActReconfigureXray {
-					t.Errorf("kind = %q, хотим %q", d.Actions[0].Kind, ActReconfigureXray)
+				wantKind := tc.wantKind
+				if wantKind == "" {
+					wantKind = ActReconfigureXray
+				}
+				if d.Actions[0].Kind != wantKind {
+					t.Errorf("kind = %q, хотим %q", d.Actions[0].Kind, wantKind)
 				}
 				if d.Actions[0].Reason != tc.actRz {
 					t.Errorf("reason = %q, хотим %q", d.Actions[0].Reason, tc.actRz)

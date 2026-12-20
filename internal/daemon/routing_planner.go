@@ -96,6 +96,7 @@ func (s *Server) buildKernelInput(st *storage.State) krouting.Input {
 			YouTubeViaVPN:  settings.YouTubeViaVPN,
 			DiscordVia:     settings.DiscordVia,
 			StreamFallback: settings.StreamFallback,
+			ZapretUserOff:  settings.ZapretUserOff,
 		},
 		Services: s.servicesForPlan(),
 		Health:   s.healthEvidence(now),
@@ -184,8 +185,11 @@ func (s *Server) applyRoutingDecision(st *storage.State, d krouting.Decision) {
 	now := s.nowFunc().UnixMilli()
 	for _, a := range d.Actions {
 		ok := false
-		if a.Kind == krouting.ActReconfigureXray {
+		switch a.Kind {
+		case krouting.ActReconfigureXray:
 			ok = s.routingReconfigure(st, d, &b, now)
+		case krouting.ActServiceStart, krouting.ActServiceStop, krouting.ActServiceRestart:
+			ok = s.routingServiceAction(a.Kind)
 		}
 		s.bus.Publish("automation.action", map[string]any{
 			"action": string(a.Kind), "target": a.Target, "source": a.Source,
@@ -215,6 +219,26 @@ func (s *Server) routingReconfigure(st *storage.State, d krouting.Decision, b *r
 	b.LastAction = string(krouting.ActReconfigureXray)
 	b.LastReason = "applied"
 	return true
+}
+
+// routingServiceAction — действие жизненного цикла zapret через порт
+// DPIController (P1.2.1); адаптер не подключён — отказ.
+func (s *Server) routingServiceAction(kind krouting.ActionKind) bool {
+	dpi := s.dpiController()
+	if dpi == nil {
+		return false
+	}
+	ctx := context.Background()
+	var err error
+	switch kind {
+	case krouting.ActServiceStart:
+		err = dpi.Start(ctx)
+	case krouting.ActServiceStop:
+		err = dpi.Stop(ctx)
+	case krouting.ActServiceRestart:
+		err = dpi.Restart(ctx)
+	}
+	return err == nil
 }
 
 // loadPlanBudget/savePlanBudget — бюджеты в routing-хранилище.

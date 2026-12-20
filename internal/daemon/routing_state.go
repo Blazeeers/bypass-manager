@@ -46,7 +46,7 @@ func (s *Server) routingSnapshot(st *storage.State) map[string]any {
 			"observed": "unavailable",
 		},
 		"system_proxy": systemProxy,
-		"services":     s.servicesSnapshot(vpnDesired),
+		"services":     s.servicesSnapshot(vpnDesired, zapretDesired(settings)),
 		"groups":       s.groupsSnapshot(),
 		"overrides": map[string]any{
 			"user":       0,
@@ -93,9 +93,18 @@ func (s *Server) automationSnapshot() map[string]any {
 	}
 }
 
+// zapretDesired — желание тумблера zapret (P1.2.1): выключен пользователем
+// — off; TUN в P0 всегда false (P1.4).
+func zapretDesired(settings routing.Settings) string {
+	if settings.ZapretUserOff {
+		return "off"
+	}
+	return "on"
+}
+
 // servicesSnapshot — сервисы: vpn из статуса сеанса; zapret/tgws — из
 // контроллеров механизмов, если подключены (P0.5.3), иначе "unavailable".
-func (s *Server) servicesSnapshot(vpnDesired string) map[string]any {
+func (s *Server) servicesSnapshot(vpnDesired, zapretDesired string) map[string]any {
 	observed := func(observed string) string {
 		if observed == "" {
 			return "unavailable"
@@ -104,12 +113,12 @@ func (s *Server) servicesSnapshot(vpnDesired string) map[string]any {
 	}
 	services := map[string]any{
 		"vpn":    map[string]any{"desired": vpnDesired, "observed": "stopped"},
-		"zapret": map[string]any{"desired": "off", "observed": "unavailable"},
+		"zapret": map[string]any{"desired": zapretDesired, "observed": "unavailable"},
 		"tgws":   map[string]any{"desired": "off", "observed": "unavailable"},
 		"droute": map[string]any{"desired": "off", "observed": "unavailable"},
 	}
 	if dpi := s.dpiController(); dpi != nil {
-		services["zapret"] = map[string]any{"desired": "off", "observed": observed(dpi.Status(context.Background()).Observed)}
+		services["zapret"] = map[string]any{"desired": zapretDesired, "observed": observed(dpi.Status(context.Background()).Observed)}
 	}
 	if tgws := s.tgwsController(); tgws != nil {
 		services["tgws"] = map[string]any{"desired": "off", "observed": observed(tgws.Status(context.Background()).Observed)}

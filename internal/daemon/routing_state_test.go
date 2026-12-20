@@ -34,11 +34,15 @@ func TestRoutingStateEmpty(t *testing.T) {
 	if vpn["desired"] != "stopped" || vpn["observed"] != "stopped" {
 		t.Errorf("services.vpn = %v", vpn)
 	}
-	for _, name := range []string{"zapret", "tgws", "droute"} {
+	for _, name := range []string{"tgws", "droute"} {
 		svc, _ := services[name].(map[string]any)
 		if svc["desired"] != "off" || svc["observed"] != "unavailable" {
 			t.Errorf("services.%s = %v", name, svc)
 		}
+	}
+	// Тумблер zapret (P1.2.1): desired on по умолчанию.
+	if svc, _ := services["zapret"].(map[string]any); svc["desired"] != "on" {
+		t.Errorf("services.zapret = %v, хотим desired=on", svc)
 	}
 	groups, _ := out["groups"].(map[string]any)
 	for _, name := range []string{"youtube", "discord", "telegram"} {

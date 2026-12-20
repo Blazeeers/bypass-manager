@@ -25,6 +25,10 @@ func policyStreamFallback(in Input) Decision {
 	dcNeed := dcUser || modeAll || (in.Settings.StreamFallback && (!zapretOK || dcBad))
 
 	actions := hysteresisActions(in, ytUser, dcUser, ytNeed, dcNeed)
+	// Тумблер zapret (P1.2.1): пользователь выключил — остановить службу.
+	if in.Settings.ZapretUserOff && in.Services.Zapret {
+		actions = append([]Action{{Kind: ActServiceStop, Target: "zapret", Reason: "user_off"}}, actions...)
+	}
 
 	groups := map[string]string{}
 	reasons := map[string]string{}

@@ -41,19 +41,38 @@ func (f *fakeHealthProber) count() int {
 }
 
 // fakeDPI/fakeTgws — контроллеры механизмов: observable running (сервисные
-// пункты здоровья без адаптеров — bad по плану P0.5.3).
-type fakeDPI struct{ observed string }
+// пункты здоровья без адаптеров — bad по плану P0.5.3); fakeDPI считает
+// вызовы Stop (тест тумблера P1.2.1).
+type fakeDPI struct {
+	mu       sync.Mutex
+	observed string
+	stops    int
+}
 
-func (f fakeDPI) Status(ctx context.Context) DPIState { return DPIState{Observed: f.observed} }
-func (f fakeDPI) Start(ctx context.Context) error     { return nil }
-func (f fakeDPI) Stop(ctx context.Context) error      { return nil }
-func (f fakeDPI) Restart(ctx context.Context) error   { return nil }
-func (f fakeDPI) Strategies(ctx context.Context) ([]string, error) {
+func (f *fakeDPI) Status(ctx context.Context) DPIState {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return DPIState{Observed: f.observed}
+}
+func (f *fakeDPI) Start(ctx context.Context) error { return nil }
+func (f *fakeDPI) Stop(ctx context.Context) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.stops++
+	return nil
+}
+func (f *fakeDPI) Restart(ctx context.Context) error { return nil }
+func (f *fakeDPI) Strategies(ctx context.Context) ([]string, error) {
 	return nil, nil
 }
-func (f fakeDPI) SetStrategy(ctx context.Context, name string) error { return nil }
-func (f fakeDPI) LaunchTrial(ctx context.Context, name string) (func(), error) {
+func (f *fakeDPI) SetStrategy(ctx context.Context, name string) error { return nil }
+func (f *fakeDPI) LaunchTrial(ctx context.Context, name string) (func(), error) {
 	return nil, nil
+}
+func (f *fakeDPI) stopCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.stops
 }
 
 type fakeTgws struct{ observed string }
@@ -122,7 +141,7 @@ func TestHealthReportAndEvent(t *testing.T) {
 	}
 	prober := &fakeHealthProber{}
 	s.SetHealthProber(prober)
-	s.SetDPIController(fakeDPI{observed: "running"})
+	s.SetDPIController(&fakeDPI{observed: "running"})
 	s.SetTgwsController(fakeTgws{observed: "running"})
 	sub, err := s.bus.Subscribe(0, 64)
 	if err != nil {
@@ -260,7 +279,7 @@ func TestHealthVerdictLevel(t *testing.T) {
 	}
 	prober := &fakeHealthProber{state: "bad", detail: "плохо"}
 	s.SetHealthProber(prober)
-	s.SetDPIController(fakeDPI{observed: "running"})
+	s.SetDPIController(&fakeDPI{observed: "running"})
 	s.SetTgwsController(fakeTgws{observed: "running"})
 	st, err := s.store.Load()
 	if err != nil {

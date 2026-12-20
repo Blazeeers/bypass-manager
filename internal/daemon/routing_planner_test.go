@@ -32,7 +32,7 @@ func plannerNow(s *Server, now time.Time) {
 // группы — zapret.
 func TestPlannerAllGood(t *testing.T) {
 	s, _, restarts := plannerServer(t)
-	s.SetDPIController(fakeDPI{observed: "running"})
+	s.SetDPIController(&fakeDPI{observed: "running"})
 	plannerNow(s, time.Now())
 	s.routingTick()
 	if *restarts != 0 {
@@ -53,7 +53,7 @@ func TestPlannerAllGood(t *testing.T) {
 // автоматика видны; automation.action опубликовано.
 func TestPlannerZapretOffGrace(t *testing.T) {
 	s, _, restarts := plannerServer(t)
-	s.SetDPIController(fakeDPI{observed: "stopped"})
+	s.SetDPIController(&fakeDPI{observed: "stopped"})
 	sub, e := s.bus.Subscribe(0, 64)
 	if e != nil {
 		t.Fatal(e)
@@ -98,7 +98,7 @@ func TestPlannerZapretOffGrace(t *testing.T) {
 // reconfigure: без нового reconfigure.
 func TestPlannerNoRepeatWithinBackoff(t *testing.T) {
 	s, _, restarts := plannerServer(t)
-	s.SetDPIController(fakeDPI{observed: "stopped"})
+	s.SetDPIController(&fakeDPI{observed: "stopped"})
 	now := time.Now()
 	plannerNow(s, now)
 	s.routingTick()
@@ -119,7 +119,7 @@ func TestPlannerNoRepeatWithinBackoff(t *testing.T) {
 // отсчётом гистерезиса.
 func TestPlannerRestartFailed(t *testing.T) {
 	s, _, _ := plannerServer(t)
-	s.SetDPIController(fakeDPI{observed: "stopped"})
+	s.SetDPIController(&fakeDPI{observed: "stopped"})
 	attempts := 0
 	s.routingRestartFn = func(map[string]any) (map[string]any, *protocol.Error) {
 		attempts++
@@ -156,7 +156,7 @@ func TestPlannerRestartFailed(t *testing.T) {
 // системный прокси снят (безопасное состояние).
 func TestPlannerPanicDisabled(t *testing.T) {
 	s, sp, restarts := plannerServer(t)
-	s.SetDPIController(fakeDPI{observed: "stopped"})
+	s.SetDPIController(&fakeDPI{observed: "stopped"})
 	plannerNow(s, time.Now())
 	s.routingTick() // включение прокси
 	if _, e := s.store.Save(func(st *storage.State) { st.Data["panic_disabled"] = true }); e != nil {
@@ -176,7 +176,7 @@ func TestPlannerPanicDisabled(t *testing.T) {
 // сразу (без гистерезиса), причина user.
 func TestPlannerUserIntentImmediate(t *testing.T) {
 	s, _, restarts := plannerServer(t)
-	s.SetDPIController(fakeDPI{observed: "running"})
+	s.SetDPIController(&fakeDPI{observed: "running"})
 	plannerNow(s, time.Now())
 	st, err := s.store.Load()
 	if err != nil {
@@ -204,7 +204,7 @@ func TestPlannerUserIntentImmediate(t *testing.T) {
 // работающем zapret: переход через гистерезис, причина evidence_bad.
 func TestPlannerEvidenceBad(t *testing.T) {
 	s, _, restarts := plannerServer(t)
-	s.SetDPIController(fakeDPI{observed: "running"})
+	s.SetDPIController(&fakeDPI{observed: "running"})
 	now := time.Now()
 	report := map[string]any{
 		"at_ms":          now.UnixMilli(),
@@ -234,11 +234,65 @@ func TestPlannerEvidenceBad(t *testing.T) {
 	}
 }
 
+// TestPlannerZapretUserOff — тумблер (P1.2.1): zapret_user_off=true при
+// работающем zapret → ActServiceStop (Stop вызван), desired=off в
+// routing.state, событие automation.action.
+func TestPlannerZapretUserOff(t *testing.T) {
+	s, _, restarts := plannerServer(t)
+	dpi := &fakeDPI{observed: "running"}
+	s.SetDPIController(dpi)
+	sub, e := s.bus.Subscribe(0, 64)
+	if e != nil {
+		t.Fatal(e)
+	}
+	plannerNow(s, time.Now())
+	st, err := s.store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, e := s.dispatch("settings.patch", map[string]any{
+		"operation_id":        "op-planner-zapret-off",
+		"patch":               map[string]any{"zapret_user_off": true},
+		"expected_config_rev": json.Number(strconv.Itoa(int(st.Revision))),
+	}); e != nil {
+		t.Fatal(e)
+	}
+	s.routingTick()
+	if dpi.stopCount() != 1 {
+		t.Errorf("Stop = %d, хотим 1", dpi.stopCount())
+	}
+	if *restarts != 0 {
+		t.Errorf("reconfigure = %d, хотим 0 (первый тик — отсчёт гистерезиса)", *restarts)
+	}
+	out, _ := s.dispatch("routing.state", map[string]any{})
+	services, _ := out["services"].(map[string]any)
+	zapret, _ := services["zapret"].(map[string]any)
+	if zapret["desired"] != "off" {
+		t.Errorf("zapret.desired = %v, хотим off", zapret["desired"])
+	}
+	var stopEvent bool
+	deadline := time.Now().Add(time.Second)
+	for !stopEvent && time.Now().Before(deadline) {
+		select {
+		case ev := <-sub.Events():
+			if ev.Type == "automation.action" {
+				if data, _ := ev.Data.(map[string]any); data != nil && data["action"] == "service_stop" && data["ok"] == true {
+					stopEvent = true
+				}
+			}
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	if !stopEvent {
+		t.Error("automation.action service_stop ok=true не опубликовано")
+	}
+}
+
 // TestPlannerBudgetPersisted — бюджеты в routing-хранилище: применённые
 // флаги и время изменения после reconfigure.
 func TestPlannerBudgetPersisted(t *testing.T) {
 	s, _, _ := plannerServer(t)
-	s.SetDPIController(fakeDPI{observed: "stopped"})
+	s.SetDPIController(&fakeDPI{observed: "stopped"})
 	now := time.Now()
 	plannerNow(s, now)
 	s.routingTick()

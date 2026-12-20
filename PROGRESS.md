@@ -1,7 +1,7 @@
 # PROGRESS — QWEN-BYPASS-PLAN
 
-- Текущий подшаг: P1.2.1 (pending)
-- Последний зелёный коммит: 48389c1 — feat(routes): аудит доменов, слои overrides, routes.list/audit/rollback/apply [P1.1.2]
+- Текущий подшаг: P1.2.2 (pending)
+- Последний зелёный коммит: см. следующий chore (P1.2.1)
 - База проверена: go build / go vet / go test ./... / go test ./internal/depguard — зелёные на 22200aa (Windows/amd64, go1.27.4)
 
 **P0 завершён; следующий — P1.1.** Ядро: хранит намерения (settings.patch), само строит конфиг Xray и пересобирает его, само ставит/снимает системный прокси, само меряет сервисы и само переводит YouTube/Discord на VPN при падении zapret (stream-fallback) с grace 45 с и откатом.
@@ -26,6 +26,7 @@
 - [x] P0.6.2 интеграция планировщика: routing_planner.go (routingTickPlanner: вход из state/портов/отчёта здоровья → Plan → applyRoutingDecision: reconfigure через connection.restart с operation_id `routing-<rev>-<gen>-<ms>`, пауза 30 с, restart_failed; бюджеты Data["plan"]; события automation.action/routing.changed); effectiveRouting/healthEnv/applySystemProxy — из решения планировщика; routing.state: groups + automation{state,last_action,next_allowed_at_ms,last_change_ms,last_reason}; шов routingRestartFn; тесты routing_planner_test.go (7); фикс flake health_test (транзитная ошибка Load в waitFor)
 - [x] P1.1.1 internal/domain/routing: overrides.go (Override/Layers/Effective user>escalation/zapret_off>audit, EnableServiceProxy идемпотентно, RemoveBySource), audit.go (Verdict/DecideRoute/AuditApply: user не затирается, mode=all без direct, unknown/broken сохраняют запись, full-аудит удаляет выпавшие), snapshot.go (PushSnapshot max 3, RollbackLast), services.go (ServiceDomains youtube/discord из config, telegram — локальный список); тесты: overrides_test/audit_test/snapshot_test
 - [x] P1.1.2 probe/domain.go (CheckDomain: TLS local-issuer→tls_local, handshake→tls:<err>, свой Transport, env-игнор); DefaultAuditDomains (13 доменов, youtube/discord намеренно нет); daemon/routes.go (routes.list/audit/rollback/apply: job-класс "routes" лимит 1, dry_run, снимки, reconfigure через restartSession; DomainProber-порт для тестов); registry 61 метод (52 core + 9 updater), capability "routes"; buildRoutingInput: layers.User∪xray_routes → UserRoutes, effective direct/proxy → DirectDomains/PriorityProxyDomains; тесты routes_test.go (8) + TestBuildRoutingInputLayers + probe domain_test (2)
+- [x] P1.2.1 тумблер zapret: ключ zapret_user_off (bool, дефолт false) в domain/routing; kernel: ZapretUserOff && Services.Zapret → ActServiceStop{zapret} первым действием; daemon: applyRoutingDecision обрабатывает service start/stop/restart через DPI-порт (routingServiceAction); routing.state: zapret.desired = !zapret_user_off; cmd zapret_wire.go: DPIController-адаптер поверх zapret2 (Status из Detect+Readiness; lifecycle/стратегии — явный отказ, modules.runtime.*), проводка в main.go (Adapters.DPI); тесты: kernel-строка, TestPlannerZapretUserOff, zapret_wire_test (2)
 
 ## P0.1 — приёмка встройки Qwen (запись)
 
@@ -70,6 +71,7 @@
 - P0.6.2: шов `routingRestartFn` (тесты; по умолчанию — `handleConnectionRestart`); бюджет `Data["plan"]` расширен полями `last_user_youtube/discord`, `last_action`, `last_reason`; `servicesForPlan`: нет DPI-адаптера → `Zapret=false` (запасной путь переводит потоки на VPN — согласуется с health-пунктом «адаптер не подключён» → bad); `routing.changed` публикуется при изменении решения, включая первый такт; после отказа reconfigure отсчёт гистерезиса начинается заново (планировщик сбрасывает MismatchSinceMS при действии).
 - P1.1.1: сигнатура `AuditApply` дополнена параметром `full bool` (правило «full=true удаляет выпавшие домены» требует знать полноту; в §3.5 параметра нет); `ServiceDomains` возвращает простые домены (без префиксов «domain:»/«geosite:»); telegram-список продублирован локально (в config есть только неэкспортируемый `serviceDomains`).
 - P1.1.2: `xray_routes` временно сливается в user-слой для `AuditApply` (в хранилище сохраняется исходный user-слой); шов `restartSession` (через `routingRestartFn`) используется планировщиком и routes.audit/rollback/apply; `DomainProber`-порт (`SetDomainProber`, по умолчанию `probe.CheckDomain`) — шов тестов аудита; `CheckDomain` при недоступном прокси не отличается от отказа соединения (detail — текст ошибки).
+- P1.2.1: у встройки zapret2 нет Start/Stop (жизненный цикл — модульный рантайм), поэтому `zapretWire` реализует только Status; ActServiceStop через DPI-порт вернёт отказ (ok=false в automation.action) — полноценное управление жизненным циклом zapret и стратегии — P1.2.3; `zapret.desired` в routing.state не учитывает TUN (всегда false до P1.4).
 
 ## Открытые вопросы к пользователю
 

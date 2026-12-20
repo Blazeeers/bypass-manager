@@ -51,6 +51,7 @@ type Settings struct {
 	DiscordVia     string            // discord_via: "zapret"|"vpn"
 	StreamFallback bool              // xray_stream_fallback
 	SystemProxy    bool              // xray_system_proxy
+	ZapretUserOff  bool              // zapret_user_off (тумблер, P1.2.1)
 	XrayPort       int               // xray_port
 	XrayStatsPort  int               // xray_stats_port
 	UserRoutes     map[string]string // xray_routes: domain -> "direct"|"proxy"
@@ -86,6 +87,9 @@ func SettingsFrom(data map[string]any) Settings {
 	if v, ok := data["xray_system_proxy"].(bool); ok {
 		s.SystemProxy = v
 	}
+	if v, ok := data["zapret_user_off"].(bool); ok {
+		s.ZapretUserOff = v
+	}
 	if v, ok := toInt(data["xray_port"]); ok && v >= 1 && v <= 65535 {
 		s.XrayPort = v
 	}
@@ -102,7 +106,7 @@ func SettingsFrom(data map[string]any) Settings {
 func IsSettingsKey(key string) bool {
 	switch key {
 	case "routing_mode", "youtube_via_vpn", "discord_via", "xray_stream_fallback",
-		"xray_system_proxy", "xray_port", "xray_stats_port", "xray_routes":
+		"xray_system_proxy", "zapret_user_off", "xray_port", "xray_stats_port", "xray_routes":
 		return true
 	}
 	return false
@@ -120,7 +124,7 @@ func ValidateKey(key string, value any) error {
 		if !ok || (s != "blocked" && s != "all") {
 			return errors.New("routing_mode: требуется blocked или all")
 		}
-	case "youtube_via_vpn", "xray_stream_fallback", "xray_system_proxy":
+	case "youtube_via_vpn", "xray_stream_fallback", "xray_system_proxy", "zapret_user_off":
 		if _, ok := value.(bool); !ok {
 			return fmt.Errorf("%s: требуется bool", key)
 		}
