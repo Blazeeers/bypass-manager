@@ -5,6 +5,8 @@ package modules
 // байты. Негативные контроли на каждый класс отказа.
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -221,4 +223,33 @@ func itoa(n int) string {
 		n /= 10
 	}
 	return string(b[i:])
+}
+
+// TestExampleManifests — валидируемые примеры манифестов модулей (P5.1):
+// zapret2 и tg-ws-proxy проходят строгую схему v1 (плейсхолдер-digest
+// допустимы: схема проверяет формат, не наличие файлов).
+func TestExampleManifests(t *testing.T) {
+	for _, name := range []string{"zapret2.manifest.json", "tg-ws-proxy.manifest.json"} {
+		raw, err := os.ReadFile(filepath.Join("..", "..", "..", "examples", "modules", name))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		m, err := Parse(raw)
+		if err != nil {
+			t.Errorf("%s: пример не прошёл схему v1: %v", name, err)
+			continue
+		}
+		if m.Kind != KindService {
+			t.Errorf("%s: kind = %q, хотим service", name, m.Kind)
+		}
+		found := false
+		for _, f := range m.Files {
+			if f.Path == m.Entry {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("%s: точка входа %q отсутствует в списке файлов", name, m.Entry)
+		}
+	}
 }
