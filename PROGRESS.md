@@ -1,7 +1,7 @@
 # PROGRESS — QWEN-BYPASS-PLAN
 
-- Текущий подшаг: P1.5.2 (pending)
-- Последний зелёный коммит: 5af55d4 — feat(tun): политика полного туннеля и совместимость с zapret/прокси [P1.4.3]
+- Текущий подшаг: P1.6.1 (pending)
+- Последний зелёный коммит: 7d4c9e0 — feat(telegram): режим tgws/xray и tgws.restart [P1.5.1]
 - База проверена: go build / go vet / go test ./... / go test ./internal/depguard — зелёные на 22200aa (Windows/amd64, go1.27.4)
 
 **P0 завершён; следующий — P1.1.** Ядро: хранит намерения (settings.patch), само строит конфиг Xray и пересобирает его, само ставит/снимает системный прокси, само меряет сервисы и само переводит YouTube/Discord на VPN при падении zapret (stream-fallback) с grace 45 с и откатом.
@@ -34,6 +34,7 @@
 - [x] P1.4.2 helper.Request: Full bool + Exclude []string; Execute(OpTUNCreate) при Full → type-assert StartFullBridge(name, port, exclude) (иначе как прежде); bridge_windows.go: StartFullBridge через component.FullBridgeConfig (общий startBridgeChild вынесен из StartBridge); cmd tunnel_windows.go: openFullTunnel(port, exclude); tunnel_other.go: заглушка «TUN на этой ОС не реализован»; тесты helper (fakeFullBackend: Full → StartFullBridge, без моста — отказ); GOOS=linux сборка зелёная
 - [x] P1.4.3 политика TUN: настройки tun_enabled/tun_dns/tun_bypass_subnets (валидация, дефолты: приватные RFC1918); kernel policyTun (desired≠observed → ActTunStart/Stop; при включении stop zapret), порядок Plan: …→heal→TUN→эскалация; демон: ExecutorCandidate.FullTunnel (confirmSessionExecutor из tun_enabled), buildKernelInput/buildRoutingInput TunEnabled, servicesForPlan svc.Tun из executor, applyRoutingDecision ActTunStart/Stop → reconfigure, routingTickProxy (TUN on → прокси off), routing.state tun.desired/observed; cmd: startExternal fullTunnel → openFullTunnel(port, tunExclude) (приватные + 198.18.0.0/30 + IP узла); тесты: routing_tun_test (3), kernel TestPolicyTun (5); GOOS=linux зелёная
 - [x] P1.5.1 Telegram tgws: настройка tgws_port (int, дефолт 1443; telegram_mode/tgws_manual_off взяты из P1.3); planner Groups["telegram"]: tgws при telegram_mode==tgws && Services.Tgws && !tgws_manual_off, иначе xray (reason tgws_down), в xray-режиме при выключенном Xray — none (reason xray_off); метод tgws.restart (mutate, operation_id, журнал с result — идемпотентный повтор, FEATURE_UNAVAILABLE без адаптера); routing.state.services.tgws.desired из telegram_mode/tgws_manual_off; health-пункт tgwsproxy из TgwsController (был с P0.5.3); реестр 66 методов (57 core + 9 updater), capability "tgws"; тесты: kernel TestPlanTelegram (5) + таблица P0.6.1 (xray-режим без VPN → telegram=none), daemon tgws_test (4)
+- [x] P1.5.2 Droute: настройки droute_enabled/droute_socks_port (дефолт 10819)/droute_game_enabled (валидация); порт DRouteController (Status/Install/Uninstall) + SetDRouteController/drouteController; методы droute.install/droute.uninstall (mutate, operation_id, журнал с result, FEATURE_UNAVAILABLE без адаптера); routing.state.services.droute.desired из droute_enabled; buildRoutingInput: DroutePort из droute_socks_port, GameViaProxy из droute_game_enabled; реестр 68 методов (59 core + 9 updater), capability "droute"; тесты: daemon droute_test (3). Перезапуск Discord — не автоматически (см. открытые вопросы)
 
 ## P0.1 — приёмка встройки Qwen (запись)
 
@@ -86,10 +87,12 @@
 - P1.4.2: общий код запуска моста (проверки моста/интерфейса/TUN-адреса, `component.Start`, подтверждение интерфейса) вынесен из `StartBridge` в `startBridgeChild` — `StartFullBridge` переиспользует его (минимальный рефакторинг, поведение прежнее).
 - P1.4.3: `tun_dns` дефолт «198.18.0.1» (пример плана); ключ пока не потребляется `FullBridgeConfig` (в конфиге P1.4.1 нет DNS-поля). `tun_bypass_subnets` дефолт — RFC1918 (10/8, 172.16/12, 192.168/16). IP сервера в exclude — best-effort через `node.Target()` (если IPv4); разбор сервера из outbound протокольно-зависим — не реализован. `ActTunStart/Stop` применяются через reconfigure (перезапуск исполнителя с `FullTunnel`), отдельного жизненного цикла TUN нет. Живой TUN не проверялся (нет VM/разрешения).
 - P1.5.1: адаптер TgwsController в cmd не подключён (Qwen — внешний компонент), `tgws_port` пока не потребляется адаптером; `tgws.restart` без адаптера → FEATURE_UNAVAILABLE (как `zapret.*`). «Xray off» в правиле none — `Services.VPN==false` (сеанс не running+verified); табличный тест P0.6.1 обновлён под это правило (xray-режим без VPN → telegram=none, 18 строк). `tgws.restart` пишет `result` в журнал (идемпотентный повтор как у `jobs.cancel`); `zapret.restart` этого не делает (повтор → OUTCOME_UNKNOWN) — расхождение сохранено как есть.
+- P1.5.2: адаптер DRouteController в cmd не подключён (Windows-only; реализация — отдельная работа), `droute.install/uninstall` без адаптера → FEATURE_UNAVAILABLE. Capability "droute" объявляется всегда (IsFeatureUnavailable статичен, как у zapret/tgws); на Linux адаптер nil → методы недоступны. `droute_socks_port` подключён в buildRoutingInput.DroutePort, `droute_game_enabled` → GameViaProxy (дефолты совпадают с прежними константами — голдены не меняются).
 
 ## Открытые вопросы к пользователю
 
 - РФ-кандидаты не исключаются из альтернатив failover (нет источника списка РФ-узлов) — зафиксировано планом P1.3; источник списка — вопрос к пользователю.
+- Перезапуск Discord после установки/снятия Droute не выполняется автоматически (P1.5.2): нужен типизированная операция с проверкой владельца процесса Discord (не «убить все процессы») — отложено до P2. Как именно перезапускать Discord (какой процесс/владелец) — вопрос к пользователю.
 
 ## Живые проверки, которые не выполнялись (и почему)
 

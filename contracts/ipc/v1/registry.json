@@ -655,6 +655,54 @@
       ],
       "masking": []
     },
+    "droute.install": {
+      "service": "core",
+      "family": "droute",
+      "min_api": 1,
+      "capability": "droute",
+      "op_type": "mutate",
+      "channels": [
+        "commands"
+      ],
+      "resources": [
+        "droute"
+      ],
+      "params": {
+        "operation_id": {
+          "type": "string",
+          "required": true
+        }
+      },
+      "errors": [
+        "OPERATION_CONFLICT",
+        "FEATURE_UNAVAILABLE"
+      ],
+      "masking": []
+    },
+    "droute.uninstall": {
+      "service": "core",
+      "family": "droute",
+      "min_api": 1,
+      "capability": "droute",
+      "op_type": "mutate",
+      "channels": [
+        "commands"
+      ],
+      "resources": [
+        "droute"
+      ],
+      "params": {
+        "operation_id": {
+          "type": "string",
+          "required": true
+        }
+      },
+      "errors": [
+        "OPERATION_CONFLICT",
+        "FEATURE_UNAVAILABLE"
+      ],
+      "masking": []
+    },
     "routes.apply": {
       "service": "core",
       "family": "routes",

@@ -169,6 +169,7 @@ type Server struct {
 	healthProber HealthProber
 	dpi          DPIController
 	tgws         TgwsController
+	droute       DRouteController
 	// domainProbe — порт пробы доменов для аудита (P1.1.2); nil — по умолчанию.
 	domainProbe DomainProber
 	// networkDetector — порт определения сети (P1.2.2); nil — сеть неизвестна.
@@ -503,6 +504,10 @@ func (s *Server) handlerFor(name string) func(params map[string]any) (map[string
 		return s.handleZapretRestart
 	case "tgws.restart":
 		return s.handleTgwsRestart
+	case "droute.install":
+		return s.handleDRouteInstall
+	case "droute.uninstall":
+		return s.handleDRouteUninstall
 	case "health.get":
 		return s.handleHealthGet
 	case "health.run":
@@ -1499,6 +1504,9 @@ func runService(dataDir string, log *observability.Logger, updaterOnly bool, pro
 	}
 	if adapters.Tgws != nil {
 		server.SetTgwsController(adapters.Tgws)
+	}
+	if adapters.DRoute != nil {
+		server.SetDRouteController(adapters.DRoute)
 	}
 	if err := server.Start(); err != nil {
 		return fmt.Errorf("демон не запущен: %w", err)

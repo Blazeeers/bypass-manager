@@ -47,6 +47,7 @@ const (
 	DefaultRouteAuditMinute = 60
 	DefaultTunDNS           = "198.18.0.1"
 	DefaultTgwsPort         = 1443
+	DefaultDRouteSocksPort  = 10819
 )
 
 // DefaultTunBypassSubnets — приватные диапазоны вне полного туннеля (P1.4).
@@ -71,6 +72,9 @@ type Settings struct {
 	TunEnabled        bool              // tun_enabled: полный туннель (P1.4)
 	TunDNS            string            // tun_dns: DNS TUN-моста (P1.4; пока не потребляется)
 	TunBypassSubnets  []string          // tun_bypass_subnets: CIDR/IP вне туннеля (P1.4)
+	DRouteEnabled     bool              // droute_enabled: Droute-механизм (P1.5)
+	DRouteSocksPort   int               // droute_socks_port: SOCKS-порт Droute (P1.5)
+	DRouteGameEnabled bool              // droute_game_enabled: игровые фильтры через Droute (P1.5)
 }
 
 // SettingsFrom — настройки из state.Data; отсутствующие и некорректные
@@ -90,6 +94,7 @@ func SettingsFrom(data map[string]any) Settings {
 		TgwsPort:          DefaultTgwsPort,
 		TunDNS:            DefaultTunDNS,
 		TunBypassSubnets:  append([]string(nil), DefaultTunBypassSubnets...),
+		DRouteSocksPort:   DefaultDRouteSocksPort,
 	}
 	if data == nil {
 		return s
@@ -147,6 +152,15 @@ func SettingsFrom(data map[string]any) Settings {
 			s.TunBypassSubnets = subs
 		}
 	}
+	if v, ok := data["droute_enabled"].(bool); ok {
+		s.DRouteEnabled = v
+	}
+	if v, ok := toInt(data["droute_socks_port"]); ok && v >= 1 && v <= 65535 {
+		s.DRouteSocksPort = v
+	}
+	if v, ok := data["droute_game_enabled"].(bool); ok {
+		s.DRouteGameEnabled = v
+	}
 	return s
 }
 
@@ -192,7 +206,8 @@ func IsSettingsKey(key string) bool {
 	case "routing_mode", "youtube_via_vpn", "discord_via", "xray_stream_fallback",
 		"xray_system_proxy", "zapret_user_off", "xray_port", "xray_stats_port", "xray_routes",
 		"health_minutes", "route_audit_minutes", "telegram_mode", "tgws_manual_off",
-		"tgws_port", "tun_enabled", "tun_dns", "tun_bypass_subnets":
+		"tgws_port", "tun_enabled", "tun_dns", "tun_bypass_subnets",
+		"droute_enabled", "droute_socks_port", "droute_game_enabled":
 		return true
 	}
 	return false
@@ -210,7 +225,7 @@ func ValidateKey(key string, value any) error {
 		if !ok || (s != "blocked" && s != "all") {
 			return errors.New("routing_mode: требуется blocked или all")
 		}
-	case "youtube_via_vpn", "xray_stream_fallback", "xray_system_proxy", "zapret_user_off", "tgws_manual_off", "tun_enabled":
+	case "youtube_via_vpn", "xray_stream_fallback", "xray_system_proxy", "zapret_user_off", "tgws_manual_off", "tun_enabled", "droute_enabled", "droute_game_enabled":
 		if _, ok := value.(bool); !ok {
 			return fmt.Errorf("%s: требуется bool", key)
 		}
@@ -241,7 +256,7 @@ func ValidateKey(key string, value any) error {
 		if !ok || (s != "xray" && s != "tgws") {
 			return errors.New("telegram_mode: требуется xray или tgws")
 		}
-	case "xray_port", "xray_stats_port", "tgws_port":
+	case "xray_port", "xray_stats_port", "tgws_port", "droute_socks_port":
 		n, ok := toInt(value)
 		if !ok || n < 1 || n > 65535 {
 			return fmt.Errorf("%s: требуется целое 1..65535", key)

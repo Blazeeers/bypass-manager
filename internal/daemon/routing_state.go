@@ -54,7 +54,7 @@ func (s *Server) routingSnapshot(st *storage.State) map[string]any {
 			"observed": tunObserved,
 		},
 		"system_proxy": systemProxy,
-		"services":     s.servicesSnapshot(vpnDesired, zapretDesired(settings), tgwsDesired(settings)),
+		"services":     s.servicesSnapshot(vpnDesired, zapretDesired(settings), tgwsDesired(settings), drouteDesired(settings)),
 		"groups":       s.groupsSnapshot(),
 		"overrides": map[string]any{
 			"user":       0,
@@ -112,7 +112,7 @@ func zapretDesired(settings routing.Settings) string {
 
 // servicesSnapshot — сервисы: vpn из статуса сеанса; zapret/tgws — из
 // контроллеров механизмов, если подключены (P0.5.3), иначе "unavailable".
-func (s *Server) servicesSnapshot(vpnDesired, zapretDesired, tgwsDesired string) map[string]any {
+func (s *Server) servicesSnapshot(vpnDesired, zapretDesired, tgwsDesired, drouteDesired string) map[string]any {
 	observed := func(observed string) string {
 		if observed == "" {
 			return "unavailable"
@@ -123,13 +123,16 @@ func (s *Server) servicesSnapshot(vpnDesired, zapretDesired, tgwsDesired string)
 		"vpn":    map[string]any{"desired": vpnDesired, "observed": "stopped"},
 		"zapret": map[string]any{"desired": zapretDesired, "observed": "unavailable"},
 		"tgws":   map[string]any{"desired": tgwsDesired, "observed": "unavailable"},
-		"droute": map[string]any{"desired": "off", "observed": "unavailable"},
+		"droute": map[string]any{"desired": drouteDesired, "observed": "unavailable"},
 	}
 	if dpi := s.dpiController(); dpi != nil {
 		services["zapret"] = map[string]any{"desired": zapretDesired, "observed": observed(dpi.Status(context.Background()).Observed)}
 	}
 	if tgws := s.tgwsController(); tgws != nil {
 		services["tgws"] = map[string]any{"desired": tgwsDesired, "observed": observed(tgws.Status(context.Background()).Observed)}
+	}
+	if dr := s.drouteController(); dr != nil {
+		services["droute"] = map[string]any{"desired": drouteDesired, "observed": observed(dr.Status(context.Background()).Observed)}
 	}
 	return services
 }
@@ -138,6 +141,14 @@ func (s *Server) servicesSnapshot(vpnDesired, zapretDesired, tgwsDesired string)
 // вручную — on; иначе off.
 func tgwsDesired(settings routing.Settings) string {
 	if settings.TelegramMode == "tgws" && !settings.TgwsManualOff {
+		return "on"
+	}
+	return "off"
+}
+
+// drouteDesired — желание Droute (P1.5.2): droute_enabled — on; иначе off.
+func drouteDesired(settings routing.Settings) string {
+	if settings.DRouteEnabled {
 		return "on"
 	}
 	return "off"

@@ -77,7 +77,8 @@ func (s *Server) buildRoutingInput(st *storage.State, eff EffectiveRouting) (*co
 		DirectDomains:        direct,
 		PriorityProxyDomains: priority,
 		XrayStatsPort:        settings.XrayStatsPort,
-		DroutePort:           config.DefaultDroutePort,
+		DroutePort:           settings.DRouteSocksPort,
+		GameViaProxy:         settings.DRouteGameEnabled,
 		TunEnabled:           settings.TunEnabled,
 	}, nil
 }

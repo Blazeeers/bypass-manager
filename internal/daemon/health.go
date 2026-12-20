@@ -44,6 +44,12 @@ func (s *Server) SetTgwsController(c TgwsController) {
 	s.tgws = c
 }
 
+func (s *Server) SetDRouteController(c DRouteController) {
+	s.healthMu.Lock()
+	defer s.healthMu.Unlock()
+	s.droute = c
+}
+
 func (s *Server) healthProberPort() HealthProber {
 	s.healthMu.Lock()
 	defer s.healthMu.Unlock()
@@ -60,6 +66,12 @@ func (s *Server) tgwsController() TgwsController {
 	s.healthMu.Lock()
 	defer s.healthMu.Unlock()
 	return s.tgws
+}
+
+func (s *Server) drouteController() DRouteController {
+	s.healthMu.Lock()
+	defer s.healthMu.Unlock()
+	return s.droute
 }
 
 // healthStore — отдельное хранилище отчёта (не двигает ревизию
