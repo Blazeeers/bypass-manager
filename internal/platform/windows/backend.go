@@ -25,7 +25,7 @@ var (
 	procRegDeleteValueW  = advapi32.NewProc("RegDeleteValueW")
 	procRegCloseKey      = advapi32.NewProc("RegCloseKey")
 
-	wininet               = syscall.NewLazyDLL("wininet.dll")
+	wininet                = syscall.NewLazyDLL("wininet.dll")
 	procInternetSetOptionW = wininet.NewProc("InternetSetOptionW")
 )
 

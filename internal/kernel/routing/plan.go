@@ -57,8 +57,8 @@ type Settings struct {
 	TelegramMode      string // "xray"|"tgws"
 	ZapretUserOff     bool
 	TunEnabled        bool
-	RouteAuditMinutes int    // route_audit_minutes: период аудита (0 — дефолт 60)
-	TgwsManualOff     bool   // tgws_manual_off: ручной выключ tg-ws-proxy
+	RouteAuditMinutes int  // route_audit_minutes: период аудита (0 — дефолт 60)
+	TgwsManualOff     bool // tgws_manual_off: ручной выключ tg-ws-proxy
 }
 
 // Budgets — состояние бюджета планировщика между тактами; хранит

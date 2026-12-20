@@ -2,7 +2,7 @@ package daemon
 
 import (
 	"encoding/json"
-	"path/filepath"
+
 	"strings"
 	"time"
 
@@ -195,7 +195,7 @@ func (s *Server) setSysproxyBlock(obs SystemProxyView, reason string) {
 // routingStore — отдельное хранилище оркестратора (не двигает ревизию
 // пользовательских настроек; образец — recovery-хранилище).
 func (s *Server) routingStore() *storage.Store {
-	return storage.NewStore(filepath.Join(s.dataDir, "routing"))
+	return s.routingDB
 }
 
 func (s *Server) saveProxyPrevious(prev SystemProxyView) {

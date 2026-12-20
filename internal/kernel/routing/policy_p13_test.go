@@ -33,17 +33,17 @@ func hasAction(actions []Action, kind ActionKind, reason string) bool {
 
 func TestPolicyZapretToggle(t *testing.T) {
 	cases := []struct {
-		name     string
-		in       Input
-		wantStop bool
-		wantEn   []string // цели enable_overrides
-		wantRm   bool     // remove_overrides
-		wantStart bool
+		name       string
+		in         Input
+		wantStop   bool
+		wantEn     []string // цели enable_overrides
+		wantRm     bool     // remove_overrides
+		wantStart  bool
 		wantReconf bool
 	}{
 		{
-			name: "off + zapret running → stop",
-			in:   Input{Settings: Settings{ZapretUserOff: true}, Services: Services{Zapret: true}, Budgets: baseBudgets()},
+			name:     "off + zapret running → stop",
+			in:       Input{Settings: Settings{ZapretUserOff: true}, Services: Services{Zapret: true}, Budgets: baseBudgets()},
 			wantStop: true,
 		},
 		{
@@ -59,18 +59,18 @@ func TestPolicyZapretToggle(t *testing.T) {
 			wantStop: true, wantEn: []string{"youtube"}, wantReconf: true,
 		},
 		{
-			name: "off + оверрайд уже есть → без повтора",
-			in:   Input{Settings: Settings{ZapretUserOff: true, StreamFallback: true}, Services: Services{Zapret: true}, Overrides: zapretOffLayer(), Budgets: baseBudgets()},
+			name:     "off + оверрайд уже есть → без повтора",
+			in:       Input{Settings: Settings{ZapretUserOff: true, StreamFallback: true}, Services: Services{Zapret: true}, Overrides: zapretOffLayer(), Budgets: baseBudgets()},
 			wantStop: true,
 		},
 		{
-			name: "on + оверрайд есть + zapret не работает → remove+reconfigure+start",
-			in:   Input{Services: Services{}, Overrides: zapretOffLayer(), Budgets: withHealFresh(baseBudgets())},
+			name:   "on + оверрайд есть + zapret не работает → remove+reconfigure+start",
+			in:     Input{Services: Services{}, Overrides: zapretOffLayer(), Budgets: withHealFresh(baseBudgets())},
 			wantRm: true, wantStart: true, wantReconf: true,
 		},
 		{
-			name: "on + оверрайд есть + zapret running → без start",
-			in:   Input{Services: Services{Zapret: true}, Overrides: zapretOffLayer(), Budgets: withHealFresh(baseBudgets())},
+			name:   "on + оверрайд есть + zapret running → без start",
+			in:     Input{Services: Services{Zapret: true}, Overrides: zapretOffLayer(), Budgets: withHealFresh(baseBudgets())},
 			wantRm: true, wantReconf: true,
 		},
 		{
@@ -121,8 +121,8 @@ func TestPolicyHeal(t *testing.T) {
 		wantAudit bool
 	}{
 		{
-			name: "tgws down + режим tgws → restart",
-			in:   Input{Settings: Settings{TelegramMode: "tgws"}, Services: Services{}, Budgets: fresh(Budgets{NowMS: testNow, LastTgwsHealMS: testNow - 120_000})},
+			name:     "tgws down + режим tgws → restart",
+			in:       Input{Settings: Settings{TelegramMode: "tgws"}, Services: Services{}, Budgets: fresh(Budgets{NowMS: testNow, LastTgwsHealMS: testNow - 120_000})},
 			wantTgws: true,
 		},
 		{
@@ -134,8 +134,8 @@ func TestPolicyHeal(t *testing.T) {
 			in:   Input{Settings: Settings{TelegramMode: "tgws"}, Services: Services{}, Budgets: fresh(Budgets{NowMS: testNow, LastTgwsHealMS: testNow - 1000})},
 		},
 		{
-			name: "zapret down + desired on → start",
-			in:   Input{Services: Services{}, Budgets: fresh(Budgets{NowMS: testNow, LastZapretHealMS: testNow - 120_000})},
+			name:    "zapret down + desired on → start",
+			in:      Input{Services: Services{}, Budgets: fresh(Budgets{NowMS: testNow, LastZapretHealMS: testNow - 120_000})},
 			wantZap: true,
 		},
 		{
@@ -147,8 +147,8 @@ func TestPolicyHeal(t *testing.T) {
 			in:   Input{Services: Services{}, Budgets: fresh(Budgets{NowMS: testNow, LastZapretHealMS: testNow - 1000})},
 		},
 		{
-			name: "аудит пора (метка старше периода) → audit",
-			in:   Input{Services: Services{Zapret: true}, Budgets: Budgets{NowMS: testNow, LastAuditMS: testNow - 61*60*1000}},
+			name:      "аудит пора (метка старше периода) → audit",
+			in:        Input{Services: Services{Zapret: true}, Budgets: Budgets{NowMS: testNow, LastAuditMS: testNow - 61*60*1000}},
 			wantAudit: true,
 		},
 		{
@@ -160,8 +160,8 @@ func TestPolicyHeal(t *testing.T) {
 			in:   Input{Services: Services{Zapret: true}, Budgets: fresh(Budgets{NowMS: testNow, LastAuditMS: testNow - 1000})},
 		},
 		{
-			name: "период аудита из настроек",
-			in:   Input{Settings: Settings{RouteAuditMinutes: 60}, Services: Services{Zapret: true}, Budgets: fresh(Budgets{NowMS: testNow, LastAuditMS: testNow - 61*60*1000})},
+			name:      "период аудита из настроек",
+			in:        Input{Settings: Settings{RouteAuditMinutes: 60}, Services: Services{Zapret: true}, Budgets: fresh(Budgets{NowMS: testNow, LastAuditMS: testNow - 61*60*1000})},
 			wantAudit: true,
 		},
 	}
@@ -183,15 +183,15 @@ func TestPolicyHeal(t *testing.T) {
 
 func TestPolicyEscalation(t *testing.T) {
 	cases := []struct {
-		name     string
-		in       Input
-		wantEn   []string
-		wantRm   bool
+		name       string
+		in         Input
+		wantEn     []string
+		wantRm     bool
 		wantReconf bool
 	}{
 		{
-			name: "vpn down + broken → enable escalation",
-			in:   Input{Services: Services{}, Broken: []string{"youtube"}, Budgets: withHealFresh(Budgets{NowMS: testNow, LastEscalationAtMS: 0})},
+			name:   "vpn down + broken → enable escalation",
+			in:     Input{Services: Services{}, Broken: []string{"youtube"}, Budgets: withHealFresh(Budgets{NowMS: testNow, LastEscalationAtMS: 0})},
 			wantEn: []string{"youtube"}, wantReconf: true,
 		},
 		{
@@ -203,8 +203,8 @@ func TestPolicyEscalation(t *testing.T) {
 			in:   Input{Services: Services{}, Broken: []string{"youtube"}, Budgets: withHealFresh(Budgets{NowMS: testNow, LastEscalationAtMS: testNow - 60_000})},
 		},
 		{
-			name: "бэкофф истёк → enable",
-			in:   Input{Services: Services{}, Broken: []string{"discord"}, Budgets: withHealFresh(Budgets{NowMS: testNow, LastEscalationAtMS: testNow - 20*60_000})},
+			name:   "бэкофф истёк → enable",
+			in:     Input{Services: Services{}, Broken: []string{"discord"}, Budgets: withHealFresh(Budgets{NowMS: testNow, LastEscalationAtMS: testNow - 20*60_000})},
 			wantEn: []string{"discord"}, wantReconf: true,
 		},
 		{
@@ -212,13 +212,13 @@ func TestPolicyEscalation(t *testing.T) {
 			in:   Input{Services: Services{VPN: true}, Broken: []string{"youtube"}, Budgets: withHealFresh(Budgets{NowMS: testNow, LastEscalationAtMS: 0})},
 		},
 		{
-			name: "смена сети + слой → remove",
-			in:   Input{Services: Services{VPN: true}, Overrides: escalationLayer(), Budgets: withHealFresh(Budgets{NowMS: testNow, NetworkKey: "net-b", PrevNetworkKey: "net-a"})},
+			name:   "смена сети + слой → remove",
+			in:     Input{Services: Services{VPN: true}, Overrides: escalationLayer(), Budgets: withHealFresh(Budgets{NowMS: testNow, NetworkKey: "net-b", PrevNetworkKey: "net-a"})},
 			wantRm: true, wantReconf: true,
 		},
 		{
-			name: "восстановление (ok-проба) → remove",
-			in:   Input{Services: Services{}, Overrides: escalationLayer(), Health: []Evidence{ev("youtube", "proxy", HOK, true)}, Budgets: withHealFresh(Budgets{NowMS: testNow})},
+			name:   "восстановление (ok-проба) → remove",
+			in:     Input{Services: Services{}, Overrides: escalationLayer(), Health: []Evidence{ev("youtube", "proxy", HOK, true)}, Budgets: withHealFresh(Budgets{NowMS: testNow})},
 			wantRm: true, wantReconf: true,
 		},
 		{

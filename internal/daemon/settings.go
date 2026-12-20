@@ -155,7 +155,12 @@ func (s *Server) handleSettingsPatch(params map[string]any) (map[string]any, *pr
 		return nil, protocol.InternalError("запись настроек")
 	}
 	// Мутация настроек будит оркестратор маршрутизации (P0.2.2).
-	s.wakeRouting()
+	for key := range patch {
+		if routing.IsSettingsKey(key) {
+			s.wakeRouting()
+			break
+		}
+	}
 	result := map[string]any{"operation_id": id, "config_rev": saved.Revision}
 	entry["status"] = "completed"
 	entry["result"] = result

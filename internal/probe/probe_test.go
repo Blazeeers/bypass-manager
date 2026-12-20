@@ -22,13 +22,16 @@ type fakeSocks5 struct {
 	redirect string // если задан — CONNECT уходит сюда, а не в цель запроса
 }
 
-func newFakeSocks5(t *testing.T) *fakeSocks5 {
+func newFakeSocks5(t *testing.T, options ...func(*fakeSocks5)) *fakeSocks5 {
 	t.Helper()
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	f := &fakeSocks5{ln: ln, addr: ln.Addr().String()}
+	for _, configure := range options {
+		configure(f)
+	}
 	go f.serve()
 	t.Cleanup(func() { ln.Close() })
 	return f
@@ -152,7 +155,7 @@ func TestCheckVPNBytes(t *testing.T) {
 		t.Errorf("1000 байт: State = %q (%s), хотим bad", res.State, res.Detail)
 	}
 
-	socks.reject = true
+	socks = newFakeSocks5(t, func(f *fakeSocks5) { f.reject = true })
 	vpnCheckURL = full.URL
 	res = CheckVPN(context.Background(), socks.addr, 2*time.Second)
 	if res.State != "bad" {
@@ -171,8 +174,7 @@ func TestCheckVPNBytes(t *testing.T) {
 func TestCheckVPNHangTimeout(t *testing.T) {
 	old := vpnCheckURL
 	t.Cleanup(func() { vpnCheckURL = old })
-	socks := newFakeSocks5(t)
-	socks.hang = true
+	socks := newFakeSocks5(t, func(f *fakeSocks5) { f.hang = true })
 	vpnCheckURL = "http://127.0.0.1:1/"
 	start := time.Now()
 	res := CheckVPN(context.Background(), socks.addr, 700*time.Millisecond)

@@ -119,7 +119,7 @@ func (s *Server) maybeHealthCycle(st *storage.State) {
 	}
 	s.healthRunning = true
 	s.healthMu.Unlock()
-	go func() {
+	s.routingWG.Go(func() {
 		defer func() {
 			s.healthMu.Lock()
 			s.healthRunning = false
@@ -127,8 +127,17 @@ func (s *Server) maybeHealthCycle(st *storage.State) {
 		}()
 		ctx, cancel := context.WithTimeout(context.Background(), healthTimeout)
 		defer cancel()
+		done := make(chan struct{})
+		defer close(done)
+		go func() {
+			select {
+			case <-s.stopCh:
+				cancel()
+			case <-done:
+			}
+		}()
 		s.runHealthCycle(ctx, policy.DefaultHealthItems())
-	}()
+	})
 }
 
 // runHealthCycle — цикл проб (P0.5.3): сетевые пункты — через порт проб;
@@ -196,6 +205,9 @@ func (s *Server) runHealthCycle(ctx context.Context, items []map[string]any) {
 	}
 	for _, probe := range serviceItems {
 		outItems = append(outItems, s.healthServiceItem(ctx, probe))
+	}
+	if ctx.Err() != nil || s.stopping() {
+		return
 	}
 	now := s.nowFunc()
 	st, _ := s.store.Load()

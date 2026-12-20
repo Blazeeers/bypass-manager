@@ -138,8 +138,7 @@ func TestCheckDeepSeekProxyFallback(t *testing.T) {
 		w.Write([]byte(`ok`))
 	}))
 	defer live.Close()
-	socks := newFakeSocks5(t)
-	socks.redirect = live.Listener.Addr().String()
+	socks := newFakeSocks5(t, func(f *fakeSocks5) { f.redirect = live.Listener.Addr().String() })
 	oldURL := deepSeekURL
 	deepSeekURL = "http://127.0.0.1:1/" // мёртвый прямой путь
 	t.Cleanup(func() { deepSeekURL = oldURL })

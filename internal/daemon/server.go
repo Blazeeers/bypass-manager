@@ -57,6 +57,7 @@ type Server struct {
 	failover        failoverAdvisor
 	dataDir         string
 	store           *storage.Store
+	routingDB       *storage.Store
 	journal         *storage.Journal
 	secrets         *storage.FileSecretsStore
 	bus             *kernel.Bus
@@ -94,6 +95,7 @@ type Server struct {
 	tr         transport.Transport
 	connSem    chan struct{}
 	stopOnce   sync.Once
+	routingWG  sync.WaitGroup
 	stopCh     chan struct{}
 	acceptDone chan struct{}
 
@@ -343,6 +345,7 @@ func NewServer(dataDir string) (*Server, error) {
 		dataDir:     dataDir,
 		profileDir:  dataDir,
 		store:       storage.NewStore(dataDir),
+		routingDB:   storage.NewStore(filepath.Join(dataDir, "routing")),
 		journal:     storage.NewJournal(dataDir),
 		secrets:     storage.NewFileSecretsStore(filepath.Join(dataDir, "secrets")),
 		bus:         kernel.NewBus(),
@@ -743,7 +746,7 @@ func (s *Server) Start() error {
 		go s.recoveryLoop()
 	}
 	if !s.updaterOnly {
-		go s.routingLoop()
+		s.routingWG.Go(s.routingLoop)
 	}
 	go s.acceptLoop(tr, lock)
 	return nil
@@ -857,6 +860,7 @@ func (s *Server) Stop() {
 		s.mu.Unlock()
 		// Отменить текущий start/restart до ожидания надзора и исполнителя.
 		s.preemptSession()
+		s.routingWG.Wait()
 		if tr != nil {
 			tr.Stop() // разблокирует Accept
 			if s.acceptDone != nil {

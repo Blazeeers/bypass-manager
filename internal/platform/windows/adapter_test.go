@@ -9,13 +9,13 @@ import (
 
 // fakeBackend — фейк операций ОС (офлайн: без системных эффектов).
 type fakeBackend struct {
-	proxy         ProxyState
-	autostart     string
-	tun           []string
-	serviceState  string
-	serviceCmd    string
-	refreshCalls  int
-	refreshErr    error
+	proxy        ProxyState
+	autostart    string
+	tun          []string
+	serviceState string
+	serviceCmd   string
+	refreshCalls int
+	refreshErr   error
 }
 
 func (f *fakeBackend) ProxyGet() (ProxyState, error) { return f.proxy, nil }

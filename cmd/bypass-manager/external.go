@@ -94,6 +94,11 @@ func startExternal(ctx context.Context, dir, registry, alias string, gen int64, 
 	if err != nil {
 		return nil, err
 	}
+	if routing != nil && node.Engine == "xray" && !node.TUN {
+		if err := prepareXrayRuntime(cfg.(map[string]any), binDir, node, port); err != nil {
+			return nil, err
+		}
+	}
 	child, err := component.Start(binDir, node.Engine, cfg)
 	if err != nil {
 		return nil, err

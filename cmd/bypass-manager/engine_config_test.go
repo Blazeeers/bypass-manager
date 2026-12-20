@@ -165,3 +165,37 @@ func TestEngineConfigNamedServer(t *testing.T) {
 	}
 	t.Fatal("missing named outbound rule")
 }
+
+func TestEngineRuntimeWithoutGeodata(t *testing.T) {
+	node := testNode()
+	node.Probe = "http://192.0.2.1:18080/probe"
+	raw, err := engineConfig(node, "A", 10810, &config.Input{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := raw.(map[string]any)
+	if err := prepareXrayRuntime(cfg, t.TempDir(), node, 10810); err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, prefix := range []string{"geoip:", "geosite:"} {
+		if strings.Contains(string(encoded), prefix) {
+			t.Fatal(prefix)
+		}
+	}
+	if cfg["outbounds"].([]map[string]any)[1]["tag"] != "proxy" {
+		t.Fatal("missing proxy tag")
+	}
+	rules := cfg["routing"].(map[string]any)["rules"].([]map[string]any)
+	if rules[1]["ip"].([]string)[0] != "192.0.2.1" || rules[1]["outboundTag"] != "proxy" {
+		t.Fatal(rules[1])
+	}
+	for _, r := range rules {
+		if len(r) <= 2 {
+			t.Fatal("empty rule", r)
+		}
+	}
+}
