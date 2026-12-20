@@ -50,7 +50,7 @@ func (s *Store) check(m mod.Manifest, enabled bool) error {
 
 // The root is provisioned out of band. Never trust a key shipped with a kit.
 func (s *Store) PutSigned(pkg, id, tx string, restore bool) (Entry, error) {
-	return s.put(pkg, id, true, tx, func(m mod.Manifest, p *pointer, exists bool) error {
+	return s.put(pkg, id, true, tx, restore, func(m mod.Manifest, p *pointer, exists bool) error {
 		raw, err := os.ReadFile(filepath.Join(filepath.Dir(s.dir), "module-roots.json"))
 		var roots mod.RootSet
 		if err != nil || json.Unmarshal(raw, &roots) != nil || len(roots) == 0 {
@@ -70,10 +70,23 @@ func (s *Store) PutSigned(pkg, id, tx string, restore bool) (Entry, error) {
 		if err != nil {
 			return err
 		}
-		idx, err := mod.VerifyIndex(roots, raw, time.Now().Unix(), p.Nonce)
+		now := time.Now().Unix()
+		idx, err := mod.VerifyIndex(roots, raw, now, p.Nonce)
 		if err != nil {
 			return err
 		}
+		if p.Seen == nil {
+			p.Seen = map[string]int64{}
+		}
+		for n, stamp := range p.Seen {
+			if stamp < now-mod.MaxSkewSeconds {
+				delete(p.Seen, n)
+			}
+		}
+		if _, replay := p.Seen[idx.Nonce]; replay || len(idx.Nonce) > 128 || len(p.Seen) >= 4096 {
+			return errors.New("invalid or reused release nonce")
+		}
+		p.Seen[idx.Nonce] = idx.Timestamp
 		if len(idx.Entries) != 1 {
 			return errors.New("expected a single module release")
 		}

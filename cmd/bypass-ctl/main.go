@@ -123,11 +123,12 @@ const usageText = `bypass-ctl — клиент публичного API ядра
 Модули (каталог дополнений, M06):
   modules                          каталог модулей-дополнений демона
     RPC-режим (-data-dir):         list | get <id> | plan [id] | enable <id> | disable <id>
+    обновлятор (-data-dir):        apply <id> <пакет> <operation_id> | rollback <id> <transaction_id> <operation_id>
     локальный (-modules-dir):      install <пакет> | list | enable <id> | disable <id> |
                                    remove <id> | run <id> | reinstall <id> <пакет> |
                                    cancel <id> | stop <id>
-    -background                    для run: запустить в фоне (pid-файл), не ждать
-    -timeout <предел>              для run (синхронно): предел времени жизни процесса
+    -background                    для run: запустить в фоне (отдельный владелец), не ждать
+    -timeout <предел>              для run: предел времени жизни процесса
 
 Перенос профиля:
   transfer-analyze -data-dir <каталог>  разбор файла без записи: transfer.analyze
@@ -1593,8 +1594,8 @@ func runModules(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	dir := fs.String("modules-dir", "", "каталог реестра модулей (локальный режим)")
 	dataDir := fs.String("data-dir", "", "каталог профиля демона: каталог модулей по RPC демона (list|get|plan|enable|disable|apply|rollback)")
-	bg := fs.Bool("background", false, "для run: запустить в фоне (pid-файл), не ждать завершения")
-	timeout := fs.Duration("timeout", 0, "для run (синхронно): предел времени жизни процесса; по превышению процесс останавливается (0 = без предела)")
+	bg := fs.Bool("background", false, "для run: запустить в фоне (отдельный владелец), не ждать завершения")
+	timeout := fs.Duration("timeout", 0, "для run: предел времени жизни процесса; по превышению процесс останавливается (0 = без предела)")
 	if err := fs.Parse(args[1:]); err != nil {
 		return exitArgs
 	}

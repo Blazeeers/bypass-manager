@@ -15,10 +15,13 @@ import (
 
 // state.json is the commit point. An empty slot refers to the original v1 layout.
 type pointer struct {
-	Digest         string `json:"digest,omitempty"`
-	Nonce          string `json:"nonce,omitempty"`
-	IndexTime      int64  `json:"index_time,omitempty"`
-	PreviousDigest string `json:"previous_digest,omitempty"`
+	Seen           map[string]int64 `json:"seen,omitempty"`
+	Signed         bool             `json:"signed,omitempty"`
+	PreviousSigned bool             `json:"previous_signed,omitempty"`
+	Digest         string           `json:"digest,omitempty"`
+	Nonce          string           `json:"nonce,omitempty"`
+	IndexTime      int64            `json:"index_time,omitempty"`
+	PreviousDigest string           `json:"previous_digest,omitempty"`
 
 	State          string `json:"state"`
 	Source         string `json:"source"`
@@ -129,9 +132,9 @@ func publish(dir, name string, v any) error {
 // Put verifies the expected identity before creating or replacing a release.
 // Existing releases are never removed during staging or on failure.
 func (s *Store) Put(pkg, id string, replace bool, tx string) (Entry, error) {
-	return s.put(pkg, id, replace, tx, nil)
+	return s.put(pkg, id, replace, tx, false, nil)
 }
-func (s *Store) put(pkg, id string, replace bool, tx string, check func(mod.Manifest, *pointer, bool) error) (Entry, error) {
+func (s *Store) put(pkg, id string, replace bool, tx string, repair bool, check func(mod.Manifest, *pointer, bool) error) (Entry, error) {
 	m, err := validatePackage(pkg)
 	if err != nil {
 		return Entry{}, err
@@ -203,15 +206,25 @@ func (s *Store) put(pkg, id string, replace bool, tx string, check func(mod.Mani
 		if err != nil {
 			return Entry{}, err
 		}
-		p.PreviousDigest, _ = mod.ManifestDigest(old.Manifest)
-		p.Previous, p.PreviousSource = p.Slot, p.Source
+		if !repair {
+			p.PreviousDigest, err = mod.ManifestDigest(old.Manifest)
+			if err != nil {
+				return Entry{}, err
+			}
+			p.Previous, p.PreviousSource = p.Slot, p.Source
+			p.PreviousSigned = p.Signed
+		}
 		p.Slot = filepath.Base(tmp)
 	}
 	p.Digest, err = mod.ManifestDigest(m)
 	if err != nil {
 		return Entry{}, err
 	}
-	p.Transaction, p.Source = tx, pkg
+	if !repair {
+		p.Transaction = tx
+	}
+	p.Signed = check != nil
+	p.Source = pkg
 	if exists {
 		if err = syncDir(root); err != nil {
 			return Entry{}, err
@@ -282,7 +295,7 @@ func (s *Store) RestorePrevious(id, tx string) (Entry, error) {
 	if err != nil {
 		return Entry{}, err
 	}
-	if tx == "" || p.Transaction != tx || p.Slot == "" {
+	if tx == "" || p.Transaction != tx || p.Slot == "" || p.PreviousDigest == "" || (p.Signed && !p.PreviousSigned) {
 		return Entry{}, errors.New("unknown module transaction")
 	}
 	m, err := validatePackage(filepath.Join(s.moduleDir(id), p.Previous))
@@ -296,6 +309,7 @@ func (s *Store) RestorePrevious(id, tx string) (Entry, error) {
 	if err = s.check(m, p.State == StateInstalled); err != nil {
 		return Entry{}, err
 	}
+	p.Signed, p.PreviousSigned = p.PreviousSigned, false
 	p.Digest, p.PreviousDigest = digest, ""
 	p.Slot, p.Source = p.Previous, p.PreviousSource
 	p.Transaction, p.Previous, p.PreviousSource = "", "", ""

@@ -49,6 +49,13 @@ func TestModulesSignedUpgrade(t *testing.T) {
 	if e, err := s.moduleStore.Get("diag"); err != nil || e.Manifest.Version != "2.0.0" || e.State != modulestore.StateDisabled {
 		t.Fatal(e, err)
 	}
+	for _, nonce := range []string{"one", "repair"} {
+		sign(pkg, nonce)
+		_, pe := s.dispatch("updater.modules.rollback", map[string]any{"module_id": "diag", "kit_dir": pkg, "operation_id": "repair-" + nonce})
+		if (pe != nil) != (nonce == "one") {
+			t.Fatalf("repair nonce %s: %v", nonce, pe)
+		}
+	}
 	for _, id := range []string{"foreign", "rollback", "rollback"} {
 		key := tx
 		if id == "foreign" {
