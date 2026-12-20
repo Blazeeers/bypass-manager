@@ -1,7 +1,7 @@
 # PROGRESS — QWEN-BYPASS-PLAN
 
-- Текущий подшаг: P0.3.2 (pending)
-- Последний зелёный коммит: ce3b764 — feat(routing): routing.state — снимок желаемого и наблюдаемого [P0.2.3]
+- Текущий подшаг: P0.4.1 (pending)
+- Последний зелёный коммит: 31dd8a1 — feat(routing): сборка config.Input из состояния профиля [P0.3.1]
 - База проверена: go build / go vet / go test ./... / go test ./internal/depguard — зелёные на 22200aa (Windows/amd64, go1.27.4)
 
 ## Сделано (кратко, по подшагам)
@@ -11,6 +11,7 @@
 - [x] P0.2.2 settings.patch: маршрутные ключи через routing.IsSettingsKey/ValidateKey (в settingKey и validPatch), wakeRouting (routing_wake.go, канал в Server); тест TestSettingsPatchRoutingKeys
 - [x] P0.2.3 routing.state: routing_state.go (handleRoutingState/routingSnapshot, форма P0), registry.json (+routing.state, +capability routing), IsFeatureUnavailable, handlerFor; реестр 55 методов; тесты routing_state_test.go (3)
 - [x] P0.3.1 routing_input.go: EffectiveRouting, defaultEffective, buildRoutingInput (state→config.Input); тесты: таблица + голдены xray-basic/all/fallback через BuildConfig
+- [x] P0.3.2 ExecutorCandidate.Routing + engineConfig (cmd/bypass-manager/engine_config.go): внешний исполнитель стартует по BuildConfig(Input); routing==nil — старое поведение; живьём не проверено (нет xray-стенда)
 
 ## P0.1 — приёмка встройки Qwen (запись)
 

@@ -75,7 +75,7 @@ func (e *processExecutor) Start(ctx context.Context, cand daemon.ExecutorCandida
 	}
 	sampleRef := daemon.ExecutorCandidate{NodeID: cand.NodeID, CatalogRevision: cand.CatalogRevision}
 	if alias, ok := strings.CutPrefix(cand.UpstreamAddr, "external:"); ok {
-		ext, err := startExternal(ctx, e.components, e.registry, alias, cand.Generation, e.managed, e.noMonitor, func(state string, cost time.Duration) { e.advisor.observe(sampleRef, state, cost, time.Now()) })
+		ext, err := startExternal(ctx, e.components, e.registry, alias, cand.Generation, e.managed, e.noMonitor, cand.Routing, func(state string, cost time.Duration) { e.advisor.observe(sampleRef, state, cost, time.Now()) })
 		if err != nil {
 			return daemon.ExecutorStatus{}, err
 		}

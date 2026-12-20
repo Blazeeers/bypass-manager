@@ -6,12 +6,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"github.com/Blazeeers/bypass-manager/internal/guardipc"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/Blazeeers/bypass-manager/internal/domain/config"
+	"github.com/Blazeeers/bypass-manager/internal/guardipc"
 	"github.com/Blazeeers/bypass-manager/internal/protocol"
 )
 
@@ -23,7 +24,8 @@ import (
 
 // ExecutorCandidate — проверенный кандидат запуска исполнителя: поколение
 // сеанса, адрес прослушивания, адрес узла, токен цепочки и путь маркера
-// владельца (QR08).
+// владельца (QR08). Routing — вход BuildConfig для движка Xray (P0.3.2);
+// nil — старое поведение (компиляция узла без маршрутизации).
 type ExecutorCandidate struct {
 	NodeID          string
 	CatalogRevision int
@@ -32,6 +34,7 @@ type ExecutorCandidate struct {
 	UpstreamAddr    string
 	Token           string
 	OwnedFile       string
+	Routing         *config.Input
 }
 
 // ExecutorStatus — наблюдаемый статус исполнителя: запуск, поколение,
@@ -208,9 +211,15 @@ func (s *Server) confirmSessionExecutor(ctx context.Context) *protocol.Error {
 			return protocol.NewError(protocol.KindBusy, "защита namespace не подтверждена")
 		}
 	}
+	// Маршрутный вход BuildConfig (P0.3.2): эффективные флаги пока —
+	// прямое отображение настроек (defaultEffective).
+	routingInput, rerr := s.buildRoutingInput(st, s.effectiveRouting(st))
+	if rerr != nil {
+		return protocol.InternalError("сборка конфигурации маршрутизации")
+	}
 	est, serr := ex.Start(runCtx, ExecutorCandidate{NodeID: applied, CatalogRevision: intFromValue(catalog["rev"]),
 		Generation: int64(gen), ListenAddr: "127.0.0.1:0", UpstreamAddr: upstream, Token: token,
-		OwnedFile: s.ownedMarkerFile(),
+		OwnedFile: s.ownedMarkerFile(), Routing: routingInput,
 	})
 	if mustGuard && !s.sameGuard(proof) {
 		_ = s.stopSessionExecutor()

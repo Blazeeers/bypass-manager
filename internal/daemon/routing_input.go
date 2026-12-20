@@ -22,6 +22,12 @@ func defaultEffective(st *storage.State) EffectiveRouting {
 	}
 }
 
+// effectiveRouting — эффективные флаги кандидата исполнителя (P0.3.2):
+// до P1.1 — прямое отображение настроек (defaultEffective).
+func (s *Server) effectiveRouting(st *storage.State) EffectiveRouting {
+	return defaultEffective(st)
+}
+
 // buildRoutingInput — чистое отображение «состояние → config.Input» (P0.3.1).
 // Port/Server/Servers/CurrentServer заполняет cmd (внешний исполнитель);
 // TunEnabled=false до P1.4; списки аудита/приоритета пустые до P1.1.

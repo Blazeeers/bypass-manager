@@ -10,6 +10,7 @@ import (
 	"github.com/Blazeeers/bypass-manager/internal/component"
 	"github.com/Blazeeers/bypass-manager/internal/component/pathquality"
 	"github.com/Blazeeers/bypass-manager/internal/daemon"
+	"github.com/Blazeeers/bypass-manager/internal/domain/config"
 	"github.com/Blazeeers/bypass-manager/internal/modulestore"
 )
 
@@ -46,7 +47,7 @@ func (s *externalSession) health() daemon.ExecutorStatus {
 	return st
 }
 
-func startExternal(ctx context.Context, dir, registry, alias string, gen int64, managed, noMonitor bool, observe func(string, time.Duration)) (*externalSession, error) {
+func startExternal(ctx context.Context, dir, registry, alias string, gen int64, managed, noMonitor bool, routing *config.Input, observe func(string, time.Duration)) (*externalSession, error) {
 	node, err := component.Load(dir, alias)
 	if err != nil {
 		return nil, err
@@ -74,7 +75,7 @@ func startExternal(ctx context.Context, dir, registry, alias string, gen int64, 
 	port := ln.Addr().(*net.TCPAddr).Port
 	addr := ln.Addr().String()
 	ln.Close()
-	cfg, err := node.Compile(port)
+	cfg, err := engineConfig(node, alias, port, routing)
 	if err != nil {
 		return nil, err
 	}
