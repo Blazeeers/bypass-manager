@@ -140,7 +140,7 @@ TRAY-VPN-SAVE	gui-action	vpn_save	сохранение VPN	tray	windows	сохр
 TRAY-VPN-SERVERS	gui-action	vpn_servers	список серверов VPN	tray	windows	список серверов VPN	internal/kernel	J02	NOT_STARTED	NOT_TESTED	-
 TRAY-VPN-CLEAR	gui-action	vpn_clear	очистка VPN	tray	windows	очистка VPN	internal/kernel	J02	NOT_STARTED	NOT_TESTED	-
 TRAY-VPN-SUBSCRIPTION-REFRESH	gui-action	vpn_subscription_refresh	обновление подписки VPN	tray	windows	обновление подписки VPN	internal/kernel	J02	NOT_STARTED	NOT_TESTED	-
-EVT-JOB-FINISHED	event	job.finished	завершение задания: job_id, operation_id, status, config_rev, changed	core (daemon)	linux;windows	завершение задания: job_id, operation_id, status, config_rev, changed	internal/kernel/events	D07	NOT_STARTED	NOT_TESTED	-
+EVT-JOB-FINISHED	event	job.finished	завершение задания: job_id, operation_id, status, config_rev, changed	core (daemon)	linux;windows	завершение задания: job_id, operation_id, status, config_rev, changed	internal/kernel/events	D07	DONE	TESTED	-
 EVT-UPDATE-COMMITTED	event	update.committed	фиксация обновления при изменении публичной ревизии	core (daemon)	linux;windows	фиксация обновления при изменении публичной ревизии	internal/kernel/events	D07	NOT_STARTED	NOT_TESTED	-
 EVT-UPDATE-RESUME_FAILED	event	update.resume_failed	отказ возобновления соединения после обновления	core (daemon)	linux;windows	отказ возобновления соединения после обновления	internal/kernel/events	D07	NOT_STARTED	NOT_TESTED	-
 EVT-UPDATE-ABORTED	event	update.aborted	откат транзакции обновления при изменении ревизии	core (daemon)	linux;windows	откат транзакции обновления при изменении ревизии	internal/kernel/events	D07	NOT_STARTED	NOT_TESTED	-

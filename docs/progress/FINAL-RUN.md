@@ -114,9 +114,36 @@ ISO, qcow2-диски).
   Wintun live (50596828827) — success (live TUN на ВМ-раннере). Итог: все три прогона зелёные
   для финального SHA `f0b3a0a`.
 
+### Построчная проверка матрицы (по решению владельца, тесты отменены)
+
+Направление владельца: тесты отменены; плотное тестирование готовых приложений
+(Tray/Omarchy) на этом ядре; текущая задача — построчная проверка parity-матрицы.
+Батч 1 (event/format/system-component/omavpn-CLI), verdicts в
+[parity-evidence.tsv](parity-evidence.tsv):
+
+- **EVT-JOB-FINISHED → DONE**: эмиссия `internal/daemon/server.go:312`, тесты
+  TestChecksRunEvents (internal/daemon) + TestJobEventsTwoClients/TestJobSurvivesClientClose
+  (tests/integration r06) — пройдены в этом прогоне.
+- **Пробелы (записаны, не реализованы в этом батче)**: EVT-UPDATE-COMMITTED,
+  EVT-UPDATE-RESUME_FAILED, EVT-UPDATE-ABORTED — топиков update.* в шине нет;
+  точка возобновления соединения после обновления в демоне не найдена.
+  FMT-SECRETS — FileSecretsStore + межпроцессная блокировка не реализованы
+  (пакет domain/secrets содержит только маскирование).
+- **Внешние (23 строки)**: SYS-* (omavpn-agent.service, 49-omavpn.rules, 95-omavpn-net,
+  rebuild/sleep-сервисы, PanelV4.qml, автозапуск/планировщик tray) и CLI-OMAVPN-* (15) —
+  артефакты репозиториев omarchy/tray; в ядре таких файлов нет.
+
+Сводка на момент батча 1: ipc-method 36/36 DONE; event 1/4; format 9/10;
+остальные подсистемы в работе построчного прохода.
+
 ### Следующее действие
 
-1. CI подтверждён: все три прогона зелёные для `f0b3a0a` (Go CI 50596828720, Process tests
+1. Продолжить построчный проход: cli-command (ядерные команды), setting, event-остатки,
+   background/user-scenario, system-component-остатки; GUI/agent-строки — сверка
+   контракта (методы в registry) с пометкой «внешнее приложение».
+2. Реализация пробелов батча 1 (update.* события, FileSecretsStore) — отдельный батч
+   после сверки контракта с приложением-потребителем.
+3. CI подтверждён: все три прогона зелёные для `f0b3a0a` (Go CI 50596828720, Process tests
    50596828721, Wintun live 50596828827). Коммит журнала — следующий за кодом.
 2. Стенды (внешняя зависимость): выделенные ВМ Linux amd64/Windows amd64 с постоянным диском —
    M09/M16, живой движок H01–H03 и soak R01 (M17), изолированная сеть (M11).

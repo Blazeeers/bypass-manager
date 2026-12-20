@@ -38,3 +38,31 @@ IPC-UPDATER-POLICY-SET	TestUpdaterAPI	linux;windows	pass	запись полит
 IPC-CORE-PREPARE-UPDATE	TestUpdateTransaction	linux;windows	pass	транзакция обновления: pending/aborted/committed, чужая отклонена
 IPC-CORE-ABORT-UPDATE	TestUpdateTransaction	linux;windows	pass	транзакция обновления: pending/aborted/committed, чужая отклонена
 IPC-CORE-COMMIT-UPDATE	TestUpdateTransaction	linux;windows	pass	транзакция обновления: pending/aborted/committed, чужая отклонена
+EVT-JOB-FINISHED	TestChecksRunEvents;TestJobEventsTwoClients;TestJobSurvivesClientClose	linux;windows	pass	эмиссия server.go:312, payload job_id/operation_id/status/config_rev/changed; перепроверено на 5b29289
+EVT-UPDATE-COMMITTED	-	-	fail	пробел: топик update.committed не публикуется в шину (transitionUpdate без Publish); точка-кандидат updater.go committed
+EVT-UPDATE-RESUME_FAILED	-	-	fail	пробел: топик не публикуется; точка возобновления соединения после обновления в демоне не найдена
+EVT-UPDATE-ABORTED	-	-	fail	пробел: топик update.aborted не публикуется при abort/откате
+FMT-SECRETS	TestRedactURL;TestLooksSecret	linux;windows	fail	пробел: FileSecretsStore и межпроцессная блокировка не реализованы; пакет содержит только маскирование
+SYS-OMAVPN-AGENT	-	linux	external	артефакт внешнего приложения (omarchy/tray); в ядре таких файлов нет
+SYS-POLKIT-RULES	-	linux	external	артефакт внешнего приложения (omarchy/tray); в ядре таких файлов нет
+SYS-NET-HOOK	-	linux	external	артефакт внешнего приложения (omarchy/tray); в ядре таких файлов нет
+SYS-NET-REBUILD	-	linux	external	артефакт внешнего приложения (omarchy/tray); в ядре таких файлов нет
+SYS-NET-SLEEP	-	linux	external	артефакт внешнего приложения (omarchy/tray); в ядре таких файлов нет
+SYS-PANEL-PLUGIN	-	linux	external	артефакт внешнего приложения (omarchy/tray); в ядре таких файлов нет
+SYS-TRAY-AUTOSTART	-	linux	external	артефакт внешнего приложения (omarchy/tray); в ядре таких файлов нет
+SYS-TRAY-SCHEDULED	-	linux	external	артефакт внешнего приложения (omarchy/tray); в ядре таких файлов нет
+CLI-OMAVPN-UPDATE	-	linux	external	артефакт внешнего приложения (omarchy/tray); в ядре таких файлов нет
+CLI-OMAVPN-PROFILES	-	linux	external	артефакт внешнего приложения (omarchy/tray); в ядре таких файлов нет
+CLI-OMAVPN-NODES	-	linux	external	артефакт внешнего приложения (omarchy/tray); в ядре таких файлов нет
+CLI-OMAVPN-STATUS	-	linux	external	артефакт внешнего приложения (omarchy/tray); в ядре таких файлов нет
+CLI-OMAVPN-ON	-	linux	external	артефакт внешнего приложения (omarchy/tray); в ядре таких файлов нет
+CLI-OMAVPN-OFF	-	linux	external	артефакт внешнего приложения (omarchy/tray); в ядре таких файлов нет
+CLI-OMAVPN-RESTART	-	linux	external	артефакт внешнего приложения (omarchy/tray); в ядре таких файлов нет
+CLI-OMAVPN-TOGGLE	-	linux	external	артефакт внешнего приложения (omarchy/tray); в ядре таких файлов нет
+CLI-OMAVPN-CHECK	-	linux	external	артефакт внешнего приложения (omarchy/tray); в ядре таких файлов нет
+CLI-OMAVPN-LOGS	-	linux	external	артефакт внешнего приложения (omarchy/tray); в ядре таких файлов нет
+CLI-OMAVPN-PROBE	-	linux	external	артефакт внешнего приложения (omarchy/tray); в ядре таких файлов нет
+CLI-OMAVPN-BEST	-	linux	external	артефакт внешнего приложения (omarchy/tray); в ядре таких файлов нет
+CLI-OMAVPN-HEAL	-	linux	external	артефакт внешнего приложения (omarchy/tray); в ядре таких файлов нет
+CLI-OMAVPN-PROFILE	-	linux	external	артефакт внешнего приложения (omarchy/tray); в ядре таких файлов нет
+CLI-OMAVPN-NODE	-	linux	external	артефакт внешнего приложения (omarchy/tray); в ядре таких файлов нет
