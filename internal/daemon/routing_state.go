@@ -54,7 +54,7 @@ func (s *Server) routingSnapshot(st *storage.State) map[string]any {
 			"observed": tunObserved,
 		},
 		"system_proxy": systemProxy,
-		"services":     s.servicesSnapshot(vpnDesired, zapretDesired(settings)),
+		"services":     s.servicesSnapshot(vpnDesired, zapretDesired(settings), tgwsDesired(settings)),
 		"groups":       s.groupsSnapshot(),
 		"overrides": map[string]any{
 			"user":       0,
@@ -112,7 +112,7 @@ func zapretDesired(settings routing.Settings) string {
 
 // servicesSnapshot — сервисы: vpn из статуса сеанса; zapret/tgws — из
 // контроллеров механизмов, если подключены (P0.5.3), иначе "unavailable".
-func (s *Server) servicesSnapshot(vpnDesired, zapretDesired string) map[string]any {
+func (s *Server) servicesSnapshot(vpnDesired, zapretDesired, tgwsDesired string) map[string]any {
 	observed := func(observed string) string {
 		if observed == "" {
 			return "unavailable"
@@ -122,14 +122,23 @@ func (s *Server) servicesSnapshot(vpnDesired, zapretDesired string) map[string]a
 	services := map[string]any{
 		"vpn":    map[string]any{"desired": vpnDesired, "observed": "stopped"},
 		"zapret": map[string]any{"desired": zapretDesired, "observed": "unavailable"},
-		"tgws":   map[string]any{"desired": "off", "observed": "unavailable"},
+		"tgws":   map[string]any{"desired": tgwsDesired, "observed": "unavailable"},
 		"droute": map[string]any{"desired": "off", "observed": "unavailable"},
 	}
 	if dpi := s.dpiController(); dpi != nil {
 		services["zapret"] = map[string]any{"desired": zapretDesired, "observed": observed(dpi.Status(context.Background()).Observed)}
 	}
 	if tgws := s.tgwsController(); tgws != nil {
-		services["tgws"] = map[string]any{"desired": "off", "observed": observed(tgws.Status(context.Background()).Observed)}
+		services["tgws"] = map[string]any{"desired": tgwsDesired, "observed": observed(tgws.Status(context.Background()).Observed)}
 	}
 	return services
+}
+
+// tgwsDesired — желание tg-ws-proxy (P1.5.1): режим tgws и не выключен
+// вручную — on; иначе off.
+func tgwsDesired(settings routing.Settings) string {
+	if settings.TelegramMode == "tgws" && !settings.TgwsManualOff {
+		return "on"
+	}
+	return "off"
 }

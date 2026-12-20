@@ -60,20 +60,20 @@ func TestPlanStreamFallback(t *testing.T) {
 			settings: Settings{StreamFallback: true},
 			health:   []Evidence{ev("youtube", "zapret", HOK, true)},
 			budgets:  baseBudgets(),
-			wantYtGr: "zapret", wantDcGr: "zapret", wantTgGr: "xray", wantYtRz: "ok", wantDcRz: "ok",
+			wantYtGr: "zapret", wantDcGr: "zapret", wantTgGr: "none", wantYtRz: "ok", wantDcRz: "ok",
 		},
 		{
 			name: "zapret off, гистерезис истёк", services: Services{},
 			settings: Settings{StreamFallback: true},
 			budgets:  withHealFresh(Budgets{NowMS: testNow, GraceMS: testGrace, MismatchSinceMS: testNow - testGrace}),
-			wantYt:   true, wantDc: true, wantYtGr: "vpn", wantDcGr: "vpn", wantTgGr: "xray",
+			wantYt:   true, wantDc: true, wantYtGr: "vpn", wantDcGr: "vpn", wantTgGr: "none",
 			wantYtRz: "zapret_off", wantDcRz: "zapret_off", wantAct: true, actRz: "stream_fallback",
 		},
 		{
 			name: "zapret off, расхождение только началось", services: Services{},
 			settings: Settings{StreamFallback: true},
 			budgets:  withHealFresh(Budgets{NowMS: testNow, GraceMS: testGrace, MismatchSinceMS: testNow - 1000}),
-			wantYt:   true, wantDc: true, wantYtGr: "vpn", wantDcGr: "vpn", wantTgGr: "xray",
+			wantYt:   true, wantDc: true, wantYtGr: "vpn", wantDcGr: "vpn", wantTgGr: "none",
 			wantYtRz: "zapret_off", wantDcRz: "zapret_off", wantMS: testNow - 1000,
 		},
 		{
@@ -81,7 +81,7 @@ func TestPlanStreamFallback(t *testing.T) {
 			settings: Settings{StreamFallback: true},
 			health:   []Evidence{ev("youtube", "zapret", HBad, true)},
 			budgets:  withHealFresh(Budgets{NowMS: testNow, GraceMS: testGrace, MismatchSinceMS: testNow - testGrace}),
-			wantYt:   true, wantYtGr: "vpn", wantTgGr: "xray", wantYtRz: "evidence_bad",
+			wantYt:   true, wantYtGr: "vpn", wantTgGr: "none", wantYtRz: "evidence_bad",
 			wantAct: true, actRz: "stream_fallback",
 		},
 		{
@@ -89,54 +89,54 @@ func TestPlanStreamFallback(t *testing.T) {
 			settings: Settings{StreamFallback: true},
 			health:   []Evidence{ev("youtube", "zapret", HBad, false)},
 			budgets:  baseBudgets(),
-			wantYtGr: "zapret", wantDcGr: "zapret", wantTgGr: "xray", wantYtRz: "ok", wantDcRz: "ok",
+			wantYtGr: "zapret", wantDcGr: "zapret", wantTgGr: "none", wantYtRz: "ok", wantDcRz: "ok",
 		},
 		{
 			name: "yt bad на чужом пути (vpn) игнорируется", services: Services{Zapret: true},
 			settings: Settings{StreamFallback: true},
 			health:   []Evidence{ev("youtube", "vpn", HBad, true)},
 			budgets:  baseBudgets(),
-			wantYtGr: "zapret", wantTgGr: "xray", wantYtRz: "ok",
+			wantYtGr: "zapret", wantTgGr: "none", wantYtRz: "ok",
 		},
 		{
 			name: "evidence нет (unknown) — без перехода", services: Services{Zapret: true},
 			settings: Settings{StreamFallback: true},
 			budgets:  baseBudgets(),
-			wantYtGr: "zapret", wantTgGr: "xray", wantYtRz: "ok",
+			wantYtGr: "zapret", wantTgGr: "none", wantYtRz: "ok",
 		},
 		{
 			name: "evidence warn — не bad", services: Services{Zapret: true},
 			settings: Settings{StreamFallback: true},
 			health:   []Evidence{ev("youtube", "zapret", HWarn, true)},
 			budgets:  baseBudgets(),
-			wantYtGr: "zapret", wantTgGr: "xray", wantYtRz: "ok",
+			wantYtGr: "zapret", wantTgGr: "none", wantYtRz: "ok",
 		},
 		{
 			name: "youtube_via_vpn — сразу vpn, без гистерезиса", services: Services{Zapret: true},
 			settings: Settings{YouTubeViaVPN: true},
 			budgets:  baseBudgets(),
-			wantYt:   true, wantYtGr: "vpn", wantTgGr: "xray", wantYtRz: "user",
+			wantYt:   true, wantYtGr: "vpn", wantTgGr: "none", wantYtRz: "user",
 			wantAct: true, actRz: "user",
 		},
 		{
 			name: "discord_via=vpn не тянет YouTube", services: Services{Zapret: true},
 			settings: Settings{DiscordVia: "vpn"},
 			budgets:  baseBudgets(),
-			wantDc:   true, wantYtGr: "zapret", wantDcGr: "vpn", wantTgGr: "xray",
+			wantDc:   true, wantYtGr: "zapret", wantDcGr: "vpn", wantTgGr: "none",
 			wantYtRz: "ok", wantDcRz: "user", wantAct: true, actRz: "user",
 		},
 		{
 			name: "mode=all — vpn для youtube/discord сразу", services: Services{Zapret: true},
 			settings: Settings{Mode: "all"},
 			budgets:  baseBudgets(),
-			wantYt:   true, wantDc: true, wantYtGr: "vpn", wantDcGr: "vpn", wantTgGr: "xray",
+			wantYt:   true, wantDc: true, wantYtGr: "vpn", wantDcGr: "vpn", wantTgGr: "none",
 			wantYtRz: "mode_all", wantDcRz: "mode_all", wantAct: true, actRz: "user",
 		},
 		{
 			name: "ZapretUserOff — stop службы + переход по grace", services: Services{Zapret: true},
 			settings: Settings{StreamFallback: true, ZapretUserOff: true},
 			budgets:  withHealFresh(Budgets{NowMS: testNow, GraceMS: testGrace, MismatchSinceMS: testNow - testGrace}),
-			wantYt:   true, wantDc: true, wantYtGr: "vpn", wantDcGr: "vpn", wantTgGr: "xray",
+			wantYt:   true, wantDc: true, wantYtGr: "vpn", wantDcGr: "vpn", wantTgGr: "none",
 			wantYtRz: "zapret_off", wantDcRz: "zapret_off", wantAct: true,
 			wantKind: ActServiceStop, actRz: "user_off",
 		},
@@ -144,7 +144,7 @@ func TestPlanStreamFallback(t *testing.T) {
 			name: "после reconfigure (lastApplied совпадает) — без действия", services: Services{},
 			settings: Settings{StreamFallback: true},
 			budgets:  withHealFresh(Budgets{NowMS: testNow, GraceMS: testGrace, LastAppliedYouTube: true, LastAppliedDiscord: true}),
-			wantYt:   true, wantDc: true, wantYtGr: "vpn", wantDcGr: "vpn", wantTgGr: "xray",
+			wantYt:   true, wantDc: true, wantYtGr: "vpn", wantDcGr: "vpn", wantTgGr: "none",
 			wantYtRz: "zapret_off", wantDcRz: "zapret_off",
 		},
 		{
@@ -153,13 +153,13 @@ func TestPlanStreamFallback(t *testing.T) {
 			health:   []Evidence{ev("youtube", "zapret", HBad, true)},
 			budgets:  baseBudgets(),
 			trial:    Trial{Active: true, UntilMS: testNow + 60_000},
-			wantYtGr: "zapret", wantDcGr: "zapret", wantTgGr: "xray", wantYtRz: "ok",
+			wantYtGr: "zapret", wantDcGr: "zapret", wantTgGr: "none", wantYtRz: "ok",
 		},
 		{
 			name: "fallback off + zapret off — без переключения", services: Services{},
 			settings: Settings{},
 			budgets:  baseBudgets(),
-			wantYtGr: "none", wantDcGr: "none", wantTgGr: "xray", wantYtRz: "zapret_off", wantDcRz: "zapret_off",
+			wantYtGr: "none", wantDcGr: "none", wantTgGr: "none", wantYtRz: "zapret_off", wantDcRz: "zapret_off",
 		},
 		{
 			name: "telegram tgws + сервис on", services: Services{Zapret: true, Tgws: true},
@@ -177,7 +177,7 @@ func TestPlanStreamFallback(t *testing.T) {
 			name: "граница grace: ровно GraceMS — переход", services: Services{},
 			settings: Settings{StreamFallback: true},
 			budgets:  withHealFresh(Budgets{NowMS: testNow, GraceMS: 1000, MismatchSinceMS: testNow - 1000}),
-			wantYt:   true, wantDc: true, wantYtGr: "vpn", wantDcGr: "vpn", wantTgGr: "xray",
+			wantYt:   true, wantDc: true, wantYtGr: "vpn", wantDcGr: "vpn", wantTgGr: "none",
 			wantYtRz: "zapret_off", wantDcRz: "zapret_off", wantAct: true, actRz: "stream_fallback",
 		},
 		{
@@ -185,14 +185,14 @@ func TestPlanStreamFallback(t *testing.T) {
 			settings: Settings{StreamFallback: true},
 			health:   []Evidence{ev("discord", "zapret", HBad, true)},
 			budgets:  withHealFresh(Budgets{NowMS: testNow, GraceMS: testGrace, MismatchSinceMS: testNow - testGrace}),
-			wantDc:   true, wantYtGr: "zapret", wantDcGr: "vpn", wantTgGr: "xray",
+			wantDc:   true, wantYtGr: "zapret", wantDcGr: "vpn", wantTgGr: "none",
 			wantYtRz: "ok", wantDcRz: "evidence_bad", wantAct: true, actRz: "stream_fallback",
 		},
 		{
 			name: "zapret вернулся — обратный переход по grace", services: Services{Zapret: true},
 			settings: Settings{StreamFallback: true},
 			budgets:  withHealFresh(Budgets{NowMS: testNow, GraceMS: testGrace, LastAppliedYouTube: true, LastAppliedDiscord: true, MismatchSinceMS: testNow - 1000}),
-			wantYt:   false, wantDc: false, wantYtGr: "zapret", wantDcGr: "zapret", wantTgGr: "xray",
+			wantYt:   false, wantDc: false, wantYtGr: "zapret", wantDcGr: "zapret", wantTgGr: "none",
 			wantYtRz: "ok", wantDcRz: "ok", wantMS: testNow - 1000,
 		},
 	}
@@ -245,6 +245,36 @@ func TestPlanStreamFallback(t *testing.T) {
 			}
 			if d.MismatchSinceMS != tc.wantMS {
 				t.Errorf("MismatchSinceMS = %d, хотим %d", d.MismatchSinceMS, tc.wantMS)
+			}
+		})
+	}
+}
+
+// TestPlanTelegram — P1.5.1: путь telegram. tgws-режим при работающем
+// tg-ws-proxy и не выключенном вручную; иначе откат на xray (tgws_down);
+// в xray-режиме при выключенном Xray пути нет (none).
+func TestPlanTelegram(t *testing.T) {
+	cases := []struct {
+		name     string
+		settings Settings
+		services Services
+		wantGr   string
+		wantRz   string
+	}{
+		{"tgws режим + tgws работает", Settings{TelegramMode: "tgws"}, Services{Tgws: true}, "tgws", "ok"},
+		{"tgws режим + manual_off", Settings{TelegramMode: "tgws", TgwsManualOff: true}, Services{Tgws: true}, "xray", "tgws_down"},
+		{"tgws режим + tgws не работает", Settings{TelegramMode: "tgws"}, Services{}, "xray", "tgws_down"},
+		{"xray режим + xray работает", Settings{}, Services{VPN: true}, "xray", "ok"},
+		{"xray режим + xray выключен", Settings{}, Services{}, "none", "xray_off"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			d := Plan(Input{Settings: tc.settings, Services: tc.services, Budgets: baseBudgets()})
+			if got := d.Groups["telegram"]; got != tc.wantGr {
+				t.Errorf("groups.telegram = %q, хотим %q", got, tc.wantGr)
+			}
+			if got := d.Reasons["telegram"]; got != tc.wantRz {
+				t.Errorf("reasons.telegram = %q, хотим %q", got, tc.wantRz)
 			}
 		})
 	}

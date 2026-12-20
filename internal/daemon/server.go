@@ -501,6 +501,8 @@ func (s *Server) handlerFor(name string) func(params map[string]any) (map[string
 		return s.handleZapretSetStrategy
 	case "zapret.restart":
 		return s.handleZapretRestart
+	case "tgws.restart":
+		return s.handleTgwsRestart
 	case "health.get":
 		return s.handleHealthGet
 	case "health.run":

@@ -631,6 +631,30 @@
       ],
       "masking": []
     },
+    "tgws.restart": {
+      "service": "core",
+      "family": "tgws",
+      "min_api": 1,
+      "capability": "tgws",
+      "op_type": "mutate",
+      "channels": [
+        "commands"
+      ],
+      "resources": [
+        "tgws"
+      ],
+      "params": {
+        "operation_id": {
+          "type": "string",
+          "required": true
+        }
+      },
+      "errors": [
+        "OPERATION_CONFLICT",
+        "FEATURE_UNAVAILABLE"
+      ],
+      "masking": []
+    },
     "routes.apply": {
       "service": "core",
       "family": "routes",

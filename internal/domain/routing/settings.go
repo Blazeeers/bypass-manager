@@ -46,6 +46,7 @@ const (
 	DefaultHealthMinutes    = 10
 	DefaultRouteAuditMinute = 60
 	DefaultTunDNS           = "198.18.0.1"
+	DefaultTgwsPort         = 1443
 )
 
 // DefaultTunBypassSubnets — приватные диапазоны вне полного туннеля (P1.4).
@@ -66,6 +67,7 @@ type Settings struct {
 	RouteAuditMinutes int               // route_audit_minutes: период аудита маршрутов (P1.3)
 	TelegramMode      string            // telegram_mode: "xray"|"tgws" (self-heal P1.3; полный P1.5)
 	TgwsManualOff     bool              // tgws_manual_off: ручной выключ tg-ws-proxy (P1.3/P1.5)
+	TgwsPort          int               // tgws_port: MTProto-порт tg-ws-proxy (P1.5)
 	TunEnabled        bool              // tun_enabled: полный туннель (P1.4)
 	TunDNS            string            // tun_dns: DNS TUN-моста (P1.4; пока не потребляется)
 	TunBypassSubnets  []string          // tun_bypass_subnets: CIDR/IP вне туннеля (P1.4)
@@ -85,6 +87,7 @@ func SettingsFrom(data map[string]any) Settings {
 		HealthMinutes:     DefaultHealthMinutes,
 		RouteAuditMinutes: DefaultRouteAuditMinute,
 		TelegramMode:      "xray",
+		TgwsPort:          DefaultTgwsPort,
 		TunDNS:            DefaultTunDNS,
 		TunBypassSubnets:  append([]string(nil), DefaultTunBypassSubnets...),
 	}
@@ -129,6 +132,9 @@ func SettingsFrom(data map[string]any) Settings {
 	}
 	if v, ok := data["tgws_manual_off"].(bool); ok {
 		s.TgwsManualOff = v
+	}
+	if v, ok := toInt(data["tgws_port"]); ok && v >= 1 && v <= 65535 {
+		s.TgwsPort = v
 	}
 	if v, ok := data["tun_enabled"].(bool); ok {
 		s.TunEnabled = v
@@ -186,7 +192,7 @@ func IsSettingsKey(key string) bool {
 	case "routing_mode", "youtube_via_vpn", "discord_via", "xray_stream_fallback",
 		"xray_system_proxy", "zapret_user_off", "xray_port", "xray_stats_port", "xray_routes",
 		"health_minutes", "route_audit_minutes", "telegram_mode", "tgws_manual_off",
-		"tun_enabled", "tun_dns", "tun_bypass_subnets":
+		"tgws_port", "tun_enabled", "tun_dns", "tun_bypass_subnets":
 		return true
 	}
 	return false
@@ -235,7 +241,7 @@ func ValidateKey(key string, value any) error {
 		if !ok || (s != "xray" && s != "tgws") {
 			return errors.New("telegram_mode: требуется xray или tgws")
 		}
-	case "xray_port", "xray_stats_port":
+	case "xray_port", "xray_stats_port", "tgws_port":
 		n, ok := toInt(value)
 		if !ok || n < 1 || n > 65535 {
 			return fmt.Errorf("%s: требуется целое 1..65535", key)

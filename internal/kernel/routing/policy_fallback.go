@@ -32,12 +32,23 @@ func policyStreamFallback(in Input) Decision {
 	reasons["youtube"] = streamReason(modeAll, ytUser, zapretOK, ytBad)
 	groups["discord"] = streamGroup(dcNeed, zapretOK)
 	reasons["discord"] = streamReason(modeAll, dcUser, zapretOK, dcBad)
-	if in.Settings.TelegramMode == "tgws" && in.Services.Tgws {
+	// Telegram (P1.5.1): tgws-режим при работающем tg-ws-proxy и не
+	// выключенном вручную; иначе откат на xray (reason tgws_down); в
+	// xray-режиме при выключенном Xray пути нет (none).
+	switch {
+	case in.Settings.TelegramMode == "tgws" && in.Services.Tgws && !in.Settings.TgwsManualOff:
 		groups["telegram"] = string(PathTgws)
-	} else {
+		reasons["telegram"] = "ok"
+	case in.Settings.TelegramMode == "tgws":
 		groups["telegram"] = "xray"
+		reasons["telegram"] = "tgws_down"
+	case in.Services.VPN:
+		groups["telegram"] = "xray"
+		reasons["telegram"] = "ok"
+	default:
+		groups["telegram"] = string(PathNone)
+		reasons["telegram"] = "xray_off"
 	}
-	reasons["telegram"] = "ok"
 
 	return Decision{
 		YouTubeViaVPN:   ytNeed,
