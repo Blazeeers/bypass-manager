@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"github.com/Blazeeers/bypass-manager/internal/kernel/operations"
+	"github.com/Blazeeers/bypass-manager/internal/kernel/session"
 	"github.com/Blazeeers/bypass-manager/internal/protocol"
 	"github.com/Blazeeers/bypass-manager/internal/storage"
 )
@@ -16,24 +17,16 @@ import (
 // автоматику. Отказ публикации update.resume_failed не меняет зафиксированную
 // версию обновления — она остаётся committed.
 
-// resumeEligible — допустимо ли автоматическое возобновление сеанса после
-// commit: panic и ручной Stop приоритетны; возобновляется только сеанс,
-// сброшенный startup-сверкой после перезапуска обновления, либо
-// незавершённый переход (recovery). Живой сеанс (running/starting/stopping)
-// не возобновляется.
-func resumeEligible(st *storage.State) bool {
-	if disabled, _ := st.Data["panic_disabled"].(bool); disabled {
-		return false
-	}
+// resumeEligible — решение о допустимости автоматического возобновления
+// после commit: единый код модели (session.DecideResume) — ручной Stop и
+// panic приоритетны; возобновляется только сеанс, сброшенный startup-сверкой
+// перезапуска обновления; recovery/degraded требуют явного действия; живой
+// сеанс не возобновляется.
+func resumeEligible(st *storage.State) session.ResumeDecision {
+	disabled, _ := st.Data["panic_disabled"].(bool)
 	conn, _ := st.Data["connection"].(map[string]any)
 	obs, _ := conn["observation"].(string)
-	switch normalizeSessionState(connStatus(st)) {
-	case SessionStopped:
-		return obs == ObsStartupReconcile
-	case SessionRecovery:
-		return true
-	}
-	return false
+	return session.DecideResume(connStatus(st), obs, disabled)
 }
 
 // resumeSessionAfterUpdate — координация возобновления после commit_update
@@ -50,7 +43,7 @@ func (s *Server) resumeSessionAfterUpdate(txID string) {
 	if err != nil {
 		return // состояние недоступно: попытки не было — события нет
 	}
-	if !resumeEligible(st) {
+	if decision := resumeEligible(st); !decision.Allow {
 		return
 	}
 	opID, perr := s.attemptSessionResume(txID)

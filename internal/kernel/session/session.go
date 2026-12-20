@@ -246,6 +246,50 @@ func DecidePanic(state string) (target string, observation string) {
 	return Stopped, ObsPanic
 }
 
+// Коды причин отказа автоматического возобновления (безопасная диагностика;
+// значение не содержит путей, сырых ошибок и конфигурации).
+const (
+	// ReasonResumeManualStop — сеанс остановлен вручную (не startup-сверка):
+	// автоматическое возобновление приоритетом не имеет.
+	ReasonResumeManualStop = "RESUME_MANUAL_STOP"
+	// ReasonResumeManualActionRequired — recovery/degraded: требуется явное
+	// действие пользователя (модель не создаёт сеанс автоматически).
+	ReasonResumeManualActionRequired = "RESUME_MANUAL_ACTION_REQUIRED"
+	// ReasonResumeSessionAlive — сеанс жив (running/starting/stopping):
+	// возобновление не требуется.
+	ReasonResumeSessionAlive = "RESUME_SESSION_ALIVE"
+)
+
+// ResumeDecision — чистое решение автоматического возобновления сеанса
+// после обновления (D07/F02): допустимо ли, причина отказа.
+type ResumeDecision struct {
+	Allow  bool
+	Reason string
+}
+
+// DecideResume — автоматическое возобновление возможно только для сеанса,
+// который работал до обновления (намерение фиксируется при подготовке
+// транзакции) и сброшен startup-сверкой перезапуска (stopped +
+// startup_reconcile). Ручные Stop и panic имеют приоритет; recovery и
+// degraded требуют явного действия; живой сеанс не возобновляется.
+// Вход — неизменяемый снимок (состояние, наблюдение, флаг panic);
+// функций, файлов и системного времени решение не использует.
+func DecideResume(state, observation string, panicDisabled bool) ResumeDecision {
+	if panicDisabled {
+		return ResumeDecision{Reason: ReasonPanicDisabled}
+	}
+	switch NormalizeState(state) {
+	case Stopped:
+		if observation == ObsStartupReconcile {
+			return ResumeDecision{Allow: true}
+		}
+		return ResumeDecision{Reason: ReasonResumeManualStop}
+	case Recovery, Degraded:
+		return ResumeDecision{Reason: ReasonResumeManualActionRequired}
+	}
+	return ResumeDecision{Reason: ReasonResumeSessionAlive}
+}
+
 // DecideRecover — startup-сверка после перезапуска демона: сохранённый
 // running устарел (сеанс не пережил перезапуск) → stopped; незавершённый
 // переход (starting/stopping) → recovery; прочие состояния — без изменений

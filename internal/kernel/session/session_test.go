@@ -119,6 +119,40 @@ func TestDecideRecover(t *testing.T) {
 	}
 }
 
+// TestDecideResume — автоматическое возобновление после обновления (D07/M02):
+// допустимо только для stopped после startup-сверки; panic и ручной Stop
+// приоритетны; recovery/degraded требуют явного действия; живой сеанс не
+// возобновляется. Негативный контроль всех состояний.
+func TestDecideResume(t *testing.T) {
+	cases := []struct {
+		state         string
+		observation   string
+		panicDisabled bool
+		wantAllow     bool
+		wantReason    string
+	}{
+		{Stopped, ObsStartupReconcile, false, true, ""},
+		{Stopped, ObsClientStop, false, false, ReasonResumeManualStop},
+		{Stopped, ObsPanic, false, false, ReasonResumeManualStop},
+		{Stopped, ObsStateOnly, false, false, ReasonResumeManualStop},
+		{Stopped, ObsStartupReconcile, true, false, ReasonPanicDisabled},
+		{Running, ObsSupervisorWorker, false, false, ReasonResumeSessionAlive},
+		{Starting, ObsPending, false, false, ReasonResumeSessionAlive},
+		{Stopping, ObsClientStop, false, false, ReasonResumeSessionAlive},
+		{Recovery, ObsStartupReconcile, false, false, ReasonResumeManualActionRequired},
+		{Degraded, ObsWorkerUnavailable, false, false, ReasonResumeManualActionRequired},
+		{"", ObsStartupReconcile, false, true, ""},                                     // пустое = stopped
+		{"мусор", ObsStartupReconcile, false, false, ReasonResumeManualActionRequired}, // неизвестное = degraded
+	}
+	for _, c := range cases {
+		got := DecideResume(c.state, c.observation, c.panicDisabled)
+		if got.Allow != c.wantAllow || got.Reason != c.wantReason {
+			t.Errorf("DecideResume(%q, %q, %v) = %+v, хотим allow=%v reason=%q",
+				c.state, c.observation, c.panicDisabled, got, c.wantAllow, c.wantReason)
+		}
+	}
+}
+
 // TestStartOutcomes — чистые исходы Start (PR 07): потерянный ответ фиксируется
 // только журналом (pending, состояние без изменения); отказ до эффекта —
 // причиной отказа (failed, degraded, BUSY).
