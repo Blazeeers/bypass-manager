@@ -1,3 +1,5 @@
+> Актуальный результат проверки 97bf412 — [HOLD](ACCEPTANCE-97bf412.md). Ниже сохранён исторический отчёт по предыдущей сборке.
+
 # FINAL-ACCEPTANCE · итог прогона M00–M18
 
 Прогон: `final` (план `bypass-manager-qwen4-final.md`). База `62df085c` (origin/Go-migration,

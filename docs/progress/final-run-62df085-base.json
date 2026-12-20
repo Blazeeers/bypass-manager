@@ -1,0 +1,105 @@
+{
+  "run": "final",
+  "plan": "bypass-manager-qwen4-final.md",
+  "base_sha": "62df085c38f7c470250adbe6e674a6a667661e73",
+  "branch": "Go-migration",
+  "environment": {
+    "host": "windows/amd64",
+    "go": "go1.27.4",
+    "stands": ["windows-pc-owner (рабочий, сетевые изменения запрещены)"],
+    "missing": ["linux-amd64 VM", "windows-amd64 VM (интерактивный UAC)", "omarchy-clean", "xray/sing-box binaries"]
+  },
+  "milestones": [
+    {
+      "id": "M00",
+      "status": "PASS",
+      "scope": "base-sha, baseline checks, journal, ADR/boundaries",
+      "commit": "14c048b",
+      "evidence": "go test ./... ok (49 пакетов); devcheck arch/parity/contracts/recovery/smoke pass; vet/mod verify ok"
+    },
+    {
+      "id": "M01",
+      "status": "PARTIAL",
+      "scope": "единое правило оценки пути, контекст проб, снимок свежести, doctor execOK",
+      "commit": "fb2513e",
+      "evidence": "красный тест на базе FAIL (verified без вызова критерия данных, паника nil-пробы); после правки PASS; go test ./... ok; integration ok; devcheck pass; кросс-сборки ok",
+      "blocked": ["M01.6 H01-H03/INC с живым движком: нет бинарников и ВМ; замена — unit + two_target_live_test"],
+      "limitations": ["отпечаток сети и событийная детекция сна/смены адаптера требуют платформенных хуков; временная свежесть покрывает сон и зависание"]
+    },
+    {
+      "id": "M02",
+      "status": "PASS",
+      "scope": "чистая логика сеанса + depguard + вызовы демоном",
+      "commits": ["73d3df2", "42d7607"],
+      "evidence": "depguard kernel/session (net/os/syscall+адаптеры); DecideStop/DecidePanic/DecideRecover + тесты; демон вызывает DecideStop (ветки stop) и DecideRecover (startup-сверка); session/daemon/depguard тесты ok; arch ok",
+      "remaining": ["полная миграция эффектов демона на намерения модели (ADR-022 остаётся источником истины для эффектов)"]
+    },
+    {
+      "id": "M03",
+      "status": "PASS",
+      "scope": "журнал/события/восстановление: матрица отказов J01/J03",
+      "commits": ["fa8e9cb", "42d7607"],
+      "evidence": "граница срока ±1с; швы Sync/Close (closeFn); TestJournalFailureMatrix (append-sync/close, compact-sync/rename + перезапуск); TestStoreFailureMatrix; TestJournalFormatTransition (переход форматов + повтор после отката); J02/E01-E04/audit — в базе"
+    },
+    {
+      "id": "M04",
+      "status": "PARTIAL",
+      "scope": "контракт модулей + решатель + доверенный индекс + жизненный цикл + установщик/CLI",
+      "evidence": "contracts/modules/v1: строгая схема, числовое сравнение версий (1.10>1.9), канонические байты, защита путей, пределы; index.go: подписанный ed25519 индекс (издатель/root/replay/skew/дубли); lifecycle.go: состояния установки/рантайма, таблицы переходов, draining, поколения попыток, контракты Module/OneShot; internal/kernel/modules: решатель + PlanFromIndex/CatalogFromIndex (сверка digest) + LifecycleAdapter (интерфейс выполнения: draining/попытки) + тестовый адаптер; internal/modulestore: локальный реестр (установка с проверкой digest, вкл/откл, список) + CLI-группа bypass-ctl modules install|list|enable|disable|remove; тесты с негативным контролем; arch 125 рёбер 0 нарушений",
+      "remaining": ["публичные API modules.*/updater.modules.* (M06) — правка публичного контракта, отложено владельцем", "ресурсные лимиты запуска (M05.1, платформозависимы)", "живые стенды (M16)"]
+    },
+    {
+      "id": "M05",
+      "status": "PARTIAL",
+      "scope": "изолированный запуск модулей",
+      "evidence": "internal/modulehost: изолированный запуск (отдельный процесс/каталог/окружение, не наследуется), запуск по требованию, отмена при старте, graceful ErrModuleMissing, остановка без сирот; тесты запуск/отсутствующий/отмена/остановка/изоляция",
+      "remaining": ["ресурсные лимиты CPU/памяти/времени (платформозависимы: Job Objects/cgroups)", "подключение к демону как рантайм-компонент", "живые стенды M16"]
+    },
+    {
+      "id": "M06-M08,M10-M14",
+      "status": "AUDIT",
+      "scope": "аудит базы без новых правок",
+      "evidence": "см. FINAL-RUN.md: что есть в базе, что BLOCKED (живые движки/ВМ), что отдельная работа (API modules.* — правка публичного контракта)"
+    },
+    {
+      "id": "M15",
+      "status": "PASS",
+      "scope": "манифесты комплектов поставки",
+      "commit": "a20fd4e",
+      "evidence": "cmd/pack -kit: core-only/minimal-linux/desktop-windows/expanded/headless; точный состав; явный отказ linux-комплекта на Windows и отсутствующего движка; 5 тестов",
+      "remaining": ["сравнение размера с базой (сборка базы)", "чистая установка/обновление на целевых ОС — ВМ"]
+    },
+    {
+      "id": "M16",
+      "status": "BLOCKED",
+      "scope": "аварийные испытания на стендах",
+      "prepared": ["tools/lab/live-wintun.ps1", "tools/lab/omarchy.sh", "tools/lab/windows.ps1", "two_target_live_test (system)", "TestSoakQR15 (soak)", "команды предварительной диагностики в FINAL-RUN.md"]
+    },
+    {
+      "id": "M17",
+      "status": "PASS",
+      "scope": "R01 доступная часть + сравнение с базой",
+      "commits": ["fa8e9cb", "a20fd4e"],
+      "evidence": "простой 120с: CPU ~0.03с, WS 52.4MB стабильна, handles 140; perf ×100 (BYPASS_PERF_CYCLES): start p50=45.5 p95=48.4, stop p50=18.2 p95=20.5 мс; сравнение с базой 62df085c (×20, worktree): регрессии нет (44.9/16.6 vs 45.0/17.0)",
+      "blocked": ["активное соединение с живым движком", "2h soak", "зависание/деградация с движком"]
+    },
+    {
+      "id": "M18",
+      "status": "PASS",
+      "scope": "итоговая проверка, документация, отчёт",
+      "remaining": ["FINAL-ACCEPTANCE обновлён под новый статус"]
+    }
+  ],
+  "blocked": [
+    "M16: целевые ВМ (linux-amd64, windows-amd64 UAC, omarchy) отсутствуют",
+    "живые сетевые испытания (SOCKS-путь, H01-H03, активное соединение): бинарники есть, но нужен ВМ со снимком и реальный узел",
+    "-race: нет gcc/cgo на Windows-хосте (за Linux CI)"
+  ],
+  "binaries": {
+    "note": "скачаны в bin/ (gitignore, вне Git), сверены с картой digests",
+    "xray": {"version": "26.11.9", "sha256": "1ca7a2cf61ba2c5d20b21a80d405b57933939751081cb289f07bd8ddf7cc3185", "digest_match": true},
+    "sing-box": {"version": "1.14.9", "sha256": "3b05bed4dcbfcaf2cea3de786486d8bcc0354582b104a31db67c3a7c27ff9b2c", "digest_match": true},
+    "wintun": {"note": "уже был в bin/, подпись Valid (WireGuard LLC)"}
+  },
+  "next_action": "закрыто: M00-M03, M15, M17 (доступная часть), M18; M04 частично (фундамент+решатель); осталось: живые стенды (M16), M04.3-M06/M05 (отдельная работа), -race (Linux CI)"
+}
