@@ -8,6 +8,7 @@ import (
 	"github.com/Blazeeers/bypass-manager/internal/kernel/operations"
 	"github.com/Blazeeers/bypass-manager/internal/modulestore"
 	"github.com/Blazeeers/bypass-manager/internal/protocol"
+	"github.com/Blazeeers/bypass-manager/internal/transport"
 )
 
 // handleUpdaterModulesApply — установка модуля из пакета kit_dir.
@@ -29,6 +30,13 @@ func (s *Server) handleUpdaterModulesApply(params map[string]any) (map[string]an
 		return nil, perr
 	} else if result != nil {
 		return result, nil
+	}
+	if s.updaterOnly {
+		lock := transport.NewProfileLock(s.profileDir)
+		if err := lock.Acquire(); err != nil {
+			return nil, protocol.NewError(protocol.KindBusy, "профиль занят, остановите демон")
+		}
+		defer lock.Release()
 	}
 	if s.moduleInUse(moduleID) {
 		return nil, protocol.NewError(protocol.KindBusy, "остановите активный сеанс перед заменой движка")
@@ -70,6 +78,13 @@ func (s *Server) handleUpdaterModulesRollback(params map[string]any) (map[string
 		return nil, perr
 	} else if result != nil {
 		return result, nil
+	}
+	if s.updaterOnly {
+		lock := transport.NewProfileLock(s.profileDir)
+		if err := lock.Acquire(); err != nil {
+			return nil, protocol.NewError(protocol.KindBusy, "профиль занят, остановите демон")
+		}
+		defer lock.Release()
 	}
 	if s.moduleInUse(moduleID) {
 		return nil, protocol.NewError(protocol.KindBusy, "остановите активный сеанс перед заменой движка")

@@ -1582,14 +1582,14 @@ func readJSONObjectFile(path string) (map[string]any, string) {
 // демона; установка проверяет манифест и digest файлов (modulestore).
 func runModules(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "bypass-ctl modules: нужна подкоманда (локально -modules-dir: install|list|enable|disable|remove|run|reinstall|cancel|stop; RPC -data-dir: list|get|plan|enable|disable)")
+		fmt.Fprintln(stderr, "bypass-ctl modules: нужна подкоманда (локально -modules-dir: install|list|enable|disable|remove|run|reinstall|cancel|stop; RPC -data-dir: list|get|plan|enable|disable|apply|rollback)")
 		return exitArgs
 	}
 	sub := args[0]
 	fs := flag.NewFlagSet("modules "+sub, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	dir := fs.String("modules-dir", "", "каталог реестра модулей (локальный режим)")
-	dataDir := fs.String("data-dir", "", "каталог профиля демона: каталог модулей по RPC демона (list|get|plan|enable|disable)")
+	dataDir := fs.String("data-dir", "", "каталог профиля демона: каталог модулей по RPC демона (list|get|plan|enable|disable|apply|rollback)")
 	bg := fs.Bool("background", false, "для run: запустить в фоне (pid-файл), не ждать завершения")
 	timeout := fs.Duration("timeout", 0, "для run (синхронно): предел времени жизни процесса; по превышению процесс останавливается (0 = без предела)")
 	if err := fs.Parse(args[1:]); err != nil {
@@ -1751,6 +1751,23 @@ func runModulesRPC(dataDir, sub string, fs *flag.FlagSet, stdout, stderr io.Writ
 	var method string
 	var params map[string]any
 	switch sub {
+	case "apply", "rollback":
+		if fs.NArg() != 3 || fs.Arg(0) == "" || fs.Arg(1) == "" || fs.Arg(2) == "" {
+			fmt.Fprintln(stderr, "modules apply|rollback -data-dir DIR MODULE_ID KIT_DIR|TRANSACTION_ID OPERATION_ID")
+			return exitArgs
+		}
+		params = map[string]any{"module_id": fs.Arg(0), "operation_id": fs.Arg(2)}
+		if sub == "apply" {
+			path, err := filepath.Abs(fs.Arg(1))
+			if err != nil {
+				fmt.Fprintln(stderr, "invalid kit path")
+				return exitArgs
+			}
+			params["kit_dir"] = path
+		} else {
+			params["transaction_id"] = fs.Arg(1)
+		}
+		return callUpdaterMethod(dataDir, 30*time.Second, "updater.modules."+sub, params, stdout, stderr)
 	case "list":
 		method, params = "modules.list", nil
 	case "get":
@@ -1775,7 +1792,7 @@ func runModulesRPC(dataDir, sub string, fs *flag.FlagSet, stdout, stderr io.Writ
 			"module_id":    fs.Arg(0),
 		}
 	default:
-		fmt.Fprintf(stderr, "bypass-ctl modules: RPC-каталог поддерживает list|get|plan|enable|disable (подкоманда %q — локальный режим, нужен -modules-dir)\n", sub)
+		fmt.Fprintf(stderr, "bypass-ctl modules: RPC-каталог поддерживает list|get|plan|enable|disable|apply|rollback (подкоманда %q — локальный режим, нужен -modules-dir)\n", sub)
 		return exitArgs
 	}
 	res, code := callMethodResult(dataDir, 30*time.Second, method, params, stderr)
