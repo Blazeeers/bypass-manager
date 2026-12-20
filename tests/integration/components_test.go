@@ -3,7 +3,10 @@
 package integration
 
 import (
+	"crypto/sha256"
 	"fmt"
+	mod "github.com/Blazeeers/bypass-manager/contracts/modules/v1"
+	"github.com/Blazeeers/bypass-manager/internal/testkit"
 	"io"
 	"net"
 	"net/http"
@@ -42,19 +45,20 @@ func TestExternalComponents(t *testing.T) {
 		}
 	}
 	for _, engine := range []string{"xray", "sing-box"} {
-		t.Run(engine, func(t *testing.T) { exerciseExternal(t, manager, ctl, components, engine, false) })
+		t.Run(engine, func(t *testing.T) { exerciseExternal(t, manager, ctl, components, engine, false, false) })
+		t.Run(engine+"-managed", func(t *testing.T) { exerciseExternal(t, manager, ctl, components, engine, false, true) })
 	}
 	if os.Getenv("BM_LIVE_TUN") == "1" {
 		t.Run("WindowsTUN", func(t *testing.T) {
 			if runtime.GOOS != "windows" {
 				t.Fatal("Windows only")
 			}
-			exerciseExternal(t, manager, ctl, components, "xray", true)
+			exerciseExternal(t, manager, ctl, components, "xray", true, false)
 		})
 	}
 }
 
-func exerciseExternal(t *testing.T, manager, ctl, components, engine string, tun bool) {
+func exerciseExternal(t *testing.T, manager, ctl, components, engine string, tun, managed bool) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/probe" {
 			http.NotFound(w, r)
@@ -73,14 +77,53 @@ func exerciseExternal(t *testing.T, manager, ctl, components, engine string, tun
 	if tun {
 		node["routes"] = []string{"192.0.2.2"}
 	}
+	source := components
+	if managed {
+		components = t.TempDir() // No legacy engine here.
+		node["policy"] = map[string]any{"rules": []any{map[string]any{"match": "exact", "value": "blocked.invalid", "priority": 10, "route": "block"}}}
+	}
 	writeJSON(t, filepath.Join(components, "nodes.json"), map[string]any{"lab": node})
 	dir := t.TempDir()
-	daemon := exec.Command(manager, "serve", "-data-dir", dir, "-components", components)
+	args := []string{"serve", "-data-dir", dir, "-components", components}
+	if managed {
+		args = append(args, "-managed-engines")
+	}
+	daemon := exec.Command(manager, args...)
 	if err := daemon.Start(); err != nil {
 		t.Fatal(err)
 	}
 	defer func() { daemon.Process.Kill(); daemon.Wait() }()
 	waitDaemonReady(t, ctl, dir)
+	if managed {
+		kit := t.TempDir()
+		file := engine
+		if runtime.GOOS == "windows" {
+			file += ".exe"
+		}
+		raw, err := os.ReadFile(filepath.Join(source, file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = os.WriteFile(filepath.Join(kit, file), raw, 0700); err != nil {
+			t.Fatal(err)
+		}
+		sign := testkit.ModulePublisher(t, dir)
+		for i, version := range []string{"1.0.0", "1.0.1"} {
+			m := mod.Manifest{Schema: 1, ID: engine, Version: version, Kind: mod.KindService, OS: runtime.GOOS, Arch: runtime.GOARCH, HostAPI: mod.APIRange{Min: 1, Max: 1}, ModuleAPI: 1, Entry: file, Provides: []string{engine + ".feat"}, Files: []mod.FileEntry{{Path: file, Size: int64(len(raw)), SHA256: fmt.Sprintf("%x", sha256.Sum256(raw))}}}
+			writeJSON(t, filepath.Join(kit, "manifest.json"), m)
+			sign(kit, version)
+			installed := ctlRun(t, ctl, "modules", "apply", "-data-dir", dir, engine, kit, fmt.Sprintf("apply-%d", i))
+			if installed["version"] != version {
+				t.Fatal(installed)
+			}
+			if i == 1 {
+				restored := ctlRun(t, ctl, "modules", "rollback", "-data-dir", dir, engine, installed["transaction_id"].(string), "rollback-live")
+				if restored["version"] != "1.0.0" {
+					t.Fatal(restored)
+				}
+			}
+		}
+	}
 	patchFile := filepath.Join(t.TempDir(), "patch.json")
 	writeJSON(t, patchFile, map[string]any{
 		"mode":     "all",
@@ -114,6 +157,15 @@ func exerciseExternal(t *testing.T, manager, ctl, components, engine string, tun
 	ex := health["executor"].(map[string]any)
 	if ex["engine"] != engine || ex["tun"] != tun || ex["path"] != "verified" {
 		t.Fatal(ex)
+	}
+	if managed {
+		info := ctlRun(t, ctl, "modules", "get", "-data-dir", dir, engine)
+		if info["process_status"] != "running" || info["version"] != "1.0.0" {
+			t.Fatal(info)
+		}
+		if err := exec.Command(ctl, "modules", "disable", "-data-dir", dir, engine).Run(); err == nil {
+			t.Fatal("disabled live engine")
+		}
 	}
 	listen := ex["listen"].(string)
 	tr := &http.Transport{DisableKeepAlives: true}
@@ -151,6 +203,13 @@ func exerciseExternal(t *testing.T, manager, ctl, components, engine string, tun
 	}
 	if tun && tunnelPresent(t) {
 		t.Fatal("TUN still present")
+	}
+	if managed {
+		ctlRun(t, ctl, "modules", "disable", "-data-dir", dir, engine)
+		info := ctlRun(t, ctl, "modules", "get", "-data-dir", dir, engine)
+		if info["status"] != "disabled" || info["process_status"] != "idle" {
+			t.Fatal(info)
+		}
 	}
 	t.Log("stopped, listener and owned TUN absent")
 	if tun {
