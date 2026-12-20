@@ -21,6 +21,12 @@ var idempotentMethods = map[string]bool{
 	"core.hello": true, "core.health": true, "state.get": true,
 	"connection.nodes": true, "profiles.list": true, "settings.get": true,
 	"jobs.list": true, "operations.get": true,
+	"modules.list": true, "modules.get": true, "modules.plan": true,
+	"modules.runtime.status": true, "modules.profiles.list": true,
+	"modules.profiles.validate": true, "modules.settings.get": true,
+	// credentials.get — read без журнала/кеша; повтор при обрыве
+	// повторяет запрос, чувствительный ответ не кешуется.
+	"modules.credentials.get": true,
 }
 
 // SDK — публичный интерфейс клиента: переподключение и повтор идемпотентных

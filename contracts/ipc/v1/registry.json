@@ -1270,6 +1270,315 @@
       ],
       "masking": []
     },
+    "modules.runtime.status": {
+      "service": "core",
+      "family": "modules",
+      "min_api": 1,
+      "capability": "modules",
+      "op_type": "read",
+      "channels": [
+        "commands"
+      ],
+      "resources": [
+        "modules"
+      ],
+      "params": {
+        "module_id": {
+          "type": "string",
+          "required": false
+        }
+      },
+      "errors": [],
+      "masking": []
+    },
+    "modules.runtime.start": {
+      "service": "core",
+      "family": "modules",
+      "min_api": 1,
+      "capability": "modules",
+      "op_type": "mutate",
+      "channels": [
+        "commands"
+      ],
+      "resources": [
+        "modules"
+      ],
+      "params": {
+        "operation_id": {
+          "type": "string",
+          "required": true
+        },
+        "module_id": {
+          "type": "string",
+          "required": true
+        },
+        "profile_id": {
+          "type": "string",
+          "required": false
+        }
+      },
+      "errors": [
+        "BUSY",
+        "FEATURE_UNAVAILABLE",
+        "VERIFY_FAILED",
+        "OPERATION_CONFLICT",
+        "OUTCOME_UNKNOWN",
+        "PERMISSION_DENIED"
+      ],
+      "masking": []
+    },
+    "modules.runtime.stop": {
+      "service": "core",
+      "family": "modules",
+      "min_api": 1,
+      "capability": "modules",
+      "op_type": "mutate",
+      "channels": [
+        "commands"
+      ],
+      "resources": [
+        "modules"
+      ],
+      "params": {
+        "operation_id": {
+          "type": "string",
+          "required": true
+        },
+        "module_id": {
+          "type": "string",
+          "required": true
+        }
+      },
+      "errors": [
+        "BUSY",
+        "FEATURE_UNAVAILABLE",
+        "VERIFY_FAILED",
+        "OPERATION_CONFLICT"
+      ],
+      "masking": []
+    },
+    "modules.runtime.restart": {
+      "service": "core",
+      "family": "modules",
+      "min_api": 1,
+      "capability": "modules",
+      "op_type": "mutate",
+      "channels": [
+        "commands"
+      ],
+      "resources": [
+        "modules"
+      ],
+      "params": {
+        "operation_id": {
+          "type": "string",
+          "required": true
+        },
+        "module_id": {
+          "type": "string",
+          "required": true
+        },
+        "profile_id": {
+          "type": "string",
+          "required": false
+        }
+      },
+      "errors": [
+        "BUSY",
+        "FEATURE_UNAVAILABLE",
+        "VERIFY_FAILED",
+        "OPERATION_CONFLICT",
+        "OUTCOME_UNKNOWN",
+        "PERMISSION_DENIED"
+      ],
+      "masking": []
+    },
+    "modules.profiles.list": {
+      "service": "core",
+      "family": "modules",
+      "min_api": 1,
+      "capability": "modules",
+      "op_type": "read",
+      "channels": [
+        "commands"
+      ],
+      "resources": [
+        "modules"
+      ],
+      "params": {
+        "module_id": {
+          "type": "string",
+          "required": true
+        }
+      },
+      "errors": [
+        "FEATURE_UNAVAILABLE",
+        "INVALID_PARAMS"
+      ],
+      "masking": []
+    },
+    "modules.profiles.validate": {
+      "service": "core",
+      "family": "modules",
+      "min_api": 1,
+      "capability": "modules",
+      "op_type": "read",
+      "channels": [
+        "commands"
+      ],
+      "resources": [
+        "modules"
+      ],
+      "params": {
+        "module_id": {
+          "type": "string",
+          "required": true
+        },
+        "profile_id": {
+          "type": "string",
+          "required": true
+        }
+      },
+      "errors": [
+        "FEATURE_UNAVAILABLE",
+        "INVALID_PARAMS"
+      ],
+      "masking": []
+    },
+    "modules.profiles.select": {
+      "service": "core",
+      "family": "modules",
+      "min_api": 1,
+      "capability": "modules",
+      "op_type": "mutate",
+      "channels": [
+        "commands"
+      ],
+      "resources": [
+        "modules"
+      ],
+      "params": {
+        "operation_id": {
+          "type": "string",
+          "required": true
+        },
+        "module_id": {
+          "type": "string",
+          "required": true
+        },
+        "profile_id": {
+          "type": "string",
+          "required": true
+        },
+        "expected_revision": {
+          "type": "integer",
+          "required": false
+        }
+      },
+      "errors": [
+        "FEATURE_UNAVAILABLE",
+        "INVALID_PARAMS",
+        "STALE_REVISION",
+        "OPERATION_CONFLICT"
+      ],
+      "masking": []
+    },
+    "modules.settings.get": {
+      "service": "core",
+      "family": "modules",
+      "min_api": 1,
+      "capability": "modules",
+      "op_type": "read",
+      "channels": [
+        "commands"
+      ],
+      "resources": [
+        "modules"
+      ],
+      "params": {
+        "module_id": {
+          "type": "string",
+          "required": true
+        }
+      },
+      "errors": [
+        "INVALID_PARAMS"
+      ],
+      "masking": [
+        "secret"
+      ]
+    },
+    "modules.settings.update": {
+      "service": "core",
+      "family": "modules",
+      "min_api": 1,
+      "capability": "modules",
+      "op_type": "mutate",
+      "channels": [
+        "commands"
+      ],
+      "resources": [
+        "modules"
+      ],
+      "params": {
+        "operation_id": {
+          "type": "string",
+          "required": true
+        },
+        "module_id": {
+          "type": "string",
+          "required": true
+        },
+        "patch": {
+          "type": "object",
+          "required": true
+        },
+        "expected_revision": {
+          "type": "integer",
+          "required": false
+        }
+      },
+      "errors": [
+        "FEATURE_UNAVAILABLE",
+        "INVALID_PARAMS",
+        "STALE_REVISION",
+        "OPERATION_CONFLICT"
+      ],
+      "masking": [
+        "patch"
+      ]
+    },
+    "modules.credentials.get": {
+      "service": "core",
+      "family": "modules",
+      "min_api": 1,
+      "capability": "modules",
+      "op_type": "read",
+      "channels": [
+        "commands"
+      ],
+      "resources": [
+        "modules"
+      ],
+      "params": {
+        "module_id": {
+          "type": "string",
+          "required": true
+        },
+        "token": {
+          "type": "string",
+          "required": false
+        }
+      },
+      "errors": [
+        "PERMISSION_DENIED",
+        "FEATURE_UNAVAILABLE",
+        "INVALID_PARAMS"
+      ],
+      "masking": [
+        "connection"
+      ]
+    },
     "updater.modules.apply": {
       "service": "updater",
       "family": "update",

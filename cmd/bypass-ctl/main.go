@@ -123,9 +123,15 @@ const usageText = `bypass-ctl — клиент публичного API ядра
 Защита IPv4 или сетевого пространства Linux (bypass-net):
   guard-arm [-scope namespace] -data-dir DIR -instance ID -operation-id OP
 
-Модули (каталог дополнений, M06):
+Модули (каталог дополнений, M06; сервисные модули — P2):
   modules                          каталог модулей-дополнений демона
     RPC-режим (-data-dir):         list | get <id> | plan [id] | enable <id> | disable <id>
+    жизненный цикл (-data-dir):    runtime-status [id] | runtime-start <id> [профиль] |
+                                   runtime-stop <id> | runtime-restart <id> [профиль]
+    профили (-data-dir):           profiles-list <id> | profiles-validate <id> <профиль> |
+                                   profiles-select <id> <профиль>
+    настройки (-data-dir):         settings-get <id> | settings-update <id> <json-патч>
+    параметры tg-ws-proxy:         credentials <id> (защищённая выдача владельцу)
     обновлятор (-data-dir):        apply <id> <пакет> <operation_id> | rollback <id> <transaction_id> <operation_id>
     локальный (-modules-dir):      install <пакет> | list | enable <id> | disable <id> |
                                    remove <id> | run <id> | reinstall <id> <пакет> |
@@ -1604,7 +1610,7 @@ func readJSONObjectFile(path string) (map[string]any, string) {
 // демона; установка проверяет манифест и digest файлов (modulestore).
 func runModules(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "bypass-ctl modules: нужна подкоманда (локально -modules-dir: install|list|enable|disable|remove|run|reinstall|cancel|stop; RPC -data-dir: list|get|plan|enable|disable|apply|rollback)")
+		fmt.Fprintln(stderr, "bypass-ctl modules: нужна подкоманда (локально -modules-dir: install|list|enable|disable|remove|run|reinstall|cancel|stop; RPC -data-dir: list|get|plan|enable|disable|apply|rollback|runtime-status|runtime-start|runtime-stop|runtime-restart|profiles-list|profiles-validate|profiles-select|settings-get|settings-update|credentials)")
 		return exitArgs
 	}
 	sub := args[0]
@@ -1801,8 +1807,77 @@ func runModulesRPC(dataDir, sub string, fs *flag.FlagSet, stdout, stderr io.Writ
 			"operation_id": fmt.Sprintf("ctl-%s-%s-%d", sub, fs.Arg(0), time.Now().UnixNano()),
 			"module_id":    fs.Arg(0),
 		}
+	case "runtime-status":
+		method, params = "modules.runtime.status", map[string]any{}
+		if fs.NArg() == 1 {
+			params["module_id"] = fs.Arg(0)
+		}
+	case "runtime-start", "runtime-stop", "runtime-restart":
+		if fs.NArg() < 1 {
+			fmt.Fprintf(stderr, "bypass-ctl modules %s: нужен ID модуля\n", sub)
+			return exitArgs
+		}
+		method = "modules.runtime." + strings.TrimPrefix(sub, "runtime-")
+		params = map[string]any{
+			"operation_id": fmt.Sprintf("ctl-%s-%s-%d", sub, fs.Arg(0), time.Now().UnixNano()),
+			"module_id":    fs.Arg(0),
+		}
+		if sub == "runtime-start" || sub == "runtime-restart" {
+			if fs.NArg() >= 2 && fs.Arg(1) != "" {
+				params["profile_id"] = fs.Arg(1)
+			}
+		}
+	case "profiles-list":
+		if fs.NArg() != 1 {
+			fmt.Fprintln(stderr, "bypass-ctl modules profiles-list: нужен ID модуля")
+			return exitArgs
+		}
+		method, params = "modules.profiles.list", map[string]any{"module_id": fs.Arg(0)}
+	case "profiles-validate":
+		if fs.NArg() != 2 {
+			fmt.Fprintln(stderr, "bypass-ctl modules profiles-validate: нужны ID модуля и ID профиля")
+			return exitArgs
+		}
+		method, params = "modules.profiles.validate", map[string]any{"module_id": fs.Arg(0), "profile_id": fs.Arg(1)}
+	case "profiles-select":
+		if fs.NArg() != 2 {
+			fmt.Fprintln(stderr, "bypass-ctl modules profiles-select: нужны ID модуля и ID профиля")
+			return exitArgs
+		}
+		method, params = "modules.profiles.select", map[string]any{
+			"operation_id": fmt.Sprintf("ctl-profiles-select-%s-%d", fs.Arg(0), time.Now().UnixNano()),
+			"module_id":    fs.Arg(0),
+			"profile_id":   fs.Arg(1),
+		}
+	case "settings-get":
+		if fs.NArg() != 1 {
+			fmt.Fprintln(stderr, "bypass-ctl modules settings-get: нужен ID модуля")
+			return exitArgs
+		}
+		method, params = "modules.settings.get", map[string]any{"module_id": fs.Arg(0)}
+	case "settings-update":
+		if fs.NArg() != 2 {
+			fmt.Fprintln(stderr, "bypass-ctl modules settings-update: нужны ID модуля и JSON-патч полей")
+			return exitArgs
+		}
+		var patch map[string]any
+		if err := json.Unmarshal([]byte(fs.Arg(1)), &patch); err != nil {
+			fmt.Fprintln(stderr, "bypass-ctl modules settings-update: патч — JSON-объект")
+			return exitArgs
+		}
+		method, params = "modules.settings.update", map[string]any{
+			"operation_id": fmt.Sprintf("ctl-settings-update-%s-%d", fs.Arg(0), time.Now().UnixNano()),
+			"module_id":    fs.Arg(0),
+			"patch":        patch,
+		}
+	case "credentials":
+		if fs.NArg() != 1 {
+			fmt.Fprintln(stderr, "bypass-ctl modules credentials: нужен ID модуля")
+			return exitArgs
+		}
+		method, params = "modules.credentials.get", map[string]any{"module_id": fs.Arg(0)}
 	default:
-		fmt.Fprintf(stderr, "bypass-ctl modules: RPC-каталог поддерживает list|get|plan|enable|disable|apply|rollback (подкоманда %q — локальный режим, нужен -modules-dir)\n", sub)
+		fmt.Fprintf(stderr, "bypass-ctl modules: RPC-каталог поддерживает list|get|plan|enable|disable|apply|rollback|runtime-status|runtime-start|runtime-stop|runtime-restart|profiles-list|profiles-validate|profiles-select|settings-get|settings-update|credentials (подкоманда %q — локальный режим, нужен -modules-dir)\n", sub)
 		return exitArgs
 	}
 	res, code := callMethodResult(dataDir, 30*time.Second, method, params, stderr)

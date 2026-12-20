@@ -25,6 +25,8 @@ import (
 	"github.com/Blazeeers/bypass-manager/internal/observability"
 	"github.com/Blazeeers/bypass-manager/internal/protocol"
 	"github.com/Blazeeers/bypass-manager/internal/rpc"
+	"github.com/Blazeeers/bypass-manager/internal/service/tgwsproxy"
+	"github.com/Blazeeers/bypass-manager/internal/service/zapret2"
 	"github.com/Blazeeers/bypass-manager/internal/storage"
 	"github.com/Blazeeers/bypass-manager/internal/supervisor"
 	"github.com/Blazeeers/bypass-manager/internal/transport"
@@ -60,6 +62,7 @@ type Server struct {
 	kernel          *kernel.Registry
 	jobsQueue       *jobs.Queue
 	moduleStore     *modulestore.Store
+	moduleRT        *moduleRuntime
 	operationMu     sync.Mutex
 	// journalAppendFn — шов записи журнала операций (тесты двойного сбоя).
 	journalAppendFn func(map[string]any) error
@@ -304,6 +307,7 @@ func NewServer(dataDir string) (*Server, error) {
 		bus:         kernel.NewBus(),
 		kernel:      kernel.NewRegistry(),
 		moduleStore: modulestore.New(filepath.Join(dataDir, "modules")),
+		moduleRT:    newModuleRuntime(newModuleSettingsStore(dataDir)),
 		// Лимиты очереди (Q4-R05): GO-PLAN §C04 — первая версия обрабатывает
 		// задания последовательно одним worker в пределах профиля с
 		// ограниченной очередью. История терминальных заданий ограничена;
@@ -321,6 +325,10 @@ func NewServer(dataDir string) (*Server, error) {
 	// M13: политика восстановления (консервативные пороги; активный
 	// исполнитель по умолчанию выключен).
 	srv.failover.policy = failover.DefaultPolicy()
+	// Сервисные адаптеры (P0): zapret2 и tg-ws-proxy — модули KindService.
+	// Ядро не знает параметров поставщика: только контракт internal/service.
+	srv.moduleRT.Register(zapret2.New(srv.moduleStore))
+	srv.moduleRT.Register(tgwsproxy.New(srv.moduleStore, srv.secrets))
 	// События жизненного цикла заданий (Q4-R06): запуск, прогресс,
 	// завершение/отмена — с идентификаторами задания.
 	srv.jobsQueue.SetObserver(func(id, class string, st jobs.State) {
@@ -452,6 +460,26 @@ func (s *Server) handlerFor(name string) func(params map[string]any) (map[string
 		return s.handleModulesEnable
 	case "modules.disable":
 		return s.handleModulesDisable
+	case "modules.runtime.status":
+		return s.handleModulesRuntimeStatus
+	case "modules.runtime.start":
+		return s.handleModulesRuntimeStart
+	case "modules.runtime.stop":
+		return s.handleModulesRuntimeStop
+	case "modules.runtime.restart":
+		return s.handleModulesRuntimeRestart
+	case "modules.profiles.list":
+		return s.handleModulesProfilesList
+	case "modules.profiles.validate":
+		return s.handleModulesProfilesValidate
+	case "modules.profiles.select":
+		return s.handleModulesProfilesSelect
+	case "modules.settings.get":
+		return s.handleModulesSettingsGet
+	case "modules.settings.update":
+		return s.handleModulesSettingsUpdate
+	case "modules.credentials.get":
+		return s.handleModulesCredentialsGet
 	case "updater.hello":
 		return s.handleUpdaterHello
 	case "updater.status":
@@ -575,6 +603,10 @@ func (s *Server) Start() error {
 			}
 			s.emit(observability.Event{OperationID: "executor-reconcile", ModuleID: "daemon", Generation: 1, ResultCode: code}, "executor.owned_reconciled")
 		}
+		// P1.6: сверка рантайма модулей после перезапуска демона (журнал и
+		// фактический владелец; неизвестные процессы не усыновляются;
+		// автозапуск только при явной политике on).
+		s.reconcileModules()
 	}
 	// Очистка журнала при старте (Q4-D05): сбой очистки не мешает запуску —
 	// журнал остаётся прежним, запись об ошибке в наблюдаемости.
