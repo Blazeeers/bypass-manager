@@ -25,6 +25,7 @@ import (
 	"github.com/Blazeeers/bypass-manager/internal/observability"
 	"github.com/Blazeeers/bypass-manager/internal/protocol"
 	"github.com/Blazeeers/bypass-manager/internal/rpc"
+	"github.com/Blazeeers/bypass-manager/internal/service"
 	"github.com/Blazeeers/bypass-manager/internal/service/tgwsproxy"
 	"github.com/Blazeeers/bypass-manager/internal/service/zapret2"
 	"github.com/Blazeeers/bypass-manager/internal/storage"
@@ -351,6 +352,14 @@ func NewServer(dataDir string) (*Server, error) {
 	srv.nowFunc = time.Now
 	srv.panicTimeout = 8 * time.Second
 	return srv, nil
+}
+
+// RegisterServiceAdapter — подключение сервисного адаптера к рантайму
+// демона (канонический ID). Ядро регистрирует zapret2 и tg-ws-proxy; метод
+// позволяет тестам и Composition-слою добавлять адаптеры без знания
+// внутренностей рантайма.
+func (s *Server) RegisterServiceAdapter(ad service.Adapter) {
+	s.moduleRT.Register(ad)
 }
 
 // buildRPCRegistry — реестр rpc из контракта (Q4-G01): все 29 методов
