@@ -147,8 +147,97 @@ func checkFinalRunFile(path string, strict bool) ([]finalRunProblem, map[string]
 	return found, counts, nil
 }
 
+// currentScopeBase — база текущего объёма приёмки (прогон finish-40e3d27).
+const currentScopeBase = "40e3d27505e613fe82417eb093f3f29dece0da53"
+
+// currentScopeIDs — четыре известных пробела ядра, закрытые в прогоне.
+var currentScopeIDs = []string{
+	"EVT-UPDATE-COMMITTED", "EVT-UPDATE-ABORTED", "EVT-UPDATE-RESUME_FAILED", "FMT-SECRETS",
+}
+
+// currentScopeMilestones — шесть открытых里程碑 текущего объёма.
+var currentScopeMilestones = []string{"M02", "M05", "M11", "M12", "M13", "M18"}
+
+// currentScopeParityLines — исходное число строк parity (знаменатель сохранён).
+const currentScopeParityLines = 362
+
+// checkCurrentScope — проверка текущего объёма (P8.3): база 40e3d27, четыре
+// ID закрыты (DONE + TESTED + непустая ссылка на тест), шесть открытых M с
+// непустым доказательством, parity-знаменатель 362. Отклоняет пропущенный
+// этап, пустой тест, отсутствующий путь и смену базы.
+func checkCurrentScope(moduleDir string) []finalRunProblem {
+	var found []finalRunProblem
+	// Журнал: база и доказательства открытых M.
+	data, err := os.ReadFile(filepath.Join(moduleDir, "docs", "progress", "final-run.json"))
+	if err != nil {
+		return append(found, finalRunProblem{"", "журнал не прочитан: " + err.Error()})
+	}
+	var doc finalRunJSON
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return append(found, finalRunProblem{"", "журнал не разобран: " + err.Error()})
+	}
+	if doc.BaseSHA != currentScopeBase {
+		found = append(found, finalRunProblem{"", "база журнала " + doc.BaseSHA + " ≠ текущей объёма " + currentScopeBase})
+	}
+	evByM := map[string]string{}
+	for _, m := range doc.Milestones {
+		evByM[strings.TrimSpace(m.ID)] = strings.TrimSpace(m.Evidence)
+	}
+	for _, id := range currentScopeMilestones {
+		if evByM[id] == "" {
+			found = append(found, finalRunProblem{id, "открытый M без доказательства в журнале"})
+		}
+	}
+	// parity.tsv: знаменатель и четыре ID (DONE + TESTED + ссылка на тест).
+	parity, err := os.ReadFile(filepath.Join(moduleDir, "contracts", "parity.tsv"))
+	if err != nil {
+		return append(found, finalRunProblem{"", "parity.tsv не прочитан: " + err.Error()})
+	}
+	lines := strings.Split(strings.TrimSpace(string(parity)), "\n")
+	// Первая строка — заголовок; знаменатель — строки данных (без заголовка).
+	dataLines := len(lines) - 1
+	if dataLines < 0 {
+		dataLines = 0
+	}
+	if dataLines != currentScopeParityLines {
+		found = append(found, finalRunProblem{"", "parity-знаменатель " + fmt.Sprint(dataLines) + " ≠ " + fmt.Sprint(currentScopeParityLines)})
+	}
+	for _, id := range currentScopeIDs {
+		line, ok := findParityLine(lines, id)
+		if !ok {
+			found = append(found, finalRunProblem{id, "отсутствует в parity.tsv"})
+			continue
+		}
+		f := strings.Split(line, "\t")
+		if len(f) < 12 {
+			found = append(found, finalRunProblem{id, "строка parity повреждена"})
+			continue
+		}
+		if strings.TrimSpace(f[9]) != "DONE" || strings.TrimSpace(f[10]) != "TESTED" {
+			found = append(found, finalRunProblem{id, "статус " + strings.TrimSpace(f[9]) + "/" + strings.TrimSpace(f[10]) + ", хотим DONE/TESTED"})
+		}
+		if strings.TrimSpace(f[11]) == "" || strings.TrimSpace(f[11]) == "-" {
+			found = append(found, finalRunProblem{id, "пустая ссылка на тест (known_divergences)"})
+		}
+		if strings.TrimSpace(f[7]) == "" {
+			found = append(found, finalRunProblem{id, "отсутствует путь Go (go_location)"})
+		}
+	}
+	return found
+}
+
+func findParityLine(lines []string, id string) (string, bool) {
+	for _, l := range lines {
+		if strings.TrimSpace(strings.SplitN(l, "\t", 2)[0]) == id {
+			return l, true
+		}
+	}
+	return "", false
+}
+
 // cmdFinalRun — подкоманда devcheck finalrun: отчёт о промежуточном состоянии
-// журнала (по умолчанию) или строгая проверка перед выпуском (-strict).
+// журнала (по умолчанию), строгая проверка перед выпуском (-strict) или
+// проверка текущего объёма (-scope current).
 func cmdFinalRun(args []string, stdout io.Writer) (report, error) {
 	rep := newReport("finalrun")
 	fs := flag.NewFlagSet("finalrun", flag.ContinueOnError)
@@ -156,8 +245,35 @@ func cmdFinalRun(args []string, stdout io.Writer) (report, error) {
 	dir := fs.String("C", ".", "каталог Go-модуля")
 	file := fs.String("file", "", "путь к final-run.json (по умолчанию <модуль>/docs/progress/final-run.json)")
 	strict := fs.Bool("strict", false, "строгая проверка перед выпуском: все обязательства PASS")
+	scope := fs.String("scope", "", "область проверки: current — текущий объём (база, ID, M, parity)")
 	if err := fs.Parse(args); err != nil {
 		return rep, err
+	}
+	if *scope == "current" {
+		moduleDir := *dir
+		if abs, err := filepath.Abs(moduleDir); err == nil {
+			moduleDir = abs
+		}
+		found := checkCurrentScope(moduleDir)
+		if len(found) == 0 {
+			rep.Expected = "текущий объём: база 40e3d27, 4 ID DONE/TESTED, 6 M с доказательством, parity 362"
+			rep.Actual = "проверено: 4 ID, 6 M, parity 362, база совпадает"
+			rep.Result = "pass"
+			return rep, nil
+		}
+		var b strings.Builder
+		shown := found
+		if len(shown) > 10 {
+			shown = shown[:10]
+		}
+		for _, p := range shown {
+			b.WriteString(p.String())
+			b.WriteString("; ")
+		}
+		rep.Expected = "текущий объём: база 40e3d27, 4 ID DONE/TESTED, 6 M с доказательством, parity 362"
+		rep.Actual = fmt.Sprintf("находок: %d: %s", len(found), strings.TrimSuffix(b.String(), "; "))
+		rep.Result = "fail"
+		return rep, nil
 	}
 	path := *file
 	if path == "" {

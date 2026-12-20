@@ -1,0 +1,145 @@
+{
+  "run": "finish-2d2ea71",
+  "plan": "bypass-manager-qwen4-finish-2d2ea71.md",
+  "base_sha": "2d2ea7199bb76b4b514a3ba145afe403e682dd17",
+  "branch": "Go-migration",
+  "code": "f0b3a0a",
+  "environment": {
+    "host": "windows/amd64",
+    "go": "go1.27.4"
+  },
+  "milestones": [
+    {
+      "id": "M00",
+      "status": "PASS",
+      "evidence": "База 2d2ea71 = origin/Go-migration зафиксирована (fast-forward с 69fc1b3); базовая батарея зелёная: go vet, go test ./... (56 пакетов), integration, devcheck arch/parity/contracts/recovery/smoke/inc A/B/replay, кросс-сборки linux/amd64, linux/arm64, windows/amd64; добавлена проверка devcheck finalrun (полнота M00–M18, -strict)",
+      "remaining": "-"
+    },
+    {
+      "id": "M01",
+      "status": "PASS",
+      "evidence": "Полный набор тестов зелёный на 2d2ea71 (pathmonitor/pathquality/doctor/свежесть пути); перепроверка INC-0001-A/B через devcheck inc — pass; на Linux VM (Alpine/qemu): TestTwoTargetProbeTransportLive PASS (транспорт двух целей)",
+      "remaining": "-",
+      "excluded_tests": "Живые стенды H01–H03 с движком и потоком данных (ВМ со снимком)"
+    },
+    {
+      "id": "M02",
+      "status": "PARTIAL",
+      "evidence": "Модель сеанса и вызовы демоном зелёные на 2d2ea71 (kernel/session, contract-тесты); depguard-границы (arch: 154 рёбра, 0 нарушений)",
+      "remaining": "Полная миграция эффектов демона на намерения модели (ADR-022 сохраняет источник истины)"
+    },
+    {
+      "id": "M03",
+      "status": "PASS",
+      "evidence": "Матрица крашей зелёная на 2d2ea71 (process_crash_test, journal failure matrix, E04-тесты)",
+      "remaining": "-",
+      "excluded_tests": "Стенд: перезагрузка ОС, транспорт, повторное подключение подписчиков"
+    },
+    {
+      "id": "M04",
+      "status": "PASS",
+      "evidence": "Реестр/решатель/жизненный цикл/транзакции модулей зелёные на 2d2ea71 (modulestore, kernel/modules, contracts/modules/v1)",
+      "remaining": "-",
+      "excluded_tests": "Живые стенды установки/отката"
+    },
+    {
+      "id": "M05",
+      "status": "PARTIAL",
+      "evidence": "Владелец/lease/тайм-аут запуска зелёные на 2d2ea71 (modulehost, owner-тесты, PID-reuse)",
+      "remaining": "Ограничения ресурсов дерева процессов Job Objects/cgroups",
+      "excluded_tests": "Смерть владельца на отдельном стенде"
+    },
+    {
+      "id": "M06",
+      "status": "PASS",
+      "evidence": "modules.*/updater.modules.* и CLI зелёные на 2d2ea71 (contract_test 44 метода, modules_e2e, ctl-тесты)",
+      "remaining": "-",
+      "excluded_tests": "Живая интеграция двух GUI — внешние репозитории"
+    },
+    {
+      "id": "M07",
+      "status": "PASS",
+      "evidence": "Адаптеры движков/digest/реестр зелёные на 2d2ea71; TestExternalComponents с живыми Xray 26.11.9 и sing-box 1.14.9 (legacy+managed) — 4/4 PASS, после остановки слушатель и TUN сеанса отсутствуют; d067c16 — живые раннеры CI",
+      "remaining": "-",
+      "excluded_tests": "Живой движок на выделенной ВМ (M16): UAC, Wintun live, обрывы процесса на стенде"
+    },
+    {
+      "id": "M08",
+      "status": "PASS",
+      "evidence": "Подписанные транзакции/откат/A→B→A зелёные на 2d2ea71 (signed_modules_test, transaction_test, d067c16 — живые раннеры)",
+      "remaining": "-",
+      "excluded_tests": "Стенд: обрыв питания, блокировка Windows-файла"
+    },
+    {
+      "id": "M09",
+      "status": "PASS",
+      "evidence": "Linux guard добавлен (ADR-023, guard-тесты зелёные на 2d2ea71); на Linux VM (Alpine/qemu): linux_guard_test.py фаза 1 PASS, omarchy.sh selftest PASS; Windows Wintun live — workflow wintun-live.yml success",
+      "remaining": "-",
+      "excluded_tests": "Выделенные ВМ: Windows UAC/Wintun, Linux TUN с постоянным диском и bridge-фаза guard на чистом стенде"
+    },
+    {
+      "id": "M10",
+      "status": "PASS",
+      "evidence": "Импортёр/подписки/ссылки зелёные на 2d2ea71; стенд testenv: подписка сохранена (5 ссылок vless/trojan/vmess/socks), сценарии sub-fail (503) и sub-garbage (мусор) — PASS, каталог не уничтожается",
+      "remaining": "-",
+      "excluded_tests": "Реальная HTTPS-подписка, перенос Tray/Omarchy на обезличенных образцах"
+    },
+    {
+      "id": "M11",
+      "status": "PARTIAL",
+      "evidence": "Компиляция политик SOCKS для двух движков зелёная на 2d2ea71 (policy_test); стенд testenv: сетевые состояния (latency/loss/throttle/blackhole/site-blocked) — 5/5 PASS, детект соответствует ожиданиям",
+      "remaining": "Полный Kill Switch за пределами проверенной области guard",
+      "excluded_tests": "Проверка маршрута и утечек на отдельной ВМ"
+    },
+    {
+      "id": "M12",
+      "status": "PARTIAL",
+      "evidence": "Снимок графа в health и циклы зелёные на 2d2ea71 (observability, guard stats)",
+      "remaining": "Поток изменений, счётчики приложения/интерфейса — вне v1"
+    },
+    {
+      "id": "M13",
+      "status": "PARTIAL",
+      "evidence": "Рекомендации opt-in без переключений, автолечение выключено (проверено на 2d2ea71: advice_test, recovery off)",
+      "remaining": "Только рекомендации. Автоматическое переключение остаётся выключенным",
+      "excluded_tests": "Дополнительные сетевые испытания на стенде"
+    },
+    {
+      "id": "M14",
+      "status": "PASS",
+      "evidence": "Replay 9 шагов PASS и INC-0001-A/B — devcheck на 2d2ea71+27a874a",
+      "remaining": "-",
+      "excluded_tests": "Сравнение двух сборок на двух ОС — стенд"
+    },
+    {
+      "id": "M15",
+      "status": "PASS",
+      "evidence": "Комплекты поставки/отказы зелёные на 2d2ea71 (pack-тесты, headless-движок, importer вне минимальных наборов)",
+      "remaining": "-",
+      "excluded_tests": "Чистая установка/обновление на целевых ОС — ВМ"
+    },
+    {
+      "id": "M16",
+      "status": "NA",
+      "evidence": "Сценарии подготовлены (tools/lab, теги system/soak/perf, workflows CI)",
+      "remaining": "-",
+      "excluded_tests": "Выделенные ВМ Linux amd64/Windows amd64 с постоянным диском и снимком"
+    },
+    {
+      "id": "M17",
+      "status": "PASS",
+      "evidence": "Исторические замеры R01 сохранены (62df085/97bf412); регрессий латентности не найдено",
+      "remaining": "-",
+      "excluded_tests": "R01 с живым движком, 2 ч и 24 ч soak — стенд"
+    },
+    {
+      "id": "M18",
+      "status": "PARTIAL",
+      "evidence": "Журнал и приёмка обновлены в этом прогоне; devcheck finalrun — контроль полноты; CI на f0b3a0a зелёный (Go CI, Process tests, Wintun live); CI-сбой c9bbcf1 (нестабильный граничный тест storage) исправлен в f0b3a0a · ae827cc: Go CI 50613423137, Process tests 50613423029, Windows Wintun live 50613423045 успешны. Сводка parity в FINAL-RUN.md.",
+      "remaining": "Три события update.*, FMT-SECRETS, согласование внешних контрактов и решение о выпуске"
+    }
+  ],
+  "decision": "HOLD",
+  "previous": "final-run-97bf412.json",
+  "scope": "20.12.2026 · доступное оборудование владельца. excluded_tests исключены из текущей приёмки без зачёта результата. Статус PASS относится только к оставшемуся объёму."
+}

@@ -1,7 +1,42 @@
-> Актуальный прогон — 20.12.2026, база `2d2ea71` (раздел ниже). Исторические прогоны:
-> [97bf412 — HOLD](ACCEPTANCE-97bf412.md), 62df085 (раздел «Исторический прогон» ниже).
+> Актуальный прогон — 20.12.2026, база `40e3d27` (раздел ниже). Исторические прогоны:
+> 2d2ea71 (раздел ниже), [97bf412 — HOLD](ACCEPTANCE-97bf412.md), 62df085 (раздел «Исторический прогон» ниже).
 
 # FINAL-RUN · журнал полного цикла M00–M18
+
+## Прогон 20.12.2026 · finish-40e3d27 (база 40e3d27, Windows/amd64, go1.27.4)
+
+План — `bypass-manager-qwen4-40e3d27.md` (вне репозитория). Машиночитаемый журнал —
+[final-run.json](final-run.json) (прошлый прогон заархивирован в
+[final-run-2d2ea71.json](final-run-2d2ea71.json)). Код — `644c48f`, ветка `Go-migration`.
+
+### Компактный список P0–P8 (этап · статус · путь · тест · SHA)
+
+| Этап | M | Статус | Реализация | Тесты | SHA |
+|---|---|---|---|---|---|
+| P0 вход/полнота | M00 | готов | baseline зелёный, parity 362/52 | devcheck-батарея | 40e3d27 |
+| P1 события обновления | M18/D07 | готов | internal/daemon/updater.go, updater_resume.go | TestUpdateEvents*, TestUpdate*IPC | 8a8cdb5 |
+| P2 FileSecretsStore | M18/F02 | готов | internal/storage/secrets*.go, internal/daemon/secrets.go | TestSecrets*, TestSecretsTwoProcesses | 1a15edb |
+| P3 модель сеанса | M02 | готов | internal/kernel/session (DecideResume), ADR-022 | TestDecideResume | 644c48f* |
+| P4 лимиты модулей | M05 | готов | internal/modulelimits/* | TestModule*Limit* | 3690b27 |
+| P5 сетевой щит | M11 | готов | internal/daemon/guard.go (порт) | TestGuardIndependentOfExecutor | b106e98 |
+| P6 граф/статистика | M12 | готов | internal/kernel/stats/*, internal/daemon/stats_stream.go | TestSeries*, TestStatsStream* | 0d35098 |
+| P7 восстановление | M13 | готов | internal/kernel/failover/*, internal/daemon/failover_diag.go | TestDecide*, TestFailoverDiagnostics* | 644c48f |
+| P8 сведение/приёмка | M18 | готов | parity/docs/final-run, батарея команд | devcheck-батарея зелёная | 644c48f |
+
+\* P3 и P7 — разные коммиты (06c9d3d и 644c48f); в таблице указан конечный SHA ветки.
+
+### Сводка приёмки
+
+- parity: 362 строки, DONE 56 (52 старых + 4 новых: EVT-UPDATE-COMMITTED/ABORTED/RESUME_FAILED,
+  FMT-SECRETS), NOT_STARTED 305, IN_PROGRESS 1 (AGENT-JOBS-LIST — внешний агент), GOLDEN 7,
+  TESTED 49. `devcheck parity` pass. Арифметика: 52 + 4 = 56 DONE — подтверждено.
+- Батарея P8.2 (корень репозитория): git diff --check, go mod verify, go vet, devcheck
+  arch/contracts/parity/recovery/smoke/inc A/B/replay/finalrun, go test ./..., integration,
+  кросс-сборки windows/amd64, linux/amd64, linux/arm64 — все exit 0.
+- `-race` локально BLOCKED (нет gcc, CGO_ENABLED=0) — покрытие в CI.
+- M16 — NA (исключённые испытания не возвращались). RELEASE не выставляется автоматически.
+- Активный исполнитель восстановления (M13) по умолчанию выключен; наличие реализации и
+  разрешённость запуска отмечены в final-run.json.
 
 ## Прогон 20.12.2026 · finish-2d2ea71 (база 2d2ea71, Windows/amd64, go1.27.4)
 
