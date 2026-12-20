@@ -271,6 +271,10 @@ func (s *Server) transitionUpdate(p map[string]any, status string) (map[string]a
 	}
 	active := activeUpdateTransaction(st)
 	allow, _ := p["allow_interrupt"].(bool)
+	// D07: намерение пользователя — работал ли сеанс до обновления.
+	// Фиксируется при подготовке и переносится в зафиксированную
+	// транзакцию; возобновление после commit строится только по нему.
+	resumeIntent := false
 	if active != nil {
 		if active["transaction_id"] != id {
 			return nil, protocol.NewError(protocol.KindUpdateInProgress, "активна другая транзакция")
@@ -282,12 +286,16 @@ func (s *Server) transitionUpdate(p map[string]any, status string) (map[string]a
 			result["already"] = true
 			return result, nil
 		}
+		resumeIntent, _ = active["resume_intent"].(bool)
 	} else if status != "pending" {
 		return nil, protocol.NewError(protocol.KindUpdateInProgress, "нет подготовленной транзакции")
 	}
-	_, err = s.store.Save(func(next *storage.State) {
+	saved, err := s.store.Save(func(next *storage.State) {
 		if status == "pending" {
-			next.Data["update_transaction"] = map[string]any{"transaction_id": id, "status": status, "allow_interrupt": allow}
+			next.Data["update_transaction"] = map[string]any{
+				"transaction_id": id, "status": status, "allow_interrupt": allow,
+				"resume_intent": normalizeSessionState(connStatus(st)) == SessionRunning,
+			}
 		} else {
 			delete(next.Data, "update_transaction")
 			history = append(history, result)
@@ -299,6 +307,23 @@ func (s *Server) transitionUpdate(p map[string]any, status string) (map[string]a
 	})
 	if err != nil {
 		return nil, protocol.InternalError("сохранение транзакции")
+	}
+	// D07: события финальных переходов публикуются только после успешного
+	// сохранения (pending, конфликт, already и сбой записи событий не дают).
+	// Номер и время назначает шина; payload — идентификатор, публичная
+	// ревизия и статус без путей и сырых ошибок.
+	switch status {
+	case "committed":
+		s.bus.Publish("update.committed", map[string]any{
+			"transaction_id": id, "config_rev": saved.Revision, "status": "committed",
+		})
+		if resumeIntent {
+			go s.resumeSessionAfterUpdate(id)
+		}
+	case "aborted":
+		s.bus.Publish("update.aborted", map[string]any{
+			"transaction_id": id, "config_rev": saved.Revision, "status": "aborted",
+		})
 	}
 	return result, nil
 }

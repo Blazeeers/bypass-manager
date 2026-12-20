@@ -36,6 +36,17 @@ func NewStore(dir string) *Store {
 // Path — путь файла состояния.
 func (s *Store) Path() string { return s.path }
 
+// SetFailureSeams задаёт швы управляемого сбоя точки записи состояния
+// (тесты отказов: синхронизация и атомарная замена). nil — штатные
+// f.Sync и os.Rename. Вызывается до записи; чтение швов — под той же
+// блокировкой, что и запись.
+func (s *Store) SetFailureSeams(syncFn func(f *os.File) error, renameFn func(src, dst string) error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.syncFn = syncFn
+	s.renameFn = renameFn
+}
+
 // Load читает состояние; отсутствующий файл — нулевое состояние
 // (ревизия 0, пустые данные).
 func (s *Store) Load() (*State, error) {
