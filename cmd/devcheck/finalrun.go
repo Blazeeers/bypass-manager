@@ -4,7 +4,11 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -179,6 +183,41 @@ func checkCurrentScope(moduleDir string) []finalRunProblem {
 	if doc.BaseSHA != currentScopeBase {
 		found = append(found, finalRunProblem{"", "база журнала " + doc.BaseSHA + " ≠ текущей объёма " + currentScopeBase})
 	}
+	problems, _, err := checkFinalRunFile(filepath.Join(moduleDir, "docs", "progress", "final-run.json"), false)
+	if err != nil {
+		return append(found, finalRunProblem{"", err.Error()})
+	}
+	found = append(found, problems...)
+	for _, m := range doc.Milestones {
+		if m.Status != "PASS" && !(m.ID == "M16" && m.Status == "NA") {
+			found = append(found, finalRunProblem{m.ID, "текущий этап не завершён: " + m.Status})
+		}
+	}
+	tests := map[string]bool{}
+	err = filepath.WalkDir(moduleDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() && (d.Name() == ".git" || d.Name() == "vendor" || d.Name() == "testdata") {
+			return filepath.SkipDir
+		}
+		if !strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		file, e := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
+		if e != nil {
+			return e
+		}
+		for _, decl := range file.Decls {
+			if fn, ok := decl.(*ast.FuncDecl); ok && fn.Recv == nil && fn.Body != nil && strings.HasPrefix(fn.Name.Name, "Test") && fn.Type.Params.NumFields() == 1 {
+				tests[fn.Name.Name] = true
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return append(found, finalRunProblem{"", err.Error()})
+	}
 	evByM := map[string]string{}
 	for _, m := range doc.Milestones {
 		evByM[strings.TrimSpace(m.ID)] = strings.TrimSpace(m.Evidence)
@@ -198,6 +237,14 @@ func checkCurrentScope(moduleDir string) []finalRunProblem {
 	dataLines := len(lines) - 1
 	if dataLines < 0 {
 		dataLines = 0
+	}
+	seen := map[string]bool{}
+	for _, line := range lines[1:] {
+		id, _, _ := strings.Cut(line, "\t")
+		if id == "" || seen[id] {
+			found = append(found, finalRunProblem{id, "пустой или повторный ID"})
+		}
+		seen[id] = true
 	}
 	if dataLines != currentScopeParityLines {
 		found = append(found, finalRunProblem{"", "parity-знаменатель " + fmt.Sprint(dataLines) + " ≠ " + fmt.Sprint(currentScopeParityLines)})
@@ -219,7 +266,12 @@ func checkCurrentScope(moduleDir string) []finalRunProblem {
 		if strings.TrimSpace(f[11]) == "" || strings.TrimSpace(f[11]) == "-" {
 			found = append(found, finalRunProblem{id, "пустая ссылка на тест (known_divergences)"})
 		}
-		if strings.TrimSpace(f[7]) == "" {
+		for _, ref := range strings.Split(f[11], ";") {
+			if !tests[strings.TrimSpace(ref)] {
+				found = append(found, finalRunProblem{id, "нет теста " + ref})
+			}
+		}
+		if _, err := os.Stat(filepath.Join(moduleDir, f[7])); !filepath.IsLocal(f[7]) || err != nil || strings.TrimSpace(f[7]) == "" {
 			found = append(found, finalRunProblem{id, "отсутствует путь Go (go_location)"})
 		}
 	}

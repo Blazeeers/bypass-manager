@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -15,12 +16,17 @@ import (
 
 	mod "github.com/Blazeeers/bypass-manager/contracts/modules/v1"
 	"github.com/Blazeeers/bypass-manager/internal/modulehost"
+	"github.com/Blazeeers/bypass-manager/internal/modulelimits"
 	"github.com/Blazeeers/bypass-manager/internal/modulestore"
 )
 
 // Only the owner retains a process handle. Never send a signal to a PID
 // supplied by a file. The random generation isolates concurrent stop requests.
-func ownModule(dir, id, duration string, ready io.Writer) int {
+func ownModule(dir, id, duration string, ready io.Writer, budget ...modulelimits.Limits) int {
+	var limits modulelimits.Limits
+	if len(budget) > 0 {
+		limits = budget[0]
+	}
 	timeout, err := time.ParseDuration(duration)
 	if err != nil || timeout < 0 || !mod.ValidName(id) || !filepath.IsAbs(dir) {
 		return exitArgs
@@ -67,7 +73,7 @@ func ownModule(dir, id, duration string, ready io.Writer) int {
 		}
 	}()
 	defer os.Remove(stop)
-	p, err := modulehost.Launch(context.Background(), modulehost.Spec{Binary: path, Dir: filepath.Dir(path)})
+	p, err := modulehost.Launch(context.Background(), modulehost.Spec{Limits: limits, Binary: path, Dir: filepath.Dir(path)})
 	if err != nil {
 		return exitRefused
 	}
@@ -103,7 +109,7 @@ func ownModule(dir, id, duration string, ready io.Writer) int {
 	}
 }
 
-func background(dir, id string, timeout time.Duration, out, errs io.Writer) int {
+func background(dir, id string, timeout time.Duration, out, errs io.Writer, limits modulelimits.Limits) int {
 	exe, err := os.Executable()
 	if err != nil {
 		return exitRefused
@@ -112,7 +118,8 @@ func background(dir, id string, timeout time.Duration, out, errs io.Writer) int 
 	if err != nil {
 		return exitRefused
 	}
-	cmd := exec.Command(exe, "module-owner", root, id, timeout.String())
+	b, _ := json.Marshal(limits)
+	cmd := exec.Command(exe, "module-owner", root, id, timeout.String(), string(b))
 	r, err := cmd.StdoutPipe()
 	if err != nil {
 		return exitRefused

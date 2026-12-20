@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/base64"
+	"github.com/Blazeeers/bypass-manager/internal/storage"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -40,5 +41,29 @@ func TestFetchPolicy(t *testing.T) {
 		if _, err := fetch(s); err == nil {
 			t.Fatal(s)
 		}
+	}
+}
+
+func TestImportFromSecretRef(t *testing.T) {
+	dir := t.TempDir()
+	store := storage.NewStore(dir)
+	secrets := storage.NewFileSecretsStore(filepath.Join(dir, "secrets"))
+	if err := secrets.Set("xray_links", "trojan://PRIVATE_MARKER@example.org:443#unknown"); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	args := []string{"-data-dir", dir, "-secret-ref", "xray_links"}
+	if run(args, strings.NewReader(""), &out) == nil {
+		t.Fatal("unreferenced value accepted")
+	}
+	if _, err := store.Save(func(st *storage.State) { st.Data["sensitive_refs"] = []any{"xray_links", "api_key"} }); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(args, strings.NewReader(""), &out); err != nil || strings.Contains(out.String(), "PRIVATE_MARKER") {
+		t.Fatal("private import failed")
+	}
+	args[3] = "api_key"
+	if run(args, strings.NewReader(""), &out) == nil {
+		t.Fatal("unsupported key accepted")
 	}
 }

@@ -117,6 +117,16 @@ func (s *Server) handleSettingsPatch(params map[string]any) (map[string]any, *pr
 		nodes, _ := catalog["nodes"].([]any)
 		restorePendingSelection(data, nodes)
 	}
+	prior := map[string]string{}
+	for id := range secretPatch {
+		if hasSecretRef(st, id) {
+			old, err := s.resolveSecret(id)
+			if err != nil {
+				return nil, protocol.InternalError("чтение секрета настроек")
+			}
+			prior[id] = old
+		}
+	}
 	for id, value := range secretPatch {
 		if err := s.secrets.Set(id, value); err != nil {
 			return nil, protocol.InternalError("запись секрета настроек")
@@ -130,6 +140,17 @@ func (s *Server) handleSettingsPatch(params map[string]any) (map[string]any, *pr
 		}
 	})
 	if err != nil {
+		for id := range secretPatch {
+			var restore error
+			if old, ok := prior[id]; ok {
+				restore = s.secrets.Set(id, old)
+			} else {
+				restore = s.secrets.Delete(id)
+			}
+			if restore != nil {
+				return nil, protocol.NewError(protocol.KindOutcomeUnknown, "нужна сверка настроек")
+			}
+		}
 		return nil, protocol.InternalError("запись настроек")
 	}
 	result := map[string]any{"operation_id": id, "config_rev": saved.Revision}

@@ -7,16 +7,14 @@ import (
 	"github.com/Blazeeers/bypass-manager/internal/storage"
 )
 
-// M13: диагностика политики восстановления. Активный исполнитель
-// по умолчанию выключен: диагностика отражает состояние политики
-// (режим, причину решения, последнюю попытку, бюджет и время следующего
-// разрешённого действия), автоматическая смена узла не выполняется.
-// Пассивные рекомендации (advisor) отделены от разрешения действовать.
-
-// failoverAdvisor — состояние политики восстановления демона (бюджет в
-// памяти процесса; persistence бюджета — отдельная задача).
 type failoverAdvisor struct {
-	mu     sync.Mutex
+	mu         sync.Mutex
+	run        sync.Mutex
+	lastSample int64
+	generation int64
+	last       failover.Decision
+	// Only a trusted, qualified platform adapter can authorize actions.
+	permit func(*storage.State, ExecutorStatus) (bool, map[string]bool)
 	budget failover.Budget
 	policy failover.Policy
 }
@@ -30,15 +28,14 @@ func (s *Server) SetFailoverEnabled(enabled bool) { s.failoverEnabled = enabled 
 func (s *Server) failoverDiagnostics(st *storage.State) map[string]any {
 	s.failover.mu.Lock()
 	defer s.failover.mu.Unlock()
-	obs := failover.Observation{
-		NowMS:    s.nowFunc().UnixMilli(),
-		Fresh:    true,
-		Degraded: normalizeSessionState(connStatus(st)) == SessionDegraded,
-		GuardOK:  true,
-		Current:  activeNodeOf(st),
-		Allowed:  allowedNodesOf(st),
+	decision := s.failover.last
+	if decision.Reason == "" {
+		decision = failover.Decision{State: failover.StateIdle, Reason: "not_observed"}
 	}
-	decision := failover.Decide(s.failover.policy, obs, s.failover.budget)
+	executor := "off"
+	if s.failoverEnabled && s.failover.permit != nil {
+		executor = "guarded"
+	}
 	mode := "passive"
 	if s.failoverEnabled {
 		mode = "active"
@@ -56,7 +53,7 @@ func (s *Server) failoverDiagnostics(st *storage.State) map[string]any {
 			"exhausted":    s.failover.budget.Exhausted,
 		},
 		"next_allowed_ms": decision.NextAllowedMS,
-		"executor":        "off", // активный исполнитель по умолчанию выключен
+		"executor":        executor, "last_action_ms": s.failover.budget.LastActionMS,
 	}
 }
 

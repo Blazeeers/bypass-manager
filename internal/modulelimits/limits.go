@@ -16,10 +16,7 @@ import (
 type Limits struct {
 	// MaxMemoryBytes — предел памяти (задание на Linux / Job на Windows).
 	MaxMemoryBytes int64
-	// MaxCPUPercent — квота процессорного времени, процент одного ядра.
-	// Linux: cpu.max (unified). Windows: JOBOBJECT_CPU_RATE_CONTROL
-	// требует точного формата, не подтверждённого для этой реализации, —
-	// процент не применяется, возвращается явная диагностика (Applied).
+	// MaxCPUPercent — процент одного ядра на Linux, ёмкости системы на Windows.
 	MaxCPUPercent int
 	// MaxProcesses — предел числа процессов (включая потомков).
 	MaxProcesses int
@@ -39,7 +36,7 @@ func (l Limits) Validate() error {
 	if l.MaxMemoryBytes < 0 || l.MaxCPUPercent < 0 || l.MaxProcesses < 0 {
 		return ErrInvalidLimits
 	}
-	if l.MaxCPUPercent > 100 {
+	if l.MaxProcesses > 2147483647 || l.MaxCPUPercent > 100 {
 		return ErrInvalidLimits
 	}
 	return nil

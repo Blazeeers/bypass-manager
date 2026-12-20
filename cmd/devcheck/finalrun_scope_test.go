@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -54,9 +55,15 @@ func scopeModuleDir(t *testing.T, baseSHA string, openMEvidence map[string]strin
 			p.WriteString(id + "\tcat\tname\tdesc\tcore\tlinux;windows\tbeh\tinternal/daemon\tD07\t" + st[0] + "\t" + st[1] + "\t" + ref + "\n")
 			continue
 		}
-		p.WriteString("FILL-" + string(rune('A'+i%26)) + string(rune('a'+i%26)) + "\tcat\tname\tdesc\tcore\tlinux\tbeh\tinternal/daemon\tX\tNOT_STARTED\tNOT_TESTED\t-\n")
+		p.WriteString("FILL-" + fmt.Sprint(i) + "\tcat\tname\tdesc\tcore\tlinux\tbeh\tinternal/daemon\tX\tNOT_STARTED\tNOT_TESTED\t-\n")
 	}
 	if err := os.WriteFile(filepath.Join(dir, "contracts", "parity.tsv"), []byte(p.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "internal", "daemon"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "real_test.go"), []byte("package sample\nimport \"testing\"\nfunc TestReal(t *testing.T){ t.Log(1) }"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	return dir
@@ -99,5 +106,26 @@ func TestScopeCurrent_WrongParityCount(t *testing.T) {
 	found := checkCurrentScope(dir)
 	if len(found) == 0 {
 		t.Fatal("неверный parity-знаменатель должен отклоняться")
+	}
+}
+
+func TestScopeRejectsFailedJournalAndMissingTest(t *testing.T) {
+	dir := scopeModuleDir(t, currentScopeBase, nil, nil, currentScopeParityLines)
+	path := filepath.Join(dir, "docs", "progress", "final-run.json")
+	b, _ := os.ReadFile(path)
+	if err := os.WriteFile(path, []byte(strings.ReplaceAll(string(b), "PASS", "FAIL")), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if len(checkCurrentScope(dir)) == 0 {
+		t.Fatal("FAIL accepted")
+	}
+	if err := os.WriteFile(path, b, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, "real_test.go")); err != nil {
+		t.Fatal(err)
+	}
+	if len(checkCurrentScope(dir)) == 0 {
+		t.Fatal("missing test accepted")
 	}
 }

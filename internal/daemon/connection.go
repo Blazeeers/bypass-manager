@@ -327,31 +327,8 @@ func (s *Server) handleConnectionStart(params map[string]any) (map[string]any, *
 		return nil, protocol.NewError(protocol.KindStaleRevision,
 			staleRevisionMsg(expected, st.Revision))
 	}
-	if disabled, _ := st.Data["panic_disabled"].(bool); disabled {
-		return nil, &protocol.Error{
-			Kind:    protocol.KindBusy,
-			Message: "аварийная остановка активна; требуется panic.resume",
-			Data:    map[string]any{"reason_code": ReasonPanicDisabled, "operation_id": id},
-		}
-	}
-	// Переходный сеанс отклоняется до записи журнала/состояния и без эффектов.
-	switch current := normalizeSessionState(connStatus(st)); current {
-	case SessionStarting:
-		return nil, &protocol.Error{
-			Kind:    protocol.KindBusy,
-			Message: "сеанс уже выполняется",
-			Data:    map[string]any{"operation_id": id, "status": SessionStarting},
-		}
-	case SessionStopping:
-		return nil, &protocol.Error{
-			Kind:    protocol.KindBusy,
-			Message: "остановка уже выполняется",
-			Data:    map[string]any{"operation_id": id, "status": SessionStopping},
-		}
-	}
-	// Фактическая готовность исполнителя: надзор running.
-	if !s.supervisorReady() {
-		return nil, protocol.NewError(protocol.KindBusy, "исполнитель не готов")
+	if perr := s.admitSession(st, id, false); perr != nil {
+		return nil, perr
 	}
 	// Двойной старт: сеанс уже запущен — второй сеанс не создаётся.
 	if normalizeSessionState(connStatus(st)) == SessionRunning {
@@ -542,30 +519,8 @@ func (s *Server) handleConnectionRestart(params map[string]any) (map[string]any,
 	if int64(st.Revision) != expected {
 		return nil, protocol.NewError(protocol.KindStaleRevision, staleRevisionMsg(expected, st.Revision))
 	}
-	if disabled, _ := st.Data["panic_disabled"].(bool); disabled {
-		return nil, &protocol.Error{
-			Kind:    protocol.KindBusy,
-			Message: "аварийная остановка активна; требуется panic.resume",
-			Data:    map[string]any{"reason_code": ReasonPanicDisabled, "operation_id": id},
-		}
-	}
-	// Переходный сеанс отклоняется до записи журнала/состояния и без эффектов.
-	switch current := normalizeSessionState(connStatus(st)); current {
-	case SessionStarting:
-		return nil, &protocol.Error{
-			Kind:    protocol.KindBusy,
-			Message: "сеанс уже выполняется",
-			Data:    map[string]any{"operation_id": id, "status": SessionStarting},
-		}
-	case SessionStopping:
-		return nil, &protocol.Error{
-			Kind:    protocol.KindBusy,
-			Message: "остановка уже выполняется",
-			Data:    map[string]any{"operation_id": id, "status": SessionStopping},
-		}
-	}
-	if !s.supervisorReady() {
-		return nil, protocol.NewError(protocol.KindBusy, "исполнитель не готов")
+	if perr := s.admitSession(st, id, false); perr != nil {
+		return nil, perr
 	}
 	missing := missingSessionConfigAfterPending(st)
 	decision := session.DecideStart(session.Snapshot{State: normalizeSessionState(connStatus(st)), Generation: connGeneration(st), ConfigMissing: missing}, session.StartCommand{Kind: session.CmdRestart}, s.nowFunc())
@@ -987,4 +942,27 @@ func (s *Server) commitReady(generation int) (*storage.State, error) {
 		err := transitionSession(st, d.State, ObsSupervisorWorker)
 		return err == nil, err
 	})
+}
+
+func (s *Server) admitSession(st *storage.State, id string, auto bool) *protocol.Error {
+	disabled, _ := st.Data["panic_disabled"].(bool)
+	reason := session.Admit(session.Admission{State: normalizeSessionState(connStatus(st)), Panic: disabled, Updating: activeUpdateTransaction(st) != nil, Ready: s.supervisorReady(), Automatic: auto, Pending: st.Data["pending_node"] != nil || st.Data["pending_profile"] != nil})
+	switch reason {
+	case "":
+		return nil
+	case "updating":
+		return protocol.NewError(protocol.KindUpdateInProgress, "подготовлено обновление")
+	case "panic":
+		return &protocol.Error{Kind: protocol.KindBusy, Message: "аварийная остановка активна; требуется panic.resume", Data: map[string]any{"reason_code": ReasonPanicDisabled, "operation_id": id}}
+	case SessionStarting, SessionStopping:
+		msg := "сеанс уже выполняется"
+		if reason == SessionStopping {
+			msg = "остановка уже выполняется"
+		}
+		return &protocol.Error{Kind: protocol.KindBusy, Message: msg, Data: map[string]any{"operation_id": id, "status": reason}}
+	case "manual_control":
+		return protocol.NewError(protocol.KindBusy, "управление передано пользователю")
+	default:
+		return protocol.NewError(protocol.KindBusy, "исполнитель не готов")
+	}
 }

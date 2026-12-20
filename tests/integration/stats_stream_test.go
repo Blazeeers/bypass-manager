@@ -35,7 +35,7 @@ func (f *fakeStatsSource) ReadStats() (stats.Measurement, bool) {
 func TestStatsStreamPush(t *testing.T) {
 	srv, dir := startServer(t)
 	srv.SetStatsSource(&fakeStatsSource{})
-	es, err := client.DialEvents(dir, 0)
+	es, err := client.ResumeStats(dir, "", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,12 +72,12 @@ func TestStatsStreamPush(t *testing.T) {
 func TestStatsStreamTwoSubscribers(t *testing.T) {
 	srv, dir := startServer(t)
 	srv.SetStatsSource(&fakeStatsSource{})
-	es1, err := client.DialEvents(dir, 0)
+	es1, err := client.ResumeStats(dir, "", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer es1.Close()
-	es2, err := client.DialEvents(dir, 0)
+	es2, err := client.ResumeStats(dir, "", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +106,7 @@ func TestStatsStreamTwoSubscribers(t *testing.T) {
 func TestStatsStreamNoSourceNoPolling(t *testing.T) {
 	_, dir := startServer(t)
 	// Источник не задан — сборщик не запускается.
-	es, err := client.DialEvents(dir, 0)
+	es, err := client.ResumeStats(dir, "", 0)
 	if err != nil {
 		t.Fatal(err)
 	}

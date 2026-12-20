@@ -62,18 +62,10 @@ var (
 // у childproc: достаточна для назначения заданию и завершения процесса).
 const processAccess = 0x0101
 
-// startLimited — постоянное задание с лимитами: память задания, предел
-// числа процессов, kill-on-close. Дочерние процессы наследуют задание
-// (breakaway не разрешён — побег из задания невозможен). Владелец — демон
-// (дескриптор задания живёт до release). Квота CPU (процент) на Windows
-// не применяется: JOBOBJECT_CPU_RATE_CONTROL_INFORMATION требует формата,
-// не подтверждённого для этой реализации — возвращается явная диагностика.
+// Start suspended. No module instruction runs before assignment to the Job.
 func startLimited(cmd *exec.Cmd, lim Limits) (func(), Applied, *Diagnostics, error) {
 	applied := Applied{}
 	diag := &Diagnostics{}
-	if lim.MaxCPUPercent > 0 {
-		diag.Notes = append(diag.Notes, "cpu: не применено (ставка CPU недоступна на Windows)")
-	}
 	job, _, err := procCreateJobObject.Call(0, 0)
 	if job == 0 {
 		return nil, applied, diag, err
@@ -98,6 +90,17 @@ func startLimited(cmd *exec.Cmd, lim Limits) (func(), Applied, *Diagnostics, err
 		release()
 		return nil, applied, diag, err
 	}
+	if lim.MaxCPUPercent > 0 {
+		// JobObjectCpuRateControlInformation, ENABLE | HARD_CAP, hundredths of a percent.
+		rate := struct{ Flags, Rate uint32 }{5, uint32(lim.MaxCPUPercent) * 100}
+		if ok, _, e := procSetInformationJobObject.Call(job, 15, uintptr(unsafe.Pointer(&rate)), unsafe.Sizeof(rate)); ok == 0 {
+			release()
+			return nil, applied, diag, e
+		}
+		applied.CPU = true
+		diag.Notes = append(diag.Notes, "cpu: hard cap")
+	}
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 4}
 	if err := cmd.Start(); err != nil {
 		release()
 		return nil, applied, diag, err
@@ -112,6 +115,12 @@ func startLimited(cmd *exec.Cmd, lim Limits) (func(), Applied, *Diagnostics, err
 	defer syscall.CloseHandle(syscall.Handle(proc))
 	ok, _, err = procAssignProcessToJobObject.Call(job, uintptr(proc))
 	if ok == 0 {
+		cmd.Process.Kill()
+		cmd.Wait()
+		release()
+		return nil, applied, diag, err
+	}
+	if err := resumePrimary(uint32(cmd.Process.Pid)); err != nil {
 		cmd.Process.Kill()
 		cmd.Wait()
 		release()
@@ -137,5 +146,36 @@ func queryJobDiagnostics(job uintptr, lim Limits, diag *Diagnostics) {
 	diag.PeakMemoryBytes = int64(out.peakJobMem)
 	if lim.MaxMemoryBytes > 0 && int64(out.peakJobMem) >= lim.MaxMemoryBytes {
 		diag.MemoryLimitHit = true
+	}
+}
+
+// The initial thread is suspended and the process has not executed user code.
+func resumePrimary(pid uint32) error {
+	snap, _, e := modKernel32.NewProc("CreateToolhelp32Snapshot").Call(4, 0)
+	if syscall.Handle(snap) == syscall.InvalidHandle {
+		return e
+	}
+	defer syscall.CloseHandle(syscall.Handle(snap))
+	var entry struct{ Size, Usage, ID, Owner, Base, Delta, Flags uint32 }
+	for fn := modKernel32.NewProc("Thread32First"); ; fn = modKernel32.NewProc("Thread32Next") {
+		entry.Size = uint32(unsafe.Sizeof(entry))
+		if ok, _, err := fn.Call(snap, uintptr(unsafe.Pointer(&entry))); ok == 0 {
+			return err
+		}
+		if entry.Owner != pid {
+			continue
+		}
+		thread, _, err := modKernel32.NewProc("OpenThread").Call(0x802, 0, uintptr(entry.ID))
+		if thread == 0 {
+			return err
+		}
+		defer syscall.CloseHandle(syscall.Handle(thread))
+		if owner, _, _ := modKernel32.NewProc("GetProcessIdOfThread").Call(thread); owner != uintptr(pid) {
+			return syscall.EINVAL
+		}
+		if prev, _, _ := modKernel32.NewProc("ResumeThread").Call(thread); prev != 1 {
+			return syscall.EINVAL
+		}
+		return nil
 	}
 }

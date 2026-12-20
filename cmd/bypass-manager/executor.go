@@ -29,6 +29,7 @@ import (
 // кадром с проверкой версии, останавливает ждя выхода процесса.
 type processExecutor struct {
 	guardEnabled  bool
+	requireGuard  bool
 	advisor       advice
 	components    string
 	registry      string
@@ -324,3 +325,5 @@ func (e *processExecutor) GuardEnabled() bool { return e.guardEnabled }
 func (e *processExecutor) GuardCall(q guardipc.Request) (guardipc.Report, error) {
 	return guardipc.Call(q)
 }
+
+func (e *processExecutor) RequireNamespaceGuard() bool { return e.requireGuard }

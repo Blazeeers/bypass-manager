@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -108,11 +109,6 @@ func (s *FileSecretsStore) ensureDir() error {
 	if err := os.MkdirAll(s.dir, secretsDirMode); err != nil {
 		return fmt.Errorf("%w: каталог: %v", ErrSecretsInsecure, err)
 	}
-	// Принудительные права только владельца: MkdirAll не меняет права уже
-	// существующего каталога (например, t.TempDir), а umask сужает mode.
-	if err := enforceDirMode(s.dir); err != nil {
-		return fmt.Errorf("%w: права каталога: %v", ErrSecretsInsecure, err)
-	}
 	info, err := os.Lstat(s.dir)
 	if err != nil {
 		return fmt.Errorf("%w: каталог: %v", ErrSecretsInsecure, err)
@@ -123,20 +119,25 @@ func (s *FileSecretsStore) ensureDir() error {
 	if err := checkReparsePoint(s.dir); err != nil {
 		return err
 	}
+	// Принудительные права только владельца: MkdirAll не меняет права уже
+	// существующего каталога (например, t.TempDir), а umask сужает mode.
+	if err := enforceDirMode(s.dir); err != nil {
+		return fmt.Errorf("%w: права каталога: %v", ErrSecretsInsecure, err)
+	}
+	info, err = os.Lstat(s.dir)
+	if err != nil {
+		return err
+	}
 	return checkDirOwnership(s.dir, info)
 }
 
 // readLocked читает файл секретов под захваченной блокировкой.
 // Повреждённые данные — ErrSecretsCorrupt (не подменяются пустым хранилищем).
 func (s *FileSecretsStore) readLocked() (map[string]string, error) {
-	raw, err := os.ReadFile(s.filePath())
-	if err != nil {
-		if os.IsNotExist(err) {
-			return map[string]string{}, nil
-		}
-		return nil, err
-	}
 	info, err := os.Lstat(s.filePath())
+	if os.IsNotExist(err) {
+		return map[string]string{}, nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -147,6 +148,22 @@ func (s *FileSecretsStore) readLocked() (map[string]string, error) {
 		return nil, err
 	}
 	if err := checkFileOwnership(s.filePath(), info); err != nil {
+		return nil, err
+	}
+	if err := checkFilePermissions(s.filePath()); err != nil {
+		return nil, err
+	}
+	f, err := os.Open(s.filePath())
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil || !os.SameFile(info, opened) {
+		return nil, ErrSecretsInsecure
+	}
+	raw, err := io.ReadAll(f)
+	if err != nil {
 		return nil, err
 	}
 	var parsed secretsFile
@@ -299,6 +316,13 @@ func (s *FileSecretsStore) underLockValues(op func() (map[string]string, error))
 func (s *FileSecretsStore) underLockContext(ctx context.Context, op func() (map[string]string, error)) (map[string]string, error) {
 	if err := s.ensureDir(); err != nil {
 		return nil, err
+	}
+	if info, e := os.Lstat(s.lockPath()); e == nil {
+		if !info.Mode().IsRegular() || checkReparsePoint(s.lockPath()) != nil || checkFileOwnership(s.lockPath(), info) != nil {
+			return nil, ErrSecretsInsecure
+		}
+	} else if !os.IsNotExist(e) {
+		return nil, e
 	}
 	release, err := s.acquireLockContext(ctx, s.waitLimit())
 	if err != nil {

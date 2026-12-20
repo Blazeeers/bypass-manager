@@ -303,3 +303,25 @@ func DecideRecover(state string) string {
 	}
 	return ""
 }
+
+// Admission is shared by start, restart and unattended recovery.
+type Admission struct {
+	State                                      string
+	Panic, Updating, Ready, Automatic, Pending bool
+}
+
+func Admit(a Admission) string {
+	switch {
+	case a.Updating:
+		return "updating"
+	case a.Panic:
+		return "panic"
+	case a.State == Starting || a.State == Stopping:
+		return a.State
+	case !a.Ready:
+		return "not_ready"
+	case a.Automatic && (a.Pending || (a.State != Running && a.State != Degraded)):
+		return "manual_control"
+	}
+	return ""
+}

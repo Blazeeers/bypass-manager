@@ -4,11 +4,13 @@ package modulelimits
 
 import (
 	"fmt"
+	"github.com/Blazeeers/bypass-manager/internal/childproc"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 // cgroup2Root — точка монтирования unified hierarchy (cgroups v2).
@@ -17,16 +19,16 @@ const cgroup2Root = "/sys/fs/cgroup"
 // scopePrefix — каталог заданий модулей внутри unified hierarchy.
 const scopePrefix = "bypass-modules"
 
-// startLimited — cgroups v2 (unified hierarchy): задание модуля с
-// memory.max / cpu.max / pids.max; процесс добавляется в задание после
-// запуска (окно без лимита минимально — документированное ограничение
-// cgroupfs). Делегирование: каталог должен быть записываем демоном;
-// при недоступности — ErrUnsupported (не ложный успех).
+// Require a pre-delegated subtree. CLONE_INTO_CGROUP applies limits before exec.
 func startLimited(cmd *exec.Cmd, lim Limits) (func(), Applied, *Diagnostics, error) {
 	applied := Applied{}
 	diag := &Diagnostics{}
-	scope := filepath.Join(cgroup2Root, scopePrefix, fmt.Sprintf("module-%d-%d", os.Getpid(), nextScopeID()))
-	if err := os.MkdirAll(scope, 0o755); err != nil {
+	parent := filepath.Join(cgroup2Root, scopePrefix)
+	if info, e := os.Lstat(parent); e != nil || !info.IsDir() {
+		return nil, applied, diag, ErrUnsupported
+	}
+	scope, err := os.MkdirTemp(parent, "module-")
+	if err != nil {
 		return nil, applied, diag, fmt.Errorf("%w: %v", ErrUnsupported, err)
 	}
 	remove := func() { _ = os.Remove(scope) }
@@ -53,25 +55,39 @@ func startLimited(cmd *exec.Cmd, lim Limits) (func(), Applied, *Diagnostics, err
 		}
 		applied.Processes = true
 	}
-	if err := cmd.Start(); err != nil {
+	group, err := os.Open(scope)
+	if err != nil {
 		remove()
 		return nil, applied, diag, err
 	}
-	// Процесс в задании (после запуска; окно без лимита минимально).
-	if err := writeCgroupFile(scope, "cgroup.procs", strconv.Itoa(cmd.Process.Pid)); err != nil {
-		cmd.Process.Kill()
-		cmd.Wait()
+	defer group.Close()
+	cmd.SysProcAttr = &syscall.SysProcAttr{UseCgroupFD: true, CgroupFD: int(group.Fd())}
+	release, err := childproc.Start(cmd)
+	if err != nil {
 		remove()
 		return nil, applied, diag, err
 	}
 	return func() {
+		release()
+		_ = os.WriteFile(filepath.Join(scope, "cgroup.kill"), []byte("1"), 0600)
 		queryCgroupDiagnostics(scope, lim, diag)
 		remove()
 	}, applied, diag, nil
 }
 
 func writeCgroupFile(scope, name, value string) error {
-	return os.WriteFile(filepath.Join(scope, name), []byte(value), 0o644)
+	path := filepath.Join(scope, name)
+	if err := os.WriteFile(path, []byte(value), 0600); err != nil {
+		return err
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(string(b)) != value {
+		return fmt.Errorf("controller rejected %s", name)
+	}
+	return nil
 }
 
 // queryCgroupDiagnostics — memory.peak и memory.events (ограничения памяти).
@@ -84,13 +100,4 @@ func queryCgroupDiagnostics(scope string, lim Limits, diag *Diagnostics) {
 			}
 		}
 	}
-}
-
-var scopeCounter struct {
-	n int
-}
-
-func nextScopeID() int {
-	scopeCounter.n++
-	return scopeCounter.n
 }
