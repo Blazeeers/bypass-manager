@@ -15,6 +15,10 @@ import (
 
 // state.json is the commit point. An empty slot refers to the original v1 layout.
 type pointer struct {
+	Nonce          string `json:"nonce,omitempty"`
+	IndexTime      int64  `json:"index_time,omitempty"`
+	PreviousDigest string `json:"previous_digest,omitempty"`
+
 	State          string `json:"state"`
 	Source         string `json:"source"`
 	Revision       int    `json:"revision"`
@@ -111,6 +115,9 @@ func publish(dir, name string, v any) error {
 // Put verifies the expected identity before creating or replacing a release.
 // Existing releases are never removed during staging or on failure.
 func (s *Store) Put(pkg, id string, replace bool, tx string) (Entry, error) {
+	return s.put(pkg, id, replace, tx, nil)
+}
+func (s *Store) put(pkg, id string, replace bool, tx string, check func(mod.Manifest, *pointer, bool) error) (Entry, error) {
 	m, err := validatePackage(pkg)
 	if err != nil {
 		return Entry{}, err
@@ -141,6 +148,11 @@ func (s *Store) Put(pkg, id string, replace bool, tx string) (Entry, error) {
 		parent = root
 	} else {
 		p.State = StateInstalled
+	}
+	if check != nil {
+		if err = check(m, &p, exists); err != nil {
+			return Entry{}, err
+		}
 	}
 	tmp, err := os.MkdirTemp(parent, ".release-")
 	if err != nil {
@@ -173,6 +185,11 @@ func (s *Store) Put(pkg, id string, replace bool, tx string) (Entry, error) {
 	}
 	p.Revision++
 	if exists {
+		old, err := s.Get(id)
+		if err != nil {
+			return Entry{}, err
+		}
+		p.PreviousDigest, _ = mod.ManifestDigest(old.Manifest)
 		p.Previous, p.PreviousSource = p.Slot, p.Source
 		p.Slot = filepath.Base(tmp)
 	}
@@ -210,7 +227,11 @@ func (s *Store) change(id, state string) error {
 	if err != nil {
 		return err
 	}
-	if _, err = s.Get(id); err != nil {
+	old, err := s.Get(id)
+	if err != nil {
+		return err
+	}
+	if err = s.check(old.Manifest, state == StateInstalled); err != nil {
 		return err
 	}
 	p.Revision++
@@ -234,6 +255,13 @@ func (s *Store) RestorePrevious(id, tx string) (Entry, error) {
 	m, err := validatePackage(filepath.Join(s.moduleDir(id), p.Previous))
 	if err != nil || m.ID != id {
 		return Entry{}, errors.New("previous release unavailable")
+	}
+	digest, err := mod.ManifestDigest(m)
+	if err != nil || digest != p.PreviousDigest {
+		return Entry{}, errors.New("previous release changed")
+	}
+	if err = s.check(m, p.State == StateInstalled); err != nil {
+		return Entry{}, err
 	}
 	p.Slot, p.Source = p.Previous, p.PreviousSource
 	p.Transaction, p.Previous, p.PreviousSource = "", "", ""

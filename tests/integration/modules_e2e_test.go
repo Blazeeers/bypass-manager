@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"github.com/Blazeeers/bypass-manager/internal/testkit"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -111,6 +112,8 @@ func TestModulesLiveCatalog(t *testing.T) {
 	// updater.modules.apply — установка пакета из kit_dir по живому RPC.
 	pkg := t.TempDir()
 	makeLivePackage(t, pkg, "diag2")
+	sign := testkit.ModulePublisher(t, dir)
+	sign(pkg, "one")
 	res, perr = c.Call("updater.modules.apply", map[string]any{"operation_id": "op-a", "module_id": "diag2", "kit_dir": pkg})
 	if perr != nil {
 		t.Fatalf("updater.modules.apply: %v", perr)
@@ -123,6 +126,7 @@ func TestModulesLiveCatalog(t *testing.T) {
 		t.Error("повторная установка должна отклоняться")
 	}
 	// updater.modules.rollback — восстановление пакета.
+	sign(pkg, "two")
 	res, perr = c.Call("updater.modules.rollback", map[string]any{"operation_id": "op-r", "module_id": "diag2", "kit_dir": pkg})
 	if perr != nil {
 		t.Fatalf("updater.modules.rollback: %v", perr)

@@ -1313,7 +1313,11 @@
         },
         "kit_dir": {
           "type": "string",
-          "required": true
+          "required": false
+        },
+        "transaction_id": {
+          "type": "string",
+          "required": false
         }
       },
       "errors": [

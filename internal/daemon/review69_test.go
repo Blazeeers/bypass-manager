@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"github.com/Blazeeers/bypass-manager/internal/testkit"
 	"runtime"
 	"testing"
 )
@@ -22,6 +23,7 @@ func TestReviewRollbackIdentity(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		testkit.ModulePublisher(t, s.profileDir)(b, "correctly-signed-wrong-id")
 		out, e := s.dispatch("updater.modules.rollback", map[string]any{"operation_id": "review", "module_id": "alpha", "kit_dir": b})
 		_, ea := s.moduleStore.Get("alpha")
 		_, eb := s.moduleStore.Get("beta")

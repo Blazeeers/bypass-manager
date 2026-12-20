@@ -2,14 +2,11 @@ package daemon
 
 // Обработчики updater.modules.* (M06): установка и откат модулей-дополнений
 // в роли обновлятора. Идемпотентность по operation_id (журнал операций).
-// Ограничение (честно): modulestore не хранит историю версий и не привязан к
-// подписанному набору, поэтому откат выполняет повторную установку пакета из
-// kit_dir (восстановление), а не транзакционный откат по transaction_id.
-// Полная транзакционная связка (подписанный набор, digest плана, история
-// версий, transaction_id) — фаза обновления (M08).
+// Откат по transaction_id использует локальную предыдущую версию.
 
 import (
 	"github.com/Blazeeers/bypass-manager/internal/kernel/operations"
+	"github.com/Blazeeers/bypass-manager/internal/modulestore"
 	"github.com/Blazeeers/bypass-manager/internal/protocol"
 )
 
@@ -33,33 +30,38 @@ func (s *Server) handleUpdaterModulesApply(params map[string]any) (map[string]an
 	} else if result != nil {
 		return result, nil
 	}
+	if s.moduleInUse(moduleID) {
+		return nil, protocol.NewError(protocol.KindBusy, "остановите активный сеанс перед заменой движка")
+	}
 	entry := map[string]any{"operation_id": opID, "method": "updater.modules.apply", "digest": digest, "status": "pending"}
 	if err := s.journal.Append(entry); err != nil {
 		return nil, protocol.InternalError("фиксация намерения установки модуля")
 	}
-	e, err := s.moduleStore.Put(kitDir, moduleID, false, "tx-"+opID)
+	e, err := s.moduleStore.PutSigned(kitDir, moduleID, "tx-"+opID, false)
 	if err != nil {
-		return s.failModuleOp(entry, "MODULE_INSTALL_FAILED", "установка модуля: "+err.Error())
+		return s.failModuleOp(entry, "MODULE_INSTALL_FAILED", "установка модуля отклонена")
 	}
 	result := map[string]any{
 		"operation_id": opID, "module_id": e.Manifest.ID, "version": e.Manifest.Version,
 		"transaction_id": "tx-" + opID, "installed": true,
 	}
-	return s.completeModuleOp(entry, result, "module.changed", e.Manifest.ID, true)
+	return s.completeModuleOp(entry, result, "module.changed", e.Manifest.ID, e.State == modulestore.StateInstalled)
 }
 
-// handleUpdaterModulesRollback — откат установки модуля: восстановить пакет
-// из kit_dir (ограничение: это повторная установка, не транзакционный откат).
 func (s *Server) handleUpdaterModulesRollback(params map[string]any) (map[string]any, *protocol.Error) {
 	opID, _ := params["operation_id"].(string)
 	moduleID, _ := params["module_id"].(string)
-	kitDirRaw, _ := params["kit_dir"].(string)
-	if opID == "" || moduleID == "" || kitDirRaw == "" {
-		return nil, protocol.InvalidParams("нужны operation_id, module_id, kit_dir")
+	kitDir, _ := params["kit_dir"].(string)
+	tx, _ := params["transaction_id"].(string)
+	if opID == "" || moduleID == "" || (kitDir == "") == (tx == "") {
+		return nil, protocol.InvalidParams("нужны operation_id, module_id и либо transaction_id, либо kit_dir")
 	}
-	kitDir, perr := localDir(kitDirRaw)
-	if perr != nil {
-		return nil, perr
+	if kitDir != "" {
+		var pe *protocol.Error
+		kitDir, pe = localDir(kitDir)
+		if pe != nil {
+			return nil, pe
+		}
 	}
 	s.operationMu.Lock()
 	defer s.operationMu.Unlock()
@@ -69,26 +71,37 @@ func (s *Server) handleUpdaterModulesRollback(params map[string]any) (map[string
 	} else if result != nil {
 		return result, nil
 	}
+	if s.moduleInUse(moduleID) {
+		return nil, protocol.NewError(protocol.KindBusy, "остановите активный сеанс перед заменой движка")
+	}
 	entry := map[string]any{"operation_id": opID, "method": "updater.modules.rollback", "digest": digest, "status": "pending"}
 	if err := s.journal.Append(entry); err != nil {
 		return nil, protocol.InternalError("фиксация намерения отката модуля")
 	}
-	e, err := s.moduleStore.Put(kitDir, moduleID, true, "tx-"+opID)
+	var e modulestore.Entry
+	var err error
+	if tx != "" {
+		e, err = s.moduleStore.RestorePrevious(moduleID, tx)
+	} else {
+		e, err = s.moduleStore.PutSigned(kitDir, moduleID, "tx-"+opID, true)
+	}
 	if err != nil {
-		return s.failModuleOp(entry, "MODULE_ROLLBACK_FAILED", "откат модуля: "+err.Error())
+		return s.failModuleOp(entry, "MODULE_ROLLBACK_FAILED", "откат модуля отклонён")
 	}
 	result := map[string]any{
 		"operation_id": opID, "module_id": e.Manifest.ID, "version": e.Manifest.Version,
 		"rolled_back": true,
 	}
-	return s.completeModuleOp(entry, result, "module.changed", e.Manifest.ID, true)
+	return s.completeModuleOp(entry, result, "module.changed", e.Manifest.ID, e.State == modulestore.StateInstalled)
 }
 
 // failModuleOp — зафиксировать отказ в журнале и вернуть ошибку.
 func (s *Server) failModuleOp(entry map[string]any, code, msg string) (map[string]any, *protocol.Error) {
 	entry["status"] = "failed"
 	entry["result"] = map[string]any{"reason_code": code, "reason": msg}
-	_ = s.journal.Append(entry)
+	if err := s.journal.Append(entry); err != nil {
+		return nil, protocol.NewError(protocol.KindOutcomeUnknown, "отказ модуля требует сверки")
+	}
 	return nil, protocol.NewError(protocol.KindVerifyFailed, msg)
 }
 

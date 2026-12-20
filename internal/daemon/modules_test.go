@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"github.com/Blazeeers/bypass-manager/internal/testkit"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -208,6 +209,8 @@ func TestUpdaterModulesApplyRollback(t *testing.T) {
 	makeDaemonModule(t, pkg, "diag", runtime.GOOS, runtime.GOARCH)
 
 	// apply: установка модуля из пакета.
+	sign := testkit.ModulePublisher(t, s.profileDir)
+	sign(pkg, "one")
 	out, perr := s.dispatch("updater.modules.apply", map[string]any{
 		"operation_id": "op-apply", "module_id": "diag", "kit_dir": pkg,
 	})
@@ -238,6 +241,7 @@ func TestUpdaterModulesApplyRollback(t *testing.T) {
 	}
 
 	// rollback: восстановить пакет (remove + install).
+	sign(pkg, "two")
 	out3, perr := s.dispatch("updater.modules.rollback", map[string]any{
 		"operation_id": "op-rb", "module_id": "diag", "kit_dir": pkg,
 	})

@@ -37,8 +37,12 @@ func moduleSummary(e modulestore.Entry) map[string]any {
 		"source":   e.Source,
 		"revision": e.Revision,
 	}
+	out["process_status"] = "unobserved"
 	status := "ready"
 	switch {
+	case m.ModuleAPI != 1 || m.HostAPI.Min > protocol.APIVersion || m.HostAPI.Max < protocol.APIVersion:
+		status = "incompatible"
+		out["reason"] = "версия API модуля несовместима"
 	case m.OS != runtime.GOOS || m.Arch != runtime.GOARCH:
 		status = "incompatible"
 		out["reason"] = fmt.Sprintf("платформа %s/%s не совпадает с хостом %s/%s",
@@ -87,7 +91,8 @@ func (s *Server) handleModulesPlan(params map[string]any) (map[string]any, *prot
 	// (id:version, сортировка по ID из List).
 	var setSb strings.Builder
 	for _, e := range entries {
-		fmt.Fprintf(&setSb, "%s:%s;", e.Manifest.ID, e.Manifest.Version)
+		raw, _ := e.Manifest.Canonical()
+		fmt.Fprintf(&setSb, "%x:%d:%s;", sha256.Sum256(raw), e.Revision, e.State)
 	}
 	setSum := sha256.Sum256([]byte(setSb.String()))
 	var planned []any
@@ -107,11 +112,11 @@ func (s *Server) handleModulesPlan(params map[string]any) (map[string]any, *prot
 		}
 		planned = append(planned, map[string]any{
 			"id": e.Manifest.ID, "action": action, "status": sum["status"],
-			"size": size, "conflicts": e.Manifest.Conflicts, "permissions": e.Manifest.Permissions,
+			"revision": e.Revision, "requires": e.Manifest.Requires, "size": size, "conflicts": e.Manifest.Conflicts, "permissions": e.Manifest.Permissions,
 		})
 		fmt.Fprintf(&sb, "%s:%s;", e.Manifest.ID, action)
 	}
-	digest := sha256.Sum256([]byte(sb.String()))
+	digest := sha256.Sum256(append(setSum[:], []byte(sb.String())...))
 	return map[string]any{
 		"plan": planned, "checksum": hex.EncodeToString(digest[:]),
 		"effects": false, "set_version": hex.EncodeToString(setSum[:]),
@@ -162,6 +167,16 @@ func (s *Server) moduleSetState(params map[string]any, method string, enable boo
 				fmt.Sprintf("ревизия модуля %s: текущая %d, запрошена %d", moduleID, e.Revision, exp))
 		}
 	}
+	if !enable && s.moduleInUse(moduleID) {
+		return nil, protocol.NewError(protocol.KindBusy, "остановите активный сеанс перед отключением движка")
+	}
+	entries, err := s.moduleStore.List()
+	if err != nil {
+		return nil, protocol.InternalError("чтение реестра")
+	}
+	if _, err = modulestore.CheckSet(entries, e.Manifest, enable); err != nil {
+		return nil, protocol.NewError(protocol.KindBusy, "несовместимые зависимости или платформа")
+	}
 	entry := map[string]any{"operation_id": id, "method": method, "digest": digest, "status": "pending"}
 	if err := s.journal.Append(entry); err != nil {
 		return nil, protocol.InternalError("фиксация намерения операции модуля")
@@ -193,4 +208,15 @@ func (s *Server) moduleSetState(params map[string]any, method string, enable boo
 	}
 	s.bus.Publish("module.changed", map[string]any{"module_id": moduleID, "enabled": enable})
 	return result, nil
+}
+
+func (s *Server) moduleInUse(id string) bool {
+	if id != "xray" && id != "sing-box" {
+		return false
+	}
+	if ex := s.currentExecutor(); ex != nil {
+		st := ex.Status()
+		return st.Running && st.Engine == id
+	}
+	return false
 }
