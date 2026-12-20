@@ -35,33 +35,36 @@
 | Задача | Исходное состояние | Изменение | Тест/артефакт | Linux | Windows | Остаток |
 |---|---|---|---|---|---|---|
 | Обнаружение external/managed | нет | готово: адаптер, unit/systemctl, winws2/WinDivert (43fe909) | zapret2_test.go | ok | ok | нет |
-| Каталог профилей | нет | частично: ParseProfiles + ValidateProfile готовы | zapret2_test.go | ok | ok | рецепт каталога с чексуммами из сборки пакета |
-| Адаптер запуска | modulehost есть | готово: PrepareLaunch через modulehost, отказ внешней установке | zapret2_test.go | ok | ok | аудит session_plan (запрет молчаливой установки) |
+| Каталог профилей | нет | готово: ParseProfiles + ValidateProfile + recipes profiles.json (2f3ab2a) | zapret2_test.go | ok | ok | нет |
+| Адаптер запуска | modulehost есть | готово: PrepareLaunch через modulehost, отказ внешней установке | zapret2_test.go | ok | ok | нет |
+| Смена профиля с откатом | нет | готово: перезапуск живого сервиса, откат прежнего профиля (fe06c26) | TestModuleProfilesSelectRollback | ok | ok | нет |
+| Аудит zapret в конфигурации | — | готово: значение zapret ≠ согласие на установку zapret2; модули не устанавливаются по конфигу | MODULES-GUIDE.md §5 | ok | ok | нет |
 
 ## P4 — tg-ws-proxy
 
 | Задача | Исходное состояние | Изменение | Тест/артефакт | Linux | Windows | Остаток |
 |---|---|---|---|---|---|---|
-| Headless-пакет Flowseal 22e3bb1 | нет | частично: лаунчер run_proxy.py проверен против снапшота (acca96a) | живой прогон с venv | ok | ok | рецепты сборки пакетов |
-| Секрет через приватный канал | storage/secrets.go есть | готово: stdin, suppression логов | tgwsproxy_test.go | ok | ok | нет |
+| Headless-пакет Flowseal 22e3bb1 | нет | готово: лаунчер run_proxy.py + рецепты сборки (acca96a, 2f3ab2a) | живой прогон с venv | ok | ok | нет |
+| Секрет через приватный канал | storage/secrets.go есть | готово: stdin, suppression логов, тест отсутствия утечки (75da461) | tgwsproxy_test.go, TestModuleSecretNotLeaked | ok | ok | нет |
+| Пин upstream-зависимости | нет | готово: UPSTREAM.json + Go-константы + контрактный тест (75da461) | TestUpstreamPin | ok | ok | нет |
 | Локальная готовность | нет | готово: readiness-файл + PortConflict | tgwsproxy_test.go | ok | ok | нет |
 
 ## P5 — доставка и обновления
 
 | Задача | Исходное состояние | Изменение | Тест/артефакт | Linux | Windows | Остаток |
 |---|---|---|---|---|---|---|
-| Рецепты сборки пакетов | cmd/pack — только ядро | в работе | | | | |
-| Цепочка доверия для тестов | PutSigned есть | в работе | | | | |
+| Рецепты сборки пакетов | cmd/pack — только ядро | готово: cmd/pack-module + рецепты tg-ws-proxy/zapret2 + примеры манифестов (2f3ab2a) | pack_module_test.go, TestExampleManifests | ok | ok | бинарники zapret2 собираются из исходников на целевой ОС |
+| Цепочка доверия для тестов | PutSigned есть | готово: testkit.ModulePublisher + E2E apply/rollback сервисного модуля (ffb3784) | TestServiceModuleSignedApplyRollback | ok | ok | нет |
 
 ## P6 — доказательства
 
 | Задача | Исходное состояние | Изменение | Тест/артефакт | Linux | Windows | Остаток |
 |---|---|---|---|---|---|---|
-| Сквозной сценарий IPC | нет | в работе | | | | |
-| Полный прогон проверок | — | в работе | | | | |
+| Сквозной сценарий IPC | нет | готово: установка/запуск/события/второй клиент/остановка/откат через живой RPC (ffb3784) | TestServiceModuleE2E | ok | ok | нет |
+| Полный прогон проверок | — | в работе | battery-логи .qwen-tmp-* | | | результат в итоговом отчёте |
 
 ## P7 — документация и сдача
 
 | Задача | Исходное состояние | Изменение | Тест/артефакт | Linux | Windows | Остаток |
 |---|---|---|---|---|---|---|
-| README и руководство | — | в работе | | | | |
+| README и руководство | 36 методов (устарело) | готово: README (54 метода, строка modules.*) + MODULES-GUIDE.md (карта возможностей, границы ОС) | — | ok | ok | нет |

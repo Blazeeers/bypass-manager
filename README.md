@@ -82,7 +82,7 @@ flowchart TD
 
 ## Что доступно через API
 
-В [контракте v1](contracts/ipc/v1/registry.json) описано 36 методов. Проверяйте `hello.capabilities` при подключении. Доступность зависит от платформы и роли процесса. Для `system.elevated` требуется Windows.
+В [контракте v1](contracts/ipc/v1/registry.json) описано 54 метода (45 core и 9 updater). Проверяйте `hello.capabilities` при подключении. Доступность зависит от платформы и роли процесса. Для `system.elevated` требуется Windows.
 
 | Задача | Методы | Поведение |
 |---|---|---|
@@ -96,6 +96,7 @@ flowchart TD
 | Аварийная остановка | `panic.disable_all`, `panic.resume` | Останов собственных действий (надзор, сеанс) сохраняется после перезапуска; `panic.resume` явно возобновляет worker. Повтор безопасен. |
 | Перенос профиля | `transfer.analyze`, `transfer.export`, `transfer.import`, `transfer.restore` | Анализ, защищённый экспорт/импорт с резервом и манифестом, восстановление резерва новой ревизией; повтор по `operation_id` идемпотентен. |
 | Каталог узлов | `catalog.update` | Фоновое обновление каталога из локального JSON-файла с проверкой кандидата до замены и отменой задания. |
+| Сервисные модули | `modules.runtime.status/start/stop/restart`, `modules.profiles.list/validate/select`, `modules.settings.get/update`, `modules.credentials.get` | Опциональные сервисные пакеты (zapret2, tg-ws-proxy): жизненный цикл с lease и поколениями, каталог профилей с откатом, типизированные настройки с ревизией, защищённая выдача параметров подключения. Готовность подтверждает адаптер, не PID. |
 | Elevated-операции | `system.elevated` | Фиксированные `tun_create`/`tun_remove`/`service_start`/`service_stop` через помощника; на Windows — UAC-делегирование, на других ОС — `FEATURE_UNAVAILABLE`. |
 | Обновление | `updater.hello`, `updater.status`, `updater.check`, `updater.policy.get/set`, `updater.install`, `updater.rollback` | Проверка подписи, установка комплекта и возврат предыдущей версии через самостоятельный обновлятор при остановленном демоне. |
 | Транзакция обновления | `core.prepare_update`, `core.abort_update`, `core.commit_update` | Подготовка/отмена/фиксация транзакции; чужая транзакция отклоняется, сеанс не прерывается. |
