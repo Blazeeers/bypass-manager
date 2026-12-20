@@ -45,8 +45,12 @@ func (s *externalSession) health() daemon.ExecutorStatus {
 	return st
 }
 
-func startExternal(ctx context.Context, dir, alias string, gen int64) (*externalSession, error) {
+func startExternal(ctx context.Context, dir, registry, alias string, gen int64, managed bool) (*externalSession, error) {
 	node, err := component.Load(dir, alias)
+	if err != nil {
+		return nil, err
+	}
+	binDir, err := engineDir(dir, registry, node.Engine, managed)
 	if err != nil {
 		return nil, err
 	}
@@ -57,7 +61,7 @@ func startExternal(ctx context.Context, dir, alias string, gen int64) (*external
 	port := ln.Addr().(*net.TCPAddr).Port
 	addr := ln.Addr().String()
 	ln.Close()
-	child, err := component.Start(dir, node.Engine, node.Config(port))
+	child, err := component.Start(binDir, node.Engine, node.Config(port))
 	if err != nil {
 		return nil, err
 	}

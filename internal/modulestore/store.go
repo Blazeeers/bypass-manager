@@ -135,7 +135,11 @@ func (s *Store) Remove(id string) error {
 		return err
 	}
 	defer unlock()
-	if _, err := s.Get(id); err != nil {
+	e, err := s.Get(id)
+	if err != nil {
+		return err
+	}
+	if err = s.check(e.Manifest, false); err != nil {
 		return err
 	}
 	return os.RemoveAll(s.moduleDir(id))

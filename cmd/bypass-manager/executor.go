@@ -27,6 +27,8 @@ import (
 // кадром с проверкой версии, останавливает ждя выхода процесса.
 type processExecutor struct {
 	components string
+	registry   string
+	managed    bool
 	external   *externalSession
 	mu         sync.Mutex
 	cmd        *exec.Cmd
@@ -59,7 +61,7 @@ func (e *processExecutor) Start(ctx context.Context, cand daemon.ExecutorCandida
 		return e.status, errors.New("исполнитель уже запущен")
 	}
 	if alias, ok := strings.CutPrefix(cand.UpstreamAddr, "external:"); ok {
-		ext, err := startExternal(ctx, e.components, alias, cand.Generation)
+		ext, err := startExternal(ctx, e.components, e.registry, alias, cand.Generation, e.managed)
 		if err != nil {
 			return daemon.ExecutorStatus{}, err
 		}

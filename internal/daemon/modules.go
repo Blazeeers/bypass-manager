@@ -63,7 +63,7 @@ func (s *Server) handleModulesList(params map[string]any) (map[string]any, *prot
 	}
 	items := make([]any, 0, len(entries))
 	for _, e := range entries {
-		items = append(items, moduleSummary(e))
+		items = append(items, s.observedModule(e))
 	}
 	return map[string]any{"modules": items, "count": len(items)}, nil
 }
@@ -76,7 +76,7 @@ func (s *Server) handleModulesGet(params map[string]any) (map[string]any, *proto
 	if err != nil {
 		return nil, protocol.InvalidParams("модуль не установлен: " + id)
 	}
-	return moduleSummary(e), nil
+	return s.observedModule(e), nil
 }
 
 // handleModulesPlan — предпросмотр изменения без эффектов: состояние модулей и
@@ -200,7 +200,7 @@ func (s *Server) moduleSetState(params map[string]any, method string, enable boo
 		_ = s.journal.Append(entry)
 		return nil, protocol.NewError(protocol.KindOutcomeUnknown, "итог операции модуля требует сверки")
 	}
-	result := map[string]any{"operation_id": id, "module_id": moduleID, "module": moduleSummary(e)}
+	result := map[string]any{"operation_id": id, "module_id": moduleID, "module": s.observedModule(e)}
 	entry["status"] = "completed"
 	entry["result"] = result
 	if err := s.journal.Append(entry); err != nil {
@@ -219,4 +219,15 @@ func (s *Server) moduleInUse(id string) bool {
 		return st.Running && st.Engine == id
 	}
 	return false
+}
+
+func (s *Server) observedModule(e modulestore.Entry) map[string]any {
+	out := moduleSummary(e)
+	if e.Manifest.ID == "xray" || e.Manifest.ID == "sing-box" {
+		out["process_status"] = "idle"
+		if s.moduleInUse(e.Manifest.ID) {
+			out["process_status"] = "running"
+		}
+	}
+	return out
 }
