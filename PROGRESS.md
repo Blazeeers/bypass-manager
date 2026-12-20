@@ -1,7 +1,7 @@
 # PROGRESS — QWEN-BYPASS-PLAN
 
 - Текущий подшаг: P1.1.1 (pending)
-- Последний зелёный коммит: см. следующий chore (P0.6.2)
+- Последний зелёный коммит: 8c2ef45 — feat(routing): применение решения планировщика — reconfigure, бюджеты, события [P0.6.2]
 - База проверена: go build / go vet / go test ./... / go test ./internal/depguard — зелёные на 22200aa (Windows/amd64, go1.27.4)
 
 **P0 завершён; следующий — P1.1.** Ядро: хранит намерения (settings.patch), само строит конфиг Xray и пересобирает его, само ставит/снимает системный прокси, само меряет сервисы и само переводит YouTube/Discord на VPN при падении zapret (stream-fallback) с grace 45 с и откатом.
