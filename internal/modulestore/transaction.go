@@ -148,6 +148,11 @@ func (s *Store) put(pkg, id string, replace bool, tx string, repair bool, check 
 		return Entry{}, err
 	}
 	defer unlock()
+	release, err := s.Lease(id)
+	if err != nil {
+		return Entry{}, err
+	}
+	defer release()
 	root := s.moduleDir(id)
 	p, err := s.readPointer(id)
 	exists := err == nil
@@ -272,6 +277,11 @@ func (s *Store) set(id, state string, revision *int) error {
 		return err
 	}
 	defer unlock()
+	release, err := s.Lease(id)
+	if err != nil {
+		return err
+	}
+	defer release()
 	p, err := s.readPointer(id)
 	if err != nil {
 		return err
@@ -297,6 +307,11 @@ func (s *Store) RestorePrevious(id, tx string) (Entry, error) {
 		return Entry{}, err
 	}
 	defer unlock()
+	release, err := s.Lease(id)
+	if err != nil {
+		return Entry{}, err
+	}
+	defer release()
 	p, err := s.readPointer(id)
 	if err != nil {
 		return Entry{}, err

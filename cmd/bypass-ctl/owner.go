@@ -25,17 +25,33 @@ func ownModule(dir, id, duration string, ready io.Writer) int {
 	if err != nil || timeout < 0 || !mod.ValidName(id) || !filepath.IsAbs(dir) {
 		return exitArgs
 	}
-	path, err := modulestore.New(dir).Runnable(id)
+	store := modulestore.New(dir)
+	release, err := store.Lease(id)
 	if err != nil {
 		return exitRefused
 	}
-	var key [16]byte
+	defer release()
+	path, err := store.Runnable(id)
+	if err != nil {
+		return exitRefused
+	}
+	var key [24]byte
 	if _, err = rand.Read(key[:]); err != nil {
 		return exitRefused
 	}
 	token := hex.EncodeToString(key[:])
 	marker := filepath.Join(dir, id+".pid")
 	stop := marker + "." + token + ".stop"
+	// Only a generation marker from a dead lease holder can be reclaimed.
+	if old, err := os.ReadFile(marker); err == nil {
+		if _, err := hex.DecodeString(string(old)); err != nil || len(old) != 48 {
+			return exitRefused
+		}
+		if os.Remove(marker) != nil {
+			return exitRefused
+		}
+		_ = os.Remove(marker + "." + string(old) + ".stop")
+	}
 	f, err := os.CreateTemp(dir, ".owner-")
 	if err != nil {
 		return exitRefused
@@ -125,7 +141,7 @@ func stopOwned(dir, id string, out, errs io.Writer) int {
 		return exitRefused
 	}
 	token := string(b)
-	if _, err = hex.DecodeString(token); len(token) != 32 || err != nil {
+	if _, err = hex.DecodeString(token); (len(token) != 32 && len(token) != 48) || err != nil {
 		if len(token) > 0 && len(token) != 32 {
 			if _, parseErr := strconv.Atoi(token); parseErr != nil {
 				_ = os.Remove(marker)

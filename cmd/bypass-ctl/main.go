@@ -1664,13 +1664,19 @@ func runModules(args []string, stdout, stderr io.Writer) int {
 			return exitArgs
 		}
 		id := fs.Arg(0)
-		entry, err := store.Runnable(id)
-		if err != nil {
-			fmt.Fprintf(stderr, "bypass-ctl modules run: %v\n", err)
-			return exitRefused
-		}
 		if *bg {
 			return background(store.Dir(), id, *timeout, stdout, stderr)
+		}
+		release, err := store.Lease(id)
+		if err != nil {
+			fmt.Fprintln(stderr, "модуль занят или недоступен")
+			return exitRefused
+		}
+		defer release()
+		entry, err := store.Runnable(id)
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return exitRefused
 		}
 		entry, err = filepath.Abs(entry)
 		if err != nil {

@@ -10,6 +10,7 @@ import (
 	"github.com/Blazeeers/bypass-manager/internal/component"
 	"github.com/Blazeeers/bypass-manager/internal/component/pathquality"
 	"github.com/Blazeeers/bypass-manager/internal/daemon"
+	"github.com/Blazeeers/bypass-manager/internal/modulestore"
 )
 
 type externalSession struct {
@@ -49,6 +50,18 @@ func startExternal(ctx context.Context, dir, registry, alias string, gen int64, 
 	node, err := component.Load(dir, alias)
 	if err != nil {
 		return nil, err
+	}
+	var lease func()
+	if registry != "" {
+		lease, err = modulestore.New(registry).Lease(node.Engine)
+		if err != nil {
+			return nil, err
+		}
+		defer func() {
+			if lease != nil {
+				lease()
+			}
+		}()
 	}
 	binDir, err := engineDir(dir, registry, node.Engine, managed)
 	if err != nil {
@@ -122,7 +135,15 @@ func startExternal(ctx context.Context, dir, registry, alias string, gen int64, 
 	s.state.Path = "verified"
 	s.state.PathMeasuredAt = time.Now()
 	s.watchCtx, s.watchCancel = context.WithCancel(context.Background())
-	go s.watch(noMonitor, observe)
+	releaseLease := lease
+	lease = nil
+	go func() {
+		defer close(s.finished)
+		if releaseLease != nil {
+			defer releaseLease()
+		}
+		s.watch(noMonitor, observe)
+	}()
 	return s, nil
 }
 
@@ -147,7 +168,6 @@ func (s *externalSession) waitPath(ctx context.Context, addr string) error {
 }
 
 func (s *externalSession) watch(disabled bool, observe func(string, time.Duration)) {
-	defer close(s.finished)
 	var ticks <-chan time.Time
 	if !disabled {
 		t := time.NewTicker(s.path.interval)

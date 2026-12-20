@@ -136,6 +136,11 @@ func (s *Store) Remove(id string) error {
 		return err
 	}
 	defer unlock()
+	release, err := s.Lease(id)
+	if err != nil {
+		return err
+	}
+	defer release()
 	e, err := s.Get(id)
 	if err != nil {
 		return err

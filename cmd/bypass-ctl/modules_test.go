@@ -204,6 +204,9 @@ func TestModulesCLITimeoutLinux(t *testing.T) {
 	if code := run([]string{"modules", "install", "-modules-dir", store, pkg}, &out, &errb); code != exitOK {
 		t.Fatalf("install code=%d stderr=%s", code, errb.String())
 	}
+	if err := os.WriteFile(filepath.Join(store, "sleeper.pid"), bytes.Repeat([]byte("a"), 48), 0600); err != nil {
+		t.Fatal(err)
+	}
 	reader, writer := io.Pipe()
 	defer reader.Close()
 	result := make(chan int, 1)

@@ -109,3 +109,30 @@ func TestModuleRevisionAndDigest(t *testing.T) {
 		t.Fatal("modified manifest accepted")
 	}
 }
+
+func TestLiveLease(t *testing.T) {
+	dir, pkg := t.TempDir(), t.TempDir()
+	makePackage(t, pkg, "diag")
+	s := New(dir)
+	if _, err := s.Install(pkg); err != nil {
+		t.Fatal(err)
+	}
+	release, err := s.Lease("diag")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := New(dir)
+	if other.Disable("diag") == nil || other.Remove("diag") == nil {
+		t.Fatal("mutated running module")
+	}
+	if _, err := other.Put(pkg, "diag", true, "update"); err == nil {
+		t.Fatal("replaced running module")
+	}
+	if _, err := other.Runnable("diag"); err != nil {
+		t.Fatal(err)
+	}
+	release()
+	if err := other.Disable("diag"); err != nil {
+		t.Fatal(err)
+	}
+}
