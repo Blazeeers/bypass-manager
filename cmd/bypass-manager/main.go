@@ -45,6 +45,8 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	components := fs.String("components", "", "каталог внешних движков и nodes.json")
+	engineStats := fs.Bool("engine-stats", false, "учитывать байты HTTP-тел встроенного исполнителя")
+	requireGuard := fs.Bool("require-namespace-guard", false, "требовать подтверждённую защиту namespace перед запуском")
 	guardEnabled := fs.Bool("linux-guard", false, "подключить bypass-net в текущем пространстве сети")
 	noMonitor := fs.Bool("no-path-monitor", false, "отключить периодические пробы после запуска")
 	allow := fs.String("recommend-nodes", "", "разрешённые ID для пассивных рекомендаций через запятую")
@@ -65,7 +67,12 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 	// Windows; на других ОС nil → system.elevated возвращает FEATURE_UNAVAILABLE.
 	exec := newProcessExecutor()
 	exec.registry = filepath.Join(*dataDir, "modules")
+	if *requireGuard && !*guardEnabled {
+		return 2
+	}
 	exec.guardEnabled = *guardEnabled
+	exec.statsEnabled = *engineStats
+	exec.requireGuard = *requireGuard
 	exec.noMonitor = *noMonitor
 	if *allow != "" {
 		ids := strings.Split(*allow, ",")

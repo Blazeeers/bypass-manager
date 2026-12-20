@@ -26,6 +26,7 @@ func runEngine(args []string, stdout, stderr io.Writer) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
+	statsKey := ""
 	if *private {
 		cfg, ok := readEngineInput(os.Stdin)
 		if !ok || *token != "" || *upstream != "" {
@@ -33,6 +34,7 @@ func runEngine(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 		*token, *upstream = cfg.Token, cfg.Upstream
+		statsKey = cfg.StatsKey
 	}
 	if *upstream == "" || *token == "" {
 		fmt.Fprintln(stderr, "bypass-manager engine: укажите -upstream и -token")
@@ -42,9 +44,9 @@ func runEngine(args []string, stdout, stderr io.Writer) int {
 		ListenAddr:   *listen,
 		UpstreamAddr: *upstream,
 		Generation:   *gen,
-		Token:        *token,
-		Version:      buildinfo.Version(),
-		OwnedFile:    *ownedFile,
+		Token:        *token, StatsKey: statsKey,
+		Version:   buildinfo.Version(),
+		OwnedFile: *ownedFile,
 	}, stdout); err != nil {
 		fmt.Fprintln(stderr, "bypass-manager engine:", err)
 		return 1
@@ -52,7 +54,7 @@ func runEngine(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-type engineInput struct{ Token, Upstream string }
+type engineInput struct{ Token, Upstream, StatsKey string }
 
 func readEngineInput(r io.Reader) (engineInput, bool) {
 	var cfg engineInput

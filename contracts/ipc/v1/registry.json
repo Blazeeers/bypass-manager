@@ -430,6 +430,10 @@
           "type": "string",
           "required": true
         },
+        "stats": {
+          "type": "boolean",
+          "required": false
+        },
         "after_seq": {
           "type": "integer",
           "required": true

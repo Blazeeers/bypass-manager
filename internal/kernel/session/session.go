@@ -127,6 +127,7 @@ const (
 // Намерения эффектов: упорядоченный список; исполняются адаптерами
 // (диск, сеть, процессы) вне чистой модели.
 const (
+	IntentStopExecutor = "stop_executor"
 	IntentSaveIntent   = "save_intent"
 	IntentSpawnWorker  = "spawn_worker"
 	IntentConfirmReady = "confirm_ready"
@@ -169,9 +170,13 @@ func DecideStart(snap Snapshot, cmd StartCommand, now time.Time) Decision {
 		if snap.State == Starting || snap.State == Stopping || len(snap.ConfigMissing) > 0 {
 			return Decision{Response: protocol.KindBusy}
 		}
+		intents := []string{IntentSaveIntent}
+		if cmd.Kind == CmdRestart {
+			intents = append(intents, IntentStopExecutor)
+		}
+		intents = append(intents, IntentSpawnWorker, IntentConfirmReady, IntentSaveRunning, IntentJournalDone)
 		return Decision{
-			State:   Starting,
-			Intents: []string{IntentSaveIntent, IntentSpawnWorker, IntentConfirmReady, IntentSaveRunning, IntentJournalDone},
+			State: Starting, Intents: intents,
 			Journal: "pending",
 		}
 	case ObsWorkerReady:
@@ -300,6 +305,28 @@ func DecideRecover(state string) string {
 		return Stopped
 	case Starting, Stopping:
 		return Recovery
+	}
+	return ""
+}
+
+// Admission is shared by start, restart and unattended recovery.
+type Admission struct {
+	State                                      string
+	Panic, Updating, Ready, Automatic, Pending bool
+}
+
+func Admit(a Admission) string {
+	switch {
+	case a.Updating:
+		return "updating"
+	case a.Panic:
+		return "panic"
+	case a.State == Starting || a.State == Stopping:
+		return a.State
+	case !a.Ready:
+		return "not_ready"
+	case a.Automatic && (a.Pending || (a.State != Running && a.State != Degraded)):
+		return "manual_control"
 	}
 	return ""
 }

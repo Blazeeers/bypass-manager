@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"github.com/Blazeeers/bypass-manager/internal/guardipc"
 	"os"
 	"path/filepath"
 	"strings"
@@ -197,10 +198,24 @@ func (s *Server) confirmSessionExecutor(ctx context.Context) *protocol.Error {
 	runCtx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	catalog, _ := st.Data["catalog"].(map[string]any)
+	var proof guardipc.Report
+	required, ok := ex.(interface{ RequireNamespaceGuard() bool })
+	mustGuard := ok && required.RequireNamespaceGuard()
+	if mustGuard {
+		var verified bool
+		proof, verified = s.namespaceProof()
+		if !verified {
+			return protocol.NewError(protocol.KindBusy, "защита namespace не подтверждена")
+		}
+	}
 	est, serr := ex.Start(runCtx, ExecutorCandidate{NodeID: applied, CatalogRevision: intFromValue(catalog["rev"]),
 		Generation: int64(gen), ListenAddr: "127.0.0.1:0", UpstreamAddr: upstream, Token: token,
 		OwnedFile: s.ownedMarkerFile(),
 	})
+	if mustGuard && !s.sameGuard(proof) {
+		_ = s.stopSessionExecutor()
+		return protocol.NewError(protocol.KindBusy, "защита изменилась во время запуска")
+	}
 	// Отмена операции/остановка сильнее результата запуска: running не
 	// публикуется, а успевший стартовать исполнитель гасится ограниченным Stop.
 	if s.sessionCancelled(ctx) {

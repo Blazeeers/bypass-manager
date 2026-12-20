@@ -87,7 +87,7 @@ func (s *Series) Add(m Measurement) Point {
 		p.DeltaTX = m.TX - s.lastTX
 		p.Valid = true
 		if m.DurationMS > 0 {
-			p.RateBPS = float64(p.DeltaRX+p.DeltaTX) / (float64(m.DurationMS) / 1000.0)
+			p.RateBPS = (float64(p.DeltaRX) + float64(p.DeltaTX)) / (float64(m.DurationMS) / 1000.0)
 		}
 	}
 	s.started = true

@@ -1,8 +1,10 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -20,6 +22,7 @@ func scopeModuleDir(t *testing.T, baseSHA string, openMEvidence map[string]strin
 		t.Fatal(err)
 	}
 	// Журнал: все M00–M18, открытые M с заданными доказательствами.
+	base := loadScopeBaseline()
 	var b strings.Builder
 	b.WriteString(`{"run":"test","base_sha":"` + baseSHA + `","code":"40e3d27","milestones":[`)
 	for i, id := range finalRunMilestones {
@@ -30,7 +33,7 @@ func scopeModuleDir(t *testing.T, baseSHA string, openMEvidence map[string]strin
 		if i > 0 {
 			b.WriteString(",")
 		}
-		b.WriteString(`{"id":"` + id + `","status":"PASS","evidence":"` + ev + `","remaining":"-"}`)
+		b.WriteString(`{"id":"` + id + `","status":"PASS","evidence":"` + ev + `","remaining":"-","excluded_tests":` + jsonString(base.Excluded[id]) + `}`)
 	}
 	b.WriteString("]}")
 	if err := os.WriteFile(filepath.Join(dir, "docs", "progress", "final-run.json"), []byte(b.String()), 0o600); err != nil {
@@ -39,9 +42,14 @@ func scopeModuleDir(t *testing.T, baseSHA string, openMEvidence map[string]strin
 	// parity.tsv: заголовок + parityDataLines строк данных.
 	var p strings.Builder
 	p.WriteString("id\tcategory\tname\tdescription\tsource_app\toses\texpected_behavior\tgo_location\tgo_plan_task\tport_status\ttest_status\tknown_divergences\n")
-	ids := currentScopeIDs
+	ids := append([]string{}, currentScopeIDs...)
+	for _, name := range base.IDs {
+		if !slices.Contains(currentScopeIDs, name) {
+			ids = append(ids, name)
+		}
+	}
 	for i := 0; i < parityDataLines; i++ {
-		if i < len(ids) {
+		if i < len(currentScopeIDs) {
 			id := ids[i]
 			st := [2]string{"DONE", "TESTED"}
 			if custom, ok := idStatus[id]; ok {
@@ -54,9 +62,23 @@ func scopeModuleDir(t *testing.T, baseSHA string, openMEvidence map[string]strin
 			p.WriteString(id + "\tcat\tname\tdesc\tcore\tlinux;windows\tbeh\tinternal/daemon\tD07\t" + st[0] + "\t" + st[1] + "\t" + ref + "\n")
 			continue
 		}
-		p.WriteString("FILL-" + string(rune('A'+i%26)) + string(rune('a'+i%26)) + "\tcat\tname\tdesc\tcore\tlinux\tbeh\tinternal/daemon\tX\tNOT_STARTED\tNOT_TESTED\t-\n")
+		p.WriteString(ids[i] + "\tcat\tname\tdesc\tcore\tlinux\tbeh\tinternal/daemon\tX\tNOT_STARTED\tNOT_TESTED\t-\n")
 	}
 	if err := os.WriteFile(filepath.Join(dir, "contracts", "parity.tsv"), []byte(p.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "internal", "daemon"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "real_test.go"), []byte("package sample\nimport \"testing\"\nfunc TestReal(t *testing.T){ t.Log(1) }"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var steps strings.Builder
+	steps.WriteString("package sample\nimport \"testing\"\n")
+	for _, name := range base.Steps {
+		steps.WriteString("func " + name + "(t *testing.T){ t.Log(1) }\n")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "steps_test.go"), []byte(steps.String()), 0600); err != nil {
 		t.Fatal(err)
 	}
 	return dir
@@ -99,5 +121,39 @@ func TestScopeCurrent_WrongParityCount(t *testing.T) {
 	found := checkCurrentScope(dir)
 	if len(found) == 0 {
 		t.Fatal("неверный parity-знаменатель должен отклоняться")
+	}
+}
+
+func TestScopeRejectsFailedJournalAndMissingTest(t *testing.T) {
+	dir := scopeModuleDir(t, currentScopeBase, nil, nil, currentScopeParityLines)
+	path := filepath.Join(dir, "docs", "progress", "final-run.json")
+	b, _ := os.ReadFile(path)
+	if err := os.WriteFile(path, []byte(strings.ReplaceAll(string(b), "PASS", "FAIL")), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if len(checkCurrentScope(dir)) == 0 {
+		t.Fatal("FAIL accepted")
+	}
+	if err := os.WriteFile(path, b, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, "real_test.go")); err != nil {
+		t.Fatal(err)
+	}
+	if len(checkCurrentScope(dir)) == 0 {
+		t.Fatal("missing test accepted")
+	}
+}
+
+func jsonString(s string) string { b, _ := json.Marshal(s); return string(b) }
+func TestScopeRejectsReplacedObligation(t *testing.T) {
+	dir := scopeModuleDir(t, currentScopeBase, nil, nil, currentScopeParityLines)
+	path := filepath.Join(dir, "contracts", "parity.tsv")
+	b, _ := os.ReadFile(path)
+	if err := os.WriteFile(path, []byte(strings.Replace(string(b), "IPC-CORE-HELLO", "UNRELATED", 1)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if len(checkCurrentScope(dir)) == 0 {
+		t.Fatal("renamed obligation accepted")
 	}
 }

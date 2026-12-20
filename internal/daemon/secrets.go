@@ -127,7 +127,7 @@ func (s *Server) migrateSecretsToStore() error {
 		if err := s.secrets.Set(id, value); err != nil {
 			return fmt.Errorf("запись секрета %s: %w", id, err)
 		}
-		back, err := s.secrets.Get(id)
+		back, err := s.resolveSecret(id)
 		if err != nil {
 			return fmt.Errorf("обратное чтение секрета %s: %w", id, err)
 		}

@@ -17,7 +17,7 @@ import (
 func (s *FileSecretsStore) acquireLockContext(ctx context.Context, limit time.Duration) (func(), error) {
 	deadline := time.Now().Add(limit)
 	for {
-		f, err := os.OpenFile(s.lockPath(), os.O_CREATE|os.O_RDWR, secretsFileMode)
+		f, err := os.OpenFile(s.lockPath(), os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, secretsFileMode)
 		if err != nil {
 			return nil, err
 		}
@@ -44,7 +44,18 @@ func (s *FileSecretsStore) acquireLockContext(ctx context.Context, limit time.Du
 func checkReparsePoint(string) error { return nil }
 
 // enforceDirMode — права только владельца (0700) на каталоге секретов.
-func enforceDirMode(dir string) error { return os.Chmod(dir, secretsDirMode) }
+func enforceDirMode(dir string) error {
+	fd, err := syscall.Open(dir, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_DIRECTORY|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	defer syscall.Close(fd)
+	var st syscall.Stat_t
+	if syscall.Fstat(fd, &st) != nil || st.Uid != uint32(os.Getuid()) {
+		return ErrSecretsInsecure
+	}
+	return syscall.Fchmod(fd, secretsDirMode)
+}
 
 // checkDirOwnership — Linux: каталог должен принадлежать текущему
 // пользователю и не давать прав группе/остальным (0700).

@@ -35,7 +35,7 @@ func (f *fakeStatsSource) ReadStats() (stats.Measurement, bool) {
 func TestStatsStreamPush(t *testing.T) {
 	srv, dir := startServer(t)
 	srv.SetStatsSource(&fakeStatsSource{})
-	es, err := client.DialEvents(dir, 0)
+	es, err := client.ResumeStats(dir, "", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,12 +72,12 @@ func TestStatsStreamPush(t *testing.T) {
 func TestStatsStreamTwoSubscribers(t *testing.T) {
 	srv, dir := startServer(t)
 	srv.SetStatsSource(&fakeStatsSource{})
-	es1, err := client.DialEvents(dir, 0)
+	es1, err := client.ResumeStats(dir, "", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer es1.Close()
-	es2, err := client.DialEvents(dir, 0)
+	es2, err := client.ResumeStats(dir, "", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +106,7 @@ func TestStatsStreamTwoSubscribers(t *testing.T) {
 func TestStatsStreamNoSourceNoPolling(t *testing.T) {
 	_, dir := startServer(t)
 	// Источник не задан — сборщик не запускается.
-	es, err := client.DialEvents(dir, 0)
+	es, err := client.ResumeStats(dir, "", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,5 +124,43 @@ func TestStatsStreamNoSourceNoPolling(t *testing.T) {
 		case <-deadline:
 			return // событий статистики нет — опроса нет
 		}
+	}
+}
+
+func TestStatsDoesNotPollLegacySubscribers(t *testing.T) {
+	srv, dir := startServer(t)
+	src := &fakeStatsSource{}
+	srv.SetStatsSource(src)
+	legacy, err := client.DialEvents(dir, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer legacy.Close()
+	time.Sleep(1100 * time.Millisecond)
+	src.mu.Lock()
+	seq := src.seq
+	src.mu.Unlock()
+	if seq != 0 {
+		t.Fatal("legacy stream started collector")
+	}
+	statsClient, err := client.ResumeStats(dir, "", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer statsClient.Close()
+	select {
+	case msg := <-statsClient.Events():
+		if msg["topic"] != "stats.updated" {
+			t.Fatal("missing initial measurement")
+		}
+	case <-time.After(4 * time.Second):
+		t.Fatal("missing statistics")
+	}
+	select {
+	case msg := <-legacy.Events():
+		if msg["topic"] == "stats.updated" {
+			t.Fatal("legacy subscriber received statistics")
+		}
+	case <-time.After(200 * time.Millisecond):
 	}
 }

@@ -145,7 +145,7 @@ func TestModuleCleanupAfterParent(t *testing.T) {
 	}
 }
 
-// TestModuleCPUDiagnosticWindows — квота CPU на Windows не применяется:
+// TestModuleCPUDiagnosticWindows — применённая квота CPU на Windows:
 // явная диагностика (не ложный успех).
 func TestModuleCPUDiagnosticWindows(t *testing.T) {
 	if runtime.GOOS != "windows" {
@@ -156,8 +156,8 @@ func TestModuleCPUDiagnosticWindows(t *testing.T) {
 		t.Skipf("helper-запуск недоступен: %v", err)
 	}
 	_ = p.Stop()
-	if p.Diag == nil {
-		t.Fatal("диагностика отсутствует")
+	if !p.Applied.CPU || p.Diag == nil {
+		t.Fatal("квота CPU не подтверждена")
 	}
 	found := false
 	for _, note := range p.Diag.Notes {

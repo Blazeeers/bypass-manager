@@ -20,6 +20,7 @@ import (
 	"github.com/Blazeeers/bypass-manager/internal/buildinfo"
 	"github.com/Blazeeers/bypass-manager/internal/client"
 	"github.com/Blazeeers/bypass-manager/internal/modulehost"
+	"github.com/Blazeeers/bypass-manager/internal/modulelimits"
 	"github.com/Blazeeers/bypass-manager/internal/modulestore"
 	"github.com/Blazeeers/bypass-manager/internal/protocol"
 )
@@ -205,6 +206,13 @@ const usageText = `bypass-ctl — клиент публичного API ядра
 `
 
 func main() {
+	if len(os.Args) == 6 && os.Args[1] == "module-owner" {
+		var lim modulelimits.Limits
+		if json.Unmarshal([]byte(os.Args[5]), &lim) != nil || lim.Validate() != nil {
+			os.Exit(exitArgs)
+		}
+		os.Exit(ownModule(os.Args[2], os.Args[3], os.Args[4], os.Stdout, lim))
+	}
 	if len(os.Args) == 5 && os.Args[1] == "module-owner" {
 		os.Exit(ownModule(os.Args[2], os.Args[3], os.Args[4], os.Stdout))
 	}
@@ -1298,6 +1306,7 @@ func runEvents(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("events", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	dataDir := fs.String("data-dir", "", "каталог данных профиля (обязательно)")
+	stats := fs.Bool("stats", false, "отдельный поток измерений интерфейса")
 	afterSeq := fs.Int64("after-seq", 0, "номер события для возобновления (0 — всё из буфера)")
 	streamTimeout := fs.Duration("timeout", 10*time.Second, "время потока событий")
 	count := fs.Int("count", 0, "остановиться после n событий (0 — до тайм-аута)")
@@ -1308,7 +1317,11 @@ func runEvents(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "bypass-ctl events: укажите -data-dir")
 		return exitArgs
 	}
-	es, err := client.ResumeEvents(*dataDir, "", *afterSeq)
+	subscribe := client.ResumeEvents
+	if *stats {
+		subscribe = client.ResumeStats
+	}
+	es, err := subscribe(*dataDir, "", *afterSeq)
 	if err != nil {
 		fmt.Fprintf(stderr, "bypass-ctl events: %v\n", err)
 		return exitDaemonDown
@@ -1618,9 +1631,16 @@ func runModules(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	dir := fs.String("modules-dir", "", "каталог реестра модулей (локальный режим)")
 	dataDir := fs.String("data-dir", "", "каталог профиля демона: каталог модулей по RPC демона (list|get|plan|enable|disable|apply|rollback)")
+	var limits modulelimits.Limits
+	fs.Int64Var(&limits.MaxMemoryBytes, "memory-bytes", 0, "лимит памяти дерева процессов")
+	fs.IntVar(&limits.MaxCPUPercent, "cpu-percent", 0, "лимит процессорного времени, 1–100")
+	fs.IntVar(&limits.MaxProcesses, "max-processes", 0, "лимит числа процессов")
 	bg := fs.Bool("background", false, "для run: запустить в фоне (отдельный владелец), не ждать завершения")
 	timeout := fs.Duration("timeout", 0, "для run: предел времени жизни процесса; по превышению процесс останавливается (0 = без предела)")
 	if err := fs.Parse(args[1:]); err != nil {
+		return exitArgs
+	}
+	if limits.Validate() != nil || *timeout < 0 || (!limits.Empty() && (sub != "run" || *dataDir != "")) {
 		return exitArgs
 	}
 	if *dataDir != "" {
@@ -1689,7 +1709,7 @@ func runModules(args []string, stdout, stderr io.Writer) int {
 		}
 		id := fs.Arg(0)
 		if *bg {
-			return background(store.Dir(), id, *timeout, stdout, stderr)
+			return background(store.Dir(), id, *timeout, stdout, stderr, limits)
 		}
 		release, err := store.Lease(id)
 		if err != nil {
@@ -1708,7 +1728,7 @@ func runModules(args []string, stdout, stderr io.Writer) int {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		p, err := modulehost.Launch(ctx, modulehost.Spec{Binary: entry, Dir: filepath.Dir(entry)})
+		p, err := modulehost.Launch(ctx, modulehost.Spec{Limits: limits, Binary: entry, Dir: filepath.Dir(entry)})
 		if err != nil {
 			fmt.Fprintf(stderr, "bypass-ctl modules run: %v\n", err)
 			return exitDaemonDown

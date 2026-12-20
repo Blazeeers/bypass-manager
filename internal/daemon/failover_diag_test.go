@@ -66,3 +66,6 @@ func TestFailoverDiagnosticsActiveMode(t *testing.T) {
 		t.Errorf("исполнитель = %v, хотим off", fo["executor"])
 	}
 }
+
+// Activation remains test-only until the platform gate has been qualified.
+func (s *Server) SetFailoverEnabled(enabled bool) { s.failoverEnabled = enabled }

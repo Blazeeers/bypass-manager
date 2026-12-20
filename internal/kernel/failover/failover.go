@@ -99,6 +99,9 @@ func Decide(policy Policy, obs Observation, budget Budget) Decision {
 		return Decision{State: StateExhausted, Action: "stop", Reason: "budget_exhausted", NextAllowedMS: next}
 	}
 	// Защита недоступна или сеть отсутствует — переключение небезопасно.
+	if !obs.NetworkOK {
+		return Decision{State: StateWaiting, Reason: "network_unavailable", NextAllowedMS: next}
+	}
 	if !obs.GuardOK {
 		return Decision{State: StateWaiting, Action: "", Reason: "guard_unavailable", NextAllowedMS: next}
 	}
@@ -115,7 +118,7 @@ func Decide(policy Policy, obs Observation, budget Budget) Decision {
 		return Decision{State: StateConfirming, Action: "", Reason: "confirming", NextAllowedMS: next}
 	}
 	// Попытка текущего узла (одна).
-	if budget.CurrentTried < policy.CurrentAttempts && obs.Current != "" {
+	if budget.CurrentTried < policy.CurrentAttempts && obs.Current != "" && obs.EngineOK[obs.Current] {
 		return Decision{State: StateReconnecting, Action: "reconnect_current", Node: obs.Current,
 			Reason: "reconnect_current", NextAllowedMS: next}
 	}
@@ -178,4 +181,25 @@ func Apply(policy Policy, obs Observation, budget Budget, action string) Budget 
 func ObserveFailure(budget Budget) Budget {
 	budget.Failures++
 	return budget
+}
+
+// Sample advances the budget once per distinct observation. Pauses and
+// unknown measurements never consume attempts. Reserve before emitting I/O.
+func Sample(p Policy, o Observation, b Budget) (Decision, Budget) {
+	if b.WindowStartMS != 0 && o.NowMS-b.WindowStartMS >= p.WindowMS {
+		b = Budget{LastActionMS: b.LastActionMS}
+	}
+	if !o.Fresh || !o.Degraded || !o.NetworkOK || !o.GuardOK || o.Pinned != "" {
+		b.Failures = 0
+	} else if b.Failures < p.ConfirmFailures {
+		b = ObserveFailure(b)
+	}
+	d := Decide(p, o, b)
+	if d.Action == "reconnect_current" || d.Action == "check_ready" {
+		if b.WindowStartMS == 0 {
+			b.WindowStartMS = o.NowMS
+		}
+		b = Apply(p, o, b, d.Action)
+	}
+	return d, b
 }

@@ -61,6 +61,8 @@ func (s *Server) SetGuardAdapter(g guardPort) {
 	// M12: щит — источник статистики интерфейса (когда включён).
 	if g != nil && g.GuardEnabled() {
 		s.SetStatsSource(&guardStatsSource{g: g})
+	} else {
+		s.SetStatsSource(nil)
 	}
 }
 
@@ -135,4 +137,18 @@ func (s *Server) handleGuardArm(params map[string]any) (map[string]any, *protoco
 		return nil, protocol.NewError(protocol.KindOutcomeUnknown, "guard result not recorded")
 	}
 	return result, nil
+}
+
+// A narrow single-destination rule is never a namespace kill switch.
+func (s *Server) namespaceProof() (guardipc.Report, bool) {
+	g := s.guardPort()
+	if g == nil {
+		return guardipc.Report{}, false
+	}
+	r, e := g.GuardCall(guardipc.Request{Action: "status"})
+	return r, e == nil && r.Valid(time.Now()) && r.State == "armed" && r.EffectiveScope() == "namespace"
+}
+func (s *Server) sameGuard(previous guardipc.Report) bool {
+	r, ok := s.namespaceProof()
+	return ok && r.Instance == previous.Instance && r.Handle == previous.Handle
 }

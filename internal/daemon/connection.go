@@ -252,14 +252,11 @@ func (s *Server) failSessionAttempt(ctx context.Context, entry map[string]any, i
 	return s.recordSessionFailure(entry, id, reasonCode, outcomeMsg, protocol.KindBusy)
 }
 
-// confirmSessionAttempt — единое подтверждение start/restart: перезапуск
+// confirmSessionAttempt — единое подтверждение start/restart:
 // worker'а, ожидание Ready нового поколения, подтверждение исполнителя и
 // отмена. Успех — nil; иначе отказ зафиксирован через failSessionAttempt
 // (BUSY для старого клиента, reason_code и безопасный reason для нового).
 func (s *Server) confirmSessionAttempt(ctx context.Context, entry map[string]any, id string, beforeGen int64, outcomeMsg string) *protocol.Error {
-	if err := s.restartWorker(ctx); err != nil {
-		return s.failSessionAttempt(ctx, entry, id, sessionFailureCode(ctx, s, err), outcomeMsg)
-	}
 	if ready, code := s.waitWorker(ctx, beforeGen+1, sessionConfirmTimeout); !ready {
 		if code == "" {
 			code = ReasonWorkerReadyTimeout
@@ -327,31 +324,8 @@ func (s *Server) handleConnectionStart(params map[string]any) (map[string]any, *
 		return nil, protocol.NewError(protocol.KindStaleRevision,
 			staleRevisionMsg(expected, st.Revision))
 	}
-	if disabled, _ := st.Data["panic_disabled"].(bool); disabled {
-		return nil, &protocol.Error{
-			Kind:    protocol.KindBusy,
-			Message: "аварийная остановка активна; требуется panic.resume",
-			Data:    map[string]any{"reason_code": ReasonPanicDisabled, "operation_id": id},
-		}
-	}
-	// Переходный сеанс отклоняется до записи журнала/состояния и без эффектов.
-	switch current := normalizeSessionState(connStatus(st)); current {
-	case SessionStarting:
-		return nil, &protocol.Error{
-			Kind:    protocol.KindBusy,
-			Message: "сеанс уже выполняется",
-			Data:    map[string]any{"operation_id": id, "status": SessionStarting},
-		}
-	case SessionStopping:
-		return nil, &protocol.Error{
-			Kind:    protocol.KindBusy,
-			Message: "остановка уже выполняется",
-			Data:    map[string]any{"operation_id": id, "status": SessionStopping},
-		}
-	}
-	// Фактическая готовность исполнителя: надзор running.
-	if !s.supervisorReady() {
-		return nil, protocol.NewError(protocol.KindBusy, "исполнитель не готов")
+	if perr := s.admitSession(st, id, false); perr != nil {
+		return nil, perr
 	}
 	// Двойной старт: сеанс уже запущен — второй сеанс не создаётся.
 	if normalizeSessionState(connStatus(st)) == SessionRunning {
@@ -369,56 +343,7 @@ func (s *Server) handleConnectionStart(params map[string]any) (map[string]any, *
 	if decision.State != SessionStarting {
 		return nil, missingConfigError(missing)
 	}
-	entry := map[string]any{"operation_id": id, "method": "connection.start", "digest": digest, "status": "pending"}
-	if err := s.appendJournal(entry); err != nil {
-		return nil, protocol.InternalError("фиксация намерения старта")
-	}
-	before := s.workerGen.Load()
-	// Попытка регистрируется до видимого starting: принятый Stop может
-	// отменить попытку с момента регистрации (ADR-022).
-	ctx, cleanup := s.beginSessionOp()
-	defer cleanup()
-	if s.sessionCancelled(ctx) {
-		return nil, s.failCancelledBeforeStart(entry, id, "итог старта требует сверки")
-	}
-	// Намерение: starting с новым поколением сеанса. Поколение записывается
-	// в попытку: разрешённый дрейф ревизии Stop привязан к нему.
-	savedStart, err := s.saveSessionStart()
-	if err != nil {
-		return nil, protocol.InternalError("запись старта")
-	}
-	s.sessionRecordGeneration(connGeneration(savedStart))
-	// Подтверждение: единое преобразование start/restart; ошибка рестарта,
-	// тайм-аут Ready, отказ остановки старого процесса и отмена различаются
-	// кодами причины; сырой текст ошибки не попадает ни в ответ, ни в журнал.
-	if perr := s.confirmSessionAttempt(ctx, entry, id, before, "итог старта требует сверки"); perr != nil {
-		return nil, perr
-	}
-	// Публикация running упорядочена с отменой владельцем состояния (ADR-022):
-	// атомарная проверка отмены и захват права фиксации под sessionMu.
-	if s.runningBarrier != nil {
-		s.runningBarrier(ctx, "pre-claim")
-	}
-	if s.sessionFinalizeOrdered(ctx) {
-		return nil, s.failSessionAttempt(ctx, entry, id, ReasonWorkerStartCancelled, "итог старта требует сверки")
-	}
-	if s.runningBarrier != nil {
-		s.runningBarrier(ctx, "post-claim")
-	}
-	running, err := s.commitReady(connGeneration(savedStart))
-	if err != nil {
-		return nil, protocol.NewError(protocol.KindOutcomeUnknown, "итог старта требует сверки")
-	}
-	result := map[string]any{
-		"operation_id": id, "status": SessionRunning, "config_rev": running.Revision,
-		"generation": connGeneration(running), "observation": ObsSupervisorWorker,
-	}
-	entry["status"] = "completed"
-	entry["result"] = result
-	if err := s.appendJournal(entry); err != nil {
-		return nil, protocol.NewError(protocol.KindOutcomeUnknown, "итог старта требует сверки")
-	}
-	return result, nil
+	return s.executeSessionPlan(decision, id, digest, "connection.start", "старта", false)
 }
 
 func (s *Server) handleConnectionStop(params map[string]any) (map[string]any, *protocol.Error) {
@@ -542,89 +467,15 @@ func (s *Server) handleConnectionRestart(params map[string]any) (map[string]any,
 	if int64(st.Revision) != expected {
 		return nil, protocol.NewError(protocol.KindStaleRevision, staleRevisionMsg(expected, st.Revision))
 	}
-	if disabled, _ := st.Data["panic_disabled"].(bool); disabled {
-		return nil, &protocol.Error{
-			Kind:    protocol.KindBusy,
-			Message: "аварийная остановка активна; требуется panic.resume",
-			Data:    map[string]any{"reason_code": ReasonPanicDisabled, "operation_id": id},
-		}
-	}
-	// Переходный сеанс отклоняется до записи журнала/состояния и без эффектов.
-	switch current := normalizeSessionState(connStatus(st)); current {
-	case SessionStarting:
-		return nil, &protocol.Error{
-			Kind:    protocol.KindBusy,
-			Message: "сеанс уже выполняется",
-			Data:    map[string]any{"operation_id": id, "status": SessionStarting},
-		}
-	case SessionStopping:
-		return nil, &protocol.Error{
-			Kind:    protocol.KindBusy,
-			Message: "остановка уже выполняется",
-			Data:    map[string]any{"operation_id": id, "status": SessionStopping},
-		}
-	}
-	if !s.supervisorReady() {
-		return nil, protocol.NewError(protocol.KindBusy, "исполнитель не готов")
+	if perr := s.admitSession(st, id, false); perr != nil {
+		return nil, perr
 	}
 	missing := missingSessionConfigAfterPending(st)
 	decision := session.DecideStart(session.Snapshot{State: normalizeSessionState(connStatus(st)), Generation: connGeneration(st), ConfigMissing: missing}, session.StartCommand{Kind: session.CmdRestart}, s.nowFunc())
 	if decision.State != SessionStarting {
 		return nil, missingConfigError(missing)
 	}
-	entry := map[string]any{"operation_id": id, "method": "connection.restart", "digest": digest, "status": "pending"}
-	if err := s.appendJournal(entry); err != nil {
-		return nil, protocol.InternalError("фиксация намерения перезапуска")
-	}
-	before := s.workerGen.Load()
-	// QR07: прежнее поколение исполнителя выходит до запуска нового —
-	// два активных поколения не допускаются. R05: при неподтверждённом
-	// выходе первого новое поколение не запускается.
-	if err := s.stopSessionExecutor(); err != nil {
-		return nil, s.recordSessionFailure(entry, id, ReasonExecutorStopFailed, "итог перезапуска требует сверки", protocol.KindOutcomeUnknown)
-	}
-	// Попытка регистрируется до видимого starting (ADR-022).
-	ctx, cleanup := s.beginSessionOp()
-	defer cleanup()
-	if s.sessionCancelled(ctx) {
-		return nil, s.failCancelledBeforeStart(entry, id, "итог перезапуска требует сверки")
-	}
-	savedStart, err := s.saveSessionStart()
-	if err != nil {
-		return nil, protocol.InternalError("запись перезапуска")
-	}
-	s.sessionRecordGeneration(connGeneration(savedStart))
-	// Новая генерация: единое преобразование start/restart; ошибка рестарта,
-	// тайм-аут Ready, отказ остановки старого процесса и отмена различаются
-	// кодами причины; сырой текст ошибки не попадает ни в ответ, ни в журнал.
-	if perr := s.confirmSessionAttempt(ctx, entry, id, before, "итог перезапуска требует сверки"); perr != nil {
-		return nil, perr
-	}
-	// Публикация running упорядочена с отменой владельцем состояния (ADR-022):
-	// атомарная проверка отмены и захват права фиксации под sessionMu.
-	if s.runningBarrier != nil {
-		s.runningBarrier(ctx, "pre-claim")
-	}
-	if s.sessionFinalizeOrdered(ctx) {
-		return nil, s.failSessionAttempt(ctx, entry, id, ReasonWorkerStartCancelled, "итог перезапуска требует сверки")
-	}
-	if s.runningBarrier != nil {
-		s.runningBarrier(ctx, "post-claim")
-	}
-	saved, err := s.commitReady(connGeneration(savedStart))
-	if err != nil {
-		return nil, protocol.NewError(protocol.KindOutcomeUnknown, "итог перезапуска требует сверки")
-	}
-	result := map[string]any{
-		"operation_id": id, "status": SessionRunning, "config_rev": saved.Revision,
-		"generation": connGeneration(saved), "observation": ObsSupervisorWorker,
-	}
-	entry["status"] = "completed"
-	entry["result"] = result
-	if err := s.appendJournal(entry); err != nil {
-		return nil, protocol.NewError(protocol.KindOutcomeUnknown, "итог перезапуска требует сверки")
-	}
-	return result, nil
+	return s.executeSessionPlan(decision, id, digest, "connection.restart", "перезапуска", false)
 }
 
 // handlePanicDisableAll — аварийная остановка (Q4-H05, DS4-04): доступна в
@@ -987,4 +838,27 @@ func (s *Server) commitReady(generation int) (*storage.State, error) {
 		err := transitionSession(st, d.State, ObsSupervisorWorker)
 		return err == nil, err
 	})
+}
+
+func (s *Server) admitSession(st *storage.State, id string, auto bool) *protocol.Error {
+	disabled, _ := st.Data["panic_disabled"].(bool)
+	reason := session.Admit(session.Admission{State: normalizeSessionState(connStatus(st)), Panic: disabled, Updating: activeUpdateTransaction(st) != nil, Ready: s.supervisorReady(), Automatic: auto, Pending: st.Data["pending_node"] != nil || st.Data["pending_profile"] != nil})
+	switch reason {
+	case "":
+		return nil
+	case "updating":
+		return protocol.NewError(protocol.KindUpdateInProgress, "подготовлено обновление")
+	case "panic":
+		return &protocol.Error{Kind: protocol.KindBusy, Message: "аварийная остановка активна; требуется panic.resume", Data: map[string]any{"reason_code": ReasonPanicDisabled, "operation_id": id}}
+	case SessionStarting, SessionStopping:
+		msg := "сеанс уже выполняется"
+		if reason == SessionStopping {
+			msg = "остановка уже выполняется"
+		}
+		return &protocol.Error{Kind: protocol.KindBusy, Message: msg, Data: map[string]any{"operation_id": id, "status": reason}}
+	case "manual_control":
+		return protocol.NewError(protocol.KindBusy, "управление передано пользователю")
+	default:
+		return protocol.NewError(protocol.KindBusy, "исполнитель не готов")
+	}
 }

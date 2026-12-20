@@ -22,6 +22,7 @@ import (
 	"github.com/Blazeeers/bypass-manager/internal/component"
 	"github.com/Blazeeers/bypass-manager/internal/domain/links"
 	"github.com/Blazeeers/bypass-manager/internal/kernel/subscriptions"
+	"github.com/Blazeeers/bypass-manager/internal/storage"
 )
 
 var rejected = errors.New("candidate rejected")
@@ -78,9 +79,42 @@ func run(args []string, in io.Reader, out io.Writer) error {
 	dst := fs.String("out", "", "new candidate directory")
 	probe := fs.String("probe", "", "HTTP verification URL")
 	rev := fs.Int("rev", 1, "catalog revision")
+	profile := fs.String("data-dir", "", "profile containing a migrated subscription")
+	ref := fs.String("secret-ref", "", "local subscription reference")
 	remote := fs.Bool("fetch", false, "read HTTPS URL from stdin")
 	if fs.Parse(args) != nil || fs.NArg() != 0 || *rev < 0 {
 		return rejected
+	}
+	if *ref != "" || *profile != "" {
+		if *profile == "" || *ref == "" || *remote {
+			return rejected
+		}
+		switch *ref {
+		case "xray_links":
+		case "subscription", "subscription_url", "xray_subscription":
+			*remote = true
+		default:
+			return rejected
+		}
+		st, e := storage.NewStore(*profile).Load()
+		if e != nil {
+			return rejected
+		}
+		refs, _ := st.Data["sensitive_refs"].([]any)
+		found := false
+		for _, id := range refs {
+			if id == *ref {
+				found = true
+			}
+		}
+		if !found {
+			return rejected
+		}
+		value, e := storage.NewFileSecretsStore(filepath.Join(*profile, "secrets")).Get(*ref)
+		if e != nil || value == "" {
+			return rejected
+		}
+		in = strings.NewReader(value)
 	}
 	raw, err := io.ReadAll(io.LimitReader(in, links.MaxInputBytes+1))
 	if err != nil || len(raw) > links.MaxInputBytes {

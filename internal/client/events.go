@@ -30,6 +30,14 @@ func DialEvents(dataDir string, afterSeq int64) (*EventStream, error) {
 // ResumeEvents возобновляет поток только для сохранённого instance_id.
 // Пустой идентификатор означает подписку на текущий запуск.
 func ResumeEvents(dataDir, instanceID string, afterSeq int64) (*EventStream, error) {
+	return subscribe(dataDir, instanceID, afterSeq, false)
+}
+
+// ResumeStats uses a separate cursor. Zero starts with the next measurement.
+func ResumeStats(dataDir, instanceID string, afterSeq int64) (*EventStream, error) {
+	return subscribe(dataDir, instanceID, afterSeq, true)
+}
+func subscribe(dataDir, instanceID string, afterSeq int64, stats bool) (*EventStream, error) {
 	c, err := Dial(dataDir)
 	if err != nil {
 		return nil, err
@@ -43,7 +51,11 @@ func ResumeEvents(dataDir, instanceID string, afterSeq int64) (*EventStream, err
 	if instanceID == "" {
 		instanceID, _ = hello["instance_id"].(string)
 	}
-	if _, perr := c.Call("events.subscribe", map[string]any{"instance_id": instanceID, "after_seq": afterSeq}); perr != nil {
+	params := map[string]any{"instance_id": instanceID, "after_seq": afterSeq}
+	if stats {
+		params["stats"] = true
+	}
+	if _, perr := c.Call("events.subscribe", params); perr != nil {
 		c.Close()
 		return nil, fmt.Errorf("events.subscribe: %w", perr)
 	}

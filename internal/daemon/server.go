@@ -60,6 +60,7 @@ type Server struct {
 	journal         *storage.Journal
 	secrets         *storage.FileSecretsStore
 	bus             *kernel.Bus
+	statsBus        *kernel.Bus
 	kernel          *kernel.Registry
 	jobsQueue       *jobs.Queue
 	moduleStore     *modulestore.Store
@@ -306,6 +307,7 @@ func NewServer(dataDir string) (*Server, error) {
 		journal:     storage.NewJournal(dataDir),
 		secrets:     storage.NewFileSecretsStore(filepath.Join(dataDir, "secrets")),
 		bus:         kernel.NewBus(),
+		statsBus:    kernel.NewBus(),
 		kernel:      kernel.NewRegistry(),
 		moduleStore: modulestore.New(filepath.Join(dataDir, "modules")),
 		moduleRT:    newModuleRuntime(newModuleSettingsStore(dataDir)),
@@ -665,6 +667,9 @@ func (s *Server) Start() error {
 		}
 	}
 	s.acceptDone = make(chan struct{})
+	if !s.updaterOnly && s.failoverEnabled && s.failover.permit != nil {
+		go s.recoveryLoop()
+	}
 	go s.acceptLoop(tr, lock)
 	return nil
 }
@@ -995,17 +1000,27 @@ func (s *Server) serveEvents(conn transport.Connection, reader *protocol.Message
 			afterSeq = v
 		}
 	}
-	sub, err := s.bus.Subscribe(afterSeq, protocol.MaxEventQueue)
+	bus := s.bus
+	wantStats, _ := params["stats"].(bool)
+	if wantStats {
+		bus = s.statsBus
+		if afterSeq == 0 {
+			afterSeq = bus.LatestSeq()
+		}
+	}
+	sub, err := bus.Subscribe(afterSeq, protocol.MaxEventQueue)
 	if err != nil {
 		s.sendRaw(conn, errorResponse(id, protocol.NewError(protocol.KindResyncRequired,
 			"требуется переподписка")))
 		return
 	}
-	defer s.bus.Unsubscribe(sub)
+	defer bus.Unsubscribe(sub)
 	// M12: жизненный цикл сборщика статистики — запуск после первой
 	// подписки, остановка после последней (один сборщик на источник).
-	s.statsSubscriberAdded()
-	defer s.statsSubscriberRemoved()
+	if wantStats {
+		s.statsSubscriberAdded()
+		defer s.statsSubscriberRemoved()
+	}
 	resp, _ := successResponse(id, map[string]any{
 		"instance_id": s.instanceID, "after_seq": afterSeq, "accepted": true,
 	})
@@ -1283,7 +1298,7 @@ func (s *Server) handleHealth() (map[string]any, *protocol.Error) {
 	if g := s.guardHealth(); g != nil {
 		out["guard"] = g
 		graph := out["graph"].(map[string]any)
-		graph["nodes"] = append(graph["nodes"].([]map[string]any), map[string]any{"id": "linux_guard", "state": g["state"], "scope": "ipv4-host"})
+		graph["nodes"] = append(graph["nodes"].([]map[string]any), map[string]any{"id": "linux_guard", "state": g["state"], "scope": g["scope"]})
 	}
 	// M13: диагностика политики восстановления (активный исполнитель
 	// по умолчанию выключен; пассивные рекомендации отделены).
@@ -1381,6 +1396,16 @@ func runService(dataDir string, log *observability.Logger, updaterOnly bool, pro
 	}
 	if executor != nil {
 		server.SetSessionExecutor(executor)
+		server.bindRecoveryPolicy(executor)
+		if g, ok := executor.(guardPort); ok && g.GuardEnabled() {
+			server.SetGuardAdapter(g)
+		}
+		if src, ok := executor.(interface {
+			StatsSource
+			EngineStatsEnabled() bool
+		}); ok && src.EngineStatsEnabled() {
+			server.SetStatsSource(src)
+		}
 	}
 	if reaper != nil {
 		server.SetExecutorReaper(reaper)
