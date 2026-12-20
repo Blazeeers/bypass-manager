@@ -24,6 +24,9 @@ var (
 	procRegCreateKeyExW  = advapi32.NewProc("RegCreateKeyExW")
 	procRegDeleteValueW  = advapi32.NewProc("RegDeleteValueW")
 	procRegCloseKey      = advapi32.NewProc("RegCloseKey")
+
+	wininet               = syscall.NewLazyDLL("wininet.dll")
+	procInternetSetOptionW = wininet.NewProc("InternetSetOptionW")
 )
 
 const (
@@ -37,6 +40,7 @@ const (
 	keyRun              = `Software\Microsoft\Windows\CurrentVersion\Run`
 	valProxyEnable      = "ProxyEnable"
 	valProxyServer      = "ProxyServer"
+	valProxyOverride    = "ProxyOverride"
 	valAutoConfigURL    = "AutoConfigURL"
 	valAutostart        = "bypass-manager"
 	// valMarker — отдельное значение-метка владельца (Windows игнорирует
@@ -246,6 +250,10 @@ func (registryBackend) ProxyGet() (ProxyState, error) {
 	if err != nil {
 		return ProxyState{}, err
 	}
+	bypass, err := queryStr(h, valProxyOverride)
+	if err != nil {
+		return ProxyState{}, err
+	}
 	pac, err := queryStr(h, valAutoConfigURL)
 	if err != nil {
 		return ProxyState{}, err
@@ -254,7 +262,7 @@ func (registryBackend) ProxyGet() (ProxyState, error) {
 	if err != nil {
 		return ProxyState{}, err
 	}
-	st := ProxyState{Enabled: enable != 0, Server: server, PAC: pac}
+	st := ProxyState{Enabled: enable != 0, Server: server, Bypass: bypass, PAC: pac}
 	st.OwnerTag = ownerTag(st.Enabled, marker)
 	return st, nil
 }
@@ -287,6 +295,13 @@ func (registryBackend) ProxySet(st ProxyState) error {
 		if err := setStr(h, valProxyServer, st.Server); err != nil {
 			return err
 		}
+		// ProxyOverride: пишем только переданный bypass; пустой — не трогаем
+		// существующее значение (P0.4.2).
+		if st.Bypass != "" {
+			if err := setStr(h, valProxyOverride, st.Bypass); err != nil {
+				return err
+			}
+		}
 		if st.PAC != "" {
 			if err := setStr(h, valAutoConfigURL, st.PAC); err != nil {
 				return err
@@ -299,6 +314,9 @@ func (registryBackend) ProxySet(st ProxyState) error {
 		if err := setStr(h, valProxyServer, ""); err != nil {
 			return err
 		}
+		if err := setStr(h, valProxyOverride, ""); err != nil {
+			return err
+		}
 		if err := setStr(h, valAutoConfigURL, ""); err != nil {
 			return err
 		}
@@ -307,6 +325,32 @@ func (registryBackend) ProxySet(st ProxyState) error {
 		}
 	}
 	return nil
+}
+
+// RefreshWinINet — уведомление WinINet об изменении настроек прокси
+// (P0.4.2): INTERNET_OPTION_SETTINGS_CHANGED (39) + INTERNET_OPTION_REFRESH
+// (37). DLL загружается лениво (syscall.NewLazyDLL): без вызова не трогаем.
+func (registryBackend) RefreshWinINet() error {
+	const (
+		internetOptionSettingsChanged = 39
+		internetOptionRefresh         = 37
+	)
+	r, _, e := procInternetSetOptionW.Call(0, internetOptionSettingsChanged, 0, 0)
+	if r == 0 {
+		return internetSetErr(e)
+	}
+	r, _, e = procInternetSetOptionW.Call(0, internetOptionRefresh, 0, 0)
+	if r == 0 {
+		return internetSetErr(e)
+	}
+	return nil
+}
+
+func internetSetErr(e error) error {
+	if e != nil {
+		return e
+	}
+	return syscall.EINVAL
 }
 
 func boolToDword(b bool) uint32 {

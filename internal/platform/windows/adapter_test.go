@@ -9,15 +9,21 @@ import (
 
 // fakeBackend — фейк операций ОС (офлайн: без системных эффектов).
 type fakeBackend struct {
-	proxy        ProxyState
-	autostart    string
-	tun          []string
-	serviceState string
-	serviceCmd   string
+	proxy         ProxyState
+	autostart     string
+	tun           []string
+	serviceState  string
+	serviceCmd    string
+	refreshCalls  int
+	refreshErr    error
 }
 
 func (f *fakeBackend) ProxyGet() (ProxyState, error) { return f.proxy, nil }
 func (f *fakeBackend) ProxySet(s ProxyState) error   { f.proxy = s; return nil }
+func (f *fakeBackend) RefreshWinINet() error {
+	f.refreshCalls++
+	return f.refreshErr
+}
 func (f *fakeBackend) AutostartGet() (string, error) { return f.autostart, nil }
 func (f *fakeBackend) AutostartSet(cmd string) error { f.autostart = cmd; return nil }
 func (f *fakeBackend) TUNList() ([]string, error)    { return f.tun, nil }

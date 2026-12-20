@@ -1,7 +1,7 @@
 # PROGRESS — QWEN-BYPASS-PLAN
 
-- Текущий подшаг: P0.4.2 (pending)
-- Последний зелёный коммит: 70e7e1b — feat(routing): Xray запускается по BuildConfig(Input) [P0.3.2]
+- Текущий подшаг: P0.4.3 (pending)
+- Последний зелёный коммит: c15307d — feat(routing): bypass-лист системного прокси и слияние чужих записей [P0.4.1]
 - База проверена: go build / go vet / go test ./... / go test ./internal/depguard — зелёные на 22200aa (Windows/amd64, go1.27.4)
 
 ## Сделано (кратко, по подшагам)
@@ -13,6 +13,7 @@
 - [x] P0.3.1 routing_input.go: EffectiveRouting, defaultEffective, buildRoutingInput (state→config.Input); тесты: таблица + голдены xray-basic/all/fallback через BuildConfig
 - [x] P0.3.2 ExecutorCandidate.Routing + engineConfig (cmd/bypass-manager/engine_config.go): внешний исполнитель стартует по BuildConfig(Input); routing==nil — старое поведение; живьём не проверено (нет xray-стенда)
 - [x] P0.4.1 internal/domain/routing/bypass.go: MergeBypass (чужие записи, дедуп, «<local>»), BypassEntries (локальные адреса + домены); табличные тесты
+- [x] P0.4.2 Windows: ProxyState.Bypass, ProxyGet/ProxySet (ProxyOverride), Backend.RefreshWinINet (InternetSetOptionW 39+37, ленивая DLL), windows/sysproxy.go (SystemProxy Read/Apply/Restore, владелец); Linux-минимум: linux/sysproxy.go + writeIgnoreHosts (gsettings). Тесты с фейковыми Backend.
 
 ## P0.1 — приёмка встройки Qwen (запись)
 
@@ -51,6 +52,7 @@
 - План говорит «44 существующих метода»; факт: реестр содержит 54 (44 базы d55b095 + 10 аддитивных `modules.*` из предыдущей сессии). Старые 44 не менялись; новые правила плана (аддитивность) соблюдаем.
 - План (§1.1) ожидает встройку «Qwen» — фактически это коммиты той же ветки от предыдущей сессии (22200aa). Считаем встройку присутствующей.
 - P0.2.1: существующий формат `xray_routes` поддерживает объектную запись `{"route","server"}` (routes.NormaliseRoutes); сигнатура плана `NormaliseUserRoutes → map[string]string` сервер не хранит — объектная форма принимается, поле `server` отбрасывается (серверные правила пользовательского маршрута — возможный follow-up).
+- P0.4.2 Linux-минимум: `ignore-hosts` только запись (чтение списка gsettings не парсится — `Bypass` в `Read()` пусто); `PAC` не поддерживается; интерфейс `linux.Backend` не расширен (writeIgnoreHosts — метод ExecBackend через type-assert). Windows `RefreshWinINet` — реальная реализация (не заглушка).
 
 ## Открытые вопросы к пользователю
 

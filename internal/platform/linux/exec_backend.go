@@ -209,6 +209,21 @@ func (b *ExecBackend) ProxySet(state ProxyState) error {
 	return b.writeOwner("")
 }
 
+// writeIgnoreHosts — запись bypass-листа в gsettings ignore-hosts
+// (массив GVariant: "['a', 'b']"); P0.4.2 Linux-минимум.
+func (b *ExecBackend) writeIgnoreHosts(bypass string) error {
+	parts := []string{}
+	for _, entry := range strings.Split(bypass, ";") {
+		if entry = strings.TrimSpace(entry); entry != "" {
+			parts = append(parts, fmt.Sprintf("'%s'", entry))
+		}
+	}
+	if len(parts) == 0 {
+		return nil
+	}
+	return b.gsettingsSet("org.gnome.system.proxy", "ignore-hosts", "["+strings.Join(parts, ", ")+"]")
+}
+
 // AutostartGet читает Exec= из ~/.config/autostart/bypass-manager.desktop.
 func (b *ExecBackend) AutostartGet() (string, error) {
 	data, err := os.ReadFile(filepath.Join(b.home(), autostartRel))

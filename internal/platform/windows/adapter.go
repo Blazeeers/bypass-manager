@@ -19,6 +19,7 @@ const MarkerTag = "bypass-tray"
 type ProxyState struct {
 	Enabled  bool
 	Server   string // http=127.0.0.1:port
+	Bypass   string // ProxyOverride (список исключений через ;)
 	PAC      string // автоконфиг
 	OwnerTag string // метка владельца (bypass-tray или чужая)
 }
@@ -35,6 +36,10 @@ type Backend interface {
 	// Управление требует повышения (helper); без него — типизированный отказ.
 	ServiceState(name string) (string, error)
 	ServiceControl(name, cmd string) error
+	// RefreshWinINet — уведомить WinINet об изменении настроек прокси
+	// (INTERNET_OPTION_SETTINGS_CHANGED + INTERNET_OPTION_REFRESH), иначе
+	// приложения с кэшем настроек не увидят изменение (P0.4.2).
+	RefreshWinINet() error
 }
 
 // DefaultServiceName — пользовательская служба ядра (Windows: имя службы).
