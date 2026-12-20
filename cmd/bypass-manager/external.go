@@ -11,8 +11,23 @@ import (
 	"github.com/Blazeeers/bypass-manager/internal/component/pathquality"
 	"github.com/Blazeeers/bypass-manager/internal/daemon"
 	"github.com/Blazeeers/bypass-manager/internal/domain/config"
+	"github.com/Blazeeers/bypass-manager/internal/domain/routing"
 	"github.com/Blazeeers/bypass-manager/internal/modulestore"
 )
+
+// tunExclude — список исключений полного туннеля (P1.4): приватные
+// диапазоны, адрес сервера узла (если это IPv4) и подсеть адреса моста
+// (198.18.0.0/30 — маскированный префикс, иначе FullBridgeConfig отклонит).
+func tunExclude(node component.Node) []string {
+	exclude := append([]string(nil), routing.DefaultTunBypassSubnets...)
+	exclude = append(exclude, "198.18.0.0/30")
+	if target := node.Target(); target != "" {
+		if ip := net.ParseIP(target); ip != nil && ip.To4() != nil {
+			exclude = append(exclude, target+"/32")
+		}
+	}
+	return exclude
+}
 
 type externalSession struct {
 	child      *component.Child
@@ -47,7 +62,7 @@ func (s *externalSession) health() daemon.ExecutorStatus {
 	return st
 }
 
-func startExternal(ctx context.Context, dir, registry, alias string, gen int64, managed, noMonitor bool, routing *config.Input, observe func(string, time.Duration)) (*externalSession, error) {
+func startExternal(ctx context.Context, dir, registry, alias string, gen int64, managed, noMonitor bool, routing *config.Input, fullTunnel bool, observe func(string, time.Duration)) (*externalSession, error) {
 	node, err := component.Load(dir, alias)
 	if err != nil {
 		return nil, err
@@ -89,7 +104,21 @@ func startExternal(ctx context.Context, dir, registry, alias string, gen int64, 
 		_ = child.Stop()
 		return nil, err
 	}
-	if node.TUN {
+	if fullTunnel {
+		// Полный туннель (P1.4): TUN ловит весь трафик кроме exclude;
+		// финальный outbound — SOCKS на port.
+		s.release, err = openFullTunnel(port, tunExclude(node))
+		if err == nil {
+			err = s.waitPath(ctx, "")
+		}
+		if err != nil {
+			if s.release != nil {
+				err = errors.Join(err, s.release())
+			}
+			return nil, errors.Join(err, child.Stop())
+		}
+		s.state.TUN = true
+	} else if node.TUN {
 		s.release, err = openTunnel(node.Target(), port, node.Routes)
 		if err == nil {
 			err = s.waitPath(ctx, "")
@@ -109,7 +138,7 @@ func startExternal(ctx context.Context, dir, registry, alias string, gen int64, 
 	var secondProbe pathProbe
 	if node.Probe2 != "" {
 		secondProbe = func(ctx context.Context) error { return node.Probe2Path(ctx, addr) }
-	} else if node.TUN {
+	} else if node.TUN || fullTunnel {
 		secondProbe = func(ctx context.Context) error { return node.ProbePath(ctx, "") }
 	}
 	// Критерий данных: DataProbe — потоковая проба с детерминированным спросом

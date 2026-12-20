@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Blazeeers/bypass-manager/internal/domain/config"
+	"github.com/Blazeeers/bypass-manager/internal/domain/routing"
 	"github.com/Blazeeers/bypass-manager/internal/guardipc"
 	"github.com/Blazeeers/bypass-manager/internal/protocol"
 )
@@ -35,6 +36,9 @@ type ExecutorCandidate struct {
 	Token           string
 	OwnedFile       string
 	Routing         *config.Input
+	// FullTunnel — полный туннель (P1.4):cmd поднимает openFullTunnel
+	// вместо openTunnel; ExecutorStatus.TUN=true.
+	FullTunnel bool
 }
 
 // ExecutorStatus — наблюдаемый статус исполнителя: запуск, поколение,
@@ -217,9 +221,10 @@ func (s *Server) confirmSessionExecutor(ctx context.Context) *protocol.Error {
 	if rerr != nil {
 		return protocol.InternalError("сборка конфигурации маршрутизации")
 	}
+	tunEnabled := routing.SettingsFrom(st.Data).TunEnabled
 	est, serr := ex.Start(runCtx, ExecutorCandidate{NodeID: applied, CatalogRevision: intFromValue(catalog["rev"]),
 		Generation: int64(gen), ListenAddr: "127.0.0.1:0", UpstreamAddr: upstream, Token: token,
-		OwnedFile: s.ownedMarkerFile(), Routing: routingInput,
+		OwnedFile: s.ownedMarkerFile(), Routing: routingInput, FullTunnel: tunEnabled,
 	})
 	if mustGuard && !s.sameGuard(proof) {
 		_ = s.stopSessionExecutor()

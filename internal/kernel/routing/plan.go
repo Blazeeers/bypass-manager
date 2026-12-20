@@ -140,12 +140,14 @@ type Decision struct {
 }
 
 // Plan — чистое решение планировщика. Фиксированный порядок политик:
-// stream-fallback → тумблер zapret → self-heal → эскалация; действия
-// складываются в один список (демон применяет оверрайды до reconfigure).
+// stream-fallback → тумблер zapret → self-heal → TUN → эскалация;
+// действия складываются в один список (демон применяет оверрайды до
+// reconfigure).
 func Plan(in Input) Decision {
 	d := policyStreamFallback(in)
 	d.Actions = append(d.Actions, policyZapretToggle(in)...)
 	d.Actions = append(d.Actions, policyHeal(in)...)
+	d.Actions = append(d.Actions, policyTun(in)...)
 	d.Actions = append(d.Actions, policyEscalation(in)...)
 	return d
 }

@@ -72,7 +72,9 @@ func (s *Server) routingTickProxy(st *storage.State) {
 	if ex != nil {
 		x = ex.Status()
 	}
-	desired := settings.SystemProxy &&
+	// Полный туннель (P1.4): пока TUN наблюдён, системный прокси не
+	// включается (трафик уже захвачен TUN-интерфейсом).
+	desired := settings.SystemProxy && !x.TUN &&
 		normalizeSessionState(connStatus(st)) == SessionRunning &&
 		ex != nil && x.Running && x.Path == "verified"
 	obs, err := port.Read()

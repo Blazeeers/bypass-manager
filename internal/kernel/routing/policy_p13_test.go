@@ -253,6 +253,56 @@ func TestPolicyEscalation(t *testing.T) {
 	}
 }
 
+// TestPolicyTun — TUN (P1.4): desired ≠ observed → ActTunStart/Stop;
+// при включении запущенный zapret останавливается; совпадение — тихо.
+func TestPolicyTun(t *testing.T) {
+	cases := []struct {
+		name      string
+		in        Input
+		wantStart bool
+		wantStop  bool
+		wantZap   bool
+	}{
+		{
+			name:      "tun off → on: start + stop zapret",
+			in:        Input{Settings: Settings{TunEnabled: true}, Services: Services{Zapret: true}, Budgets: baseBudgets()},
+			wantStart: true, wantZap: true,
+		},
+		{
+			name:      "tun off → on, zapret не работает: только start",
+			in:        Input{Settings: Settings{TunEnabled: true}, Services: Services{}, Budgets: baseBudgets()},
+			wantStart: true,
+		},
+		{
+			name:     "tun on → off: stop",
+			in:       Input{Settings: Settings{}, Services: Services{Tun: true}, Budgets: baseBudgets()},
+			wantStop: true,
+		},
+		{
+			name: "desired == observed (off)",
+			in:   Input{Settings: Settings{}, Services: Services{}, Budgets: baseBudgets()},
+		},
+		{
+			name: "desired == observed (on)",
+			in:   Input{Settings: Settings{TunEnabled: true}, Services: Services{Tun: true}, Budgets: baseBudgets()},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			actions := policyTun(tc.in)
+			if got := hasAction(actions, ActTunStart, "tun_on"); got != tc.wantStart {
+				t.Errorf("tun_start = %v, хотим %v", got, tc.wantStart)
+			}
+			if got := hasAction(actions, ActTunStop, "tun_off"); got != tc.wantStop {
+				t.Errorf("tun_stop = %v, хотим %v", got, tc.wantStop)
+			}
+			if got := hasAction(actions, ActServiceStop, "tun_on"); got != tc.wantZap {
+				t.Errorf("zapret stop = %v, хотим %v", got, tc.wantZap)
+			}
+		})
+	}
+}
+
 // TestPlanPolicyOrder — фиксированный порядок: тумблер → heal → эскалация.
 func TestPlanPolicyOrder(t *testing.T) {
 	in := Input{

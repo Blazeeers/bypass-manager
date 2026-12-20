@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"strings"
 
 	"github.com/Blazeeers/bypass-manager/internal/domain/routes"
@@ -44,7 +45,11 @@ const (
 	DefaultXrayStatsPort    = 10085
 	DefaultHealthMinutes    = 10
 	DefaultRouteAuditMinute = 60
+	DefaultTunDNS           = "198.18.0.1"
 )
+
+// DefaultTunBypassSubnets — приватные диапазоны вне полного туннеля (P1.4).
+var DefaultTunBypassSubnets = []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"}
 
 // Settings — валидированные настройки маршрутизации из state.Data.
 type Settings struct {
@@ -61,6 +66,9 @@ type Settings struct {
 	RouteAuditMinutes int               // route_audit_minutes: период аудита маршрутов (P1.3)
 	TelegramMode      string            // telegram_mode: "xray"|"tgws" (self-heal P1.3; полный P1.5)
 	TgwsManualOff     bool              // tgws_manual_off: ручной выключ tg-ws-proxy (P1.3/P1.5)
+	TunEnabled        bool              // tun_enabled: полный туннель (P1.4)
+	TunDNS            string            // tun_dns: DNS TUN-моста (P1.4; пока не потребляется)
+	TunBypassSubnets  []string          // tun_bypass_subnets: CIDR/IP вне туннеля (P1.4)
 }
 
 // SettingsFrom — настройки из state.Data; отсутствующие и некорректные
@@ -77,6 +85,8 @@ func SettingsFrom(data map[string]any) Settings {
 		HealthMinutes:     DefaultHealthMinutes,
 		RouteAuditMinutes: DefaultRouteAuditMinute,
 		TelegramMode:      "xray",
+		TunDNS:            DefaultTunDNS,
+		TunBypassSubnets:  append([]string(nil), DefaultTunBypassSubnets...),
 	}
 	if data == nil {
 		return s
@@ -120,7 +130,54 @@ func SettingsFrom(data map[string]any) Settings {
 	if v, ok := data["tgws_manual_off"].(bool); ok {
 		s.TgwsManualOff = v
 	}
+	if v, ok := data["tun_enabled"].(bool); ok {
+		s.TunEnabled = v
+	}
+	if v, ok := data["tun_dns"].(string); ok && v != "" {
+		s.TunDNS = v
+	}
+	if v, ok := data["tun_bypass_subnets"].([]any); ok {
+		if subs, err := normaliseSubnets(v); err == nil {
+			s.TunBypassSubnets = subs
+		}
+	}
 	return s
+}
+
+// normaliseSubnets — список CIDR/IP из state.Data/IPC в канонический вид
+// (голый адрес → /32|/128); невалидный элемент — ошибка.
+func normaliseSubnets(list []any) ([]string, error) {
+	out := make([]string, 0, len(list))
+	for _, raw := range list {
+		s, ok := raw.(string)
+		if !ok {
+			return nil, errors.New("tun_bypass_subnets: требуется список строк")
+		}
+		prefix, err := normalisePrefix(s)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, prefix)
+	}
+	return out, nil
+}
+
+func normalisePrefix(raw string) (string, error) {
+	if prefix, err := netip.ParsePrefix(raw); err == nil {
+		if prefix != prefix.Masked() {
+			return "", errors.New("tun_bypass_subnets: незамаскированный CIDR")
+		}
+		return prefix.String(), nil
+	}
+	addr, err := netip.ParseAddr(raw)
+	if err != nil {
+		return "", errors.New("tun_bypass_subnets: невалидный адрес")
+	}
+	bits := 32
+	if addr.Is6() {
+		bits = 128
+	}
+	return netip.PrefixFrom(addr, bits).String(), nil
 }
 
 // IsSettingsKey — ключ в справочнике маршрутизации (P0; P1.x расширит).
@@ -128,7 +185,8 @@ func IsSettingsKey(key string) bool {
 	switch key {
 	case "routing_mode", "youtube_via_vpn", "discord_via", "xray_stream_fallback",
 		"xray_system_proxy", "zapret_user_off", "xray_port", "xray_stats_port", "xray_routes",
-		"health_minutes", "route_audit_minutes", "telegram_mode", "tgws_manual_off":
+		"health_minutes", "route_audit_minutes", "telegram_mode", "tgws_manual_off",
+		"tun_enabled", "tun_dns", "tun_bypass_subnets":
 		return true
 	}
 	return false
@@ -146,10 +204,22 @@ func ValidateKey(key string, value any) error {
 		if !ok || (s != "blocked" && s != "all") {
 			return errors.New("routing_mode: требуется blocked или all")
 		}
-	case "youtube_via_vpn", "xray_stream_fallback", "xray_system_proxy", "zapret_user_off", "tgws_manual_off":
+	case "youtube_via_vpn", "xray_stream_fallback", "xray_system_proxy", "zapret_user_off", "tgws_manual_off", "tun_enabled":
 		if _, ok := value.(bool); !ok {
 			return fmt.Errorf("%s: требуется bool", key)
 		}
+	case "tun_dns":
+		s, ok := value.(string)
+		if !ok || s == "" {
+			return errors.New("tun_dns: требуется непустая строка")
+		}
+	case "tun_bypass_subnets":
+		list, ok := value.([]any)
+		if !ok {
+			return errors.New("tun_bypass_subnets: требуется список")
+		}
+		_, err := normaliseSubnets(list)
+		return err
 	case "health_minutes", "route_audit_minutes":
 		n, ok := toInt(value)
 		if !ok || n < 1 || n > 1440 {

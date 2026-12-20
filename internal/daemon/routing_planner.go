@@ -110,6 +110,7 @@ func (s *Server) buildKernelInput(st *storage.State) krouting.Input {
 			TelegramMode:      settings.TelegramMode,
 			RouteAuditMinutes: settings.RouteAuditMinutes,
 			TgwsManualOff:     settings.TgwsManualOff,
+			TunEnabled:        settings.TunEnabled,
 		},
 		Services:  s.servicesForPlan(),
 		Health:    s.healthEvidence(now),
@@ -162,9 +163,11 @@ func (s *Server) brokenServices() []string {
 func (s *Server) servicesForPlan() krouting.Services {
 	svc := krouting.Services{}
 	if ex := s.currentExecutor(); ex != nil {
-		if x := ex.Status(); x.Running && x.Path == "verified" {
+		x := ex.Status()
+		if x.Running && x.Path == "verified" {
 			svc.VPN = true
 		}
+		svc.Tun = x.TUN
 	}
 	if dpi := s.dpiController(); dpi != nil {
 		svc.Zapret = dpi.Status(context.Background()).Observed == "running"
@@ -268,6 +271,12 @@ func (s *Server) applyRoutingDecision(st *storage.State, d krouting.Decision) {
 			}
 			ok = true
 		case krouting.ActReconfigureXray:
+			if !reconfigure {
+				reconfigure, reconfigureReason = true, a.Reason
+			}
+		case krouting.ActTunStart, krouting.ActTunStop:
+			// TUN применяется через reconfigure: исполнитель
+			// перезапускается с FullTunnel из настроек (P1.4).
 			if !reconfigure {
 				reconfigure, reconfigureReason = true, a.Reason
 			}

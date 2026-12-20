@@ -39,11 +39,19 @@ func (s *Server) routingSnapshot(st *storage.State) map[string]any {
 	if reason := s.sysproxyBlockReasonText(); reason != "" {
 		systemProxy["reason"] = reason
 	}
+	// TUN (P1.4): desired — настройка, observed — статус исполнителя.
+	tunObserved := "unavailable"
+	if ex := s.currentExecutor(); ex != nil {
+		tunObserved = "off"
+		if ex.Status().TUN {
+			tunObserved = "on"
+		}
+	}
 	return map[string]any{
 		"mode": settings.Mode,
 		"tun": map[string]any{
-			"desired":  false, // TUN до P1.4
-			"observed": "unavailable",
+			"desired":  settings.TunEnabled,
+			"observed": tunObserved,
 		},
 		"system_proxy": systemProxy,
 		"services":     s.servicesSnapshot(vpnDesired, zapretDesired(settings)),
