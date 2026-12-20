@@ -129,6 +129,11 @@ bypass-ctl / Tray / Omarchy
 маршрутов не зависит от состояния модулей; тихого перехода в direct нет; прежние
 явные настройки direct сохраняются.
 
+`internal/daemon/session_plan.go` (намерения запуска сеанса: worker, журнал,
+поколение) и пакет `internal/kernel/session` просмонены: упоминаний zapret или
+модулей нет — план сеанса не связывает значение `zapret` в конфигурации с
+установкой/запуском модуля zapret2.
+
 ## 6. tg-ws-proxy (P4)
 
 - Headless-пакет Flowseal/tg-ws-proxy (снимок `22e3bb1`, пин в
