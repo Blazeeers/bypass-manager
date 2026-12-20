@@ -65,7 +65,10 @@ type Server struct {
 	jobsQueue       *jobs.Queue
 	moduleStore     *modulestore.Store
 	moduleRT        *moduleRuntime
-	operationMu     sync.Mutex
+	// routingWake — пробуждение оркестратора маршрутизации после мутаций
+	// настроек (буфер 1; такт — routingLoop, P0.4.3).
+	routingWake chan struct{}
+	operationMu sync.Mutex
 	// journalAppendFn — шов записи журнала операций (тесты двойного сбоя).
 	journalAppendFn func(map[string]any) error
 	token           string // токен локального сеанса (TCP-loopback)
@@ -311,6 +314,7 @@ func NewServer(dataDir string) (*Server, error) {
 		kernel:      kernel.NewRegistry(),
 		moduleStore: modulestore.New(filepath.Join(dataDir, "modules")),
 		moduleRT:    newModuleRuntime(newModuleSettingsStore(dataDir)),
+		routingWake: make(chan struct{}, 1),
 		// Лимиты очереди (Q4-R05): GO-PLAN §C04 — первая версия обрабатывает
 		// задания последовательно одним worker в пределах профиля с
 		// ограниченной очередью. История терминальных заданий ограничена;

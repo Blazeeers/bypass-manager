@@ -175,6 +175,84 @@ func revOf(t *testing.T, out map[string]any) int {
 	return 0
 }
 
+// TestSettingsPatchRoutingKeys — P0.2.2: settings.patch принимает ключи
+// маршрутизации (валидация через internal/domain/routing) и будит
+// оркестратор; чужие/невалидные значения — INVALID_PARAMS.
+func TestSettingsPatchRoutingKeys(t *testing.T) {
+	s, err := NewServer(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Валидный ключ: ревизия растёт.
+	out, e := s.dispatch("settings.patch", map[string]any{
+		"operation_id":        "op-routing-1",
+		"patch":               map[string]any{"routing_mode": "all"},
+		"expected_config_rev": json.Number("0"),
+	})
+	if e != nil {
+		t.Fatal(e)
+	}
+	if revOf(t, out) != 1 {
+		t.Errorf("config_rev = %v, хотим 1", out["config_rev"])
+	}
+	// Повтор с тем же operation_id и теми же параметрами: идемпотентно,
+	// эффект не удваивается (журнал возвращает сохранённый результат).
+	out, e = s.dispatch("settings.patch", map[string]any{
+		"operation_id":        "op-routing-1",
+		"patch":               map[string]any{"routing_mode": "all"},
+		"expected_config_rev": json.Number("0"),
+	})
+	if e != nil {
+		t.Fatal(e)
+	}
+	if revOf(t, out) != 1 {
+		t.Errorf("повтор: config_rev = %v, хотим 1", out["config_rev"])
+	}
+	st, err := s.store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Revision != 1 {
+		t.Errorf("ревизия хранилища = %d, хотим 1", st.Revision)
+	}
+	if st.Data["routing_mode"] != "all" {
+		t.Errorf("routing_mode = %v, хотим all", st.Data["routing_mode"])
+	}
+	// xray_routes: объект домен→direct|proxy принимается.
+	if _, e := s.dispatch("settings.patch", map[string]any{
+		"operation_id":        "op-routing-2",
+		"patch":               map[string]any{"xray_routes": map[string]any{"youtube.com": "proxy"}},
+		"expected_config_rev": json.Number("1"),
+	}); e != nil {
+		t.Fatal(e)
+	}
+	// Невалидные значения — INVALID_PARAMS (ревизия не растёт).
+	bad := []map[string]any{
+		{"routing_mode": "x"},
+		{"xray_port": 0},
+		{"xray_port": 70000},
+		{"xray_port": "10818"},
+		{"xray_routes": map[string]any{"youtube.com": "block"}},
+		{"unknown_key": "value"},
+	}
+	for i, patch := range bad {
+		if _, e := s.dispatch("settings.patch", map[string]any{
+			"operation_id":        fmt.Sprintf("op-routing-bad-%d", i),
+			"patch":               patch,
+			"expected_config_rev": json.Number("2"),
+		}); e == nil || e.Kind != protocol.KindInvalidParams {
+			t.Errorf("патч %v: ожидался INVALID_PARAMS: %v", patch, e)
+		}
+	}
+	st, err = s.store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Revision != 2 {
+		t.Errorf("ревизия после невалидных патчей = %d, хотим 2 (без эффекта)", st.Revision)
+	}
+}
+
 // TestSettingsGetKeys — фильтр ключей (Q4-G02).
 func TestSettingsGetKeys(t *testing.T) {
 	s, err := NewServer(t.TempDir())

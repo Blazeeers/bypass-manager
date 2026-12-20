@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"github.com/Blazeeers/bypass-manager/internal/domain/routing"
 	"github.com/Blazeeers/bypass-manager/internal/kernel/operations"
 	"github.com/Blazeeers/bypass-manager/internal/observability"
 	"github.com/Blazeeers/bypass-manager/internal/protocol"
@@ -153,6 +154,8 @@ func (s *Server) handleSettingsPatch(params map[string]any) (map[string]any, *pr
 		}
 		return nil, protocol.InternalError("запись настроек")
 	}
+	// Мутация настроек будит оркестратор маршрутизации (P0.2.2).
+	s.wakeRouting()
 	result := map[string]any{"operation_id": id, "config_rev": saved.Revision}
 	entry["status"] = "completed"
 	entry["result"] = result
@@ -167,7 +170,9 @@ func settingKey(k string) bool {
 	case "mode", "api_key", "profiles", "catalog":
 		return true
 	}
-	return false
+	// Ключи маршрутизации (P0.2.2): справочник — internal/domain/routing.
+	// Ключ "mode" профиля не трогать (режим профиля, не routing_mode).
+	return routing.IsSettingsKey(k)
 }
 
 func validItems(raw any) bool {
@@ -213,6 +218,15 @@ func validPatch(p map[string]any) bool {
 				return false
 			}
 		default:
+			// Ключи маршрутизации: тип и значение — справочник routing
+			// (routing_mode/discord_via — строки, флаги — bool, порты —
+			// целое 1..65535, xray_routes — объект домен→direct|proxy).
+			if routing.IsSettingsKey(k) {
+				if routing.ValidateKey(k, v) != nil {
+					return false
+				}
+				continue
+			}
 			return false
 		}
 	}
