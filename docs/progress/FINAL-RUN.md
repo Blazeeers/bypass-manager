@@ -133,8 +133,15 @@ ISO, qcow2-диски).
   rebuild/sleep-сервисы, PanelV4.qml, автозапуск/планировщик tray) и CLI-OMAVPN-* (15) —
   артефакты репозиториев omarchy/tray; в ядре таких файлов нет.
 
-Сводка на момент батча 1: ipc-method 36/36 DONE; event 1/4; format 9/10;
-остальные подсистемы в работе построчного прохода.
+Сводка построчного прохода (завершён, `devcheck parity` pass): 362 строки —
+**DONE 52** (ipc-method 36, SET-DAEMON-* 4, EVT-JOB-FINISHED, BG-GUARD,
+BG-UPDATER-POLICY + 9 format из прежних циклов), **пробелы 4** (EVT-UPDATE-COMMITTED,
+EVT-UPDATE-RESUME_FAILED, EVT-UPDATE-ABORTED — топиков update.* нет в шине;
+FMT-SECRETS — FileSecretsStore не реализован), **внешние 306** (cli-command 48,
+gui-* 97, agent-* 72, setting tray/omarchy 71, system-component 8, BG-ZAPRET2/BG-TGWS/BG-HEALTH,
+user-scenario 7 — оркестрация приложений; ядерный контракт = ipc-method строки),
+IN_PROGRESS 1 (AGENT-JOBS-LIST — внешний репозиторий omarchy).
+go_location EVT-JOB-FINISHED исправлен на internal/kernel (шина Bus в kernel, events.go).
 
 ### Следующее действие
 
