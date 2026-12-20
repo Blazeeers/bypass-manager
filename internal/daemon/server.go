@@ -45,6 +45,7 @@ type Server struct {
 	dataDir     string
 	store       *storage.Store
 	journal     *storage.Journal
+	secrets     *storage.FileSecretsStore
 	bus         *kernel.Bus
 	kernel      *kernel.Registry
 	jobsQueue   *jobs.Queue
@@ -289,6 +290,7 @@ func NewServer(dataDir string) (*Server, error) {
 		profileDir:  dataDir,
 		store:       storage.NewStore(dataDir),
 		journal:     storage.NewJournal(dataDir),
+		secrets:     storage.NewFileSecretsStore(filepath.Join(dataDir, "secrets")),
 		bus:         kernel.NewBus(),
 		kernel:      kernel.NewRegistry(),
 		moduleStore: modulestore.New(filepath.Join(dataDir, "modules")),
@@ -532,6 +534,15 @@ func (s *Server) Start() error {
 	}
 	panicDisabled := false
 	if !s.updaterOnly {
+		// F02: миграция чувствительных ключей состояния в хранилище
+		// секретов (повторяемая; сбой миграции не блокирует запуск —
+		// состояние остаётся прежним, открытые значения не теряются).
+		if err := s.migrateSecretsToStore(); err != nil {
+			s.emit(observability.Event{
+				OperationID: "secrets-migrate", ModuleID: "storage", Generation: 1,
+				ResultCode: observability.CodeInternal,
+			}, "secrets.migration_failed")
+		}
 		if err := s.reconcileConnectionStatus(); err != nil {
 			lock.Release()
 			return fmt.Errorf("сверка состояния сеанса: %w", err)

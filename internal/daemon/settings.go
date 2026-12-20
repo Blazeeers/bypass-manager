@@ -31,18 +31,27 @@ func (s *Server) handleSettingsGet(params map[string]any) (map[string]any, *prot
 		for name := range st.Data {
 			wanted = append(wanted, name)
 		}
+		// F02: секреты видны как ключи настроек (маскируются) по ссылкам.
+		for _, ref := range secretRefs(st) {
+			wanted = append(wanted, ref)
+		}
 	}
 	out := map[string]any{}
 	for _, name := range wanted {
 		if !settingKey(name) {
 			continue
 		}
-		value, ok := st.Data[name]
-		if !ok {
+		if observability.MaskKey(name) {
+			// F02: значение живёт в хранилище секретов; наличие ключа
+			// видно по ссылке (secret_refs) — открытое поле в состояние
+			// не возвращается.
+			if _, ok := st.Data[name]; ok || hasSecretRef(st, name) {
+				out[name] = maskedSettings
+			}
 			continue
 		}
-		if observability.MaskKey(name) {
-			out[name] = maskedSettings
+		value, ok := st.Data[name]
+		if !ok {
 			continue
 		}
 		out[name] = observability.MaskDTO(value)
@@ -88,18 +97,38 @@ func (s *Server) handleSettingsPatch(params map[string]any) (map[string]any, *pr
 	if err := s.journal.Append(entry); err != nil {
 		return nil, protocol.InternalError("фиксация намерения патча")
 	}
+	// F02: чувствительные ключи патча — в хранилище секретов (значение
+	// разрешается в момент использования); в состояние попадает только
+	// ссылка. Открытое поле старого формата не сохраняется.
+	secretPatch := map[string]string{}
 	data := make(map[string]any, len(st.Data)+len(patch))
 	for k, v := range st.Data {
 		data[k] = v
 	}
 	for k, v := range patch {
+		if isSecretKey(k) {
+			text, _ := v.(string)
+			secretPatch[k] = text
+			continue
+		}
 		data[k] = v
 	}
 	if catalog, ok := patch["catalog"].(map[string]any); ok {
 		nodes, _ := catalog["nodes"].([]any)
 		restorePendingSelection(data, nodes)
 	}
-	saved, err := s.store.Save(func(st2 *storage.State) { st2.Data = data })
+	for id, value := range secretPatch {
+		if err := s.secrets.Set(id, value); err != nil {
+			return nil, protocol.InternalError("запись секрета настроек")
+		}
+	}
+	saved, err := s.store.Save(func(st2 *storage.State) {
+		st2.Data = data
+		for id := range secretPatch {
+			delete(st2.Data, id)
+			setSecretRef(st2, id)
+		}
+	})
 	if err != nil {
 		return nil, protocol.InternalError("запись настроек")
 	}
@@ -173,7 +202,7 @@ func publicSnapshot(data map[string]any) map[string]any {
 	out := map[string]any{}
 	for k, v := range data {
 		switch k {
-		case "profile", "active_profile", "active_node", "selection_mode", "connection", "panic_disabled", "update_transaction", "update_history", "pending_profile", "effective_profile", "applied_node", "pending_node":
+		case "profile", "active_profile", "active_node", "selection_mode", "connection", "panic_disabled", "update_transaction", "update_history", "pending_profile", "effective_profile", "applied_node", "pending_node", "sensitive_refs":
 		default:
 			if !settingKey(k) {
 				continue

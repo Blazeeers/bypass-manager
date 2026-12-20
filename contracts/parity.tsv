@@ -153,7 +153,7 @@ FMT-SUBSCRIPTION	format	подписка (список ссылок)	подпи�
 FMT-TRANSFER-IMPORT	format	импорт настроек (старый формат)	импорт настроек (старый формат)	core	linux;windows	diff + подтверждение	internal/kernel/transfer	E07	DONE	TESTED	-
 FMT-TRANSFER-EXPORT	format	экспорт настроек	экспорт настроек	core	linux;windows	без секретов по умолчанию	internal/kernel/transfer	E07	DONE	TESTED	-
 FMT-XRAY-CONFIG	format	конфигурация Xray	конфигурация Xray	core	linux;windows	генерация из серверов/режимов/правил	internal/domain/config	E05	DONE	GOLDEN	Нулевые значения DroutePort/XrayStatsPort = дефолты; NormaliseRoutes сортирует ключи (Go-карта без порядка вставки); xrayconfig-валидатор и офлайн-валидатор Xray — follow-up
-FMT-SECRETS	format	хранилище секретов	хранилище секретов	core	linux;windows	FileSecretsStore + межпроцессная блокировка	internal/domain	F02	NOT_STARTED	NOT_TESTED	-
+FMT-SECRETS	format	хранилище секретов	хранилище секретов	core	linux;windows	FileSecretsStore + межпроцессная блокировка	internal/storage	F02	DONE	TESTED	TestSecretsMigration; TestSecretsTwoProcesses; TestSecretsLockBusyAndCancel
 SYS-OMAVPN-AGENT	system-component	omavpn-agent.service	omavpn-agent.service	apps	linux	инсталляционный артефакт; сценарий H	internal/platform	H02/H03	NOT_STARTED	NOT_TESTED	-
 SYS-POLKIT-RULES	system-component	49-omavpn.rules	49-omavpn.rules	apps	linux	инсталляционный артефакт; сценарий H	internal/platform	H02/H03	NOT_STARTED	NOT_TESTED	-
 SYS-NET-HOOK	system-component	95-omavpn-net	95-omavpn-net	apps	linux	инсталляционный артефакт; сценарий H	internal/platform	H02/H03	NOT_STARTED	NOT_TESTED	-

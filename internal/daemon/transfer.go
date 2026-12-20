@@ -241,6 +241,14 @@ func (s *Server) handleTransferImport(params map[string]any) (map[string]any, *p
 		_ = s.journal.Append(entry)
 		return nil, perr
 	}
+	// F02: чувствительные ключи файла переноса — в хранилище секретов
+	// (идемпотентно: повтор импорта не дублирует записи).
+	if err := s.importSecretsFromFile(path); err != nil {
+		entry["status"] = "failed"
+		entry["result"] = map[string]any{"operation_id": id, "reason": "импорт секретов не выполнен"}
+		_ = s.journal.Append(entry)
+		return nil, protocol.InternalError("импорт секретов не выполнен")
+	}
 	result := map[string]any{
 		"operation_id": id, "applied": rep.Applied, "skipped": rep.Skipped, "already": rep.Already,
 		"backup": rep.Backup, "manifest": rep.Manifest, "config_rev": rep.Revision,
