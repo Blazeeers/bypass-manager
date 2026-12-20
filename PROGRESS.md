@@ -1,7 +1,7 @@
 # PROGRESS — QWEN-BYPASS-PLAN
 
 - Текущий подшаг: P1.2.3 (pending)
-- Последний зелёный коммит: см. следующий chore (P1.2.2)
+- Последний зелёный коммит: a62e30d — feat(networks): сетевой ключ и запомненные стратегии [P1.2.2]
 - База проверена: go build / go vet / go test ./... / go test ./internal/depguard — зелёные на 22200aa (Windows/amd64, go1.27.4)
 
 **P0 завершён; следующий — P1.1.** Ядро: хранит намерения (settings.patch), само строит конфиг Xray и пересобирает его, само ставит/снимает системный прокси, само меряет сервисы и само переводит YouTube/Discord на VPN при падении zapret (stream-fallback) с grace 45 с и откатом.
