@@ -451,6 +451,8 @@ func (s *Server) handlerFor(name string) func(params map[string]any) (map[string
 		return s.handleConnectionStop
 	case "connection.restart":
 		return s.handleConnectionRestart
+	case "routing.state":
+		return s.handleRoutingState
 	case "panic.disable_all":
 		return s.handlePanicDisableAll
 	case "panic.resume":

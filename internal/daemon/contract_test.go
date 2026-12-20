@@ -112,16 +112,16 @@ func TestIncompleteCancellationDoesNotRepeat(t *testing.T) {
 
 // TestAllMethodsReachable — все методы контракта достижимы единственным
 // путём диспетчеризации (rpc.Registry): ни METHOD_NOT_FOUND, ни
-// «обработчик не реализован» (Q4-G01). Состав: 45 core + 9 updater = 54
+// «обработчик не реализован» (Q4-G01). Состав: 46 core + 9 updater = 55
 // (P2: modules.runtime.*, modules.profiles.*, modules.settings.*,
-// modules.credentials.get).
+// modules.credentials.get; P0.2.3: routing.state).
 func TestAllMethodsReachable(t *testing.T) {
 	s, err := NewServer(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(AllMethods()) != 54 {
-		t.Fatalf("методов = %d, хотим 54", len(AllMethods()))
+	if len(AllMethods()) != 55 {
+		t.Fatalf("методов = %d, хотим 55", len(AllMethods()))
 	}
 	for _, name := range AllMethods() {
 		_, e := s.dispatch(name, map[string]any{})

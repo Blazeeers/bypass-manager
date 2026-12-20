@@ -25,6 +25,7 @@
     "connection.control",
     "checks",
     "panic",
+    "routing",
     "update",
     "transfer",
     "catalog",
@@ -649,6 +650,19 @@
       ],
       "resources": [
         "config"
+      ],
+      "params": {},
+      "errors": [],
+      "masking": []
+    },
+    "routing.state": {
+      "service": "core",
+      "family": "routing",
+      "min_api": 1,
+      "capability": "routing",
+      "op_type": "read",
+      "channels": [
+        "commands"
       ],
       "params": {},
       "errors": [],

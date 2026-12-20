@@ -1,7 +1,7 @@
 # PROGRESS — QWEN-BYPASS-PLAN
 
-- Текущий подшаг: P0.2.3 (pending)
-- Последний зелёный коммит: 4668eef — feat(routing): настройки маршрутизации — значения, дефолты, валидация [P0.2.1]
+- Текущий подшаг: P0.3.1 (pending)
+- Последний зелёный коммит: c099eef — feat(routing): settings.patch принимает маршрутные ключи и будит оркестратор [P0.2.2]
 - База проверена: go build / go vet / go test ./... / go test ./internal/depguard — зелёные на 22200aa (Windows/amd64, go1.27.4)
 
 ## Сделано (кратко, по подшагам)
@@ -9,6 +9,7 @@
 - [x] P0.1.1 инвентаризация ветки/встройки, таблица совместимости (ниже), PROGRESS.md создан (3368994)
 - [x] P0.2.1 internal/domain/routing: Path/Source/Settings, дефолты, SettingsFrom, ValidateKey, IsSettingsKey, NormaliseUserRoutes + табличные тесты
 - [x] P0.2.2 settings.patch: маршрутные ключи через routing.IsSettingsKey/ValidateKey (в settingKey и validPatch), wakeRouting (routing_wake.go, канал в Server); тест TestSettingsPatchRoutingKeys
+- [x] P0.2.3 routing.state: routing_state.go (handleRoutingState/routingSnapshot, форма P0), registry.json (+routing.state, +capability routing), IsFeatureUnavailable, handlerFor; реестр 55 методов; тесты routing_state_test.go (3)
 
 ## P0.1 — приёмка встройки Qwen (запись)
 
