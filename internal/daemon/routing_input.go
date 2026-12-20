@@ -1,6 +1,8 @@
 package daemon
 
 import (
+	"sort"
+
 	"github.com/Blazeeers/bypass-manager/internal/domain/config"
 	"github.com/Blazeeers/bypass-manager/internal/domain/routing"
 	"github.com/Blazeeers/bypass-manager/internal/storage"
@@ -37,19 +39,45 @@ func (s *Server) effectiveRouting(st *storage.State) EffectiveRouting {
 // TunEnabled=false до P1.4; списки аудита/приоритета пустые до P1.1.
 func (s *Server) buildRoutingInput(st *storage.State, eff EffectiveRouting) (*config.Input, error) {
 	settings := routing.SettingsFrom(st.Data)
+	layers := s.loadLayers()
+	// Пользовательские маршруты: xray_routes ∪ user-слой решений.
 	userRoutes := map[string]any{}
 	for domain, route := range settings.UserRoutes {
 		userRoutes[domain] = route
 	}
+	for domain, path := range layers.User {
+		if path == routing.PathDirect || path == routing.PathProxy {
+			userRoutes[domain] = string(path)
+		}
+	}
+	// Слои решений (P1.1.2): effective-записи вне user-правил —
+	// direct → DirectDomains, proxy → PriorityProxyDomains (порядок
+	// правил в BuildConfig: user → audit direct → priority proxy → …).
+	var direct, priority []string
+	for domain, path := range layers.Effective() {
+		if _, isUser := userRoutes[domain]; isUser {
+			continue
+		}
+		switch path {
+		case routing.PathDirect:
+			direct = append(direct, domain)
+		case routing.PathProxy:
+			priority = append(priority, domain)
+		}
+	}
+	sort.Strings(direct)
+	sort.Strings(priority)
 	return &config.Input{
-		RoutingMode:     settings.Mode,
-		StreamViaProxy:  eff.YouTubeViaVPN || eff.DiscordViaVPN,
-		DiscordViaProxy: eff.DiscordViaVPN,
-		DiscordVia:      settings.DiscordVia,
-		StreamFallback:  settings.StreamFallback,
-		UserRoutes:      userRoutes,
-		XrayStatsPort:   settings.XrayStatsPort,
-		DroutePort:      config.DefaultDroutePort,
-		TunEnabled:      false,
+		RoutingMode:          settings.Mode,
+		StreamViaProxy:       eff.YouTubeViaVPN || eff.DiscordViaVPN,
+		DiscordViaProxy:      eff.DiscordViaVPN,
+		DiscordVia:           settings.DiscordVia,
+		StreamFallback:       settings.StreamFallback,
+		UserRoutes:           userRoutes,
+		DirectDomains:        direct,
+		PriorityProxyDomains: priority,
+		XrayStatsPort:        settings.XrayStatsPort,
+		DroutePort:           config.DefaultDroutePort,
+		TunEnabled:           false,
 	}, nil
 }

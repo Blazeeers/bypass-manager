@@ -26,6 +26,7 @@
     "checks",
     "panic",
     "routing",
+    "routes",
     "health",
     "update",
     "transfer",
@@ -459,6 +460,107 @@
       "errors": [
         "BUSY",
         "OPERATION_CONFLICT"
+      ],
+      "masking": []
+    },
+    "routes.list": {
+      "service": "core",
+      "family": "routes",
+      "min_api": 1,
+      "capability": "routes",
+      "op_type": "read",
+      "channels": [
+        "commands"
+      ],
+      "params": {},
+      "errors": [],
+      "masking": []
+    },
+    "routes.audit": {
+      "service": "core",
+      "family": "routes",
+      "min_api": 1,
+      "capability": "routes",
+      "op_type": "long",
+      "channels": [
+        "commands"
+      ],
+      "resources": [
+        "routes"
+      ],
+      "params": {
+        "operation_id": {
+          "type": "string",
+          "required": true
+        },
+        "dry_run": {
+          "type": "boolean",
+          "required": false
+        },
+        "full": {
+          "type": "boolean",
+          "required": false
+        }
+      },
+      "errors": [
+        "BUSY",
+        "OPERATION_CONFLICT"
+      ],
+      "masking": []
+    },
+    "routes.rollback": {
+      "service": "core",
+      "family": "routes",
+      "min_api": 1,
+      "capability": "routes",
+      "op_type": "mutate",
+      "channels": [
+        "commands"
+      ],
+      "resources": [
+        "routes"
+      ],
+      "params": {
+        "operation_id": {
+          "type": "string",
+          "required": true
+        }
+      },
+      "errors": [
+        "STALE_REVISION",
+        "OPERATION_CONFLICT",
+        "BUSY",
+        "OUTCOME_UNKNOWN"
+      ],
+      "masking": []
+    },
+    "routes.apply": {
+      "service": "core",
+      "family": "routes",
+      "min_api": 1,
+      "capability": "routes",
+      "op_type": "mutate",
+      "channels": [
+        "commands"
+      ],
+      "resources": [
+        "connection"
+      ],
+      "params": {
+        "operation_id": {
+          "type": "string",
+          "required": true
+        },
+        "expected_config_rev": {
+          "type": "integer",
+          "required": true
+        }
+      },
+      "errors": [
+        "STALE_REVISION",
+        "OPERATION_CONFLICT",
+        "BUSY",
+        "OUTCOME_UNKNOWN"
       ],
       "masking": []
     },

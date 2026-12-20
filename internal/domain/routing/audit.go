@@ -1,5 +1,22 @@
 package routing
 
+// DefaultAuditDomains — рабочий список аудита. YouTube/Discord —
+// намеренно нет (их закрывает stream-fallback, не аудит).
+func DefaultAuditDomains() []string {
+	base := []string{"api.deepseek.com", "api.telegram.org", "instagram.com",
+		"huggingface.co", "github.com", "yandex.ru"}
+	out := append(base, ServiceDomains("telegram")...)
+	seen := map[string]bool{}
+	dedup := out[:0]
+	for _, domain := range out {
+		if !seen[domain] {
+			seen[domain] = true
+			dedup = append(dedup, domain)
+		}
+	}
+	return dedup
+}
+
 // Verdict — результат аудита домена: измерения прямого и прокси-пути.
 type Verdict struct {
 	Domain        string

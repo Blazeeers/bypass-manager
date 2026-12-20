@@ -166,9 +166,11 @@ type Server struct {
 	// healthProber — порт проб (P0.5.3): подключается cmd; nil — пробы
 	// не запускаются. dpi/tgws — контроллеры механизмов для сервисных
 	// пунктов здоровья (адаптеры P1.2/P1.5; nil — «адаптер не подключён»).
-	healthProber  HealthProber
-	dpi           DPIController
-	tgws          TgwsController
+	healthProber HealthProber
+	dpi          DPIController
+	tgws         TgwsController
+	// domainProbe — порт пробы доменов для аудита (P1.1.2); nil — по умолчанию.
+	domainProbe   DomainProber
 	healthMu      sync.Mutex
 	healthRunning bool
 }
@@ -346,7 +348,7 @@ func NewServer(dataDir string) (*Server, error) {
 		// история очереди. Префикс instance_id в job_id: нумерация после
 		// перезапуска не переиспользует идентификаторы прошлого
 		// экземпляра (Q4-D04).
-		jobsQueue: jobs.NewLimited(context.Background(), 32, map[string]int{"checks": 8, "health": 1}, 1, 128, instanceID),
+		jobsQueue: jobs.NewLimited(context.Background(), 32, map[string]int{"checks": 8, "health": 1, "routes": 1}, 1, 128, instanceID),
 
 		instanceID: instanceID,
 		profileID:  "default",
@@ -477,6 +479,14 @@ func (s *Server) handlerFor(name string) func(params map[string]any) (map[string
 		return s.handleConnectionRestart
 	case "routing.state":
 		return s.handleRoutingState
+	case "routes.list":
+		return s.handleRoutesList
+	case "routes.audit":
+		return s.handleRoutesAudit
+	case "routes.rollback":
+		return s.handleRoutesRollback
+	case "routes.apply":
+		return s.handleRoutesApply
 	case "health.get":
 		return s.handleHealthGet
 	case "health.run":

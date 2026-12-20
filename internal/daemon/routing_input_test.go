@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/Blazeeers/bypass-manager/internal/domain/config"
+	"github.com/Blazeeers/bypass-manager/internal/domain/routing"
 )
 
 // TestBuildRoutingInputTable — таблица «настройки → поля Input» (P0.3.1).
@@ -121,6 +122,63 @@ func TestBuildRoutingInputTable(t *testing.T) {
 	}
 }
 
+// TestBuildRoutingInputLayers — слои решений (P1.1.2): effective-записи
+// вне user-правил раскладываются в DirectDomains/PriorityProxyDomains и
+// попадают в правила BuildConfig; user-маршрут сильнее слоя.
+func TestBuildRoutingInputLayers(t *testing.T) {
+	s, err := NewServer(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.saveLayers(routing.Layers{
+		User:       map[string]routing.Path{"user.example": routing.PathDirect},
+		Audit:      []routing.Override{{Domain: "direct.example", Path: routing.PathDirect, Source: routing.SourceAudit}},
+		Escalation: []routing.Override{{Domain: "prio.example", Path: routing.PathProxy, Source: routing.SourceEscalation}},
+	})
+	st, err := s.store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	in, err := s.buildRoutingInput(st, defaultEffective(st))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(in.DirectDomains, []string{"direct.example"}) {
+		t.Errorf("DirectDomains = %v", in.DirectDomains)
+	}
+	if !reflect.DeepEqual(in.PriorityProxyDomains, []string{"prio.example"}) {
+		t.Errorf("PriorityProxyDomains = %v", in.PriorityProxyDomains)
+	}
+	// BuildConfig: direct-правило аудита присутствует.
+	in.Port = 10810
+	in.Server = config.Server{Name: "test", Host: "example.invalid", Port: 443,
+		Outbound: map[string]any{"protocol": "vless", "settings": map[string]any{"vnext": []any{}}}}
+	built, err := config.BuildConfig(*in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	routingSection, _ := built.Config["routing"].(map[string]any)
+	rules, _ := routingSection["rules"].([]map[string]any)
+	for _, obj := range rules {
+		if obj["outboundTag"] != "direct" {
+			continue
+		}
+		domains, ok := obj["domain"].([]string)
+		if !ok {
+			continue
+		}
+		for _, d := range domains {
+			if d == "domain:direct.example" {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Errorf("правило domain:direct.example → direct не найдено: %v", rules)
+	}
+}
+
 // TestBuildRoutingInputGolden — buildRoutingInput + BuildConfig совпадает
 // с голденами domain/config: basic (fallback выключен), all (режим all),
 // fallback (дефолты). Port/Server заполняет cmd — в тесте подставляем
@@ -191,4 +249,3 @@ func TestBuildRoutingInputGolden(t *testing.T) {
 		})
 	}
 }
-

@@ -204,11 +204,7 @@ func (s *Server) routingReconfigure(st *storage.State, d krouting.Decision, b *r
 	}
 	id := fmt.Sprintf("routing-%d-%d-%d", st.Revision, connGeneration(st), now)
 	rev := json.Number(strconv.Itoa(st.Revision))
-	fn := s.routingRestartFn
-	if fn == nil {
-		fn = s.handleConnectionRestart
-	}
-	if _, perr := fn(map[string]any{"operation_id": id, "expected_config_rev": rev}); perr != nil {
+	if _, perr := s.restartSession(map[string]any{"operation_id": id, "expected_config_rev": rev}); perr != nil {
 		b.LastReason = "restart_failed"
 		b.NextAllowedMS = now + routingRestartBackoffMS
 		return false
