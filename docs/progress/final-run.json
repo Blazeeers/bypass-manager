@@ -54,8 +54,8 @@
     {
       "id": "M07",
       "status": "PARTIAL",
-      "evidence": "Адаптеры движков/digest/реестр зелёные на 2d2ea71 (component-тесты, d067c16 — живые раннеры CI)",
-      "remaining": "Живой движок на выделенной ВМ (M16)"
+      "evidence": "Адаптеры движков/digest/реестр зелёные на 2d2ea71; TestExternalComponents с живыми Xray 26.11.9 и sing-box 1.14.9 (legacy+managed) — 4/4 PASS, после остановки слушатель и TUN сеанса отсутствуют; d067c16 — живые раннеры CI",
+      "remaining": "Живой движок на выделенной ВМ (M16): UAC, Wintun live, обрывы процесса на стенде"
     },
     {
       "id": "M08",
@@ -72,14 +72,14 @@
     {
       "id": "M10",
       "status": "PARTIAL",
-      "evidence": "Импортёр/подписки/ссылки зелёные на 2d2ea71 (bypass-import, kernel/subscriptions, domain/links)",
+      "evidence": "Импортёр/подписки/ссылки зелёные на 2d2ea71; стенд testenv: подписка сохранена (5 ссылок vless/trojan/vmess/socks), сценарии sub-fail (503) и sub-garbage (мусор) — PASS, каталог не уничтожается",
       "remaining": "Реальная HTTPS-подписка, перенос Tray/Omarchy на обезличенных образцах"
     },
     {
       "id": "M11",
       "status": "PARTIAL",
-      "evidence": "Компиляция политик SOCKS для двух движков зелёная на 2d2ea71 (policy_test)",
-      "remaining": "Изолированная сеть (стенд), Kill Switch"
+      "evidence": "Компиляция политик SOCKS для двух движков зелёная на 2d2ea71 (policy_test); стенд testenv: сетевые состояния (latency/loss/throttle/blackhole/site-blocked) — 5/5 PASS, детект соответствует ожиданиям",
+      "remaining": "Изолированная сеть ВМ (фактический маршрут, утечки), Kill Switch"
     },
     {
       "id": "M12",

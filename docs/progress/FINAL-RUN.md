@@ -45,6 +45,23 @@ PARTIAL: M01–M08, M10–M15, M17–M18 (что именно осталось �
 BLOCKED: M09, M16 (выделенные ВМ); PASS: M00. Живые движки/ВМ/стенды в этой сессии недоступны —
 зафиксировано как внешняя зависимость, сценарии подготовлены (tools/lab, workflows CI).
 
+### Живые движки и стенд testenv (дополнительный прогон в этой сессии)
+
+- `TestExternalComponents` (теги `integration components`, `BM_COMPONENTS=bin`): Xray 26.11.9
+  и sing-box 1.14.9, legacy и managed режимы — 4/4 PASS: HTTP payload проверен через реальный
+  движок, после остановки слушатель и принадлежащий сеансу TUN отсутствуют. `BM_LIVE_TUN`
+  не включался (Windows TUN — только выделенный стенд; покрытие — workflow wintun-live.yml,
+  success для `f0b3a0a`/`75fb8c0`).
+- Стенд testenv уровня 2 (`bypass-manager-testenv`, вне Git): 9/9 сценариев PASS —
+  clean, latency, loss, throttle, blackhole, site-blocked, sub-fail, sub-garbage, proxy-on.
+  Доменная логика (HealthProbeRunner, SubscriptionCache, разбор ссылок vless/trojan/vmess/socks)
+  против живого стека: пара реальных Xray, мок-сайт/мок-подписка, TCP-кондиционер;
+  пользовательский прокси в proxy-on забэкаплен и восстановлен раннером; стек остановлен после прогона.
+- Замечание среды: исходники Python-ядра `src/bypass_manager` отсутствуют в рабочем дереве
+  (untracked-область владельца, не тронута); harness запущен с `PYTHONPATH=build/lib`
+  (полная копия исходников из артефакта сборки). `TestTwoTargetProbeTransportLive` — тег
+  `system && linux`, на Windows не выполняется; покрытие — Linux CI.
+
 ### R01 · точка простоя в этом прогоне
 
 Демон `bypass-manager serve` с одноразовым профилем, 60 с (4 сэмпла × 15 с), Windows/amd64,
