@@ -1,7 +1,7 @@
 # PROGRESS — QWEN-BYPASS-PLAN
 
 - Текущий подшаг: P0.6.2 (pending)
-- Последний зелёный коммит: 70484f6 — feat(routing): чистый планировщик stream-fallback [P0.6.1]
+- Последний зелёный коммит: eb84c28 — feat(routing): чистый планировщик stream-fallback [P0.6.1]
 - База проверена: go build / go vet / go test ./... / go test ./internal/depguard — зелёные на 22200aa (Windows/amd64, go1.27.4)
 
 ## Сделано (кратко, по подшагам)
