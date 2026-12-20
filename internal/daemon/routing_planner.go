@@ -35,6 +35,10 @@ type routingPlanBudget struct {
 	LastChangeMS    int64  `json:"last_change_ms"`
 	LastAction      string `json:"last_action"`
 	LastReason      string `json:"last_reason"`
+	// Сеть и эскалация (P1.2.2/P1.3).
+	PrevNetworkKey     string   `json:"prev_network_key"`
+	EscalationAttempts int      `json:"escalation_attempts"`
+	EscalationFailed   []string `json:"escalation_failed"`
 }
 
 // routingAdvisorState — последнее решение планировщика (поток: такт
@@ -110,6 +114,10 @@ func (s *Server) buildKernelInput(st *storage.State) krouting.Input {
 			LastUserDiscord:    b.LastUserDiscord,
 			NextAllowedMS:      b.NextAllowedMS,
 			LastChangeMS:       b.LastChangeMS,
+			PrevNetworkKey:     b.PrevNetworkKey,
+			EscalationAttempts: b.EscalationAttempts,
+			EscalationFailed:   b.EscalationFailed,
+			NetworkKey:         s.currentNetworkKey(),
 		},
 	}
 }

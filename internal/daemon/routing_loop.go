@@ -53,6 +53,7 @@ func (s *Server) routingTick() {
 		return
 	}
 	s.maybeHealthCycle(st)
+	s.networkTick()
 	s.routingTickPlanner(st)
 	s.routingTickProxy(st)
 }

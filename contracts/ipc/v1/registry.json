@@ -27,6 +27,7 @@
     "panic",
     "routing",
     "routes",
+    "networks",
     "health",
     "update",
     "transfer",
@@ -532,6 +533,19 @@
         "BUSY",
         "OUTCOME_UNKNOWN"
       ],
+      "masking": []
+    },
+    "networks.list": {
+      "service": "core",
+      "family": "networks",
+      "min_api": 1,
+      "capability": "networks",
+      "op_type": "read",
+      "channels": [
+        "commands"
+      ],
+      "params": {},
+      "errors": [],
       "masking": []
     },
     "routes.apply": {

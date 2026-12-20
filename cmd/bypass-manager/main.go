@@ -100,7 +100,7 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 	// Порты эффектов ядра (P0.4.4/P1.2.1): системный прокси — из
 	// платформенного адаптера; DPI-обход — адаптер zapret2 (жизненный
 	// цикл — modules.runtime.*); остальные порты — P1.x.
-	adapters := daemon.Adapters{SystemProxy: systemProxyPort(), DPI: newZapretWire(*dataDir)}
+	adapters := daemon.Adapters{SystemProxy: systemProxyPort(), DPI: newZapretWire(*dataDir), Network: netInfoPort()}
 	if err := daemon.RunWithAdapters(*dataDir, log, platformProbe(), exec, executorReaper(*dataDir, exec.liveChild), elevated, release, adapters); err != nil {
 		fmt.Fprintln(stderr, "bypass-manager serve:", err)
 		return 1

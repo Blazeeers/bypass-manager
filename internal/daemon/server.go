@@ -170,9 +170,11 @@ type Server struct {
 	dpi          DPIController
 	tgws         TgwsController
 	// domainProbe — порт пробы доменов для аудита (P1.1.2); nil — по умолчанию.
-	domainProbe   DomainProber
-	healthMu      sync.Mutex
-	healthRunning bool
+	domainProbe DomainProber
+	// networkDetector — порт определения сети (P1.2.2); nil — сеть неизвестна.
+	networkDetector NetworkDetector
+	healthMu        sync.Mutex
+	healthRunning   bool
 }
 
 // SetLogger устанавливает журнал событий (B04.1: зависимости передаются
@@ -487,6 +489,8 @@ func (s *Server) handlerFor(name string) func(params map[string]any) (map[string
 		return s.handleRoutesRollback
 	case "routes.apply":
 		return s.handleRoutesApply
+	case "networks.list":
+		return s.handleNetworksList
 	case "health.get":
 		return s.handleHealthGet
 	case "health.run":
@@ -1477,6 +1481,9 @@ func runService(dataDir string, log *observability.Logger, updaterOnly bool, pro
 	}
 	if adapters.DPI != nil {
 		server.SetDPIController(adapters.DPI)
+	}
+	if adapters.Network != nil {
+		server.SetNetworkDetector(adapters.Network)
 	}
 	if adapters.Tgws != nil {
 		server.SetTgwsController(adapters.Tgws)

@@ -11,6 +11,7 @@ type Adapters struct {
 	DPI          DPIController
 	Tgws         TgwsController
 	DRoute       DRouteController
+	Network      NetworkDetector
 }
 
 // ---- порты механизмов (§3.5; реализации — P0.5/P1.2/P1.5) ----
@@ -82,4 +83,10 @@ type DRouteController interface {
 	Status(ctx context.Context) DRouteState
 	Install(ctx context.Context) error
 	Uninstall(ctx context.Context) error
+}
+
+// NetworkDetector — текущая сеть (SSID, шлюз, MAC шлюза); nil — сеть
+// неизвестна (P1.2.2; реализации — cmd/платформа).
+type NetworkDetector interface {
+	Current(ctx context.Context) (ssid, gateway, mac string)
 }

@@ -1,7 +1,7 @@
 # PROGRESS — QWEN-BYPASS-PLAN
 
-- Текущий подшаг: P1.2.2 (pending)
-- Последний зелёный коммит: см. следующий chore (P1.2.1)
+- Текущий подшаг: P1.2.3 (pending)
+- Последний зелёный коммит: см. следующий chore (P1.2.2)
 - База проверена: go build / go vet / go test ./... / go test ./internal/depguard — зелёные на 22200aa (Windows/amd64, go1.27.4)
 
 **P0 завершён; следующий — P1.1.** Ядро: хранит намерения (settings.patch), само строит конфиг Xray и пересобирает его, само ставит/снимает системный прокси, само меряет сервисы и само переводит YouTube/Discord на VPN при падении zapret (stream-fallback) с grace 45 с и откатом.
@@ -27,6 +27,7 @@
 - [x] P1.1.1 internal/domain/routing: overrides.go (Override/Layers/Effective user>escalation/zapret_off>audit, EnableServiceProxy идемпотентно, RemoveBySource), audit.go (Verdict/DecideRoute/AuditApply: user не затирается, mode=all без direct, unknown/broken сохраняют запись, full-аудит удаляет выпавшие), snapshot.go (PushSnapshot max 3, RollbackLast), services.go (ServiceDomains youtube/discord из config, telegram — локальный список); тесты: overrides_test/audit_test/snapshot_test
 - [x] P1.1.2 probe/domain.go (CheckDomain: TLS local-issuer→tls_local, handshake→tls:<err>, свой Transport, env-игнор); DefaultAuditDomains (13 доменов, youtube/discord намеренно нет); daemon/routes.go (routes.list/audit/rollback/apply: job-класс "routes" лимит 1, dry_run, снимки, reconfigure через restartSession; DomainProber-порт для тестов); registry 61 метод (52 core + 9 updater), capability "routes"; buildRoutingInput: layers.User∪xray_routes → UserRoutes, effective direct/proxy → DirectDomains/PriorityProxyDomains; тесты routes_test.go (8) + TestBuildRoutingInputLayers + probe domain_test (2)
 - [x] P1.2.1 тумблер zapret: ключ zapret_user_off (bool, дефолт false) в domain/routing; kernel: ZapretUserOff && Services.Zapret → ActServiceStop{zapret} первым действием; daemon: applyRoutingDecision обрабатывает service start/stop/restart через DPI-порт (routingServiceAction); routing.state: zapret.desired = !zapret_user_off; cmd zapret_wire.go: DPIController-адаптер поверх zapret2 (Status из Detect+Readiness; lifecycle/стратегии — явный отказ, modules.runtime.*), проводка в main.go (Adapters.DPI); тесты: kernel-строка, TestPlannerZapretUserOff, zapret_wire_test (2)
+- [x] P1.2.2 domain/routing/network.go (NetworkKey: MAC→шлюз→SSID, префикс "net-" + хэш; Remembered); daemon/network.go (порт NetworkDetector, networks.list — реестр 62 метода, capability "networks", хранилище Data["networks"]/Data["network_key"], networkTick в routingTick: смена сети → PrevNetworkKey + сброс эскалации/гистерезиса + networks.changed); cmd netinfo_{windows,linux,other}.go (SSID netsh/nmcli, шлюз route print/ip route); тесты: network_test (2) + domain network_test
 
 ## P0.1 — приёмка встройки Qwen (запись)
 
@@ -72,6 +73,7 @@
 - P1.1.1: сигнатура `AuditApply` дополнена параметром `full bool` (правило «full=true удаляет выпавшие домены» требует знать полноту; в §3.5 параметра нет); `ServiceDomains` возвращает простые домены (без префиксов «domain:»/«geosite:»); telegram-список продублирован локально (в config есть только неэкспортируемый `serviceDomains`).
 - P1.1.2: `xray_routes` временно сливается в user-слой для `AuditApply` (в хранилище сохраняется исходный user-слой); шов `restartSession` (через `routingRestartFn`) используется планировщиком и routes.audit/rollback/apply; `DomainProber`-порт (`SetDomainProber`, по умолчанию `probe.CheckDomain`) — шов тестов аудита; `CheckDomain` при недоступном прокси не отличается от отказа соединения (detail — текст ошибки).
 - P1.2.1: у встройки zapret2 нет Start/Stop (жизненный цикл — модульный рантайм), поэтому `zapretWire` реализует только Status; ActServiceStop через DPI-порт вернёт отказ (ok=false в automation.action) — полноценное управление жизненным циклом zapret и стратегии — P1.2.3; `zapret.desired` в routing.state не учитывает TUN (всегда false до P1.4).
+- P1.2.2: MAC шлюза не определяется (подбор адаптера по маршруту без живой проверки ненадёжен) — ключ сети строится по шлюзу (приоритет MAC→шлюз→SSID это допускает); парсинг netsh/route/nmcli живьём не проверен (нет разрешения); `rememberNetwork` готов, вызывается из P1.2.3 (применение стратегии); после сброса гистерезиса при смене сети планировщик может начать отсчёт заново (расхождение не зависит от сети).
 
 ## Открытые вопросы к пользователю
 
