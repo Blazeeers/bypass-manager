@@ -61,7 +61,11 @@ func startExternal(ctx context.Context, dir, registry, alias string, gen int64, 
 	port := ln.Addr().(*net.TCPAddr).Port
 	addr := ln.Addr().String()
 	ln.Close()
-	child, err := component.Start(binDir, node.Engine, node.Config(port))
+	cfg, err := node.Compile(port)
+	if err != nil {
+		return nil, err
+	}
+	child, err := component.Start(binDir, node.Engine, cfg)
 	if err != nil {
 		return nil, err
 	}

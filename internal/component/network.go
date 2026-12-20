@@ -24,6 +24,7 @@ import (
 // потоковая проба данных (GET с чтением ожидаемых данных): детерминированный
 // спрос для критерия данных (INC-0001-B).
 type Node struct {
+	Policy    *Policy         `json:"policy,omitempty"`
 	Engine    string          `json:"engine"`
 	Outbound  json.RawMessage `json:"outbound"`
 	Probe     string          `json:"probe"`
@@ -102,6 +103,11 @@ func Load(dir, alias string) (Node, error) {
 	var out map[string]any
 	if json.Unmarshal(n.Outbound, &out) != nil || len(out) == 0 {
 		return Node{}, errors.New("нужен объект outbound")
+	}
+	if n.Policy != nil {
+		if _, err := n.Compile(1080); err != nil {
+			return Node{}, err
+		}
 	}
 	return n, nil
 }
