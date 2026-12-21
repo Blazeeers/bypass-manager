@@ -487,7 +487,7 @@ func TestU4StrictBlockNoPacketsAndNoAllowOnce(t *testing.T) {
 // U5: тысячи разных целей при лимите привязок не текут: после закрытия
 // control и TTL активных UDP-сокетов ноль.
 func TestU5ManyDestinationsBoundedAndReleased(t *testing.T) {
-	relay := testUDPRelay(t)
+	relay := newFwdRelay(t).addr
 	srv, _ := NewServer(ServerOptions{
 		ListenAddr: "127.0.0.1:0", Username: "svc", Password: "secret", UDPIdleSeconds: 2,
 		Upstreams: map[string]UpstreamConfig{"direct": {Tag: "direct", Addr: relay, Username: "u", Password: "p"}},

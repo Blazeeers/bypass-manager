@@ -121,3 +121,21 @@ NOT_RUN. `policy_fallback.go` по-прежнему использует LastApp
 ## Нагрузка D и итоговая проверка
 
 (заполняется после прогонов)
+
+Итоговые прогоны (после всех правок):
+- `go test -count=1 -timeout 300s ./...` → FAIL только `internal/supervisor
+  TestSupervisor_RealWorkerGracefulStopNoProcessAfter` (тот же исходный flake; изолированно
+  пакет `ok` 3.1 с). Все остальные пакеты, включая `internal/component/flowproxy` (99–105 с),
+  `internal/daemon`, `cmd/bypass-manager`, — ok.
+- `go vet -tags 'integration components' ./...` → 0.
+- `go test -tags integration -count=1 -timeout 180s ./tests/integration` → 0.
+- `go test -tags lab -count=1 -timeout 180s ./tools/lab/...` → 0.
+- `go run ./cmd/devcheck arch` → pass (229 рёбер, 0 нарушений); `parity` → pass.
+- `GOOS=windows GOARCH=amd64 go build ./...` → 0; `GOOS=linux GOARCH=amd64 go build ./...` → 0.
+- `go test -race ...` → BLOCKED локально: `go: -race requires cgo; enable cgo by setting CGO_ENABLED=1`
+  (gcc отсутствует); проверяется job'ом Go CI (ubuntu, race).
+- Нагрузочный сценарий D (bench с настоящим PlanFlow, двумя приёмниками, задержкой,
+  метриками CPU/RSS/goroutines/p95/p99) — NOT_RUN: в этой сессии не реализован; A/B/C в
+  `tools/lab/bench` не изменялись.
+- `gofmt` измененных файлов чист; `os.Stat`/секреты не затронуты; привилегированных
+  операций и изменений маршрутов основной машины не было.
