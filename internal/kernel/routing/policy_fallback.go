@@ -90,29 +90,30 @@ func evaluateStreamChain(in Input, g servicecatalog.Group, modeAll, zapretOK boo
 	if len(g.OrderedPaths) == 0 {
 		return string(PathNone), "empty_chain"
 	}
-	primary := g.OrderedPaths[0]
-	fallback := g.Fallback
-	if fallback == "" && len(g.OrderedPaths) > 1 {
-		fallback = g.OrderedPaths[len(g.OrderedPaths)-1]
+	firstReason := "ok"
+	for i, p := range g.OrderedPaths {
+		// Резервные пути разрешены только при включённом stream-fallback;
+		// первичный путь проверяется всегда.
+		if i > 0 && !in.Settings.StreamFallback {
+			break
+		}
+		ok, reason := pathAvailable(in, g, p, zapretOK, modeAll)
+		if i == 0 {
+			firstReason = reason
+		}
+		if ok {
+			if i == 0 {
+				return p, "ok"
+			}
+			return p, firstReason
+		}
+		// Неподдерживаемый путь не превращается в direct: идём дальше по
+		// разрешённой цепочке (включая третий и последующие пути).
 	}
-	switch primary {
-	case string(PathZapret):
-		bad := in.Settings.StreamFallback && !in.Trial.Active && evidenceBad(in.Health, g.ID)
-		if in.Settings.StreamFallback && (!zapretOK || bad) {
-			return fallback, streamReason(false, false, zapretOK, bad)
-		}
-		if zapretOK {
-			return string(PathZapret), "ok"
-		}
-		return string(PathNone), streamReason(false, false, false, bad)
-	case string(PathTgws):
-		if in.Services.Tgws && !in.Settings.TgwsManualOff {
-			return string(PathTgws), "ok"
-		}
-		return fallback, "tgws_down"
-	default:
-		return primary, "ok"
+	if firstReason == "" {
+		firstReason = "unavailable"
 	}
+	return string(PathNone), firstReason
 }
 
 // evaluateMessengerChain — цепочка мессенджера из каталога.
@@ -120,24 +121,56 @@ func evaluateMessengerChain(in Input, g servicecatalog.Group, modeAll bool) (str
 	if len(g.OrderedPaths) == 0 {
 		return string(PathNone), "empty_chain"
 	}
-	primary := g.OrderedPaths[0]
-	fallback := g.Fallback
-	if fallback == "" && len(g.OrderedPaths) > 1 {
-		fallback = g.OrderedPaths[len(g.OrderedPaths)-1]
+	firstReason := "ok"
+	for i, p := range g.OrderedPaths {
+		if i > 0 {
+			// Записанный резервный путь применяется как резерв (прежняя
+			// семантика fallback); при отказе открытия его проверит слой
+			// фактического выхода.
+			return p, firstReason
+		}
+		ok, reason := pathAvailable(in, g, p, in.Services.Zapret && !in.Settings.ZapretUserOff, modeAll)
+		firstReason = reason
+		if ok {
+			return p, "ok"
+		}
 	}
-	switch primary {
+	if firstReason == "" {
+		firstReason = "unavailable"
+	}
+	return string(PathNone), firstReason
+}
+
+// pathAvailable проверяет доступность пути: механизм, возможности
+// протокола и свежие измерения. Возвращает false и причину, если путь
+// сейчас недоступен.
+func pathAvailable(in Input, g servicecatalog.Group, p string, zapretOK bool, modeAll bool) (bool, string) {
+	switch p {
+	case string(PathZapret):
+		if !zapretOK {
+			return false, "zapret_off"
+		}
+		if in.Settings.StreamFallback && !in.Trial.Active && evidenceBad(in.Health, g.ID) {
+			return false, "evidence_bad"
+		}
+		return true, "ok"
 	case string(PathTgws):
 		if in.Services.Tgws && !in.Settings.TgwsManualOff {
-			return string(PathTgws), "ok"
+			return true, "ok"
 		}
-		return fallback, "tgws_down"
+		return false, "tgws_down"
 	case "vpn", "proxy", "xray":
-		if in.Services.VPN || modeAll {
-			return primary, "ok"
+		// Потоковая группа уже выбрала VPN-путь из своего каталога; для
+		// мессенджера сохраняется прежняя проверка доступности xray.
+		if g.Class == "messenger" && !(in.Services.VPN || modeAll) {
+			return false, "xray_off"
 		}
-		return string(PathNone), "xray_off"
+		return true, "ok"
+	case string(PathDirect):
+		return true, "ok"
 	default:
-		return primary, "ok"
+		// Неизвестный механизм не подменяется direct.
+		return false, "unsupported_path"
 	}
 }
 

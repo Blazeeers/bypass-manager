@@ -1,231 +1,216 @@
 {
- "log": {
-  "loglevel": "warning",
-  "access": "none"
- },
- "stats": {},
- "policy": {
-  "levels": {
-   "0": {
-    "statsUserUplink": true,
-    "statsUserDownlink": true
-   }
+  "api": {
+    "services": [
+      "StatsService"
+    ],
+    "tag": "api"
   },
-  "system": {
-   "statsInboundUplink": true,
-   "statsInboundDownlink": true
-  }
- },
- "api": {
-  "tag": "api",
-  "services": [
-   "StatsService"
-  ]
- },
- "dns": {
-  "servers": [
-   {
-    "address": "77.88.8.8",
-    "domains": [
-     "geosite:category-ru",
-     "geosite:private",
-     "domain:demo.invalid",
-     "domain:example.invalid"
+  "dns": {
+    "queryStrategy": "UseIPv4",
+    "servers": [
+      {
+        "address": "77.88.8.8",
+        "domains": [
+          "geosite:category-ru",
+          "geosite:private",
+          "domain:demo.invalid",
+          "domain:example.invalid"
+        ]
+      },
+      {
+        "address": "https://1.1.1.1/dns-query"
+      },
+      {
+        "address": "https://dns.google/dns-query"
+      }
     ]
-   },
-   {
-    "address": "https://1.1.1.1/dns-query"
-   },
-   {
-    "address": "https://dns.google/dns-query"
-   }
+  },
+  "inbounds": [
+    {
+      "listen": "127.0.0.1",
+      "port": 10085,
+      "protocol": "dokodemo-door",
+      "settings": {
+        "address": "127.0.0.1"
+      },
+      "tag": "api"
+    },
+    {
+      "listen": "127.0.0.1",
+      "port": 10810,
+      "protocol": "mixed",
+      "settings": {
+        "auth": "noauth",
+        "udp": true
+      },
+      "sniffing": {
+        "destOverride": [
+          "http",
+          "tls"
+        ],
+        "enabled": true
+      },
+      "tag": "in"
+    },
+    {
+      "listen": "127.0.0.1",
+      "port": 10819,
+      "protocol": "socks",
+      "settings": {
+        "auth": "noauth",
+        "udp": true
+      },
+      "tag": "droute"
+    }
   ],
-  "queryStrategy": "UseIPv4"
- },
- "inbounds": [
-  {
-   "tag": "api",
-   "listen": "127.0.0.1",
-   "port": 10085,
-   "protocol": "dokodemo-door",
-   "settings": {
-    "address": "127.0.0.1"
-   }
+  "log": {
+    "access": "none",
+    "loglevel": "warning"
   },
-  {
-   "tag": "in",
-   "listen": "127.0.0.1",
-   "port": 10810,
-   "protocol": "mixed",
-   "settings": {
-    "udp": true,
-    "auth": "noauth"
-   },
-   "sniffing": {
-    "enabled": true,
-    "destOverride": [
-     "http",
-     "tls"
-    ]
-   }
+  "outbounds": [
+    {
+      "protocol": "freedom",
+      "tag": "direct"
+    },
+    {
+      "protocol": "vless",
+      "settings": {
+        "vnext": []
+      }
+    },
+    {
+      "protocol": "blackhole",
+      "tag": "block"
+    }
+  ],
+  "policy": {
+    "levels": {
+      "0": {
+        "statsUserDownlink": true,
+        "statsUserUplink": true
+      }
+    },
+    "system": {
+      "statsInboundDownlink": true,
+      "statsInboundUplink": true
+    }
   },
-  {
-   "tag": "droute",
-   "listen": "127.0.0.1",
-   "port": 10819,
-   "protocol": "socks",
-   "settings": {
-    "auth": "noauth",
-    "udp": true
-   }
-  }
- ],
- "outbounds": [
-  {
-   "tag": "direct",
-   "protocol": "freedom"
+  "routing": {
+    "domainStrategy": "IPIfNonMatch",
+    "rules": [
+      {
+        "inboundTag": [
+          "api"
+        ],
+        "outboundTag": "api",
+        "type": "field"
+      },
+      {
+        "inboundTag": [
+          "droute"
+        ],
+        "outboundTag": "proxy",
+        "type": "field"
+      },
+      {
+        "domain": [
+          "domain:speed.cloudflare.com"
+        ],
+        "outboundTag": "proxy",
+        "type": "field"
+      },
+      {
+        "domain": [
+          "domain:api.telegram.org"
+        ],
+        "outboundTag": "proxy",
+        "type": "field"
+      },
+      {
+        "domain": [
+          "domain:demo.invalid"
+        ],
+        "outboundTag": "direct",
+        "type": "field"
+      },
+      {
+        "ip": [
+          "geoip:telegram"
+        ],
+        "outboundTag": "proxy",
+        "type": "field"
+      },
+      {
+        "domain": [
+          "geosite:category-ru",
+          "geosite:private"
+        ],
+        "outboundTag": "direct",
+        "type": "field"
+      },
+      {
+        "ip": [
+          "geoip:ru",
+          "geoip:private"
+        ],
+        "outboundTag": "direct",
+        "type": "field"
+      },
+      {
+        "domain": [
+          "domain:instagram.com",
+          "domain:cdninstagram.com",
+          "domain:facebook.com",
+          "domain:fb.com",
+          "domain:fbcdn.net",
+          "domain:x.com",
+          "domain:twitter.com",
+          "domain:t.co",
+          "domain:twimg.com",
+          "domain:tiktok.com",
+          "domain:tiktokcdn.com",
+          "domain:reddit.com",
+          "domain:redd.it",
+          "domain:linkedin.com",
+          "domain:licdn.com",
+          "domain:threads.net",
+          "domain:medium.com",
+          "domain:signal.org",
+          "geosite:telegram",
+          "domain:telegram.org",
+          "domain:telegram.me",
+          "domain:telegram.dog",
+          "domain:telegram.space",
+          "domain:t.me",
+          "domain:tdesktop.com",
+          "domain:telesco.pe",
+          "domain:api.telegram.org",
+          "domain:bot.telegram.org",
+          "domain:web.telegram.org",
+          "domain:webk.telegram.org",
+          "domain:webz.telegram.org",
+          "domain:bbc.com",
+          "domain:cnn.com",
+          "domain:dw.com",
+          "domain:openai.com",
+          "domain:chatgpt.com",
+          "domain:anthropic.com",
+          "domain:claude.ai"
+        ],
+        "outboundTag": "proxy",
+        "type": "field"
+      },
+      {
+        "ip": [
+          "1.1.1.1",
+          "1.0.0.1",
+          "8.8.8.8",
+          "8.8.4.4"
+        ],
+        "outboundTag": "proxy",
+        "type": "field"
+      }
+    ]
   },
-  {
-   "protocol": "vless",
-   "settings": {
-    "vnext": []
-   }
-  },
-  {
-   "tag": "block",
-   "protocol": "blackhole"
-  }
- ],
- "routing": {
-  "domainStrategy": "IPIfNonMatch",
-  "rules": [
-   {
-    "type": "field",
-    "inboundTag": [
-     "api"
-    ],
-    "outboundTag": "api"
-   },
-   {
-    "type": "field",
-    "inboundTag": [
-     "droute"
-    ],
-    "outboundTag": "proxy"
-   },
-   {
-    "type": "field",
-    "outboundTag": "proxy",
-    "domain": [
-     "domain:speed.cloudflare.com"
-    ]
-   },
-   {
-    "type": "field",
-    "outboundTag": "proxy",
-    "domain": [
-     "domain:api.telegram.org"
-    ]
-   },
-   {
-    "type": "field",
-    "outboundTag": "direct",
-    "domain": [
-     "domain:demo.invalid"
-    ]
-   },
-   {
-    "type": "field",
-    "outboundTag": "proxy",
-    "ip": [
-     "geoip:telegram"
-    ]
-   },
-   {
-    "type": "field",
-    "outboundTag": "direct",
-    "domain": [
-     "geosite:category-ru",
-     "geosite:private"
-    ]
-   },
-   {
-    "type": "field",
-    "outboundTag": "direct",
-    "ip": [
-     "geoip:ru",
-     "geoip:private"
-    ]
-   },
-   {
-    "type": "field",
-    "outboundTag": "proxy",
-    "domain": [
-     "domain:instagram.com",
-     "domain:cdninstagram.com",
-     "domain:facebook.com",
-     "domain:fb.com",
-     "domain:fbcdn.net",
-     "domain:x.com",
-     "domain:twitter.com",
-     "domain:t.co",
-     "domain:twimg.com",
-     "domain:tiktok.com",
-     "domain:tiktokcdn.com",
-     "domain:reddit.com",
-     "domain:redd.it",
-     "domain:linkedin.com",
-     "domain:licdn.com",
-     "domain:threads.net",
-     "domain:medium.com",
-     "domain:signal.org",
-     "geosite:telegram",
-     "domain:telegram.org",
-     "domain:telegram.me",
-     "domain:telegram.dog",
-     "domain:telegram.space",
-     "domain:t.me",
-     "domain:tdesktop.com",
-     "domain:telesco.pe",
-     "domain:api.telegram.org",
-     "domain:bot.telegram.org",
-     "domain:web.telegram.org",
-     "domain:webk.telegram.org",
-     "domain:webz.telegram.org",
-     "domain:bbc.com",
-     "domain:cnn.com",
-     "domain:dw.com",
-     "domain:openai.com",
-     "domain:chatgpt.com",
-     "domain:anthropic.com",
-     "domain:claude.ai",
-     "geosite:youtube",
-     "domain:youtube.com",
-     "domain:youtu.be",
-     "domain:ytimg.com",
-     "domain:googlevideo.com",
-     "domain:youtube-nocookie.com",
-     "domain:youtube.googleapis.com",
-     "geosite:discord",
-     "domain:discord.com",
-     "domain:discord.gg",
-     "domain:discordapp.com",
-     "domain:discordapp.net",
-     "domain:discord.media",
-     "domain:discordcdn.com",
-     "domain:gateway.discord.gg"
-    ]
-   },
-   {
-    "type": "field",
-    "outboundTag": "proxy",
-    "ip": [
-     "1.1.1.1",
-     "1.0.0.1",
-     "8.8.8.8",
-     "8.8.4.4"
-    ]
-   }
-  ]
- }
+  "stats": {}
 }

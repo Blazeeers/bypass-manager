@@ -159,10 +159,12 @@ func (s *Server) runHealthCycle(ctx context.Context, items []map[string]any) {
 			probe, _ = item["id"].(string)
 		}
 		switch probe {
-		case "vpn", "youtube", "discord", "deepseek", "telegram":
-			proberItems = append(proberItems, probe)
 		case "zapret", "tgwsproxy", "tun":
 			serviceItems = append(serviceItems, probe)
+		default:
+			if probe != "" {
+				proberItems = append(proberItems, probe)
+			}
 		}
 	}
 	outItems := []map[string]any{}
@@ -186,17 +188,19 @@ func (s *Server) runHealthCycle(ctx context.Context, items []map[string]any) {
 				if !ok || g.Class != "stream" {
 					continue
 				}
-				viaProxy := false
-				switch g.Legacy {
-				case servicecatalog.LegacyStreamA:
+				var viaProxy bool
+				if hasDecision {
+					path := decision.Groups[g.ID]
+					reason := decision.Reasons[g.ID]
+					viaProxy = (path == "vpn" || path == "proxy" || path == "xray") &&
+						reason != "user" && reason != "mode_all"
+				} else if g.Legacy == servicecatalog.LegacyStreamA {
 					viaProxy = env.YouTubeViaProxy && !settings.YouTubeViaVPN
-				case servicecatalog.LegacyStreamB:
+				} else if g.Legacy == servicecatalog.LegacyStreamB {
 					viaProxy = env.DiscordViaProxy && settings.DiscordVia != "vpn"
-				default:
+				} else {
 					path := ""
-					if hasDecision {
-						path = decision.Groups[g.ID]
-					} else if len(g.OrderedPaths) > 0 {
+					if len(g.OrderedPaths) > 0 {
 						path = g.OrderedPaths[0]
 					}
 					viaProxy = path == "vpn" || path == "proxy" || path == "xray"
@@ -269,6 +273,7 @@ func (s *Server) healthEnv() HealthEnv {
 	env.YouTubeViaProxy = eff.YouTubeViaVPN || initialRouting(st).YouTubeViaVPN
 	env.DiscordViaProxy = eff.DiscordViaVPN || initialRouting(st).DiscordViaVPN
 	settings := routing.SettingsFrom(st.Data)
+	decision, hasDecision := s.routingAdvisorLast()
 	for _, g := range settings.ServiceCatalog.PlannedGroups() {
 		if g.Class != "stream" {
 			continue
@@ -279,9 +284,17 @@ func (s *Server) healthEnv() HealthEnv {
 				forced = true
 			}
 		}
-		if !forced {
+		viaProxy := forced
+		if hasDecision {
+			path := decision.Groups[g.ID]
+			if path == "vpn" || path == "proxy" || path == "xray" {
+				viaProxy = true
+			}
+		}
+		if !viaProxy {
 			continue
 		}
+		// Старые поля HealthEnv — адаптер совместимости для проб youtube/discord.
 		switch g.Legacy {
 		case servicecatalog.LegacyStreamA:
 			env.YouTubeViaProxy = true

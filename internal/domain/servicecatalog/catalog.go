@@ -277,9 +277,10 @@ func decodeUser(raw any) (userCatalog, error) {
 }
 
 func mergeGroup(base Group, ug userGroup) (Group, error) {
-	if base.Legacy == LegacyMessenger && (ug.OrderedPaths != nil || ug.Fallback != nil || ug.Mechanisms != nil) {
-		return Group{}, fmt.Errorf("service_catalog: группа %q управляется устаревшими настройками; меняйте её цепочку через них", base.ID)
-	}
+	// Встроенные группы, включая legacy-привязанные, переопределяются данными
+	// каталога так же, как пользовательские. LegacyKind остаётся только
+	// адаптером совместимости старых флагов и не запрещает менять цепочку
+	// или класс группы.
 	if base.Legacy != LegacyNone && ug.Class != nil && *ug.Class != base.Class {
 		return Group{}, fmt.Errorf("service_catalog: incompatible class for %q", base.ID)
 	}
