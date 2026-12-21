@@ -176,7 +176,7 @@ func validCatalogKeyID(s string) bool {
 func checkCatalogCompiles(cat servicecatalog.Catalog) error {
 	var routes []config.ServiceRoute
 	for _, g := range cat.Groups {
-		if g.Legacy != servicecatalog.LegacyNone {
+		if g.Legacy == servicecatalog.LegacyMessenger {
 			continue
 		}
 		route := "direct"

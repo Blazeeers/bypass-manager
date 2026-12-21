@@ -1,0 +1,149 @@
+[
+  {
+    "id": "youtube",
+    "name": "YouTube",
+    "class": "stream",
+    "fallback": "vpn",
+    "keywords": [
+      "youtube",
+      "video"
+    ],
+    "mechanisms": [
+      "zapret",
+      "vpn"
+    ],
+    "ordered_paths": [
+      "zapret",
+      "vpn"
+    ],
+    "probe_policy": {
+      "paths": [
+        "direct",
+        "zapret",
+        "vpn"
+      ]
+    },
+    "domain_source": "youtube",
+    "binding": "stream_a",
+    "domain_tree": true
+  },
+  {
+    "id": "discord",
+    "name": "Discord",
+    "class": "stream",
+    "fallback": "vpn",
+    "keywords": [
+      "discord",
+      "voice"
+    ],
+    "mechanisms": [
+      "zapret",
+      "vpn"
+    ],
+    "ordered_paths": [
+      "zapret",
+      "vpn"
+    ],
+    "probe_policy": {
+      "paths": [
+        "direct",
+        "zapret",
+        "vpn"
+      ]
+    },
+    "domain_source": "discord",
+    "binding": "stream_b",
+    "domain_tree": true
+  },
+  {
+    "id": "telegram",
+    "name": "Telegram",
+    "class": "messenger",
+    "fallback": "xray",
+    "keywords": [
+      "telegram",
+      "messenger"
+    ],
+    "mechanisms": [
+      "tgws",
+      "xray"
+    ],
+    "ordered_paths": [
+      "tgws",
+      "xray"
+    ],
+    "probe_policy": {
+      "paths": [
+        "direct",
+        "vpn",
+        "tgws"
+      ]
+    },
+    "domain_source": "telegram",
+    "binding": "messenger"
+  },
+  {
+    "id": "proxy",
+    "name": "Proxy domains",
+    "class": "proxy",
+    "fallback": "proxy",
+    "keywords": [
+      "proxy"
+    ],
+    "mechanisms": [
+      "proxy"
+    ],
+    "ordered_paths": [
+      "proxy"
+    ],
+    "domain_source": "proxy"
+  },
+  {
+    "id": "audit",
+    "name": "Audit",
+    "class": "audit",
+    "fallback": "direct",
+    "keywords": [
+      "audit"
+    ],
+    "mechanisms": [
+      "direct"
+    ],
+    "ordered_paths": [
+      "direct"
+    ],
+    "domain_source": "audit"
+  },
+  {
+    "id": "demo_media",
+    "name": "Демо-медиа",
+    "class": "stream",
+    "fallback": "vpn",
+    "keywords": [
+      "demo",
+      "media"
+    ],
+    "mechanisms": [
+      "zapret",
+      "vpn"
+    ],
+    "ordered_paths": [
+      "zapret",
+      "vpn"
+    ],
+    "probe_policy": {
+      "paths": [
+        "direct",
+        "zapret",
+        "vpn"
+      ]
+    },
+    "matchers": {
+      "domains": [
+        "demo.invalid"
+      ]
+    },
+    "removable": true,
+    "domain_tree": true
+  }
+]

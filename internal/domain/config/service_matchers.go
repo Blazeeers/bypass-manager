@@ -27,10 +27,12 @@ func serviceXrayDomains(sr ServiceRoute) []string {
 		seen[v] = true
 		out = append(out, v)
 	}
-	// Точный домен: в Xray — как есть (сырое имя в списке domain), в
+	// Точный домен: в Xray — full: (без поиска подстроки), в
 	// sing-box — domain.
 	for _, d := range sr.ExactDomains {
-		add(strings.ToLower(strings.TrimSuffix(strings.TrimSpace(d), ".")))
+		if name := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(d), ".")); name != "" {
+			add("full:" + name)
+		}
 	}
 	// Суффикс: Xray "domain:x"; sing-box domain_suffix.
 	for _, s := range sr.Suffixes {

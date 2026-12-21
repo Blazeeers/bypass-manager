@@ -217,8 +217,8 @@ func TestValidationErrors(t *testing.T) {
 		{"fallback не из цепочки", map[string]any{"groups": []any{
 			map[string]any{"id": "x", "matchers": map[string]any{"domains": []any{"x.example"}}, "ordered_paths": []any{"vpn"}, "fallback": "direct"},
 		}}},
-		{"legacy цепочка через каталог", map[string]any{"groups": []any{
-			map[string]any{"id": "youtube", "ordered_paths": []any{"vpn"}},
+		{"нельзя менять класс привязанной группы", map[string]any{"groups": []any{
+			map[string]any{"id": "youtube", "class": "messenger"},
 		}}},
 		{"удалить legacy", map[string]any{"remove": []any{"youtube"}}},
 		{"удалить неизвестную", map[string]any{"remove": []any{"nope"}}},

@@ -11,6 +11,7 @@ package servicecatalog
 import (
 	"bytes"
 	"crypto/sha256"
+	_ "embed"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -94,8 +95,10 @@ type Group struct {
 	Requires     []string    `json:"requires,omitempty"`
 	// Legacy и Removable — внутренние метаданные встроенных групп,
 	// в пользовательский JSON не входят и не могут быть заданы.
-	Legacy    LegacyKind `json:"-"`
-	Removable bool       `json:"-"`
+	DomainTree   bool       `json:"-"`
+	DomainSource string     `json:"-"`
+	Legacy       LegacyKind `json:"-"`
+	Removable    bool       `json:"-"`
 }
 
 // Catalog — эффективный каталог (встроенный + пользовательский слой).
@@ -127,83 +130,42 @@ type userGroup struct {
 	Requires     *[]string    `json:"requires,omitempty"`
 }
 
-// Builtin — встроенный каталог (аварийный запас и данные по умолчанию)
-// из текущего поведения: домены берутся из domain/config/catalog.json.
-func Builtin() Catalog {
-	cat := Catalog{
-		Version: Version,
-		Groups: []Group{
-			{
-				ID:           "youtube",
-				Name:         "YouTube",
-				Keywords:     []string{"youtube", "video"},
-				Matchers:     Matchers{Domains: config.CatalogDomains("youtube")},
-				Class:        "stream",
-				Mechanisms:   []string{"zapret", "vpn"},
-				OrderedPaths: []string{"zapret", "vpn"},
-				Fallback:     "vpn",
-				ProbePolicy:  ProbePolicy{Paths: []string{"direct", "zapret", "vpn"}},
-				Legacy:       LegacyStreamA,
-			},
-			{
-				ID:           "discord",
-				Name:         "Discord",
-				Keywords:     []string{"discord", "voice"},
-				Matchers:     Matchers{Domains: config.CatalogDomains("discord")},
-				Class:        "stream",
-				Mechanisms:   []string{"zapret", "vpn"},
-				OrderedPaths: []string{"zapret", "vpn"},
-				Fallback:     "vpn",
-				ProbePolicy:  ProbePolicy{Paths: []string{"direct", "zapret", "vpn"}},
-				Legacy:       LegacyStreamB,
-			},
-			{
-				ID:           "telegram",
-				Name:         "Telegram",
-				Keywords:     []string{"telegram", "messenger"},
-				Matchers:     Matchers{Domains: config.CatalogDomains("telegram")},
-				Class:        "messenger",
-				Mechanisms:   []string{"tgws", "xray"},
-				OrderedPaths: []string{"tgws", "xray"},
-				Fallback:     "xray",
-				ProbePolicy:  ProbePolicy{Paths: []string{"direct", "vpn", "tgws"}},
-				Legacy:       LegacyMessenger,
-			},
-			{
-				ID:           "proxy",
-				Name:         "Proxy domains",
-				Keywords:     []string{"proxy"},
-				Matchers:     Matchers{Domains: config.CatalogDomains("proxy")},
-				Class:        "proxy",
-				Mechanisms:   []string{"proxy"},
-				OrderedPaths: []string{"proxy"},
-				Fallback:     "proxy",
-			},
-			{
-				ID:           "audit",
-				Name:         "Audit",
-				Keywords:     []string{"audit"},
-				Matchers:     Matchers{Domains: config.CatalogDomains("audit")},
-				Class:        "audit",
-				Mechanisms:   []string{"direct"},
-				OrderedPaths: []string{"direct"},
-				Fallback:     "direct",
-			},
-			{
-				ID:           "demo_media",
-				Name:         "Демо-медиа",
-				Keywords:     []string{"demo", "media"},
-				Matchers:     Matchers{Domains: []string{"demo.invalid"}},
-				Class:        "stream",
-				Mechanisms:   []string{"zapret", "vpn"},
-				OrderedPaths: []string{"zapret", "vpn"},
-				Fallback:     "vpn",
-				ProbePolicy:  ProbePolicy{Paths: []string{"direct", "zapret", "vpn"}},
-				Removable:    true,
-			},
-		},
+//go:embed builtin.json
+var builtins []byte
+
+// The embedded layer alone can bind old settings and engine domain lists.
+var baseCatalog = func() Catalog {
+	var entries []struct {
+		Group
+		Source    string     `json:"domain_source"`
+		Binding   LegacyKind `json:"binding"`
+		CanRemove bool       `json:"removable"`
+		Tree      bool       `json:"domain_tree"`
+	}
+	if err := json.Unmarshal(builtins, &entries); err != nil {
+		panic(err)
+	}
+	cat := Catalog{Version: Version}
+	for _, entry := range entries {
+		g := entry.Group
+		g.Legacy, g.Removable, g.DomainTree, g.DomainSource = entry.Binding, entry.CanRemove, entry.Tree, entry.Source
+		if entry.Source != "" {
+			g.Matchers.Domains = config.CatalogDomains(entry.Source)
+		}
+		if err := validateGroup(&g); err != nil {
+			panic(err)
+		}
+		cat.Groups = append(cat.Groups, g)
 	}
 	cat.Revision = revision(cat)
+	return cat
+}()
+
+func Builtin() Catalog {
+	cat := Catalog{Version: Version, Revision: baseCatalog.Revision, Groups: make([]Group, len(baseCatalog.Groups))}
+	for i, g := range baseCatalog.Groups {
+		cat.Groups[i] = cloneGroup(g)
+	}
 	return cat
 }
 
@@ -315,8 +277,11 @@ func decodeUser(raw any) (userCatalog, error) {
 }
 
 func mergeGroup(base Group, ug userGroup) (Group, error) {
-	if base.Legacy != LegacyNone && (ug.OrderedPaths != nil || ug.Fallback != nil || ug.Mechanisms != nil) {
+	if base.Legacy == LegacyMessenger && (ug.OrderedPaths != nil || ug.Fallback != nil || ug.Mechanisms != nil) {
 		return Group{}, fmt.Errorf("service_catalog: группа %q управляется устаревшими настройками; меняйте её цепочку через них", base.ID)
+	}
+	if base.Legacy != LegacyNone && ug.Class != nil && *ug.Class != base.Class {
+		return Group{}, fmt.Errorf("service_catalog: incompatible class for %q", base.ID)
 	}
 	g := cloneGroup(base)
 	if ug.Name != nil {
@@ -327,6 +292,8 @@ func mergeGroup(base Group, ug userGroup) (Group, error) {
 	}
 	if ug.Matchers != nil {
 		g.Matchers = cloneMatchers(*ug.Matchers)
+		g.DomainTree = false
+		g.DomainSource = ""
 	}
 	if ug.Class != nil {
 		g.Class = *ug.Class
@@ -374,6 +341,8 @@ func newGroup(ug userGroup) (Group, error) {
 		return Group{}, fmt.Errorf("service_catalog: группа %q: нужны matchers", ug.ID)
 	}
 	g.Matchers = cloneMatchers(*ug.Matchers)
+	g.DomainTree = false
+	g.DomainSource = ""
 	if ug.OrderedPaths == nil {
 		return Group{}, fmt.Errorf("service_catalog: группа %q: нужна ordered_paths", ug.ID)
 	}

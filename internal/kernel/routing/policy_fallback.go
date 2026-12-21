@@ -27,106 +27,48 @@ func policyStreamFallback(in Input) Decision {
 	cat := catalogOf(in)
 	modeAll := in.Settings.Mode == "all" || in.Settings.TunEnabled
 
-	var legacyA, legacyB, legacyMsg *servicecatalog.Group
-	for i := range cat.Groups {
-		switch cat.Groups[i].Legacy {
-		case servicecatalog.LegacyStreamA:
-			legacyA = &cat.Groups[i]
-		case servicecatalog.LegacyStreamB:
-			legacyB = &cat.Groups[i]
-		case servicecatalog.LegacyMessenger:
-			legacyMsg = &cat.Groups[i]
-		}
+	// Only this compatibility table depends on the old DTO. Every stream
+	// uses the same catalog evaluator, including user-defined groups.
+	type binding struct{ forced, applied, lastUser, need bool }
+	streams := map[servicecatalog.LegacyKind]*binding{
+		servicecatalog.LegacyStreamA: {forced: in.Settings.YouTubeViaVPN || modeAll, applied: in.Budgets.LastAppliedYouTube, lastUser: in.Budgets.LastUserYouTube},
+		servicecatalog.LegacyStreamB: {forced: in.Settings.DiscordVia == "vpn" || modeAll, applied: in.Budgets.LastAppliedDiscord, lastUser: in.Budgets.LastUserDiscord},
 	}
-
-	// Намерение пользователя (применяется сразу, без гистерезиса):
-	// явный флаг сервиса или режим «all».
-	ytUser := in.Settings.YouTubeViaVPN || modeAll
-	dcUser := in.Settings.DiscordVia == "vpn" || modeAll
 	zapretOK := in.Services.Zapret && !in.Settings.ZapretUserOff
-
-	// Во время trial zapret-пробы не считаются: evidence игнорируется.
-	ytID, dcID := "", ""
-	if legacyA != nil {
-		ytID = legacyA.ID
-	}
-	if legacyB != nil {
-		dcID = legacyB.ID
-	}
-	ytBad := in.Settings.StreamFallback && !in.Trial.Active && ytID != "" && evidenceBad(in.Health, ytID)
-	dcBad := in.Settings.StreamFallback && !in.Trial.Active && dcID != "" && evidenceBad(in.Health, dcID)
-
-	ytNeed := ytUser || modeAll || (in.Settings.StreamFallback && (!zapretOK || ytBad))
-	dcNeed := dcUser || modeAll || (in.Settings.StreamFallback && (!zapretOK || dcBad))
-
-	// Возврат с автоматического резерва требует подтверждения основного пути.
-	hold := func(id string, applied, forced bool) bool {
-		if !applied || forced || !in.Settings.StreamFallback || !zapretOK || id == "" {
-			return false
-		}
-		for _, e := range in.Health {
-			if !in.Trial.Active && e.Fresh && e.Item == id && e.State == HOK && (e.Path == "direct" || e.Path == "zapret") {
-				return false
-			}
-		}
-		return true
-	}
-	waitYT := !ytNeed && hold(ytID, in.Budgets.LastAppliedYouTube, in.Budgets.LastUserYouTube)
-	waitDC := !dcNeed && hold(dcID, in.Budgets.LastAppliedDiscord, in.Budgets.LastUserDiscord)
-	ytNeed = ytNeed || waitYT
-	dcNeed = dcNeed || waitDC
-	actions := hysteresisActions(in, ytUser, dcUser, ytNeed, dcNeed)
-
-	groups := map[string]string{}
-	reasons := map[string]string{}
-	if legacyA != nil {
-		groups[legacyA.ID] = streamGroup(ytNeed, zapretOK)
-		reasons[legacyA.ID] = streamReason(modeAll, ytUser, zapretOK, ytBad)
-		if waitYT {
-			reasons[legacyA.ID] = "awaiting_primary"
-		}
-	}
-	if legacyB != nil {
-		groups[legacyB.ID] = streamGroup(dcNeed, zapretOK)
-		reasons[legacyB.ID] = streamReason(modeAll, dcUser, zapretOK, dcBad)
-		if waitDC {
-			reasons[legacyB.ID] = "awaiting_primary"
-		}
-	}
-	// Telegram (P1.5.1, legacy-привязка): tgws-режим при работающем
-	// tg-ws-proxy и не выключенном вручную; иначе откат на xray (reason
-	// tgws_down); в xray-режиме при выключенном Xray пути нет (none).
-	if legacyMsg != nil {
-		id := legacyMsg.ID
-		switch {
-		case in.Settings.TelegramMode == "tgws" && in.Services.Tgws && !in.Settings.TgwsManualOff:
-			groups[id] = string(PathTgws)
-			reasons[id] = "ok"
-		case in.Settings.TelegramMode == "tgws":
-			groups[id] = "xray"
-			reasons[id] = "tgws_down"
-		case in.Services.VPN:
-			groups[id] = "xray"
-			reasons[id] = "ok"
-		default:
-			groups[id] = string(PathNone)
-			reasons[id] = "xray_off"
-		}
-	}
-	// Остальные группы каталога (demo_media, пользовательские): цепочка
-	// ordered_paths из данных каталога, без сравнения имён.
+	groups, reasons := map[string]string{}, map[string]string{}
 	for _, g := range cat.PlannedGroups() {
-		if _, done := groups[g.ID]; done {
-			continue
-		}
 		switch g.Class {
 		case "stream":
-			groups[g.ID], reasons[g.ID] = evaluateStreamChain(in, g, modeAll, zapretOK)
+			path, reason := evaluateStreamChain(in, g, modeAll, zapretOK)
+			if old := streams[g.Legacy]; old != nil {
+				if old.forced {
+					path = string(PathVPN)
+					reason = streamReason(modeAll, true, zapretOK, false)
+				} else if path == string(PathZapret) && old.applied && !old.lastUser && in.Settings.StreamFallback {
+					confirmed := false
+					for _, e := range in.Health {
+						if !in.Trial.Active && e.Fresh && e.Item == g.ID && e.State == HOK && (e.Path == "direct" || e.Path == "zapret") {
+							confirmed = true
+							break
+						}
+					}
+					if !confirmed {
+						path, reason = string(PathVPN), "awaiting_primary"
+					}
+				}
+				old.need = path == "vpn" || path == "proxy" || path == "xray"
+			}
+			groups[g.ID], reasons[g.ID] = path, reason
 		case "messenger":
-			groups[g.ID], reasons[g.ID] = evaluateMessengerChain(in, g, modeAll)
+			if g.Legacy == servicecatalog.LegacyMessenger && in.Settings.TelegramMode != "tgws" {
+				g.OrderedPaths = []string{"xray"}
+			}
+			groups[g.ID], reasons[g.ID] = evaluateMessengerChain(in, g, modeAll && g.Legacy == servicecatalog.LegacyNone)
 		}
 	}
-
+	first, second := streams[servicecatalog.LegacyStreamA], streams[servicecatalog.LegacyStreamB]
+	ytNeed, dcNeed := first.need, second.need
+	actions := hysteresisActions(in, first.forced, second.forced, ytNeed, dcNeed)
 	return Decision{
 		YouTubeViaVPN:   ytNeed,
 		DiscordViaVPN:   dcNeed,
@@ -196,20 +138,6 @@ func evaluateMessengerChain(in Input, g servicecatalog.Group, modeAll bool) (str
 		return string(PathNone), "xray_off"
 	default:
 		return primary, "ok"
-	}
-}
-
-// streamGroup — путь группы: vpn по необходимости, иначе zapret, если
-// он точно работает, иначе none (защитный случай: fallback выключен,
-// zapret выключен — переключения всё равно не происходит).
-func streamGroup(need, zapretOK bool) string {
-	switch {
-	case need:
-		return string(PathVPN)
-	case zapretOK:
-		return string(PathZapret)
-	default:
-		return string(PathNone)
 	}
 }
 

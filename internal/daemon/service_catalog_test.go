@@ -332,3 +332,37 @@ func TestServiceCatalogLegacyCompatibility(t *testing.T) {
 		t.Errorf("SettingsFrom = %+v", settings)
 	}
 }
+
+func TestServiceCatalogReplacesBoundStream(t *testing.T) {
+	s, err := NewServer(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e := applyCatalogPatch(t, s, "replace-stream", map[string]any{"groups": []any{
+		map[string]any{"id": "youtube", "ordered_paths": []any{"vpn"}, "matchers": map[string]any{"domains": []any{"override.example"}}},
+	}}); e != nil {
+		t.Fatal(e)
+	}
+	st, err := s.store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	in, err := s.buildRoutingInput(st, initialRouting(st))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := configDomainOutbound(t, in, "override.example"); got != "proxy" {
+		t.Fatal(got)
+	}
+	if got := configDomainOutbound(t, in, "youtube.com"); got != "" {
+		t.Fatalf("old matcher still routes through %s", got)
+	}
+	sr, ok := routeFor(t, s, "youtube")
+	if !ok {
+		t.Fatal("missing service")
+	}
+	rules := config.CompileSingServiceRules(sr, sr.Path)
+	if len(rules) != 1 || rules[0]["outbound"] != "proxy" {
+		t.Fatal(rules)
+	}
+}

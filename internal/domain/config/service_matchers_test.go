@@ -90,7 +90,7 @@ func TestBuildConfigServiceNonDomainMatchersXray(t *testing.T) {
 			processes = append(processes, pn...)
 		}
 	}
-	if !containsStr(domains, "exact.example") || !containsStr(domains, "domain:cdn.example") {
+	if !containsStr(domains, "full:exact.example") || !containsStr(domains, "domain:cdn.example") {
 		t.Errorf("domain rule = %v", domains)
 	}
 	if !containsStr(ips, "203.0.113.10/32") || !containsStr(ips, "198.51.100.0/24") {

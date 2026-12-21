@@ -88,14 +88,23 @@ type Input struct {
 	// ServiceRoutes — домены групп сервисного каталога с выбранным
 	// путём ("proxy"|"direct"); при непустом списке заменяет старые
 	// флаги StreamViaProxy/DiscordViaProxy для потоковых доменов.
-	ServiceRoutes []ServiceRoute
+	CatalogStreams bool
+	ServiceRoutes  []ServiceRoute
 }
 
 // ServiceRoute — группа каталога сервисов и её путь.
 // Domains — legacy-список группы (компилируется как раньше: Xray
 // "domain:x", sing-box domain+domain_suffix ".<x>"); остальные поля —
 // matcher'ы не-legacy/пользовательских групп.
+func (sr ServiceRoute) xrayDomains() []string {
+	if sr.DomainSource != "" && len(catalog[sr.DomainSource]) != 0 {
+		return catalog[sr.DomainSource]
+	}
+	return sr.Domains
+}
+
 type ServiceRoute struct {
+	DomainSource string
 	ID           string
 	Domains      []string
 	Path         string // "proxy" | "direct"
@@ -532,7 +541,7 @@ func BuildConfig(in Input) (BuiltConfig, error) {
 	discordZapret := NormaliseDiscordVia(in.DiscordVia) == "zapret"
 	extraDomains := in.ExtraDomains
 	priorityProxyDomains := in.PriorityProxyDomains
-	if discordZapret {
+	if discordZapret && !in.CatalogStreams {
 		notDiscord := func(entry string) bool {
 			name := normaliseDomains([]string{entry})
 			return len(name) == 0 || !discordGroup[name[0]]
@@ -552,10 +561,10 @@ func BuildConfig(in Input) (BuiltConfig, error) {
 	}
 	youtubeProxied := in.StreamViaProxy
 	discordProxied := in.DiscordViaProxy || !discordZapret
-	if youtubeProxied {
+	if youtubeProxied && !in.CatalogStreams {
 		proxyDomains = append(proxyDomains, YoutubeStreamDomains...)
 	}
-	if discordProxied {
+	if discordProxied && !in.CatalogStreams {
 		proxyDomains = append(proxyDomains, DiscordStreamDomains...)
 	}
 	// Доменные группы каталога (не-legacy: demo_media, пользовательские).
@@ -563,7 +572,7 @@ func BuildConfig(in Input) (BuiltConfig, error) {
 	// набором (домены — точные/суффиксы отдельно), legacy Domains не дублируем.
 	for _, sr := range in.ServiceRoutes {
 		if sr.Path == "proxy" && !serviceRouteHasMatchers(sr) {
-			proxyDomains = append(proxyDomains, sr.Domains...)
+			proxyDomains = append(proxyDomains, sr.xrayDomains()...)
 		}
 	}
 	for _, d := range extraDomains {
@@ -589,15 +598,15 @@ func BuildConfig(in Input) (BuiltConfig, error) {
 		// В режиме "all" потоковые группы не исключение: иначе «всё,
 		// кроме РФ» оставляло бы их на прямом канале мимо VPN.
 		var directStream []string
-		if !youtubeProxied {
+		if !in.CatalogStreams && !youtubeProxied {
 			directStream = append(directStream, YoutubeStreamDomains...)
 		}
-		if !discordProxied {
+		if !in.CatalogStreams && !discordProxied {
 			directStream = append(directStream, DiscordStreamDomains...)
 		}
 		for _, sr := range in.ServiceRoutes {
 			if sr.Path != "proxy" && !serviceRouteHasMatchers(sr) {
-				directStream = append(directStream, sr.Domains...)
+				directStream = append(directStream, sr.xrayDomains()...)
 			}
 		}
 		for _, d := range normaliseDomains(directStream) {
@@ -766,7 +775,7 @@ func BuildConfig(in Input) (BuiltConfig, error) {
 	for d := range prioritySet {
 		dnsExcluded[d] = true
 	}
-	for _, service := range []string{"discord", "telegram", "youtube"} {
+	for service := range serviceDomains {
 		for _, d := range serviceDomains[service] {
 			if prioritySet[d] {
 				dnsExcluded["geosite:"+service] = true
