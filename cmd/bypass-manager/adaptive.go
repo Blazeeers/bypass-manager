@@ -55,7 +55,7 @@ func installAdaptive(cfg map[string]any, engine string, mainPort int, a *daemon.
 	pass := relayPassword()
 	configured := make(chan struct{})
 	defer close(configured)
-	srv, err := flowproxy.NewServer(flowproxy.ServerOptions{ListenAddr: host + ":0", Username: "adaptive", Password: pass, Upstreams: upstreams, UDPIdleSeconds: a.Idle,
+	srv, err := flowproxy.NewServer(flowproxy.ServerOptions{Epoch: a.Epoch, ListenAddr: host + ":0", Username: "adaptive", Password: pass, Upstreams: upstreams, UDPIdleSeconds: a.Idle,
 		Route: func(req flowproxy.Request) (string, error) {
 			<-configured
 			if reserved[int(req.Addr.Port())] {
@@ -64,7 +64,7 @@ func installAdaptive(cfg map[string]any, engine string, mainPort int, a *daemon.
 			return a.Route(req.Target(), req.IsUDP())
 		}, Fallback: true, OnEvent: func(e flowproxy.Event) {
 			if e.Type == flowproxy.EventFirstReply || e.Type == flowproxy.EventConnectError && e.Upstream != "" {
-				a.Observe(e.Target, e.Upstream, e.UDP, e.Type == flowproxy.EventFirstReply)
+				a.ObserveAt(e.Epoch, e.Target, e.Upstream, e.UDP, e.Type == flowproxy.EventFirstReply)
 			}
 		}})
 	if err != nil {

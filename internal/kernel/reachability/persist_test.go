@@ -133,3 +133,20 @@ func TestCoordinatorLoadDropsFuture(t *testing.T) {
 		t.Errorf("будущая метка должна отбрасываться, получено %v", st)
 	}
 }
+
+func TestCoordinatorLiveWriterDrainsOnStop(t *testing.T) {
+	store := &fakeStore{}
+	c := NewCoordinator(CoordinatorOptions{})
+	c.SetStore(store, true)
+	c.Start()
+	key := testKey(t)
+	for i := 0; i < 100; i++ {
+		c.RecordEvent(key, domain.Event{Type: domain.EventFirstReply, Path: domain.PathDirect, Now: time.Now(), Quality: domain.QualityStrong})
+	}
+	c.Stop()
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	if store.saves < 1 || store.saves > 2 || store.records[key].State != domain.StateDirectOK {
+		t.Fatal("missing or excessive snapshots", store.saves)
+	}
+}

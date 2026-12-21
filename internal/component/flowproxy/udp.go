@@ -83,6 +83,7 @@ func (s *Server) udpAssociateLoop(conn net.Conn, udpConn net.PacketConn, request
 	}()
 	buf := make([]byte, udpMaxDatagram)
 	deadline := time.Now().Add(idle)
+	sweep := deadline
 	for {
 		_ = udpConn.SetReadDeadline(deadline)
 		n, src, err := udpConn.ReadFrom(buf)
@@ -118,14 +119,23 @@ func (s *Server) udpAssociateLoop(conn net.Conn, udpConn net.PacketConn, request
 		client = peer
 		req := Request{CMD: cmdUDPAssociate, Addr: target, Domain: domain}
 		now := time.Now()
-		for k, l := range links {
-			if l.closed.Load() || now.Sub(time.Unix(0, l.last.Load())) >= idle {
-				l.close()
-				delete(links, k)
+		if !now.Before(sweep) {
+			sweep = now.Add(min(idle, time.Second))
+			for k, l := range links {
+				if l.closed.Load() || now.Sub(time.Unix(0, l.last.Load())) >= idle {
+					l.close()
+					delete(links, k)
+				}
 			}
 		}
 		l := links[req]
+		if l != nil && (l.closed.Load() || now.Sub(time.Unix(0, l.last.Load())) >= idle) {
+			l.close()
+			delete(links, req)
+			l = nil
+		}
 		if l == nil {
+			epoch := s.epoch()
 			if len(links) >= 128 {
 				continue
 			}
@@ -162,7 +172,7 @@ func (s *Server) udpAssociateLoop(conn net.Conn, udpConn net.PacketConn, request
 					l.last.Store(time.Now().UnixNano())
 					if first {
 						first = false
-						s.emit(Event{Type: EventFirstReply, Target: reqAddr(req), Upstream: tag, UDP: true})
+						s.emit(Event{Epoch: epoch, Type: EventFirstReply, Target: reqAddr(req), Upstream: tag, UDP: true})
 					}
 				}
 			})

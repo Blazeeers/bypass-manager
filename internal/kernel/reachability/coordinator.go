@@ -31,12 +31,16 @@ type Coordinator struct {
 	ttlDirect  time.Duration
 	ttlProxy   time.Duration
 
-	writer  sync.Mutex
-	mu      sync.Mutex
-	tracker *domain.Tracker
-	order   *list.List // LRU: front — недавно использованные
-	index   map[domain.EndpointKey]*list.Element
-	sched   *Scheduler
+	writer    sync.Mutex
+	async     bool
+	wakeFlush chan struct{}
+	stopFlush chan struct{}
+	flushed   chan struct{}
+	mu        sync.Mutex
+	tracker   *domain.Tracker
+	order     *list.List // LRU: front — недавно использованные
+	index     map[domain.EndpointKey]*list.Element
+	sched     *Scheduler
 
 	// счётчики сводки.
 	probesRun int64
@@ -76,13 +80,38 @@ func NewCoordinator(opts CoordinatorOptions) *Coordinator {
 }
 
 // Start запускает планировщик фоновых проверок.
-func (c *Coordinator) Start() { c.sched.Start() }
+func (c *Coordinator) Start() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.async {
+		return
+	}
+	c.async = true
+	c.wakeFlush = make(chan struct{}, 1)
+	c.stopFlush = make(chan struct{})
+	c.flushed = make(chan struct{})
+	go c.persistLoop()
+	c.sched.Start()
+}
 
 // Stop останавливает планировщик; штатная остановка делает дополнительный
 // снимок кеша в бюджете 1 с (план §6).
 func (c *Coordinator) Stop() {
-	c.SaveOnStop()
 	c.sched.Stop()
+	c.mu.Lock()
+	if c.async {
+		c.async = false
+		close(c.stopFlush)
+		done := c.flushed
+		c.mu.Unlock()
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+		}
+		return
+	}
+	c.mu.Unlock()
+	c.SaveOnStop()
 }
 
 // touch обновляет позицию ключа в LRU.
@@ -113,8 +142,18 @@ func (c *Coordinator) RecordEvent(key domain.EndpointKey, ev domain.Event) domai
 	c.touch(key)
 	st := c.tracker.Apply(key, ev)
 	c.dirty = true
-	c.mu.Unlock()
-	c.persistIfDirty() // снимок не чаще раза в 60 с при изменениях
+	if c.async {
+		if c.persist && c.store != nil {
+			select {
+			case c.wakeFlush <- struct{}{}:
+			default:
+			}
+		}
+		c.mu.Unlock()
+	} else {
+		c.mu.Unlock()
+		c.flush()
+	}
 	return st
 }
 

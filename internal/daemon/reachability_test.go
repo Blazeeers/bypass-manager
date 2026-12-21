@@ -247,8 +247,8 @@ func TestAdaptiveSessionDestinationsAndRestart(t *testing.T) {
 	const dst = "auth.example:443"
 	check(a, dst, false, "direct")
 	for i := 0; i < 2; i++ {
-		a.Observe(dst, "direct", false, false)
-		a.Observe(dst, "proxy", false, true)
+		a.ObserveAt(a.Epoch(), dst, "direct", false, false)
+		a.ObserveAt(a.Epoch(), dst, "proxy", false, true)
 	}
 	check(a, dst, false, "proxy")
 	check(a, dst, true, "direct")
@@ -263,8 +263,13 @@ func TestAdaptiveSessionDestinationsAndRestart(t *testing.T) {
 	next := start(other)
 	defer next.Retire()
 	check(next, dst, false, "proxy")
+	epoch := next.Epoch()
 	other.SetNetworkDetector(&fakeNetDetector{ssid: "other"})
 	other.networkTick()
+	next.ObserveAt(epoch, dst, "proxy", false, true)
+	if other.reachCoord.Status("", 0, 0, 0).CacheSize != 1 {
+		t.Fatal("old session updated new network")
+	}
 	check(next, dst, false, "direct")
 	other.SetNetworkDetector(&fakeNetDetector{ssid: "test"})
 	other.networkTick()

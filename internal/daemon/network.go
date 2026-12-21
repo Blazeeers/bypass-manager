@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"time"
 
 	"github.com/Blazeeers/bypass-manager/internal/domain/routing"
 	"github.com/Blazeeers/bypass-manager/internal/protocol"
@@ -95,7 +96,13 @@ func (s *Server) networkTick() {
 	}
 	prev := s.currentNetworkKey()
 	if a := s.liveReach.Load(); a != nil {
+		a.mu.Lock()
+		a.epoch.Add(1)
 		a.network.Store(key)
+		for host := range a.targets {
+			a.targets[host] = time.Time{}
+		}
+		a.mu.Unlock()
 	}
 	_, _ = s.routingStore().Save(func(st *storage.State) { st.Data["network_key"] = key })
 	b := s.loadPlanBudget()

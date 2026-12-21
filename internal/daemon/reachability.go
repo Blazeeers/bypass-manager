@@ -328,8 +328,8 @@ func (s *Server) handleReachabilityReset(params map[string]any) (map[string]any,
 		}
 	}
 	if a := s.liveReach.Load(); a != nil {
-		a.epoch.Add(1)
 		a.mu.Lock()
+		a.epoch.Add(1)
 		a.seed = nil
 		a.mu.Unlock()
 	}

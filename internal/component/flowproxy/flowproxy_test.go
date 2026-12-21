@@ -295,3 +295,57 @@ func TestFlowproxyNormalizePort(t *testing.T) {
 		t.Errorf("порт %d != 10830", port)
 	}
 }
+
+func TestFlowproxyPinsExistingTCPAfterSwitch(t *testing.T) {
+	paths := map[string]UpstreamConfig{}
+	for _, tag := range []string{"direct", "proxy"} {
+		addr, stop := markerServer(t, tag)
+		t.Cleanup(stop)
+		u := newFakeUpstream(t, "u", "p", addr)
+		t.Cleanup(func() { u.ln.Close() })
+		paths[tag] = UpstreamConfig{Tag: tag, Addr: u.addr(), Username: "u", Password: "p"}
+	}
+	var switched atomic.Bool
+	srv, err := NewServer(ServerOptions{ListenAddr: "127.0.0.1:0", Username: "user", Password: "pass", Upstreams: paths, Route: func(Request) (string, error) {
+		if switched.Load() {
+			return "proxy", nil
+		}
+		return "direct", nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr, err := srv.Listen()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	read := func(c net.Conn, want string) {
+		t.Helper()
+		b := make([]byte, len(want))
+		if _, e := io.ReadFull(c, b); e != nil || string(b) != want {
+			t.Fatalf("expected %q got %q %v", want, b, e)
+		}
+	}
+	open := func(tag string) net.Conn {
+		c, err := socksClientDial(t, addr, "user", "pass", "game.example", 10830)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.SetDeadline(time.Now().Add(4 * time.Second))
+		read(c, tag)
+		return c
+	}
+	first := open("direct")
+	defer first.Close()
+	switched.Store(true)
+	second := open("proxy")
+	defer second.Close()
+	for i, c := range []net.Conn{first, second, first} {
+		msg := fmt.Sprintf("payload-%d", i)
+		if _, err := io.WriteString(c, msg); err != nil {
+			t.Fatal(err)
+		}
+		read(c, msg)
+	}
+}

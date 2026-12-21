@@ -136,7 +136,13 @@ func (a *AdaptiveSession) Route(target string, udp bool) (string, error) {
 	result := a.owner.reachCoord.Decide(key, a.policy, d.Availability{DirectOK: true, ProxyOK: true})
 	return string(result.Route), nil
 }
-func (a *AdaptiveSession) Observe(target, tag string, udp, ok bool) {
+func (a *AdaptiveSession) Epoch() uint64 { return a.epoch.Load() }
+func (a *AdaptiveSession) ObserveAt(epoch uint64, target, tag string, udp, ok bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if epoch != a.Epoch() {
+		return
+	}
 	if a.owner.liveReach.Load() != a {
 		return
 	}
@@ -177,7 +183,13 @@ func (a *AdaptiveSession) Probe(ctx context.Context, key d.EndpointKey, path d.P
 	}
 	result.RTTMS = float64(time.Since(start).Microseconds()) / 1000
 	result.OK = ok
+	a.mu.Lock()
+	if !current() {
+		a.mu.Unlock()
+		return result
+	}
 	a.record(key, string(path), ok, result.RTTMS)
+	a.mu.Unlock()
 	if path == d.PathDirect && !ok {
 		a.sched.Schedule(key, d.PathProxy, time.Now())
 		a.mu.Lock()

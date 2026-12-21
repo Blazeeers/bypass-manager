@@ -31,6 +31,7 @@ const (
 
 // Event — событие пересылки для наблюдателя.
 type Event struct {
+	Epoch    uint64
 	UDP      bool
 	Type     EventType
 	Target   string // host:port назначения (без секретов)
@@ -45,6 +46,7 @@ type RouteFunc func(req Request) (string, error)
 
 // ServerOptions — параметры SOCKS5-сервера ядра.
 type ServerOptions struct {
+	Epoch func() uint64
 	// ListenAddr адрес прослушивания (только 127.0.0.1; порт 0 — свободный).
 	ListenAddr string
 	Username   string
@@ -208,6 +210,7 @@ func (s *Server) handle(conn net.Conn) {
 		return
 	}
 
+	epoch := s.epoch()
 	tag, rerr := s.opts.Route(req)
 	if rerr != nil {
 		_ = WriteResponse(conn, repGeneralFailure, netipAddrPort())
@@ -228,24 +231,30 @@ func (s *Server) handle(conn net.Conn) {
 	upstream, err := DialUpstreamEstablished(ctx, s.opts.Dialer, up, req.Addr, req.Domain)
 	if err != nil && s.opts.Fallback && ctx.Err() == nil && tag == "direct" {
 		if backup, ok := s.opts.Upstreams["proxy"]; ok {
-			s.emit(Event{Type: EventConnectError, Target: reqAddr(req), Upstream: tag})
+			s.emit(Event{Epoch: epoch, Type: EventConnectError, Target: reqAddr(req), Upstream: tag})
 			tag = "proxy"
 			upstream, err = DialUpstreamEstablished(ctx, s.opts.Dialer, backup, req.Addr, req.Domain)
 		}
 	}
 	if err != nil {
 		_ = WriteResponse(conn, repGeneralFailure, netipAddrPort())
-		s.emit(Event{Type: EventConnectError, Target: reqAddr(req), Upstream: tag, Err: err.Error()})
+		s.emit(Event{Epoch: epoch, Type: EventConnectError, Target: reqAddr(req), Upstream: tag, Err: err.Error()})
 		return
 	}
 	// Bound-адрес служебного входа — локальный; для ответа используем
 	// нулевой адрес (клиент уже получил соединение).
 	_ = WriteResponse(conn, repSuccess, netipAddrPort())
 	s.emit(Event{Type: EventConnectOK, Target: reqAddr(req), Upstream: tag})
-	res, _ := Relay(ctx, conn, upstream, func() { s.emit(Event{Type: EventFirstReply, Target: reqAddr(req), Upstream: tag}) })
+	res, _ := Relay(ctx, conn, upstream, func() { s.emit(Event{Epoch: epoch, Type: EventFirstReply, Target: reqAddr(req), Upstream: tag}) })
 	s.emit(Event{Type: EventFlowClose, Target: reqAddr(req), Upstream: tag, RX: res.RX, TX: res.TX})
 }
 
+func (s *Server) epoch() uint64 {
+	if s.opts.Epoch != nil {
+		return s.opts.Epoch()
+	}
+	return 0
+}
 func (s *Server) emit(e Event) {
 	if s.opts.OnEvent != nil {
 		s.opts.OnEvent(e)

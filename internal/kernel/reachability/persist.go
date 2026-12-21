@@ -106,12 +106,40 @@ func (c *Coordinator) flush() {
 	} // ошибка диска: ядро продолжает в RAM
 }
 
-// persistIfDirty — вызов после событий назначения.
-func (c *Coordinator) persistIfDirty() {
-	c.mu.Lock()
-	c.dirty = true
-	c.mu.Unlock()
-	c.flush()
+// Coalesce live traffic without disk I/O or periodic polling on idle sessions.
+func (c *Coordinator) persistLoop() {
+	defer close(c.flushed)
+	var timer *time.Timer
+	var tick <-chan time.Time
+	for {
+		select {
+		case <-c.stopFlush:
+			if timer != nil {
+				timer.Stop()
+			}
+			c.mu.Lock()
+			c.lastFlush = time.Time{}
+			c.mu.Unlock()
+			c.flush()
+			return
+		case <-c.wakeFlush:
+			if tick != nil {
+				continue
+			}
+			c.mu.Lock()
+			delay := flushInterval - c.clock.Now().Sub(c.lastFlush)
+			c.mu.Unlock()
+			if delay > 0 {
+				timer = time.NewTimer(delay)
+				tick = timer.C
+				continue
+			}
+			c.flush()
+		case <-tick:
+			tick = nil
+			c.flush()
+		}
+	}
 }
 
 // SaveOnStop — дополнительный снимок при штатной остановке в бюджете 1 с
