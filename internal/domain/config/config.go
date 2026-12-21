@@ -91,6 +91,11 @@ type Input struct {
 	// флаги StreamViaProxy/DiscordViaProxy для потоковых доменов.
 	CatalogStreams bool
 	ServiceRoutes  []ServiceRoute
+	// CatalogAuthoritative — потоковые домены задаёт только каталог
+	// (ServiceRoutes); резервные списки YoutubeStreamDomains/
+	// DiscordStreamDomains не добавляются ни в proxy, ни в direct.
+	// false — прежнее поведение для внешних вызовов без каталога.
+	CatalogAuthoritative bool
 }
 
 // tunFull — строгий полный туннель: direct пользователя запрещён.
@@ -575,7 +580,7 @@ func BuildConfig(in Input) (BuiltConfig, error) {
 	discordZapret := NormaliseDiscordVia(in.DiscordVia) == "zapret"
 	extraDomains := in.ExtraDomains
 	priorityProxyDomains := in.PriorityProxyDomains
-	if discordZapret && !in.CatalogStreams && !hasServiceRoute(in, "discord") {
+	if discordZapret && !in.CatalogAuthoritative && !in.CatalogStreams && !hasServiceRoute(in, "discord") {
 		notDiscord := func(entry string) bool {
 			name := normaliseDomains([]string{entry})
 			return len(name) == 0 || !discordGroup[name[0]]
@@ -595,10 +600,10 @@ func BuildConfig(in Input) (BuiltConfig, error) {
 	}
 	youtubeProxied := in.StreamViaProxy
 	discordProxied := in.DiscordViaProxy || !discordZapret
-	if youtubeProxied && !in.CatalogStreams && !hasServiceRoute(in, "youtube") {
+	if youtubeProxied && !in.CatalogAuthoritative && !in.CatalogStreams && !hasServiceRoute(in, "youtube") {
 		proxyDomains = append(proxyDomains, YoutubeStreamDomains...)
 	}
-	if discordProxied && !in.CatalogStreams && !hasServiceRoute(in, "discord") {
+	if discordProxied && !in.CatalogAuthoritative && !in.CatalogStreams && !hasServiceRoute(in, "discord") {
 		proxyDomains = append(proxyDomains, DiscordStreamDomains...)
 	}
 	// Доменные группы каталога (не-legacy: demo_media, пользовательские).
@@ -632,10 +637,10 @@ func BuildConfig(in Input) (BuiltConfig, error) {
 		// В режиме "all" потоковые группы не исключение: иначе «всё,
 		// кроме РФ» оставляло бы их на прямом канале мимо VPN.
 		var directStream []string
-		if !in.CatalogStreams && !youtubeProxied && !hasServiceRoute(in, "youtube") {
+		if !in.CatalogAuthoritative && !in.CatalogStreams && !youtubeProxied && !hasServiceRoute(in, "youtube") {
 			directStream = append(directStream, YoutubeStreamDomains...)
 		}
-		if !in.CatalogStreams && !discordProxied && !hasServiceRoute(in, "discord") {
+		if !in.CatalogAuthoritative && !in.CatalogStreams && !discordProxied && !hasServiceRoute(in, "discord") {
 			directStream = append(directStream, DiscordStreamDomains...)
 		}
 		for _, sr := range in.ServiceRoutes {

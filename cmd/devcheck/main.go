@@ -4,7 +4,7 @@
 // результат, путь к очищенному логу. Нулевое число выбранных тестов и пропуск
 // обязательного сценария считаются незавершённой проверкой.
 //
-// Реализовано: arch (B03), parity (E08), contracts (C01), smoke (C05),
+// Реализовано: arch (B03), naming (C4), parity (E08), contracts (C01), smoke (C05),
 // bench (C06), recovery (D08), package (I01), acceptance (K01) — группы
 // тестов через go test (Q4-T01); finalrun — полнота журнала M00–M18 (§2 плана).
 package main
@@ -252,7 +252,7 @@ func cmdArch(args []string, stdout io.Writer) (report, error) {
 // run разбирает аргументы и выполняет подкоманду; возвращает код выхода.
 func run(args []string, stdout io.Writer, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "devcheck: укажите подкоманду (arch | contracts | smoke | bench | recovery | parity | package | acceptance | inc | replay | finalrun)")
+		fmt.Fprintln(stderr, "devcheck: укажите подкоманду (arch | naming | contracts | smoke | bench | recovery | parity | package | acceptance | inc | replay | finalrun)")
 		return 2
 	}
 	name, rest := args[0], args[1:]
@@ -260,7 +260,7 @@ func run(args []string, stdout io.Writer, stderr io.Writer) int {
 	switch name {
 	case "replay":
 		return replayFile(rest, stdout, stderr)
-	case "arch", "parity", "finalrun":
+	case "arch", "parity", "finalrun", "naming":
 		var rep report
 		var err error
 		switch name {
@@ -268,6 +268,8 @@ func run(args []string, stdout io.Writer, stderr io.Writer) int {
 			rep, err = cmdArch(rest, stdout)
 		case "parity":
 			rep, err = cmdParity(rest, stdout)
+		case "naming":
+			rep, err = cmdNaming(rest, stdout)
 		default:
 			rep, err = cmdFinalRun(rest, stdout)
 		}

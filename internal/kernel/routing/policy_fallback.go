@@ -2,19 +2,21 @@ package routing
 
 import "github.com/Blazeeers/bypass-manager/internal/domain/servicecatalog"
 
-// Политика P0 — stream-fallback (QWEN-BYPASS-PLAN §P0.6.1): группы
-// потоков переводятся на резервный путь при выключенном zapret или при
-// свежем плохом измерении основного пути; переход — через гистерезис
-// (GraceMS, по умолчанию 45 с). Намерение пользователя применяется
-// сразу. Во время trial zapret-измерения не считаются.
-//
-// Группы и их упорядоченные цепочки берутся из эффективного каталога
-// сервисов (Input.Catalog; пустой — встроенный). Устаревшие ключи
-// (youtube_via_vpn/discord_via/telegram_mode) сохраняют поведение через
-// привязку LegacyKind встроенных групп.
+// Политика P0 — stream-fallback (QWEN-BYPASS-PLAN §P0.6.1): каждая
+// группа каталога проходит одну цепочку ordered_paths с проверкой
+// доступности путей; резерв stream-групп — при включённом stream-fallback
+// и через гистерезис (GraceMS, по умолчанию 45 с; cooldown после
+// действия — groupCooldownMS). Намерение пользователя применяется
+// сразу. Таймеры, cooldown и последний успех — строго по группе
+// (GroupStates по стабильному ID). Старые поля Budgets переводятся в
+// модель и обратно единственным адаптером compat.go.
 
 // graceMSDefault — гистерезис по умолчанию, если бюджет не задал.
 const graceMSDefault int64 = 45 * 1000
+
+// groupCooldownMS — пауза автоматических действий одной группы после
+// отправленного reconfigure.
+const groupCooldownMS int64 = 30 * 1000
 
 func catalogOf(in Input) servicecatalog.Catalog {
 	if len(in.Catalog.Groups) == 0 {
@@ -26,66 +28,136 @@ func catalogOf(in Input) servicecatalog.Catalog {
 func policyStreamFallback(in Input) Decision {
 	cat := catalogOf(in)
 	modeAll := in.Settings.Mode == "all" || in.Settings.TunEnabled
-
-	// Only this compatibility table depends on the old DTO. Every stream
-	// uses the same catalog evaluator, including user-defined groups.
-	type binding struct{ forced, applied, lastUser, need bool }
-	streams := map[servicecatalog.LegacyKind]*binding{
-		servicecatalog.LegacyStreamA: {forced: in.Settings.YouTubeViaVPN || modeAll, applied: in.Budgets.LastAppliedYouTube, lastUser: in.Budgets.LastUserYouTube},
-		servicecatalog.LegacyStreamB: {forced: in.Settings.DiscordVia == "vpn" || modeAll, applied: in.Budgets.LastAppliedDiscord, lastUser: in.Budgets.LastUserDiscord},
-	}
 	zapretOK := in.Services.Zapret && !in.Settings.ZapretUserOff
+	now := in.Budgets.NowMS
+	grace := in.Budgets.GraceMS
+	if grace <= 0 {
+		grace = graceMSDefault
+	}
+
+	gs := MigrateLegacyGroups(in)
 	groups, reasons := map[string]string{}, map[string]string{}
-	for _, g := range cat.PlannedGroups() {
-		switch g.Class {
-		case "stream":
-			path, reason := evaluateStreamChain(in, g, modeAll, zapretOK)
-			if old := streams[g.Legacy]; old != nil {
-				if old.forced {
-					path = string(PathVPN)
-					reason = streamReason(modeAll, true, zapretOK, false)
-				} else if path == string(PathZapret) && old.applied && !old.lastUser && in.Settings.StreamFallback {
-					confirmed := false
-					for _, e := range in.Health {
-						if !in.Trial.Active && e.Fresh && e.Item == g.ID && e.State == HOK && (e.Path == "direct" || e.Path == "zapret") {
-							confirmed = true
-							break
-						}
-					}
-					if !confirmed {
-						path, reason = string(PathVPN), "awaiting_primary"
-					}
-				}
-				old.need = path == "vpn" || path == "proxy" || path == "xray"
-			}
-			groups[g.ID], reasons[g.ID] = path, reason
-		case "messenger":
-			if g.Legacy == servicecatalog.LegacyMessenger && in.Settings.TelegramMode != "tgws" {
-				g.OrderedPaths = []string{"xray"}
-			}
-			groups[g.ID], reasons[g.ID] = evaluateMessengerChain(in, g, modeAll && g.Legacy == servicecatalog.LegacyNone)
+	var actions []Action
+
+	for _, raw := range cat.PlannedGroups() {
+		g := AdaptGroup(in, raw)
+		st := gs[g.ID]
+		// Forced legacy-групп пересчитывается адаптером из текущих настроек
+		// каждый такт (а не только при первичной миграции): снятое намерение
+		// не оставляет группу навсегда forced в обход гистерезиса. Состояние
+		// не-legacy групп не трогаем.
+		if forcedValue, legacy := legacyForced(in, g); legacy {
+			st.Forced = forcedValue
 		}
+
+		userPath := deriveUserIntent(in, g, st)
+		userChanged := false
+		switch {
+		case userPath != "":
+			userChanged = userPath != st.User
+		case st.User != "":
+			// Пользователь снял ранее выраженное намерение.
+			userChanged = true
+		}
+		forced := st.Forced || (g.Class == "stream" && modeAll)
+
+		desired, reason := evaluateGroupChain(in, g, userPath, modeAll, zapretOK)
+		if awaitingPrimary(in, g, st, desired, userPath) {
+			desired, reason = string(PathVPN), "awaiting_primary"
+		}
+		st.Desired = desired
+		st.Need = pathNeedsVPN(desired)
+		switch {
+		case userPath != "":
+			st.Intent = "user"
+		case st.Forced:
+			st.Intent = "forced"
+		default:
+			st.Intent = "auto"
+		}
+
+		actReason := ""
+		switch {
+		case st.Applied == "" || desired == st.Applied ||
+			(desired == string(PathNone) && !pathNeedsVPN(st.Applied)):
+			// Совпадение (или группа ещё не применялась, или путь
+			// недоступен, а применён не-VPN путь — переключать движок
+			// нечего): фиксируем применённый путь, сбрасываем таймер и
+			// cooldown.
+			if st.Applied == "" {
+				st.Applied = desired
+			}
+			st.MismatchMS = 0
+			st.LastSuccessMS = now
+			st.CooldownUntilMS = 0
+			st.User = userPath
+			st.Reason = reason
+		case userChanged || userPath != "":
+			// Намерение пользователя применяется сразу, без гистерезиса;
+			// запоминаем его, чтобы снятие намерения тоже было изменением
+			// пользователя (возврат на первичный путь без ожидания проб).
+			actReason = "user"
+			st.User = userPath
+			st.MismatchMS = 0
+			st.CooldownUntilMS = now + groupCooldownMS
+			st.Reason = "user"
+		case forced:
+			actReason = "forced"
+			st.MismatchMS = 0
+			st.CooldownUntilMS = now + groupCooldownMS
+			st.Reason = "forced"
+		case st.MismatchMS == 0:
+			// Первый тик расхождения: таймер стартует сейчас.
+			st.MismatchMS = now
+			st.Reason = "hysteresis"
+		case now-st.MismatchMS >= grace && now >= st.CooldownUntilMS:
+			actReason = "stream_fallback"
+			st.MismatchMS = 0
+			st.CooldownUntilMS = now + groupCooldownMS
+			st.Reason = reason
+		default:
+			if now-st.MismatchMS >= grace {
+				st.Reason = "cooldown"
+			} else {
+				st.Reason = "hysteresis"
+			}
+		}
+		if actReason != "" {
+			actions = append(actions, Action{Kind: ActReconfigureXray, Target: "xray", Group: g.ID, Reason: actReason})
+		}
+
+		gs[g.ID] = st
+		groups[g.ID] = desired
+		reasons[g.ID] = reason
 	}
-	first, second := streams[servicecatalog.LegacyStreamA], streams[servicecatalog.LegacyStreamB]
-	ytNeed, dcNeed := first.need, second.need
-	actions := hysteresisActions(in, first.forced, second.forced, ytNeed, dcNeed)
-	return Decision{
-		YouTubeViaVPN:   ytNeed,
-		DiscordViaVPN:   dcNeed,
-		Groups:          groups,
-		Reasons:         reasons,
-		Actions:         actions,
-		MismatchSinceMS: hysteresisSince(in, ytNeed, dcNeed, len(actions) > 0),
+
+	gsOut := make(GroupStates, len(gs))
+	for id, st := range gs {
+		gsOut[id] = st
 	}
+	d := Decision{
+		Groups:      groups,
+		Reasons:     reasons,
+		GroupStates: gsOut,
+		Actions:     actions,
+	}
+	LegacyView(&d, in, gsOut)
+	return d
 }
 
-// evaluateStreamChain — цепочка группы потока из каталога: первый путь
-// ordered_paths; для "zapret" — проверка доступности/измерений и
-// резерв fallback при включённом stream-fallback. Цепочка без zapret
-// (vpn/proxy/direct/…) фиксирована данными каталога.
-func evaluateStreamChain(in Input, g servicecatalog.Group, modeAll, zapretOK bool) (string, string) {
+// evaluateGroupChain — единая цепочка ordered_paths для группы:
+// stream — резерв i>0 только при StreamFallback; messenger — резерв
+// применяется сразу (прежняя семантика); при пустом результате —
+// PathNone с причиной первого недоступного пути.
+func evaluateGroupChain(in Input, g servicecatalog.Group, userPath string, modeAll, zapretOK bool) (string, string) {
+	if g.Class == "messenger" {
+		return evaluateMessengerChain(in, g, modeAll && g.Legacy == servicecatalog.LegacyNone)
+	}
 	if modeAll {
 		return string(PathVPN), "mode_all"
+	}
+	if userPath != "" {
+		return userPath, "user"
 	}
 	if len(g.OrderedPaths) == 0 {
 		return string(PathNone), "empty_chain"
@@ -174,21 +246,31 @@ func pathAvailable(in Input, g servicecatalog.Group, p string, zapretOK bool, mo
 	}
 }
 
-// streamReason — причина решения группы по приоритету:
-// mode_all > user > zapret_off > evidence_bad > ok.
-func streamReason(modeAll, user, zapretOK, bad bool) string {
-	switch {
-	case modeAll:
-		return "mode_all"
-	case user:
-		return "user"
-	case !zapretOK:
-		return "zapret_off"
-	case bad:
-		return "evidence_bad"
-	default:
-		return "ok"
+// awaitingPrimary — прежнее правило подтверждения возврата на zapret:
+// группа, применённая через vpn, возвращается на zapret только при
+// свежей ok-пробе direct/zapret (кроме явного намерения пользователя).
+func awaitingPrimary(in Input, g servicecatalog.Group, st GroupState, desired, userPath string) bool {
+	if g.Class != "stream" || desired != string(PathZapret) || st.Applied != string(PathVPN) {
+		return false
 	}
+	if !in.Settings.StreamFallback || in.Trial.Active {
+		return false
+	}
+	if userPath != "" || st.User != "" || st.Forced {
+		return false
+	}
+	for _, e := range in.Health {
+		if e.Item == g.ID && e.Fresh && e.State == HOK &&
+			(e.Path == string(PathDirect) || e.Path == string(PathZapret)) {
+			return false
+		}
+	}
+	return true
+}
+
+// pathNeedsVPN — путь требует VPN-оверрайда (прежнее old.need).
+func pathNeedsVPN(path string) bool {
+	return path == string(PathVPN) || path == "proxy" || path == "xray"
 }
 
 // evidenceBad — свежее плохое измерение товара на его собственном пути
@@ -212,46 +294,4 @@ func evidenceBadPath(health []Evidence, item string, paths ...string) bool {
 		}
 	}
 	return false
-}
-
-// hysteresisActions — действие reconfigure: намерение пользователя
-// применяется сразу; автоматический переход (zapret_off/evidence_bad) —
-// только после GraceMS с момента первого расхождения.
-func hysteresisActions(in Input, ytUser, dcUser, ytNeed, dcNeed bool) []Action {
-	lastYt, lastDc := in.Budgets.LastAppliedYouTube, in.Budgets.LastAppliedDiscord
-	mismatch := ytNeed != lastYt || dcNeed != lastDc
-	if !mismatch {
-		return nil
-	}
-	// Намерение пользователя сравнивается с намерением прошлого такта:
-	// возврат zapret-решения (fallback) не считается изменением пользователя.
-	if ytUser != in.Budgets.LastUserYouTube || dcUser != in.Budgets.LastUserDiscord {
-		return []Action{{Kind: ActReconfigureXray, Target: "xray", Reason: "user"}}
-	}
-	grace := in.Budgets.GraceMS
-	if grace <= 0 {
-		grace = graceMSDefault
-	}
-	since := in.Budgets.MismatchSinceMS
-	if since == 0 {
-		return nil // первый тик расхождения: отсчёт начинается сейчас
-	}
-	if in.Budgets.NowMS-since >= grace {
-		return []Action{{Kind: ActReconfigureXray, Target: "xray", Reason: "stream_fallback"}}
-	}
-	return nil
-}
-
-// hysteresisSince — состояние гистерезиса для сохранения в бюджет:
-// 0 — расхождения нет (или действие только что применено).
-func hysteresisSince(in Input, ytNeed, dcNeed bool, acted bool) int64 {
-	lastYt, lastDc := in.Budgets.LastAppliedYouTube, in.Budgets.LastAppliedDiscord
-	mismatch := ytNeed != lastYt || dcNeed != lastDc
-	if !mismatch || acted {
-		return 0
-	}
-	if in.Budgets.MismatchSinceMS == 0 {
-		return in.Budgets.NowMS // первый тик: зафиксировать начало
-	}
-	return in.Budgets.MismatchSinceMS
 }

@@ -29,20 +29,27 @@ const routingGraceMS int64 = 45 * 1000
 // routingRestartBackoffMS — пауза между reconfigure (успех и отказ).
 const routingRestartBackoffMS int64 = 30 * 1000
 
+// routingGroupsVersion — версия формата Groups в бюджете планировщика.
+const routingGroupsVersion = 1
+
 // routingPlanBudget — бюджеты планировщика в routing-хранилище
 // (Data["plan"], JSON). Ревизию пользовательских настроек не двигает.
+// Groups — состояние групп по стабильному ID каталога; старые поля
+// Last*/MismatchSinceMS — снимок совместимости через адаптер.
 type routingPlanBudget struct {
-	AuditStartMS    int64  `json:"audit_start_ms"`
-	AppliedSettings string `json:"applied_settings"`
-	LastYouTubeVPN  bool   `json:"last_youtube_vpn"`
-	LastDiscordVPN  bool   `json:"last_discord_vpn"`
-	LastUserYouTube bool   `json:"last_user_youtube"`
-	LastUserDiscord bool   `json:"last_user_discord"`
-	MismatchSinceMS int64  `json:"mismatch_since_ms"`
-	NextAllowedMS   int64  `json:"next_allowed_ms"`
-	LastChangeMS    int64  `json:"last_change_ms"`
-	LastAction      string `json:"last_action"`
-	LastReason      string `json:"last_reason"`
+	AuditStartMS    int64                `json:"audit_start_ms"`
+	AppliedSettings string               `json:"applied_settings"`
+	LastYouTubeVPN  bool                 `json:"last_youtube_vpn"`
+	LastDiscordVPN  bool                 `json:"last_discord_vpn"`
+	LastUserYouTube bool                 `json:"last_user_youtube"`
+	LastUserDiscord bool                 `json:"last_user_discord"`
+	MismatchSinceMS int64                `json:"mismatch_since_ms"`
+	Groups          krouting.GroupStates `json:"groups,omitempty"`
+	GroupsVersion   int                  `json:"groups_version,omitempty"`
+	NextAllowedMS   int64                `json:"next_allowed_ms"`
+	LastChangeMS    int64                `json:"last_change_ms"`
+	LastAction      string               `json:"last_action"`
+	LastReason      string               `json:"last_reason"`
 	// Сеть и эскалация (P1.2.2/P1.3).
 	PrevNetworkKey     string   `json:"prev_network_key"`
 	EscalationAttempts int      `json:"escalation_attempts"`
@@ -106,8 +113,9 @@ func (s *Server) routingSettingsKey(st *storage.State) string {
 }
 
 // routingTickPlanner — шаг планировщика такта: вход → Plan → применить
-// → сохранить бюджеты → советник. События: automation.action (на каждое
-// действие), routing.changed (при изменении решения).
+// → сверить с effective → сохранить бюджеты/состояния групп → советник.
+// События: automation.action (на каждое действие), routing.changed (при
+// изменении решения).
 func (s *Server) routingTickPlanner(st *storage.State) {
 	settings := s.plannerSettings(st.Data)
 	in := s.buildKernelInput(st)
@@ -124,41 +132,34 @@ func (s *Server) routingTickPlanner(st *storage.State) {
 		appliedKey = key
 	}
 	wantedKey := s.routingSettingsKey(st)
-	if !in.Trial.Active && appliedKey != "" && appliedKey != wantedKey {
+	settingsChanged := appliedKey != "" && appliedKey != wantedKey
+	if !in.Trial.Active && settingsChanged {
 		d.Actions = append(d.Actions, krouting.Action{Kind: krouting.ActReconfigureXray, Target: "xray", Reason: "settings"})
 	}
-	// Смена пути группы каталога (demo_media/пользовательские) — повод
-	// пересобрать конфигурацию движка; до первого такта без сравнения.
-	if !in.Trial.Active && hadPrev {
+	// Смена пути любой группы каталога — повод пересобрать конфигурацию
+	// движка; несколько групп за такт объединяются в один routingReconfigure.
+	// Pending — не смена: группа уже ждёт применения. До первого такта
+	// сравнения нет.
+	if !in.Trial.Active && hadPrev && !hasReconfigure(d.Actions) {
 		for _, g := range settings.ServiceCatalog.PlannedGroups() {
-			if g.Class != "stream" || g.Legacy != servicecatalog.LegacyNone {
+			if prev.Groups[g.ID] == "pending" || prev.Groups[g.ID] == d.Groups[g.ID] {
 				continue
 			}
-			if prev.Groups[g.ID] != d.Groups[g.ID] {
-				d.Actions = append(d.Actions, krouting.Action{Kind: krouting.ActReconfigureXray, Target: "xray", Reason: "catalog"})
-				break
-			}
+			d.Actions = append(d.Actions, krouting.Action{Kind: krouting.ActReconfigureXray, Target: "xray", Group: g.ID, Reason: "catalog"})
+			break
 		}
 	}
+	candidateGroups := reconfigureGroups(settings.ServiceCatalog, d, in.Budgets.Groups, settingsChanged)
 	// Советник получает новое решение до reconfigure: сборка routing
 	// input в рестарте читает пути групп из последнего решения.
 	s.setRoutingAdvisor(d)
-	s.applyRoutingDecision(st, d)
-	// Намерение пользователя текущего такта — в бюджет (сравнение
-	// «пользователь изменил намерение» на следующий такт).
+	s.applyRoutingDecision(st, &d, candidateGroups)
 	b := s.loadPlanBudget()
 	if b.AppliedSettings == "" && b.LastReason != "restart_failed" {
-		b.AppliedSettings = s.routingSettingsKey(st)
+		b.AppliedSettings = wantedKey
 	}
 	if in.Services.VPN && normalizeSessionState(connStatus(st)) == SessionRunning && b.AuditStartMS == 0 {
 		b.AuditStartMS = in.Budgets.NowMS
-	}
-	// Keep pending user intent actionable across restart cooldown and failure.
-	if b.LastYouTubeVPN == d.YouTubeViaVPN {
-		b.LastUserYouTube = settings.YouTubeViaVPN || settings.Mode == "all" || settings.TunFull()
-	}
-	if b.LastDiscordVPN == d.DiscordViaVPN {
-		b.LastUserDiscord = settings.DiscordVia == "vpn" || settings.Mode == "all" || settings.TunFull()
 	}
 	s.savePlanBudget(b)
 	if !in.Trial.Active && in.Services.VPN && !settings.TunFull() && settings.Mode != "all" && normalizeSessionState(connStatus(st)) == SessionRunning && len(settings.Selection.AuditTargets(settings.Reachability.Mode != "off")) > 0 && b.AppliedSettings == wantedKey {
@@ -168,21 +169,45 @@ func (s *Server) routingTickPlanner(st *storage.State) {
 			s.startScheduledAudit(in.Budgets.NowMS, id)
 		}
 	}
+	// Сверка с effective: применено фактом — подтверждаем; расхождение —
+	// группа ждёт (pending), Applied откатывается к факту.
 	eff := s.effectiveRouting(st)
-	for _, g := range settings.ServiceCatalog.PlannedGroups() {
-		switch g.Legacy {
-		case servicecatalog.LegacyStreamA:
-			if eff.YouTubeViaVPN != d.YouTubeViaVPN {
+	cat := settings.ServiceCatalog
+	for _, g := range cat.PlannedGroups() {
+		gs := d.GroupStates[g.ID]
+		effPath := eff.Groups[g.ID]
+		desired := d.Groups[g.ID]
+		if effPath != "" && effPath != "pending" {
+			if effPath == desired {
+				gs.Applied = desired
+				gs.LastSuccessMS = in.Budgets.NowMS
+				gs.MismatchMS = 0
+			} else {
+				gs.Applied = effPath
 				d.Groups[g.ID] = "pending"
-				d.YouTubeViaVPN = eff.YouTubeViaVPN
-			}
-		case servicecatalog.LegacyStreamB:
-			if eff.DiscordViaVPN != d.DiscordViaVPN {
-				d.Groups[g.ID] = "pending"
-				d.DiscordViaVPN = eff.DiscordViaVPN
 			}
 		}
+		d.GroupStates[g.ID] = gs
 	}
+	// Старые поля решения/бюджета — снимок через адаптер от применённых
+	// путей групп (pending → фактический Applied), а не от желаемых.
+	applied := make(map[string]string, len(d.GroupStates))
+	for id, gs := range d.GroupStates {
+		applied[id] = gs.Applied
+	}
+	yt, dc := legacyStreamFlags(cat, applied)
+	var view krouting.Decision
+	krouting.LegacyView(&view, in, d.GroupStates)
+	d.YouTubeViaVPN, d.DiscordViaVPN, d.MismatchSinceMS = yt, dc, view.MismatchSinceMS
+
+	b = s.loadPlanBudget()
+	b.Groups = cloneGroupStates(d.GroupStates)
+	b.GroupsVersion = routingGroupsVersion
+	b.LastYouTubeVPN, b.LastDiscordVPN = yt, dc
+	b.LastUserYouTube, b.LastUserDiscord = legacyUserFlags(cat, d.GroupStates)
+	b.MismatchSinceMS = d.MismatchSinceMS
+	s.savePlanBudget(b)
+
 	s.setRoutingAdvisor(d)
 	if !hadPrev || !maps.Equal(prev.Groups, d.Groups) || prev.YouTubeViaVPN != d.YouTubeViaVPN || prev.DiscordViaVPN != d.DiscordViaVPN {
 		s.bus.Publish("routing.changed", map[string]any{
@@ -190,25 +215,107 @@ func (s *Server) routingTickPlanner(st *storage.State) {
 			"discord_via_vpn": d.DiscordViaVPN,
 			"groups":          d.Groups,
 			"reasons":         d.Reasons,
+			"group_states":    d.GroupStates,
 		})
 	}
 }
 
+// hasReconfigure — есть ли в списке действие пересборки движка.
+func hasReconfigure(actions []krouting.Action) bool {
+	for _, a := range actions {
+		if a.Kind == krouting.ActReconfigureXray {
+			return true
+		}
+	}
+	return false
+}
+
+// reconfigureGroups — пути групп для очередного reconfigure. Желаемый
+// путь пишется, только если переход разрешён ядром (user/forced/
+// stream_fallback) или это прямое следствие смены настроек/каталога в
+// этом такте; группа в уже идущем гистерезисе сохраняет Applied, чтобы
+// отдельная пересборка не обходила grace. Группы без reconfigure-действия
+// в d.Actions свой применённый путь не меняют.
+func reconfigureGroups(cat servicecatalog.Catalog, d krouting.Decision, prev krouting.GroupStates, settingsChanged bool) map[string]string {
+	authorized := map[string]bool{}
+	for _, a := range d.Actions {
+		if a.Kind != krouting.ActReconfigureXray || a.Group == "" {
+			continue
+		}
+		if a.Reason == "user" || a.Reason == "forced" || a.Reason == "stream_fallback" {
+			authorized[a.Group] = true
+		}
+	}
+	out := make(map[string]string, len(d.Groups))
+	for _, g := range cat.PlannedGroups() {
+		desired := d.Groups[g.ID]
+		gs := d.GroupStates[g.ID]
+		switch {
+		case authorized[g.ID]:
+			out[g.ID] = desired
+		case desired == "" || desired == gs.Applied:
+			out[g.ID] = desired
+		case settingsChanged && prev[g.ID].MismatchMS == 0:
+			out[g.ID] = desired
+		default:
+			out[g.ID] = gs.Applied
+		}
+	}
+	return out
+}
+
 // buildKernelInput — вход планировщика: настройки из state.Data, сервисы
 // из портов/сессии, здоровье из отчёта, слои оверрайдов, бюджеты из
-// routing-хранилища (P1.3: Overrides/Broken/метки самолечения).
+// routing-хранилища (P1.3: Overrides/Broken/метки самолечения). Бюджет
+// старого формата (без Groups) переводится адаптером при первом такте;
+// группы (если есть) заменяют старые Last*-поля выбором.
 func (s *Server) buildKernelInput(st *storage.State) krouting.Input {
 	settings := s.plannerSettings(st.Data)
 	b := s.loadPlanBudget()
 	now := s.nowFunc().UnixMilli()
-	if eff, _, ok := s.confirmedRouting(); ok {
-		b.LastYouTubeVPN, b.LastDiscordVPN = eff.YouTubeViaVPN, eff.DiscordViaVPN
-	}
 	lastAudit := s.lastAuditMS()
 	if lastAudit == 0 {
 		lastAudit = b.AuditStartMS
 	}
-	return krouting.Input{
+	budgets := krouting.Budgets{
+		NowMS:              now,
+		GraceMS:            routingGraceMS,
+		MismatchSinceMS:    b.MismatchSinceMS,
+		LastAppliedYouTube: b.LastYouTubeVPN,
+		LastAppliedDiscord: b.LastDiscordVPN,
+		LastUserYouTube:    b.LastUserYouTube,
+		LastUserDiscord:    b.LastUserDiscord,
+		NextAllowedMS:      b.NextAllowedMS,
+		LastChangeMS:       b.LastChangeMS,
+		PrevNetworkKey:     b.PrevNetworkKey,
+		EscalationAttempts: b.EscalationAttempts,
+		EscalationFailed:   b.EscalationFailed,
+		NetworkKey:         s.currentNetworkKey(),
+		LastEscalationAtMS: b.LastEscalationAtMS,
+		LastAuditMS:        lastAudit,
+		LastZapretHealMS:   b.LastZapretHealMS,
+		LastTgwsHealMS:     b.LastTgwsHealMS,
+	}
+	if len(b.Groups) > 0 {
+		budgets.Groups = cloneGroupStates(b.Groups)
+	}
+	if eff, _, ok := s.confirmedRouting(); ok {
+		eff = s.normalizeEffective(st, eff)
+		if len(budgets.Groups) > 0 {
+			for id, path := range eff.Groups {
+				if path == "" || path == "pending" {
+					continue
+				}
+				if gs, exists := budgets.Groups[id]; exists {
+					gs.Applied = path
+					budgets.Groups[id] = gs
+				}
+			}
+		} else {
+			budgets.LastAppliedYouTube, budgets.LastAppliedDiscord = eff.YouTubeViaVPN, eff.DiscordViaVPN
+		}
+	}
+	in := krouting.Input{
 		Settings: krouting.Settings{
 			Mode:              settings.Mode,
 			YouTubeViaVPN:     settings.YouTubeViaVPN,
@@ -226,26 +333,14 @@ func (s *Server) buildKernelInput(st *storage.State) krouting.Input {
 		Broken:    s.brokenServices(),
 		Trial:     krouting.Trial{Active: s.trialActive(), UntilMS: s.trialUntil()},
 		Catalog:   settings.ServiceCatalog,
-		Budgets: krouting.Budgets{
-			NowMS:              now,
-			GraceMS:            routingGraceMS,
-			MismatchSinceMS:    b.MismatchSinceMS,
-			LastAppliedYouTube: b.LastYouTubeVPN,
-			LastAppliedDiscord: b.LastDiscordVPN,
-			LastUserYouTube:    b.LastUserYouTube,
-			LastUserDiscord:    b.LastUserDiscord,
-			NextAllowedMS:      b.NextAllowedMS,
-			LastChangeMS:       b.LastChangeMS,
-			PrevNetworkKey:     b.PrevNetworkKey,
-			EscalationAttempts: b.EscalationAttempts,
-			EscalationFailed:   b.EscalationFailed,
-			NetworkKey:         s.currentNetworkKey(),
-			LastEscalationAtMS: b.LastEscalationAtMS,
-			LastAuditMS:        lastAudit,
-			LastZapretHealMS:   b.LastZapretHealMS,
-			LastTgwsHealMS:     b.LastTgwsHealMS,
-		},
+		Budgets:   budgets,
 	}
+	if len(b.Groups) == 0 {
+		// C3: бюджет старого формата (только Last*/MismatchSinceMS)
+		// переводится адаптером в GroupStates при первом такте.
+		in.Budgets.Groups = krouting.MigrateLegacyGroups(in)
+	}
+	return in
 }
 
 // brokenServices — сломанные сервисы из отчёта здоровья (policy.
@@ -352,8 +447,10 @@ func (s *Server) healthEvidence(now int64) []krouting.Evidence {
 // сервисов применяются в порядке списка, reconfigure — один раз на
 // решение (оверрайды применяются ДО него); аудит запускается заданием.
 // Событие automation.action на каждое действие (пропущенный аудит —
-// без события: такт повторяется, пока задание не запущено).
-func (s *Server) applyRoutingDecision(st *storage.State, d krouting.Decision) {
+// без события: такт повторяется, пока задание не запущено). Пути групп
+// для reconfigure берутся из GroupStates (Applied) через candidateGroups:
+// группа без разрешённого перехода сохраняет применённый путь.
+func (s *Server) applyRoutingDecision(st *storage.State, d *krouting.Decision, candidateGroups map[string]string) {
 	b := s.loadPlanBudget()
 	if eff, key, ok := s.confirmedRouting(); ok {
 		b.LastYouTubeVPN, b.LastDiscordVPN, b.AppliedSettings = eff.YouTubeViaVPN, eff.DiscordViaVPN, key
@@ -417,24 +514,24 @@ func (s *Server) applyRoutingDecision(st *storage.State, d krouting.Decision) {
 		}
 		s.bus.Publish("automation.action", map[string]any{
 			"action": string(a.Kind), "target": a.Target, "source": a.Source,
-			"reason": a.Reason, "ok": ok,
+			"reason": a.Reason, "group": a.Group, "ok": ok,
 		})
 	}
 	if layersChanged {
 		s.saveLayers(layers)
 	}
 	if reconfigure {
-		if d.MismatchSinceMS != 0 {
-			// A separate reconfiguration must not bypass stream grace.
-			d.YouTubeViaVPN = b.LastYouTubeVPN
-			d.DiscordViaVPN = b.LastDiscordVPN
-		}
-		ok := s.routingReconfigure(st, d, &b, now)
+		cat := routing.SettingsFrom(st.Data).ServiceCatalog
+		candidate := EffectiveRouting{Groups: candidateGroups}
+		candidate.YouTubeViaVPN, candidate.DiscordViaVPN = legacyStreamFlags(cat, candidateGroups)
+		ok := s.routingReconfigure(st, candidate, &b, now)
 		s.bus.Publish("automation.action", map[string]any{
 			"action": string(krouting.ActReconfigureXray), "target": "xray", "source": "",
 			"reason": reconfigureReason, "ok": ok,
 		})
 	}
+	b.Groups = cloneGroupStates(d.GroupStates)
+	b.GroupsVersion = routingGroupsVersion
 	s.savePlanBudget(b)
 }
 
@@ -448,17 +545,16 @@ func appendUnique(list []string, value string) []string {
 	return append(list, value)
 }
 
-// routingReconfigure — пересборка Xray через connection.restart; при
+// routingReconfigure — пересборка движка через connection.restart; при
 // отказе — причина restart_failed и пауза; при успехе — применённые
-// флаги и пауза.
-func (s *Server) routingReconfigure(st *storage.State, d krouting.Decision, b *routingPlanBudget, now int64) bool {
+// пути групп (кандидат), пауза и подтверждение effective.
+func (s *Server) routingReconfigure(st *storage.State, candidate EffectiveRouting, b *routingPlanBudget, now int64) bool {
 	if normalizeSessionState(connStatus(st)) != SessionRunning || now < b.NextAllowedMS {
 		return false
 	}
 	id := fmt.Sprintf("routing-%d-%d-%d", st.Revision, connGeneration(st), now)
 	rev := json.Number(strconv.Itoa(st.Revision))
 	params := map[string]any{"operation_id": id, "expected_config_rev": rev}
-	candidate := EffectiveRouting{YouTubeViaVPN: d.YouTubeViaVPN, DiscordViaVPN: d.DiscordViaVPN}
 	var perr *protocol.Error
 	if s.routingRestartFn != nil {
 		_, perr = s.routingRestartFn(params)
@@ -470,7 +566,7 @@ func (s *Server) routingReconfigure(st *storage.State, d krouting.Decision, b *r
 		b.NextAllowedMS = now + routingRestartBackoffMS
 		return false
 	}
-	b.LastYouTubeVPN, b.LastDiscordVPN = d.YouTubeViaVPN, d.DiscordViaVPN
+	b.LastYouTubeVPN, b.LastDiscordVPN = candidate.YouTubeViaVPN, candidate.DiscordViaVPN
 	b.AppliedSettings = s.routingSettingsKey(st)
 	if s.routingRestartFn != nil {
 		s.recordRouting(candidate, b.AppliedSettings)

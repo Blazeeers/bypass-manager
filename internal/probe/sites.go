@@ -2,6 +2,8 @@ package probe
 
 import (
 	"context"
+	_ "embed"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -11,14 +13,47 @@ import (
 	"time"
 )
 
-// Цели проб (переменные — тесты подменяют на офлайн-стенд).
+//go:embed targets.json
+var targetsJSON []byte
+
+// probeTarget — строка таблицы целей проб (id → url/адрес/минимум байт).
+type probeTarget struct {
+	ID       string `json:"id"`
+	URL      string `json:"url"`
+	TCPAddr  string `json:"tcp_addr,omitempty"`
+	MinBytes int    `json:"min_bytes,omitempty"`
+}
+
+// targetTable — встроенная таблица целей; цели проб берутся из неё.
+var targetTable = func() map[string]probeTarget {
+	var rows []probeTarget
+	if err := json.Unmarshal(targetsJSON, &rows); err != nil {
+		panic("probe: targets.json: " + err.Error())
+	}
+	out := make(map[string]probeTarget, len(rows))
+	for _, row := range rows {
+		out[row.ID] = row
+	}
+	return out
+}()
+
+func probeTargetByID(key string) probeTarget {
+	row, ok := targetTable[key]
+	if !ok {
+		panic("probe: нет цели " + key + " в targets.json")
+	}
+	return row
+}
+
+// Цели проб (переменные — тесты подменяют на офлайн-стенд; значения по
+// умолчанию — из targets.json).
 var (
-	youtubeWatchURL = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+	youtubeWatchURL = probeTargetByID("youtube").URL
 	youtubeUA       = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-	discordGateway  = "https://discord.com/api/v9/gateway"
-	discordTCPAddr  = "gateway.discord.gg:443"
-	deepSeekURL     = "https://api.deepseek.com/"
-	telegramURL     = "https://api.telegram.org/"
+	discordGateway  = probeTargetByID("discord").URL
+	discordTCPAddr  = probeTargetByID("discord").TCPAddr
+	deepSeekURL     = probeTargetByID("deepseek").URL
+	telegramURL     = probeTargetByID("telegram").URL
 )
 
 // googleVideoRe — URL видео-потока в теле watch-страницы (тесты подменяют).
@@ -27,8 +62,8 @@ var googleVideoRe = regexp.MustCompile(`"url":"(https://[^"]*googlevideo\.com[^"
 // playabilityRe — статус воспроизведения в теле watch-страницы.
 var playabilityRe = regexp.MustCompile(`"playabilityStatus"\s*:\s*\{\s*"status"\s*:\s*"([^"]+)"`)
 
-// youtubeMinBytes — минимум байт видео-потока для «ok» (64 КиБ).
-const youtubeMinBytes = 64 * 1024
+// youtubeMinBytes — минимум байт видео-потока для «ok» (64 КиБ), из таблицы.
+var youtubeMinBytes = probeTargetByID("youtube").MinBytes
 
 // CheckYouTube — watch-страница + Range-GET видео-потока тем же путём.
 // 4xx страницы — warn; не-200 — bad; playability ERROR/UNPLAYABLE — bad;
@@ -43,7 +78,7 @@ func CheckYouTube(ctx context.Context, proxyAddr string, viaProxy bool, timeout 
 		proxyAddr = ""
 	}
 	bad := func(detail string) Result {
-		return Result{ID: "youtube", Path: path, State: "bad", Detail: detail, MS: msSince(start), AtMS: at}
+		return Result{ID: probeTargetByID("youtube").ID, Path: path, State: "bad", Detail: detail, MS: msSince(start), AtMS: at}
 	}
 	client := HTTPClient(proxyAddr, timeout)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, youtubeWatchURL, nil)
@@ -58,7 +93,7 @@ func CheckYouTube(ctx context.Context, proxyAddr string, viaProxy bool, timeout 
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if resp.StatusCode >= 400 && resp.StatusCode < 500 {
-		return Result{ID: "youtube", Path: path, State: "warn", Detail: fmt.Sprintf("HTTP %d", resp.StatusCode), MS: msSince(start), AtMS: at}
+		return Result{ID: probeTargetByID("youtube").ID, Path: path, State: "warn", Detail: fmt.Sprintf("HTTP %d", resp.StatusCode), MS: msSince(start), AtMS: at}
 	}
 	if resp.StatusCode != http.StatusOK {
 		return bad(fmt.Sprintf("HTTP %d", resp.StatusCode))
@@ -71,7 +106,7 @@ func CheckYouTube(ctx context.Context, proxyAddr string, viaProxy bool, timeout 
 	}
 	m := googleVideoRe.FindSubmatch(body)
 	if m == nil {
-		return Result{ID: "youtube", Path: path, State: "warn", Detail: "видео не найдено в ответе", MS: msSince(start), AtMS: at}
+		return Result{ID: probeTargetByID("youtube").ID, Path: path, State: "warn", Detail: "видео не найдено в ответе", MS: msSince(start), AtMS: at}
 	}
 	mediaURL := strings.ReplaceAll(string(m[1]), `\u0026`, "&")
 	rreq, err := http.NewRequestWithContext(ctx, http.MethodGet, mediaURL, nil)
@@ -93,7 +128,7 @@ func CheckYouTube(ctx context.Context, proxyAddr string, viaProxy bool, timeout 
 	if n < youtubeMinBytes {
 		return bad(fmt.Sprintf("прочитано %d байт (< %d)", n, youtubeMinBytes))
 	}
-	return Result{ID: "youtube", Path: path, State: "ok", Detail: fmt.Sprintf("прочитано %d байт", n), MS: msSince(start), AtMS: at}
+	return Result{ID: probeTargetByID("youtube").ID, Path: path, State: "ok", Detail: fmt.Sprintf("прочитано %d байт", n), MS: msSince(start), AtMS: at}
 }
 
 // CheckDiscord — gateway HTTP (200) и TCP-connect через тот же путь;
@@ -110,11 +145,11 @@ func CheckDiscord(ctx context.Context, proxyAddr string, viaProxy bool, timeout 
 	client := HTTPClient(proxyAddr, timeout)
 	resp, err := client.Do(mustRequest(ctx, discordGateway))
 	if err != nil {
-		return Result{ID: "discord", Path: path, State: "bad", Detail: "gateway недоступен: " + err.Error(), MS: msSince(start), AtMS: at}
+		return Result{ID: probeTargetByID("discord").ID, Path: path, State: "bad", Detail: "gateway недоступен: " + err.Error(), MS: msSince(start), AtMS: at}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return Result{ID: "discord", Path: path, State: "bad", Detail: fmt.Sprintf("HTTP %d", resp.StatusCode), MS: msSince(start), AtMS: at}
+		return Result{ID: probeTargetByID("discord").ID, Path: path, State: "bad", Detail: fmt.Sprintf("HTTP %d", resp.StatusCode), MS: msSince(start), AtMS: at}
 	}
 	dial := (&net.Dialer{}).DialContext
 	if proxyAddr != "" {
@@ -122,10 +157,10 @@ func CheckDiscord(ctx context.Context, proxyAddr string, viaProxy bool, timeout 
 	}
 	conn, err := dial(ctx, "tcp", discordTCPAddr)
 	if err != nil {
-		return Result{ID: "discord", Path: path, State: "bad", Detail: "TCP не установлен: " + err.Error(), MS: msSince(start), AtMS: at}
+		return Result{ID: probeTargetByID("discord").ID, Path: path, State: "bad", Detail: "TCP не установлен: " + err.Error(), MS: msSince(start), AtMS: at}
 	}
 	conn.Close()
-	return Result{ID: "discord", Path: path, State: "ok", Detail: "gateway и TCP доступны", MS: msSince(start), AtMS: at}
+	return Result{ID: probeTargetByID("discord").ID, Path: path, State: "ok", Detail: "gateway и TCP доступны", MS: msSince(start), AtMS: at}
 }
 
 // CheckDeepSeek — напрямую; при ошибке/таймауте и наличии прокси — через
@@ -165,13 +200,13 @@ func CheckTelegram(ctx context.Context, proxyAddr string, timeout time.Duration)
 	client := HTTPClient(proxyAddr, timeout)
 	resp, err := client.Do(mustRequest(ctx, telegramURL))
 	if err != nil {
-		return Result{ID: "telegram", Path: "vpn", State: "bad", Detail: "недоступен: " + err.Error(), MS: msSince(start), AtMS: at}
+		return Result{ID: probeTargetByID("telegram").ID, Path: "vpn", State: "bad", Detail: "недоступен: " + err.Error(), MS: msSince(start), AtMS: at}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 500 {
-		return Result{ID: "telegram", Path: "vpn", State: "ok", Detail: fmt.Sprintf("HTTP %d", resp.StatusCode), MS: msSince(start), AtMS: at}
+		return Result{ID: probeTargetByID("telegram").ID, Path: "vpn", State: "ok", Detail: fmt.Sprintf("HTTP %d", resp.StatusCode), MS: msSince(start), AtMS: at}
 	}
-	return Result{ID: "telegram", Path: "vpn", State: "bad", Detail: fmt.Sprintf("HTTP %d", resp.StatusCode), MS: msSince(start), AtMS: at}
+	return Result{ID: probeTargetByID("telegram").ID, Path: "vpn", State: "bad", Detail: fmt.Sprintf("HTTP %d", resp.StatusCode), MS: msSince(start), AtMS: at}
 }
 
 func mustRequest(ctx context.Context, url string) *http.Request {

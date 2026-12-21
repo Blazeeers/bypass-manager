@@ -158,7 +158,9 @@ func installAdaptive(cfg map[string]any, engine string, mainPort int, a *daemon.
 	}
 	reserved[port] = true
 	if len(enabled) > 0 {
-		a.ConfigureExits(enabled, func(ctx context.Context, tag, addr string) (net.Conn, error) {
+		// SOCKS-релей несёт только TCP (CONNECT): UDP через выход технически
+		// невозможен, udpDial=nil → UDP-пробы дают unknown udp_unsupported.
+		a.ConfigureExitsWithUDP(enabled, func(ctx context.Context, tag, addr string) (net.Conn, error) {
 			target, err := netip.ParseAddrPort(addr)
 			if err != nil {
 				return nil, err
@@ -168,7 +170,7 @@ func installAdaptive(cfg map[string]any, engine string, mainPort int, a *daemon.
 				return nil, errors.New("unknown upstream")
 			}
 			return flowproxy.DialUpstreamEstablished(ctx, nil, up, target, "")
-		})
+		}, nil)
 	}
 	a.Check = func(ctx context.Context, h, tag string) (bool, bool) { return checkAdaptive(ctx, h, upstreams[tag]) }
 	a.Counts = func() (int64, int64) { return srv.Active(), srv.ActiveUDP() }

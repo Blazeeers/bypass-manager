@@ -279,24 +279,28 @@ func (a *AdaptiveSession) Plan(target string, udp bool) (primary string, allowed
 func (a *AdaptiveSession) PlanFlow(flowID uint64, target string, udp bool) (primary string, allowed []string, reason string) {
 	primary, allowed, reason = a.planFlow(flowID, target, udp)
 	if a != nil && len(allowed) > 0 && allowed[len(allowed)-1] == "proxy" && reason != d.ReasonPolicyForced {
-		if tag := a.selectedExit(target, udp); tag == "" && udp && a.alt.dial != nil && len(a.alt.candidates) > 0 {
-			// Для UDP-назначения подтверждённый выбор запрашивается по его
-			// собственному ключу (транспорт udp), не по TCP-статистике.
-			if k, ok := a.qualityKey(target, "proxy", true); ok {
-				a.compareVPN(k)
-			}
-		} else if tag != "" {
-			if primary == "proxy" {
-				a.ReleaseFlow(flowID)
-				primary = tag
-				allowed = []string{tag}
-				if effectiveBool(a.switches(), automation.SwitchFallback) {
-					allowed = append(allowed, "proxy")
+		if tag := a.selectedExit(target, udp); tag == "" {
+			snap := a.altSnapshot()
+			if udp && snap.dial != nil && len(snap.candidates) > 0 {
+				// Для UDP-назначения подтверждённый выбор запрашивается по его
+				// собственному ключу (транспорт udp), не по TCP-статистике.
+				if k, ok := a.qualityKey(target, "proxy", true); ok {
+					a.compareVPN(k)
 				}
-				reason = "confirmed_goodput"
-			} else {
-				allowed[len(allowed)-1] = tag
 			}
+		} else if primary == "proxy" {
+			a.ReleaseFlow(flowID)
+			primary = tag
+			allowed = []string{tag}
+			if effectiveBool(a.switches(), automation.SwitchFallback) {
+				allowed = append(allowed, "proxy")
+			}
+			reason = "confirmed_goodput"
+		} else {
+			// primary=direct: подтверждённый альтернативный выход — первый
+			// резерв после direct, исходный proxy остаётся резервом.
+			allowed[len(allowed)-1] = tag
+			allowed = append(allowed, "proxy")
 		}
 	}
 	return
@@ -449,7 +453,7 @@ func (a *AdaptiveSession) ObserveAt(epoch uint64, target, tag string, udp, ok bo
 		return
 	}
 	reachTag := tag
-	for _, x := range a.alt.candidates {
+	for _, x := range a.altSnapshot().candidates {
 		if x.Tag != "" && x.Tag == tag {
 			reachTag = "proxy"
 			break

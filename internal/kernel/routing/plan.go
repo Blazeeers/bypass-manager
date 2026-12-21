@@ -73,13 +73,17 @@ type Budgets struct {
 	LastAppliedDiscord                          bool  // применённое решение: Discord через VPN
 	LastUserYouTube                             bool  // намерение пользователя на прошлом такте
 	LastUserDiscord                             bool  // намерение пользователя на прошлом такте
-	EscalationAttempts                          int
-	EscalationFailed                            []string
-	NetworkKey, PrevNetworkKey                  string
-	LastEscalationAtMS                          int64 // время последней эскалации (бэкофф)
-	LastAuditMS                                 int64 // время последнего аудита маршрутов
-	LastZapretHealMS                            int64 // время последней попытки автоподъёма zapret
-	LastTgwsHealMS                              int64 // время последней попытки перезапуска tgws
+	// Groups — состояние групп по стабильному ID каталога; непустая
+	// карта заменяет старые поля LastApplied*/LastUser*/MismatchSinceMS
+	// (см. compat.go). Пустая — старые поля переводятся адаптером.
+	Groups                     GroupStates
+	EscalationAttempts         int
+	EscalationFailed           []string
+	NetworkKey, PrevNetworkKey string
+	LastEscalationAtMS         int64 // время последней эскалации (бэкофф)
+	LastAuditMS                int64 // время последнего аудита маршрутов
+	LastZapretHealMS           int64 // время последней попытки автоподъёма zapret
+	LastTgwsHealMS             int64 // время последней попытки перезапуска tgws
 }
 
 // Trial — активная проба механизма (P1.2). Во время пробы zapret-
@@ -124,12 +128,15 @@ const (
 	ActAuditRoutes     ActionKind = "audit_routes" // запуск задания аудита маршрутов (P1.3)
 )
 
-// Action — действие для применения демоном.
+// Action — действие для применения демоном. Group — ID группы
+// каталога, к которой относится действие (для reconfigure по
+// stream-fallback; несколько групп за такт дают несколько действий).
 type Action struct {
 	Kind   ActionKind
 	Target string
 	Source string
 	Reason string
+	Group  string
 }
 
 // Decision — решение планировщика. YouTubeViaVPN/DiscordViaVPN —
@@ -141,6 +148,7 @@ type Decision struct {
 	DiscordViaVPN   bool
 	Groups          map[string]string
 	Reasons         map[string]string
+	GroupStates     GroupStates
 	Actions         []Action
 	MismatchSinceMS int64
 }

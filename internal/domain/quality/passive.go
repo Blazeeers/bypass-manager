@@ -51,6 +51,64 @@ type histBucket struct {
 	halfMin [2]int64 // минимум секундных байт текущей половины (секунды 2..5)
 }
 
+// JitterAlpha — коэффициент EWMA jitter: |Δ| соседних RTT, 1/16 (план §3 п.5).
+const JitterAlpha = 1.0 / 16
+
+// TrackerConfig — пороги достоверности активных/пассивных измерений (план §3
+// п.5): jitter EWMA alpha, минимум пар RTT/jitter (5), минимум нумерованных
+// пакетов для потерь (30), срок свежести (120 с). Нулевые поля заменяются
+// значениями DefaultTrackerConfig.
+type TrackerConfig struct {
+	Alpha      float64
+	MinPairs   int
+	MinPackets int
+	Freshness  time.Duration
+}
+
+// DefaultTrackerConfig — значения по умолчанию (план §3 п.5).
+func DefaultTrackerConfig() TrackerConfig {
+	return TrackerConfig{
+		Alpha:      JitterAlpha,
+		MinPairs:   5,
+		MinPackets: 30,
+		Freshness:  120 * time.Second,
+	}
+}
+
+func (c TrackerConfig) normalize() TrackerConfig {
+	d := DefaultTrackerConfig()
+	if !validNumber(c.Alpha) || c.Alpha <= 0 || c.Alpha > 1 {
+		c.Alpha = d.Alpha
+	}
+	if c.MinPairs <= 0 {
+		c.MinPairs = d.MinPairs
+	}
+	if c.MinPackets <= 0 {
+		c.MinPackets = d.MinPackets
+	}
+	if c.Freshness <= 0 {
+		c.Freshness = d.Freshness
+	}
+	return c
+}
+
+// UDPObservation — результат одной серии нумерованных UDP-проб доверенного
+// ответчика (план §3 п.4–5). RTTMS/JitterMS/​Loss вычислены клиентом пробы:
+// RTT — по совпавшей паре с монотонными часами, Jitter — EWMA |Δ| (alpha
+// 1/16), Loss — доля ненайденных номеров после окна переупорядочивания.
+// Received — число уникальных полученных номеров (включая переставленные, без
+// дублей). Каждая серия — снимок: счётчики перезаписывают прошлые.
+type UDPObservation struct {
+	RTTMS      float64
+	JitterMS   float64
+	Loss       float64
+	Pairs      int
+	Sent       int
+	Received   int
+	Reordered  int
+	Duplicated int
+}
+
 // flowEntry — сколько суммарных полезных байт потока уже учтено по направлениям.
 type flowEntry struct {
 	key   Key
@@ -73,10 +131,18 @@ type keyState struct {
 	lastRTT    float64
 	haveJitter bool
 	jitter     float64
+	pairs      int       // число пар RTT (для минимума пар в Quality)
+	rttAt      time.Time // время последней пары
 
 	// Потери по нумерованным подтверждаемым запросам.
 	haveLoss bool
 	loss     float64
+	sent     int       // сколько номеров отправлено в последнем наблюдении
+	lossAt   time.Time // время последнего наблюдения потерь
+
+	// Счётчики UDP-пробы (дубли и перестановки — отдельно от потерь).
+	reordered  int
+	duplicated int
 }
 
 // Tracker — пассивный счётчик полезных байт, спроса, RTT/jitter, потерь и
@@ -84,20 +150,29 @@ type keyState struct {
 type Tracker struct {
 	mu       sync.Mutex
 	nowFn    func() time.Time
+	cfg      TrackerConfig
 	states   map[Key]*keyState
 	flows    map[uint64]*flowEntry
 	flowSeq  []uint64
 	overflow uint64
 }
 
-// NewTracker создаёт трекер. now — источник времени для методов без now
-// (OnDemand, OnRTT, OnLoss, OnOpenOK, OnOpenError); nil → time.Now.
+// NewTracker создаёт трекер с DefaultTrackerConfig. now — источник времени
+// для методов без now (OnDemand, OnRTT, OnLoss, OnOpenOK, OnOpenError);
+// nil → time.Now.
 func NewTracker(now func() time.Time) *Tracker {
+	return NewTrackerWithConfig(now, DefaultTrackerConfig())
+}
+
+// NewTrackerWithConfig создаёт трекер с заданными порогами достоверности;
+// нулевые поля конфига заменяются значениями DefaultTrackerConfig.
+func NewTrackerWithConfig(now func() time.Time, cfg TrackerConfig) *Tracker {
 	if now == nil {
 		now = time.Now
 	}
 	return &Tracker{
 		nowFn:  now,
+		cfg:    cfg.normalize(),
 		states: make(map[Key]*keyState),
 		flows:  make(map[uint64]*flowEntry),
 	}
@@ -357,7 +432,9 @@ func (t *Tracker) OnDemand(key Key, dir Direction, on bool) {
 
 // OnRTT учитывает парное измерение RTT до цели (мс). Неположительные и
 // нечисловые значения отбрасываются. Jitter — EWMA модуля разности соседних
-// сопоставимых RTT с alpha 0.2: первая пара задаёт начальное значение.
+// сопоставимых RTT с коэффициентом Alpha из конфига (по умолчанию 1/16):
+// первая пара задаёт начальное значение. Считается число пар и время
+// последней пары для минимумов и свежести Quality.
 func (t *Tracker) OnRTT(key Key, rttMS float64) {
 	if math.IsNaN(rttMS) || math.IsInf(rttMS, 0) || rttMS <= 0 {
 		t.mu.Lock()
@@ -381,12 +458,15 @@ func (t *Tracker) OnRTT(key Key, rttMS float64) {
 			ks.jitter = d
 			ks.haveJitter = true
 		} else {
-			ks.jitter += 0.2 * (d - ks.jitter)
+			alpha := t.cfg.Alpha
+			ks.jitter += alpha * (d - ks.jitter)
 		}
 	}
 	ks.prevRTT = rttMS
 	ks.lastRTT = rttMS
 	ks.haveRTT = true
+	ks.pairs++
+	ks.rttAt = now
 }
 
 // RTT возвращает последний измеренный RTT (мс) и признак наличия измерения.
@@ -443,6 +523,8 @@ func (t *Tracker) OnLoss(key Key, sent, acked, reordered, duplicated int64) (flo
 	ks.ring[slot(sec)].touched = true
 	ks.loss = loss
 	ks.haveLoss = true
+	ks.sent = int(sent)
+	ks.lossAt = now
 	return loss, true
 }
 
@@ -455,6 +537,116 @@ func (t *Tracker) Loss(key Key) (float64, bool) {
 		return 0, false
 	}
 	return ks.loss, true
+}
+
+// OnUDPObservation учитывает серию нумерованных UDP-проб доверенного
+// ответчика (план §3 п.4–5). RTT/jitter пишутся при Pairs>0 (RTT>0 конечен;
+// jitter — при Pairs≥2), потери при Sent>0: Loss ∈ [0,1], иначе доля
+// (Sent−Received)/Sent; дубли и перестановки хранятся счётчиками отдельно и
+// в потере не участвуют. Время наблюдения — часы трекера.
+func (t *Tracker) OnUDPObservation(key Key, o UDPObservation) {
+	now := t.nowFn()
+	sec := now.Unix()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	ks := ensureState(t.states, key)
+	if !t.advanceLocked(ks, sec, now) {
+		return
+	}
+	ks.ring[slot(sec)].touched = true
+	if o.Reordered > 0 {
+		ks.reordered = o.Reordered
+	} else {
+		ks.reordered = 0
+	}
+	if o.Duplicated > 0 {
+		ks.duplicated = o.Duplicated
+	} else {
+		ks.duplicated = 0
+	}
+	// RTT ≥ 0: на грубых часах совпавшая пара может дать ровно 0 мс — это
+	// измерение, а не отсутствие данных.
+	if o.Pairs > 0 && validNumber(o.RTTMS) && o.RTTMS >= 0 {
+		ks.lastRTT = o.RTTMS
+		ks.haveRTT = true
+		ks.pairs = o.Pairs
+		ks.rttAt = now
+		if o.Pairs >= 2 && validNumber(o.JitterMS) && o.JitterMS >= 0 {
+			ks.jitter = o.JitterMS
+			ks.haveJitter = true
+		}
+	}
+	if o.Sent > 0 {
+		recv := o.Received
+		if recv < 0 {
+			recv = 0
+		}
+		if recv > o.Sent {
+			recv = o.Sent
+		}
+		loss := o.Loss
+		if !validNumber(loss) || loss < 0 {
+			loss = float64(o.Sent-recv) / float64(o.Sent)
+		}
+		ks.loss = clamp01(loss)
+		ks.haveLoss = true
+		ks.sent = o.Sent
+		ks.lossAt = now
+	}
+}
+
+// Duplicates возвращает число дублей в последней UDP-серии ключа.
+func (t *Tracker) Duplicates(key Key) int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if ks := t.states[key]; ks != nil {
+		return ks.duplicated
+	}
+	return 0
+}
+
+// Reordered возвращает число переставленных номеров в последней UDP-серии.
+func (t *Tracker) Reordered(key Key) int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if ks := t.states[key]; ks != nil {
+		return ks.reordered
+	}
+	return 0
+}
+
+// Quality возвращает достоверные метрики ключа на момент now с учётом
+// порогов TrackerConfig: RTT и jitter — только при pairs ≥ MinPairs и
+// свежести последней пары ≤ Freshness; потери — при sent ≥ MinPackets и
+// свежести ≤ Freshness; goodput — из Goodput(key, DirDownload, Freshness, now)
+// (окно равно сроку свежести). ok=false — ни одной достоверной метрики;
+// отсутствие измерения не равно нулю. Старые RTT/Jitter/Loss не меняются и
+// порогов не применяют.
+func (t *Tracker) Quality(key Key, now time.Time) (Metrics, bool) {
+	var m Metrics
+	t.mu.Lock()
+	ks := t.states[key]
+	if ks != nil {
+		fresh := func(at time.Time) bool {
+			return !at.IsZero() && now.Sub(at) <= t.cfg.Freshness
+		}
+		if ks.haveRTT && ks.pairs >= t.cfg.MinPairs && fresh(ks.rttAt) {
+			m.RTTMS = Measured(ks.lastRTT)
+			if ks.haveJitter {
+				m.JitterMS = Measured(ks.jitter)
+			}
+		}
+		if ks.haveLoss && ks.sent >= t.cfg.MinPackets && fresh(ks.lossAt) {
+			m.Loss = Measured(ks.loss)
+		}
+	}
+	cfg := t.cfg
+	t.mu.Unlock()
+	if gp, ok := t.Goodput(key, DirDownload, cfg.Freshness, now); ok && validNumber(gp) && gp >= 0 {
+		m.Goodput = Measured(gp)
+	}
+	ok := m.RTTMS.Valid || m.JitterMS.Valid || m.Loss.Valid || m.Goodput.Valid
+	return m, ok
 }
 
 func (t *Tracker) onOpen(key Key, ok bool) {

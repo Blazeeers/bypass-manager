@@ -12,7 +12,7 @@ func policyHeal(in Input) []Action {
 	var actions []Action
 	now := in.Budgets.NowMS
 	// (1) tgws: режим tgws, служба не работает, не выключена вручную.
-	if in.Settings.TelegramMode == "tgws" && !in.Settings.TgwsManualOff && !in.Services.Tgws &&
+	if tgwsModeRequested(in) && !in.Services.Tgws &&
 		(in.Budgets.LastTgwsHealMS == 0 || now-in.Budgets.LastTgwsHealMS >= healCooldownMS) {
 		actions = append(actions, Action{Kind: ActServiceRestart, Target: "tgws", Reason: "tgws_heal"})
 	}

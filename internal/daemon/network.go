@@ -112,6 +112,13 @@ func (s *Server) networkTick() {
 	b.EscalationAttempts = 0
 	b.EscalationFailed = nil
 	b.MismatchSinceMS = 0
+	// Смена сети сбрасывает и гистерезис по группам (таймеры расхождения).
+	for id, gs := range b.Groups {
+		if gs.MismatchMS != 0 {
+			gs.MismatchMS = 0
+			b.Groups[id] = gs
+		}
+	}
 	s.savePlanBudget(b)
 	s.applyRememberedStrategy(key)
 	s.bus.Publish("networks.changed", map[string]any{"key": key, "prev": prev})

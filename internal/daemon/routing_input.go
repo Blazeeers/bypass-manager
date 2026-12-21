@@ -1,67 +1,92 @@
 package daemon
 
 import (
-	"github.com/Blazeeers/bypass-manager/internal/domain/routes"
 	"sort"
 
 	"github.com/Blazeeers/bypass-manager/internal/domain/config"
+	"github.com/Blazeeers/bypass-manager/internal/domain/routes"
 	"github.com/Blazeeers/bypass-manager/internal/domain/routing"
 	"github.com/Blazeeers/bypass-manager/internal/domain/servicecatalog"
+	krouting "github.com/Blazeeers/bypass-manager/internal/kernel/routing"
 	"github.com/Blazeeers/bypass-manager/internal/storage"
 )
 
 // EffectiveRouting — эффективные (применённые) флаги маршрутизации
-// потоковых сервисов.
+// потоковых сервисов и пути всех групп каталога (ID → путь).
 type EffectiveRouting struct {
 	YouTubeViaVPN bool
 	DiscordViaVPN bool
+	Groups        map[string]string
 }
 
 // defaultEffective — P0-отображение настроек в эффективные флаги.
 func defaultEffective(st *storage.State) EffectiveRouting {
-	settings := routing.SettingsFrom(st.Data)
-	return EffectiveRouting{
-		YouTubeViaVPN: settings.YouTubeViaVPN,
-		DiscordViaVPN: settings.DiscordVia == "vpn",
-	}
+	return effectiveFromSettings(routing.SettingsFrom(st.Data), false)
 }
 
 // Системный прокси и диагностика используют подтверждённый маршрут.
 func (s *Server) effectiveRouting(st *storage.State) EffectiveRouting {
 	if eff, _, ok := s.confirmedRouting(); ok {
-		return eff
+		return s.normalizeEffective(st, eff)
 	}
 	b := s.loadPlanBudget()
-	if b.AppliedSettings != "" || b.LastChangeMS != 0 {
-		return EffectiveRouting{YouTubeViaVPN: b.LastYouTubeVPN, DiscordViaVPN: b.LastDiscordVPN}
+	if b.AppliedSettings != "" || b.LastChangeMS != 0 || len(b.Groups) > 0 {
+		eff := EffectiveRouting{YouTubeViaVPN: b.LastYouTubeVPN, DiscordViaVPN: b.LastDiscordVPN}
+		if len(b.Groups) > 0 {
+			eff.Groups = make(map[string]string, len(b.Groups))
+			for id, gs := range b.Groups {
+				if gs.Applied != "" {
+					eff.Groups[id] = gs.Applied
+				}
+			}
+		}
+		return s.normalizeEffective(st, eff)
 	}
 	return initialRouting(st)
 }
 
 func initialRouting(st *storage.State) EffectiveRouting {
 	settings := routing.SettingsFrom(st.Data)
-	if settings.Mode == "all" || settings.TunFull() {
-		return EffectiveRouting{true, true}
-	}
-	return defaultEffective(st)
+	return effectiveFromSettings(settings, settings.Mode == "all" || settings.TunFull())
 }
 
 // Called under operationMu. Only the current routing restart owns candidate.
 func (s *Server) executorRouting(st *storage.State) EffectiveRouting {
 	if candidate := s.routingAdv.candidate; candidate != nil {
-		return *candidate
+		return s.normalizeEffective(st, *candidate)
 	}
 	eff := initialRouting(st)
-	if routing.SettingsFrom(st.Data).StreamFallback {
+	settings := routing.SettingsFrom(st.Data)
+	if settings.StreamFallback {
 		b := s.loadPlanBudget()
-		eff.YouTubeViaVPN = eff.YouTubeViaVPN || (b.LastYouTubeVPN && !b.LastUserYouTube)
-		eff.DiscordViaVPN = eff.DiscordViaVPN || (b.LastDiscordVPN && !b.LastUserDiscord)
+		if len(b.Groups) > 0 {
+			for id, gs := range b.Groups {
+				if _, ok := eff.Groups[id]; !ok {
+					continue
+				}
+				// Автоматический резервный путь (намерение не пользователя)
+				// переживает ручной перезапуск исполнителя.
+				if gs.Applied != "" && gs.User != string(krouting.PathVPN) {
+					eff.Groups[id] = gs.Applied
+				}
+			}
+		} else {
+			a, bID := streamLegacyIDs(settings.ServiceCatalog)
+			if a != "" && b.LastYouTubeVPN && !b.LastUserYouTube {
+				eff.Groups[a] = string(krouting.PathVPN)
+			}
+			if bID != "" && b.LastDiscordVPN && !b.LastUserDiscord {
+				eff.Groups[bID] = string(krouting.PathVPN)
+			}
+		}
+		eff.YouTubeViaVPN, eff.DiscordViaVPN = legacyStreamFlags(settings.ServiceCatalog, eff.Groups)
 	}
-	return eff
+	return s.normalizeEffective(st, eff)
 }
 
 func (s *Server) buildRoutingInput(st *storage.State, eff EffectiveRouting) (*config.Input, error) {
 	settings := routing.SettingsFrom(st.Data)
+	eff = s.normalizeEffective(st, eff)
 	layers := s.loadLayers()
 	// Пользовательские маршруты: xray_routes ∪ user-слой решений.
 	userRoutes, err := routing.UserRoutePayload(st.Data["xray_routes"])
@@ -105,13 +130,19 @@ func (s *Server) buildRoutingInput(st *storage.State, eff EffectiveRouting) (*co
 		}
 		config.OrderProfile(profile)
 	}
+	// Старые флаги config.Input — адаптер legacy-групп из путей групп.
+	ytVia, dcVia := legacyStreamFlags(settings.ServiceCatalog, s.groupPaths(settings, eff))
 	return &config.Input{
 		ProfileRoutes: profile, AdaptiveAll: settings.Reachability.Mode == "all_captured" && settings.Mode != "all" && !settings.TunFull(),
 		RoutingMode:     settings.Mode,
-		StreamViaProxy:  eff.YouTubeViaVPN,
-		DiscordViaProxy: eff.DiscordViaVPN,
+		StreamViaProxy:  ytVia,
+		DiscordViaProxy: dcVia,
 		DiscordVia:      settings.DiscordVia,
-		CatalogStreams:  !settings.TunFull(), ServiceRoutes: s.serviceRoutes(settings, eff),
+		// Каталог авторитетен: потоковые домены задаёт только ServiceRoutes,
+		// резервные legacy-списки движков не подмешиваются.
+		CatalogStreams:       !settings.TunFull(),
+		CatalogAuthoritative: true,
+		ServiceRoutes:        s.serviceRoutes(settings, eff),
 		UserRoutes:           userRoutes,
 		DirectDomains:        direct,
 		PriorityProxyDomains: priority,
@@ -123,38 +154,47 @@ func (s *Server) buildRoutingInput(st *storage.State, eff EffectiveRouting) (*co
 	}, nil
 }
 
-func isVPNPath(path string) bool { return path == "proxy" || path == "vpn" || path == "xray" }
+func isVPNPath(path string) bool {
+	return krouting.GroupPathVPN(path) || path == "proxy" || path == "xray"
+}
+
+// groupPaths — действующие пути всех PlannedGroups (применённый eff,
+// иначе решение планировщика, иначе первичный путь цепочки).
+func (s *Server) groupPaths(settings routing.Settings, eff EffectiveRouting) map[string]string {
+	cat := settings.ServiceCatalog
+	in := adaptInput(settings)
+	decision, hasDecision := s.routingAdvisorLast()
+	out := make(map[string]string, len(cat.PlannedGroups()))
+	for _, g := range cat.PlannedGroups() {
+		path := groupPathFor(decision, hasDecision, eff, g.ID)
+		if path == "" || path == "pending" {
+			path = groupPrimaryPath(in, g)
+		}
+		out[g.ID] = path
+	}
+	return out
+}
 
 // serviceRoutes supplies both engines with the same effective stream groups.
-// Legacy settings only select a path. Matchers always come from the catalog.
+// Matchers always come from the catalog; the ID→path comes from the applied
+// path (eff) first, the group decision only as fallback.
 func (s *Server) serviceRoutes(settings routing.Settings, eff EffectiveRouting) []config.ServiceRoute {
 	if settings.TunFull() {
 		return nil // полный туннель: всё по умолчанию через proxy
 	}
 	cat := settings.ServiceCatalog
+	in := adaptInput(settings)
 	decision, hasDecision := s.routingAdvisorLast()
 	routesOut := make([]config.ServiceRoute, 0, len(cat.PlannedGroups()))
 	for _, g := range cat.PlannedGroups() {
 		if g.Class != "stream" {
 			continue
 		}
-		path := ""
-		if hasDecision {
-			path = decision.Groups[g.ID]
-		}
+		path := groupPathFor(decision, hasDecision, eff, g.ID)
 		if path == "" || path == "pending" {
-			if len(g.OrderedPaths) > 0 {
-				path = g.OrderedPaths[0]
-			}
+			path = groupPrimaryPath(in, g)
 		}
 		viaProxy := isVPNPath(path)
-		primaryVPN := len(g.OrderedPaths) > 0 && isVPNPath(g.OrderedPaths[0])
-		switch g.Legacy {
-		case servicecatalog.LegacyStreamA:
-			viaProxy = eff.YouTubeViaVPN || primaryVPN
-		case servicecatalog.LegacyStreamB:
-			viaProxy = eff.DiscordViaVPN || primaryVPN
-		}
 		if settings.Mode == "all" || settings.TunFull() {
 			// An all-mode engine already defaults to proxy. Do not add a direct exception.
 			if g.Legacy != servicecatalog.LegacyNone && !viaProxy {

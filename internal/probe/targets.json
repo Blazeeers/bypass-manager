@@ -1,0 +1,20 @@
+[
+  {
+    "id": "youtube",
+    "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+    "min_bytes": 65536
+  },
+  {
+    "id": "discord",
+    "url": "https://discord.com/api/v9/gateway",
+    "tcp_addr": "gateway.discord.gg:443"
+  },
+  {
+    "id": "telegram",
+    "url": "https://api.telegram.org/"
+  },
+  {
+    "id": "deepseek",
+    "url": "https://api.deepseek.com/"
+  }
+]

@@ -157,13 +157,15 @@ func TestServiceCatalogDemoChainThroughSettings(t *testing.T) {
 		t.Errorf("settings.get service_catalog = %v", catMap)
 	}
 
-	// Возврат к встроенной цепочке.
+	// Возврат к встроенной цепочке. Группа, применённая через vpn,
+	// возвращается на zapret только при свежей ok-пробе direct/zapret.
 	if e := applyCatalogPatch(t, s, "op-cat-demo-back", map[string]any{
 		"version": 1,
 		"groups":  []any{map[string]any{"id": "demo_media", "ordered_paths": []any{"zapret", "vpn"}, "fallback": "vpn"}},
 	}); e != nil {
 		t.Fatal(e)
 	}
+	seedHealth(t, s, now.Add(120*time.Second), map[string]any{"id": "demo_media", "path": "direct", "state": "ok", "at_ms": now.Add(120 * time.Second).UnixMilli()})
 	plannerNow(s, now.Add(120*time.Second))
 	s.routingTick()
 	groups = stateGroups(t, s)

@@ -26,6 +26,9 @@ type HealthEnv struct {
 	YouTubeViaProxy  bool
 	DiscordViaProxy  bool
 	TelegramViaProxy bool
+	// ViaProxyByGroup — путь пробы каждой stream-группы каталога:
+	// true — измерение идёт через локальный прокси (VPN-путь группы).
+	ViaProxyByGroup map[string]bool
 }
 
 // HealthProbeResult — результат одной пробы.

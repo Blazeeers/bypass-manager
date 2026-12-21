@@ -113,7 +113,10 @@ func (a *AdaptiveSession) evaluateQuality(now time.Time) {
 	events := a.classifier.Evaluate(now)
 	for _, ev := range events {
 		if ev.Direction == quality.DirDownload && ev.Key.Path == "proxy" && ev.Kind == quality.KindDegraded {
-			a.compareVPN(ev.Key)
+			// Падение скорости ≥25% + минимум класса: ускоренный выбор без
+			// трёх окон (Degraded=true, RequireWindows=false). UDP-ключ идёт
+			// своим UDP-сравнением, TCP — HTTPS-goodput.
+			a.compareVPNMode(ev.Key, true)
 		}
 		if ev.Direction != quality.DirDownload || ev.Key.Path != "direct" {
 			continue

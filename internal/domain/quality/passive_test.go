@@ -211,7 +211,7 @@ func TestTrackerJitterEWMA(t *testing.T) {
 	tr := NewTracker(clk.Now)
 	key := testKey("jitter.example")
 	seq := []float64{100, 120, 100, 160}
-	wantJitter := []float64{0, 20, 20, 28} // alpha 0.2: 20 + 0.2*(60-20) = 28
+	wantJitter := []float64{0, 20, 20, 22.5} // alpha 1/16: 20 + (60-20)/16 = 22.5
 	for i, rtt := range seq {
 		clk.t = baseTime().Add(time.Duration(i) * time.Second)
 		tr.OnRTT(key, rtt)

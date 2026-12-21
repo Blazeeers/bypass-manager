@@ -88,35 +88,109 @@
 
 Команда: `go test -count=1 -timeout 300s ./internal/component/flowproxy` → ok (99 с).
 
-## P1 · Честные измерения и выбор VPN (V1–V5) — частично
+## P1 · Честные измерения и выбор VPN (V1–V5) — PASS (unit/структурно)
 
-Симптом: `initAlternates` отбрасывал узлы без TCP; HTTPS TTFB записывался в
-`quality.Metrics.RTTMS`; `PlanFlow` запускал HTTPS-сравнение для UDP-ключа.
+Симптом (до правок P1): `initAlternates` отбрасывал узлы без TCP; HTTPS TTFB
+записывался в `quality.Metrics.RTTMS`; `PlanFlow` запускал HTTPS-сравнение для
+UDP-ключа; выбора по классам/окнам и UDP-измерения не было.
 
-Исправление (`internal/daemon/alternate.go`):
-- `AlternateExit.Protocols` заполняется из метаданных узла; в реестр попадают и
-  UDP-only узлы (пустой список = legacy TCP), но в HTTPS-сравнении участвуют только
-  узлы с tcp;
-- `compareVPN` возвращается сразу для `k.Protocol != "tcp"` (UDP не выбирается по
-  HTTPS; доверенного UDP-ответчика нет → unknown → текущий выход сохраняется);
-- TTFB больше не подменяет RTT: `RTTMS` остаётся неизвестным, оценка — только по
-  подтверждённой приёмником скорости, общая цель пары = max(goodput base, candidate),
-  100×min(1, goodput/цель); TTFB используется лишь как порог переключения.
+Что сделано:
+- `internal/probe/udpresponder` — протокол BMU1 (magic, session u64, seq u32, flags),
+  `Responder{Policy{Drop, Delay, Duplicate, Reorder}}`, `Probe(ctx, dial, addr, cfg)`
+  → `Observation{RTTMS, JitterMS, Loss, Sent, Received, Reordered, Duplicated, Pairs,
+  BytesTx, BytesRx, Session, At, Err}`; по умолчанию 30 пакетов, ≥5 пар, окно
+  переупорядочивания 100 мс, свежесть 120 с, EWMA jitter 1/16, 32 Б payload,
+  бюджет 64 КиБ; отмена контекста не вешает пробу.
+- `internal/domain/quality`: `profile.go` — валидируемый профиль классов
+  (`realtime` 40/30/30/0, `bulk` 10/5/15/70, `general` 30/15/25/30; `Bad*`,
+  `GoodputGoalBps`, `Required{AnyOf, MinMetrics}`), `ScoreProfile`/`CommonMetrics`/
+  `ScoreGroup` (одно подмножество метрик, перенормировка весов, 100×min(1, goodput/цель);
+  у `general` минимум одна взвешенная метрика — TCP-замер даёт только goodput).
+  `score.go`: `Candidate.Transport/WindowID`, `RankConfig.Profile/RequireWindows/
+  Degraded/MinGainPctDegraded 25/ClassMinGoodput`, одно `WindowID` = одно наблюдение,
+  переход — 3 РАЗНЫХ окна, ≥20 % и ≥5 баллов; при `Profile==nil` — прежний legacy-путь.
+  `passive.go`: `TrackerConfig`, `OnUDPObservation`, `Quality(key, now)` — RTT/Jitter
+  валидны при ≥5 парах и свежести 120 с, Loss — при ≥30 пронумерованных пакетах.
+- `internal/daemon/exit_registry.go` — единый реестр кандидатов (TCP/UDP, движок,
+  пакет и срок, pinned/explicit, ready/draining, аренды, тег поколения); `udp:true`
+  добавляет UDP и при дефолтном `protocols:["tcp"]`, TCP-only выход UDP не выигрывает.
+- `internal/daemon/quality_udp.go` — UDP-цель только из данных
+  `st.Data["quality_udp_target"]` (доверенный ответчик, не адрес потока и не игровые
+  серверы), проба через dial выхода, `Reserve(MaxBytes)/Commit`, 128 КиБ/6 с на
+  TCP-образец, глобальный троттл 30 с, ≤2 проб (`MaxReady`); нет цели/профиля →
+  `unknown` с причиной (`no_udp_target`, `udp_unsupported`, `no_profile`,
+  `invalid_profile`, `budget_*`).
+- `internal/daemon/alternate.go` — `states map[quality.Key]*RankState`, `samples`,
+  `cycles`, `gen`, `stopComparison/resetRankStates`; `compareVPNMode` (TCP → HTTPS
+  goodput; UDP → UDP-проба), `compareExitsMode` (профиль, `RequireWindows`, `Degraded`
+  при отказе узла/деградации ≥25 % + минимум класса), рекомендация отдельно от
+  применения (`resolveExitDecision`: при `switch_allowed=false`/`pinned` только
+  `recommend` + `node.recommended`), отмена и отбрасывание поздних результатов по
+  `gen` при смене настроек/сети/stop.
+- `internal/daemon/{settings.go,quality_degrade.go,quality_sample.go,node_router.go,
+  adaptive.go}` — настройки `quality_profile` и `quality_udp_target` с валидацией и
+  сбросом состояний при изменении; деградация proxy → ускоренное сравнение с учётом
+  лимита ротации; `node_router` передаёт `Profile/Transport/WindowID/RequireWindows`.
+- `cmd/bypass-manager/adaptive.go` — `ConfigureExitsWithUDP(..., nil)`.
 
 | Критерий | Статус | Доказательство | Остаток |
 |---|---|---|---|
-| V1 одинаковый RTT/разный TTFB, нет подмены; UDP не по HTTPS | PASS (структурно, unit) | `TestV1UDPNotChosenByHTTPSTTBF`, `TestPhase2SelectsFasterReceiver`, `TestAlternateMeasuredVPN` | реальный транспортный RTT пассивно не снимается (RTTMS unknown) |
-| V2 перестановки/дубли/точные потери UDP (EWMA jitter 1/16, ≥5 пар, ≥30 пакетов, свежесть 120с) | NOT_RUN | — | нет UDP-ответчика с seq/сессией и метрик потерь/джиттера; пассивные данные не подключены |
-| V3 быстрее TCP A, стабильнее UDP B, разные решения для одного IP | PASS (разные ключи transport tcp/udp), NOT_RUN (UDP B по пассивным метрикам) | `TestV1UDPNotChosenByHTTPSTTBF` | UDP-измерение качества отсутствует |
-| V4 деградация goodput на 40с, новый TCP через B, открытый на A | NOT_RUN | существующий `quality.Score/Rank`/SwitchBudget не менялись | сценарий 8 МиБ/с→1 КБ/с не прогонялся |
-| V5 запрет автоматики, устаревшие образцы, одинаково плохие каналы, смена сети | NOT_RUN | — | не реализовано в этой сессии |
+| V1 одинаковый RTT/разный TTFB, нет подмены; UDP не по HTTPS | PASS (unit) | `TestV1UDPNotChosenByHTTPSTTBF`, `TestPhase2SelectsFasterReceiver`, `TestAlternateMeasuredVPN` | реальный транспортный RTT пассивно не снимается (`RTTMS` unknown) |
+| V2 перестановки/дубли/точные потери UDP (EWMA 1/16, ≥5 пар, ≥30 пакетов, свежесть 120с) | PASS | `TestV2UDPReorderDuplicatesLoss` (Loss ровно 4/30, дублей 2, перестановки ≥1, свежесть 120/121 с), `TestJitterEWMAExact`, `TestProbeMinimumsGateMetrics`, `TestProbeCancelDoesNotHang`, `TestProbeDialErrorAndBudget` | боевой UDP-пробинг через SOCKS-релей выключен (`udpDial=nil`): в проде UDP-ветка даёт `udp_unsupported`; протокол доказан на loopback |
+| V3 быстрее TCP A, стабильнее UDP B, разные решения для одного IP | PASS (unit) | `TestV3TCPSpeedVsUDPStability`, `TestV3UDPProbeThroughExitAndBudgets` | сравнение по ключу `host:port` + транспорт; один ключ за 30-с цикл |
+| V4 деградация goodput на 40с → 1024Б/с на 60с, новый TCP через B, открытый на A | PASS (unit/структурно) | `TestV4StablePingThenBandwidthDrop` (`evaluateQuality` → `compareExitsMode(degraded=true)` → `selectedExit`/`PlanFlow` нового потока) | открытое соединение не перепланируется; автоперезапуск движка (`pool.Switch`) в бою не работает — переключение только для новых потоков; сценарий на реальном транспорте не гонялся |
+| V5 запрет автоматики, устаревшие образцы, одинаково плохие каналы, смена сети | PASS (unit) | `TestV5AutoForbiddenStaleSamplesBadChannelsNetworkChange` (4 подтеста), `TestReviewLegacyExitRespectsAutomationGates`, `TestReviewLateResultAfterNetworkChangeAndConfigureExits`, `TestReviewDegradedRespectsRotationBudget` | `KindDown` в классификаторе отсутствует — `urgent=true` проверен прямым вызовом; `-race` недоступен |
 
-## P1 · Каталог без привязки к сервисам (C1–C4)
+## P1 · Каталог без привязки к сервисам (C1–C4) — PASS (unit/структурно)
 
-NOT_RUN. `policy_fallback.go` по-прежнему использует LastAppliedYouTube/Discord и
-общие hysteresisActions/hysteresisSince; карта по stable group ID, единый адаптер
-совместимости и devcheck-запрет именных условий не сделаны. `Last*` поля остаются
-источником для legacy-групп A/B.
+Что сделано:
+- `internal/kernel/routing/state.go` — `GroupState{Intent, Applied, Desired, User,
+  Reason, Need, Forced, MismatchMS, LastSuccessMS, CooldownUntilMS}` и
+  `GroupStates map[string]GroupState`; `compat.go` — единый адаптер
+  (`MigrateLegacyGroups`, `LegacyView`, `legacyForced`, `GroupPathVPN`, `AdaptGroup`);
+  `policy_fallback.go` — один цикл по `PlannedGroups()` с `ordered_paths` (включая
+  3-й путь) и проверкой возможностей, per-group grace 45 с и cooldown 30 с,
+  `st.Forced` для legacy пересчитывается каждый такт из текущих настроек, точный
+  запрет/свой узел/`fallback off` сильнее автоматики.
+- Демон: `routing_planner.go` — `routingPlanBudget.Groups` с миграцией из legacy,
+  один общий `ActReconfigureXray` на такт, применение по группам, подтверждение
+  `Applied=Desired` после успеха, откат `pending` при расхождении и после неудачного
+  reconfigure; `routing_groups.go`, `routing_input.go`, `routing_loop.go`,
+  `health.go`, `adapters.go` — без `switch g.Legacy`; `EffectiveRouting.Groups`.
+- `internal/domain/config/config.go` — `Input.CatalogAuthoritative`: при `true`
+  `YoutubeStreamDomains`/`DiscordStreamDomains` не добавляются в proxy/direct/bypass;
+  `internal/probe/sites.go` + `targets.json` — цели проб из данных.
+- `cmd/devcheck naming` — `go/ast` по `internal/kernel/routing`: идентификаторы,
+  селекторы и строковые литералы по regex `youtube|discord|telegram|lastapplied|
+  lastuser|mismatchsince|stream_a|stream_b|…`; исключения — `compat.go`, объявления
+  полей DTO в `plan.go`, `*_test.go`; исключения выводятся в отчёт.
+
+| Критерий | Статус | Доказательство | Остаток |
+|---|---|---|---|
+| C1 третья вымышленная группа с 3 путями и сменой ID | PASS | `TestC1ThirdGroupThreePathsAndRename`, `TestC1PlannerAppliesUserGroupRename` | — |
+| C2 ухудшение одной группы не сбрасывает таймер другой | PASS | `TestC2PerGroupTimersIndependent`, `TestReviewLegacyForcedRecomputedEachTick`, `TestReviewGroupConfigUsesAppliedPathInGrace` | — |
+| C3 миграция, перезапуск, повторный запуск, откат | PASS | `TestC3LegacyMigrationIdempotent`, `TestC3LegacyBudgetMigrationRestartIdempotent`, `TestC3LegacyFieldsDoNotBypassPolicy`, `TestReviewRollbackAfterFailedReconfigure`, `TestReviewRollbackIdentity` | — |
+| C4 совпадение решений API/Xray/sing-box/захвата; удалённый домен не возвращается | PASS (unit: ServiceRoutes, `config.BuildConfig`, sing-box compile, bypass) | `TestC4DecisionsApiXraySingBoxCaptureAgree`, `TestC4RemovedDomainNotResurrectedByFallback`; `devcheck naming` → 0 совпадений | реальный TUN-захват не поднимался; sing-box проверен через `CompileSingServiceRules`/`ServiceRoutes`, не отдельным запуском |
+
+## P1 · приёмка (рабочая копия, не закоммичено)
+
+- `go build ./...`, `go vet ./...` → 0.
+- `go test -count=1 ./...` → единственный FAIL — известный не связанный флейк
+  `internal/supervisor TestSupervisor_RealWorkerGracefulStopNoProcessAfter`
+  (пакет диффом не тронут, изолированно PASS). Addressно V1–V5, C1–C4, `TestReview*`,
+  `udpresponder`, `quality`, `routing`, старые `TestPlanner*`/`TestAlternate*`/
+  `TestDSAutomatic*`/`TestPhase2*` — PASS; `-count=2` по V/Review/Probe/V2 — без флейков.
+- `go run ./cmd/devcheck arch` → pass (234 ребра, 0 нарушений);
+  `go run ./cmd/devcheck naming` → pass (0 совпадений; исключения: `compat.go`, поля DTO
+  `plan.go`, `*_test.go`).
+- `git diff --check` → 0 (только CRLF-предупреждения); `gofmt` — расхождений нет
+  (8 файлов с CRLF не перенормированы); `t.Skip`/`|| true` в новом коде — 0.
+- Ревью (`code-reviewer`): 8 замечаний 🟡 (путь в grace-такте, гейты автоматики в
+  legacy-ветке, `udp:true` без protocols, счётчик `probed`, снимок под `alt.mu`,
+  пробы без профиля, urgent при деградации, пересчёт `Forced`) — все закрыты и
+  подтверждены повторным ревью: approve, новых 🔴/🟡 нет.
+- `-race` — BLOCKED локально (нет gcc), проверяется job'ом Go CI (ubuntu, race).
+- Объём: 27 изменённых + 21 новых файла поверх 24db77a; P1 ожидает коммита.
 
 ## Нагрузка D и итоговая проверка
 

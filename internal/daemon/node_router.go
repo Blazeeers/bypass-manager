@@ -66,11 +66,14 @@ type nodeMeta struct {
 	id        string
 	protocols []string
 	udp       bool
-	engine    string
-	packageOK bool
-	expires   time.Time
-	pinned    bool
-	explicit  bool
+	// udpExplicit — в каталоге явно задано udp=true (без protocols=udp
+	// поддержка UDP из TCP-only узла не выводится).
+	udpExplicit bool
+	engine      string
+	packageOK   bool
+	expires     time.Time
+	pinned      bool
+	explicit    bool
 }
 
 // nodeRouter — рантайм-связка AdaptiveSession с NodePool и quality.Rank.
@@ -190,6 +193,7 @@ func catalogNodeMetas(st *storage.State, in *config.Input, auto automation.Setti
 		}
 		if v, ok := obj["udp"].(bool); ok {
 			m.udp = v
+			m.udpExplicit = v
 		}
 		if v, ok := obj["package_ok"].(bool); ok {
 			m.packageOK = v
@@ -499,10 +503,15 @@ func (r *nodeRouter) pathCandidatesLocked(a *AdaptiveSession, tr *quality.Tracke
 		if !ok {
 			continue
 		}
+		transport := scope.Protocol
+		if transport == "" {
+			transport = "tcp"
+		}
 		out = append(out, quality.Candidate{
 			NodeID: quality.NodeID(p), Intent: intentPath, ProbeKind: "passive",
 			ObservedAt: agg.observed, Samples: agg.samples, Metrics: agg.metrics,
 			Class: quality.ClassGeneral, Direct: p == "direct",
+			Transport: transport, WindowID: passiveRankWindow(a, now),
 		})
 	}
 	return out
@@ -647,6 +656,7 @@ func (r *nodeRouter) rankPaths(a *AdaptiveSession, now time.Time, base string, k
 		current = base
 	}
 	curGP, altGP := candidateGoodput(cands, current)
+	profile := a.qualityProfile()
 	cfg := quality.RankConfig{
 		Now:              now,
 		AllowSwitch:      true,
@@ -654,6 +664,8 @@ func (r *nodeRouter) rankPaths(a *AdaptiveSession, now time.Time, base string, k
 		DirectHealthy:    pathDirectHealthy(a, now, scope),
 		SpeedCriteriaMet: !(altGP > curGP) || quality.AlternativeSufficient(curGP, altGP, quality.ClassGeneral),
 		State:            state.rank,
+		Profile:          profile,
+		RequireWindows:   profile != nil,
 	}
 	winner, changed, why := quality.Rank(quality.NodeID(current), cands, cfg)
 	w := string(winner)
@@ -702,7 +714,7 @@ func (r *nodeRouter) nodeCandidatesLocked(tr *quality.Tracker, snap nodepool.Sna
 		out = append(out, quality.Candidate{
 			NodeID: quality.NodeID(n.ID), Intent: intentNode, ProbeKind: "passive",
 			ObservedAt: agg.observed, Samples: agg.samples, Metrics: agg.metrics,
-			Class: quality.ClassGeneral,
+			Class: quality.ClassGeneral, Transport: "tcp",
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].NodeID < out[j].NodeID })
@@ -764,14 +776,21 @@ func (r *nodeRouter) evaluateNodes(a *AdaptiveSession, now time.Time) {
 		r.degradeSince = time.Time{}
 		return
 	}
+	win := passiveRankWindow(a, now)
+	for i := range cands {
+		cands[i].WindowID = win
+	}
 	degraded := r.activeDegradedLocked(a, snap)
 	curGP, altGP := candidateGoodput(cands, current)
+	profile := a.qualityProfile()
 	cfg := quality.RankConfig{
 		Now:              now,
 		AllowSwitch:      true,
 		PinnedNode:       quality.NodeID(r.pinned),
 		State:            r.nodeRank,
 		SpeedCriteriaMet: !(altGP > curGP) || quality.AlternativeSufficient(curGP, altGP, quality.ClassGeneral),
+		Profile:          profile,
+		RequireWindows:   profile != nil,
 	}
 	if degraded {
 		if r.degradeSince.IsZero() {

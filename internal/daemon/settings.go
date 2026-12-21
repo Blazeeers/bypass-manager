@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/Blazeeers/bypass-manager/internal/domain/automation"
+	"github.com/Blazeeers/bypass-manager/internal/domain/quality"
 	"github.com/Blazeeers/bypass-manager/internal/domain/routing"
 	"github.com/Blazeeers/bypass-manager/internal/kernel/operations"
 	"github.com/Blazeeers/bypass-manager/internal/observability"
@@ -306,8 +307,13 @@ func (s *Server) applySettingsPatch(id, method, digest string, patch map[string]
 			cfg, eff := adaptiveAutomation(saved.Data, routing.SettingsFrom(saved.Data))
 			a.live.Store(&liveAutomation{settings: cfg, switches: eff})
 		}
-		if _, changed := patch["automation"]; changed || patch[settingQualityTestTargets] != nil {
+		_, profChanged := patch[settingQualityProfile]
+		_, udpChanged := patch[settingQualityUDPTarget]
+		if _, changed := patch["automation"]; changed || patch[settingQualityTestTargets] != nil || profChanged || udpChanged {
 			a.stopComparison()
+			if profChanged || udpChanged {
+				a.resetRankStates()
+			}
 		}
 		a.invalidateActions("policy_changed")
 	}
@@ -331,7 +337,7 @@ func (s *Server) applySettingsPatch(id, method, digest string, patch map[string]
 
 func settingKey(k string) bool {
 	switch k {
-	case "mode", "api_key", "profiles", "catalog", "automation", settingQualityTestTargets:
+	case "mode", "api_key", "profiles", "catalog", "automation", settingQualityTestTargets, settingQualityUDPTarget, settingQualityProfile:
 		return true
 	}
 	// Ключи маршрутизации (P0.2.2): справочник — internal/domain/routing.
@@ -393,6 +399,19 @@ func validatePatchField(k string, v any) error {
 		}
 	case settingQualityTestTargets:
 		if _, err := validateQualityTargetList(v, false); err != nil {
+			return err
+		}
+	case settingQualityUDPTarget:
+		return validateQualityUDPTargetField(v)
+	case settingQualityProfile:
+		// JSON-объект профиля: невалидный отклоняет сохранение целиком —
+		// прежний профиль остаётся.
+		if _, ok := v.(map[string]any); !ok {
+			if _, isStr := v.(string); !isStr {
+				return errors.New("quality_profile: требуется JSON-объект профиля")
+			}
+		}
+		if _, err := quality.ParseProfile(v); err != nil {
 			return err
 		}
 	default:

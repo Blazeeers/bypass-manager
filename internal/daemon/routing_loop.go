@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/Blazeeers/bypass-manager/internal/domain/routing"
-	"github.com/Blazeeers/bypass-manager/internal/domain/servicecatalog"
 	"github.com/Blazeeers/bypass-manager/internal/storage"
 )
 
@@ -105,27 +104,21 @@ func (s *Server) applySystemProxy(port SystemProxyPort, st *storage.State, setti
 	eff := s.effectiveRouting(st)
 	cat := settings.ServiceCatalog
 	decision, hasDecision := s.routingAdvisorLast()
+	forced := legacyForcedGroups(cat, settings)
+	in := adaptInput(settings)
 	var streamDirect []string
 	for _, g := range cat.PlannedGroups() {
 		if g.Class != "stream" {
 			continue
 		}
-		viaVPN := false
-		switch g.Legacy {
-		case servicecatalog.LegacyStreamA:
-			viaVPN = eff.YouTubeViaVPN || settings.YouTubeViaVPN
-		case servicecatalog.LegacyStreamB:
-			viaVPN = eff.DiscordViaVPN || settings.DiscordVia == "vpn"
-		default:
-			path := ""
-			if hasDecision {
-				path = decision.Groups[g.ID]
-			}
-			if path == "" && len(g.OrderedPaths) > 0 {
-				path = g.OrderedPaths[0]
-			}
-			viaVPN = path == "vpn" || path == "proxy" || path == "xray"
+		// Bypass строится по применённому пути группы (eff); pending не
+		// обходит гистерезис. Явное legacy-намерение пользователя тоже
+		// исключает домены группы из direct-списка.
+		path := groupPathFor(decision, hasDecision, eff, g.ID)
+		if path == "" || path == "pending" {
+			path = groupPrimaryPath(in, g)
 		}
+		viaVPN := isVPNPath(path) || forced[g.ID]
 		if settings.Selection.ID != "" || viaVPN || settings.Mode == "all" || settings.TunFull() {
 			continue
 		}

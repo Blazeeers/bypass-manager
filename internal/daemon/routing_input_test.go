@@ -265,7 +265,7 @@ func TestRoutingCompiledStreams(t *testing.T) {
 		}
 		st.Data["xray_stream_fallback"] = true
 		st.Data["xray_routes"] = map[string]any{"example.org": map[string]any{"route": "proxy", "server": "B"}}
-		s.routingAdv.candidate = &EffectiveRouting{tc.yt, tc.dc}
+		s.routingAdv.candidate = &EffectiveRouting{YouTubeViaVPN: tc.yt, DiscordViaVPN: tc.dc}
 		in, err := s.buildRoutingInput(st, s.executorRouting(st))
 		if err != nil {
 			t.Fatal(err)

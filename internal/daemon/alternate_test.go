@@ -42,7 +42,9 @@ func TestAlternateMeasuredVPN(t *testing.T) {
 		t.Fatal("escaped scope")
 	}
 	p, allowed, _ := a.PlanFlow(1, "cdn.example:443", false)
-	if p != "direct" || len(allowed) != 2 || allowed[1] != "alt-b" {
+	// primary=direct: подтверждённый alt-b — первый резерв, исходный proxy
+	// остаётся последним резервом (не заменяется).
+	if p != "direct" || len(allowed) != 3 || allowed[0] != "direct" || allowed[1] != "alt-b" || allowed[2] != "proxy" {
 		t.Fatalf("relay %s %v", p, allowed)
 	}
 	if p, _, _ := a.PlanFlow(2, "forced.example:443", false); p != "proxy" {

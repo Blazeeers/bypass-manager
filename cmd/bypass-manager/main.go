@@ -120,7 +120,13 @@ func (networkHealthProber) Run(ctx context.Context, env daemon.HealthEnv, items 
 		}
 		return skipped
 	}
-	results := probe.Run(ctx, probe.Config(env), items)
+	cfg := probe.Config{
+		ProxyAddr:        env.ProxyAddr,
+		YouTubeViaProxy:  env.YouTubeViaProxy,
+		DiscordViaProxy:  env.DiscordViaProxy,
+		TelegramViaProxy: env.TelegramViaProxy,
+	}
+	results := probe.Run(ctx, cfg, items)
 	out := make([]daemon.HealthProbeResult, 0, len(results))
 	for _, result := range results {
 		out = append(out, daemon.HealthProbeResult(result))

@@ -84,6 +84,12 @@ type Candidate struct {
 	RequiredGoodput float64
 	HasRequired     bool
 	Direct          bool // кандидат — прямой выход (для PreferDirect)
+	// Transport — транспорт кандидата (tcp/udp/...). При Profile != nil
+	// сравниваются только кандидаты с одинаковыми целями, транспортом и классом.
+	Transport string
+	// WindowID — идентификатор окна измерений. При RequireWindows несколько
+	// вызовов Rank с одним WindowID считаются одним наблюдением.
+	WindowID string
 }
 
 // RankConfig — параметры Rank. Нулевые числовые поля заменяются значениями
@@ -108,6 +114,19 @@ type RankConfig struct {
 	// State — память гистерезиса (3 последовательные оценки). Без неё смена
 	// невозможна: Rank консервативно оставляет текущий путь.
 	State *RankState
+	// Profile — валидируемый профиль качества (план §3 п.6). nil — прежняя
+	// оценка Score/PenaltyFor; иначе сравнение через ScoreProfile на общем
+	// подмножестве метрик одинаковых целей, транспорта и класса.
+	Profile *QualityProfile
+	// RequireWindows — смена считается по разным WindowID кандидата-
+	// претендента: один и тот же WindowID — одно наблюдение.
+	RequireWindows bool
+	// Degraded — подтверждённое падение скорости: порог выигрыша
+	// MinGainPctDegraded (по умолчанию 25%), а претендент обязан иметь
+	// goodput не ниже минимума класса (ClassMinGoodput, иначе MinProfileGoodput).
+	Degraded           bool
+	MinGainPctDegraded float64 // 0 → 25
+	ClassMinGoodput    float64 // 0 → MinProfileGoodput(класс), байт/с
 }
 
 // RankState — память последовательных оценок Rank между вызовами.
@@ -115,6 +134,9 @@ type RankState struct {
 	current    NodeID
 	challenger NodeID
 	streak     int
+	// windows — WindowID, уже учтённые для текущего претендента при
+	// RequireWindows: разные окна добавляют последовательные оценки.
+	windows map[string]struct{}
 }
 
 // NewRankState создаёт память гистерезиса Rank.
@@ -135,6 +157,9 @@ func (r *RankConfig) normalize() {
 	}
 	if r.MinGainAbs <= 0 {
 		r.MinGainAbs = 5
+	}
+	if r.MinGainPctDegraded <= 0 {
+		r.MinGainPctDegraded = 25
 	}
 }
 
@@ -196,6 +221,10 @@ func Rank(current NodeID, candidates []Candidate, cfg RankConfig) (NodeID, bool,
 
 	if !cfg.AllowSwitch {
 		return current, false, "switch_forbidden"
+	}
+
+	if cfg.Profile != nil {
+		return rankWithProfile(current, candidates, &cfg)
 	}
 
 	// Первый выбор: лучший по оценке среди допустимых, равенство — порядок среза.
@@ -334,23 +363,49 @@ func Rank(current NodeID, candidates []Candidate, cfg RankConfig) (NodeID, bool,
 		return current, false, "speed_not_confirmed"
 	}
 
-	// Гистерезис: три последовательные оценки одного и того же challenger.
-	if cfg.State == nil {
+	// Гистерезис: три последовательные оценки одного и того же challenger
+	// (при RequireWindows — три разных WindowID).
+	if !advanceStreak(&cfg, current, bestNode, best.WindowID) {
 		return current, false, "hysteresis"
 	}
+	return bestNode, true, "optimization"
+}
+
+// advanceStreak учитывает очередную оценку претендента. При RequireWindows
+// одно и то же окно (WindowID) считается одним наблюдением: повтор того же
+// окна шаг не добавляет, пустой WindowID не засчитывается. Возвращает true,
+// когда накоплено NeededEvaluations наблюдений (счётчик сбрасывается).
+func advanceStreak(cfg *RankConfig, current, challenger NodeID, windowID string) bool {
+	if cfg.State == nil {
+		return false
+	}
 	st := cfg.State
-	if st.current != current || st.challenger != bestNode {
+	if st.current != current || st.challenger != challenger {
 		st.current = current
-		st.challenger = bestNode
+		st.challenger = challenger
 		st.streak = 0
+		st.windows = nil
+	}
+	if cfg.RequireWindows {
+		if windowID == "" {
+			return false
+		}
+		if st.windows == nil {
+			st.windows = make(map[string]struct{}, cfg.NeededEvaluations)
+		}
+		if _, seen := st.windows[windowID]; seen {
+			return false
+		}
+		st.windows[windowID] = struct{}{}
 	}
 	st.streak++
 	if st.streak < cfg.NeededEvaluations {
-		return current, false, "hysteresis"
+		return false
 	}
 	st.challenger = ""
 	st.streak = 0
-	return bestNode, true, "optimization"
+	st.windows = nil
+	return true
 }
 
 func resetStreak(cfg *RankConfig, current, challenger NodeID) {
@@ -360,6 +415,185 @@ func resetStreak(cfg *RankConfig, current, challenger NodeID) {
 	cfg.State.current = current
 	cfg.State.challenger = challenger
 	cfg.State.streak = 0
+	cfg.State.windows = nil
+}
+
+// sameProfileGroup — сравнимость кандидатов при Profile != nil: одинаковые
+// назначение, тип пробы, транспорт и класс трафика (план §3 п.6).
+func sameProfileGroup(a, b *Candidate, cfg *RankConfig) bool {
+	if a.Intent != b.Intent || a.ProbeKind != b.ProbeKind || a.Transport != b.Transport {
+		return false
+	}
+	return classOf(a, cfg) == classOf(b, cfg)
+}
+
+// rankWithProfile — ветка Rank при заданном Profile: сравнение через
+// ScoreProfile на общем подмножестве метрик (ScoreGroup). Недостаток данных
+// и несравнимость оставляют текущий выход (insufficient_confidence /
+// not_comparable), равенство — tie/current_best.
+func rankWithProfile(current NodeID, candidates []Candidate, cfg *RankConfig) (NodeID, bool, string) {
+	if current == "" {
+		var ref *Candidate
+		for i := range candidates {
+			c := &candidates[i]
+			if candidateEligible(c, cfg) {
+				ref = c
+				break
+			}
+		}
+		if ref == nil {
+			return "", false, "insufficient_confidence"
+		}
+		if cfg.PreferDirect && cfg.DirectHealthy {
+			for i := range candidates {
+				c := &candidates[i]
+				if candidateEligible(c, cfg) && c.Direct && sameProfileGroup(c, ref, cfg) {
+					return c.NodeID, true, "prefer_direct"
+				}
+			}
+		}
+		class := classOf(ref, cfg)
+		group := make([]*Candidate, 0, len(candidates))
+		metrics := make([]Metrics, 0, len(candidates))
+		for i := range candidates {
+			c := &candidates[i]
+			if candidateEligible(c, cfg) && sameProfileGroup(c, ref, cfg) {
+				group = append(group, c)
+				metrics = append(metrics, c.Metrics)
+			}
+		}
+		scores, common, ok := ScoreGroup(metrics, class, *cfg.Profile)
+		if common == 0 {
+			return "", false, "not_comparable"
+		}
+		if !ok {
+			return "", false, "insufficient_confidence"
+		}
+		bestNode := NodeID("")
+		bestScore := -1.0
+		for i, c := range group {
+			if bestNode == "" || scores[i] > bestScore {
+				bestNode, bestScore = c.NodeID, scores[i]
+			}
+		}
+		if bestNode == "" {
+			return "", false, "insufficient_confidence"
+		}
+		return bestNode, true, "first_choice"
+	}
+
+	var cur *Candidate
+	for i := range candidates {
+		if candidates[i].NodeID == current {
+			cur = &candidates[i]
+			break
+		}
+	}
+	if cur == nil || !candidateEligible(cur, cfg) {
+		return current, false, "insufficient_confidence"
+	}
+
+	if cfg.PreferDirect && cfg.DirectHealthy {
+		if cur.Direct {
+			return current, false, "prefer_direct"
+		}
+		for i := range candidates {
+			c := &candidates[i]
+			if candidateEligible(c, cfg) && c.Direct && sameProfileGroup(c, cur, cfg) {
+				return c.NodeID, true, "prefer_direct"
+			}
+		}
+	}
+
+	class := classOf(cur, cfg)
+	cp, found := ProfileClass(*cfg.Profile, class)
+	if !found {
+		resetStreak(cfg, current, "")
+		return current, false, "not_comparable"
+	}
+	// Собственная достаточность текущего: иначе недостаток доказательств.
+	if _, curOK, _ := ScoreProfile(cur.Metrics, cp); !curOK {
+		resetStreak(cfg, current, "")
+		return current, false, "insufficient_confidence"
+	}
+	group := make([]*Candidate, 0, len(candidates))
+	metrics := make([]Metrics, 0, len(candidates))
+	for i := range candidates {
+		c := &candidates[i]
+		if candidateEligible(c, cfg) && sameProfileGroup(c, cur, cfg) {
+			group = append(group, c)
+			metrics = append(metrics, c.Metrics)
+		}
+	}
+	if len(group) <= 1 {
+		resetStreak(cfg, current, "")
+		return current, false, "current_best"
+	}
+	scores, common, groupOK := ScoreGroup(metrics, class, *cfg.Profile)
+	if common == 0 || !groupOK {
+		// Общее подмножество метрик не покрывает Required класса —
+		// кандидаты несравнимы, текущий выход сохраняется.
+		resetStreak(cfg, current, "")
+		return current, false, "not_comparable"
+	}
+	curScore := 0.0
+	bestNode := NodeID("")
+	bestScore := -1.0
+	var best *Candidate
+	for i, c := range group {
+		if c.NodeID == current {
+			curScore = scores[i]
+		}
+		if bestNode == "" || scores[i] > bestScore {
+			bestNode, bestScore, best = c.NodeID, scores[i], c
+		}
+	}
+	if bestNode == current || bestScore < curScore {
+		resetStreak(cfg, current, "")
+		return current, false, "current_best"
+	}
+	if bestScore == curScore {
+		resetStreak(cfg, current, "")
+		return current, false, "tie"
+	}
+
+	gainAbs := bestScore - curScore
+	gainPct := 100.0
+	if curScore > 0 {
+		gainPct = gainAbs / curScore * 100
+	}
+	minPct := cfg.MinGainPct
+	if cfg.Degraded {
+		minPct = cfg.MinGainPctDegraded
+	}
+	if gainAbs < cfg.MinGainAbs || gainPct < minPct {
+		resetStreak(cfg, current, "")
+		return current, false, "below_threshold"
+	}
+
+	if cfg.Degraded {
+		// Подтверждённое падение скорости: претендент обязан иметь goodput
+		// не ниже минимума класса (ClassMinGoodput, иначе MinProfileGoodput).
+		minGP := cfg.ClassMinGoodput
+		if minGP <= 0 {
+			minGP = MinProfileGoodput(class)
+		}
+		gp := best.Metrics.Goodput
+		if !gp.Valid || !validNumber(gp.Value) || gp.Value < minGP {
+			resetStreak(cfg, current, "")
+			return current, false, "insufficient_confidence"
+		}
+	} else if cp.WeightGoodput > 0 && cur.Metrics.Goodput.Valid && best.Metrics.Goodput.Valid &&
+		validNumber(cur.Metrics.Goodput.Value) && validNumber(best.Metrics.Goodput.Value) &&
+		best.Metrics.Goodput.Value > cur.Metrics.Goodput.Value && !cfg.SpeedCriteriaMet {
+		resetStreak(cfg, current, "")
+		return current, false, "speed_not_confirmed"
+	}
+
+	if !advanceStreak(cfg, current, bestNode, best.WindowID) {
+		return current, false, "hysteresis"
+	}
+	return bestNode, true, "optimization"
 }
 
 func classOf(c *Candidate, cfg *RankConfig) TrafficClass {

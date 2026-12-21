@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"slices"
 	"strings"
@@ -26,14 +27,47 @@ type alternateChoice struct {
 	exit  AlternateExit
 	until time.Time
 }
+
+// exitSample — последний подтверждённый замер выхода для ключа сравнения:
+// метрики, время наблюдения, окно (полный цикл) и число качественных отсчётов.
+type exitSample struct {
+	metrics  quality.Metrics
+	observed time.Time
+	window   string
+	samples  int
+}
+
+// ExitRecommendation — рекомендация смены выхода, не применённая из-за
+// запрета автосмены (switchAllowed=false, pinned): choices не меняются.
+type ExitRecommendation struct {
+	Exit     AlternateExit
+	At       time.Time
+	Reason   string
+	Why      string
+	Degraded bool
+}
+
 type alternateState struct {
 	mu         sync.Mutex
 	candidates []AlternateExit
 	dial       probeDial
+	dialUDP    probeDial
 	choices    map[quality.Key]alternateChoice
 	cancel     context.CancelFunc
 	done       chan struct{}
 	next       time.Time
+	// gen — поколение сравнений: stopComparison/смена настроек/сети
+	// увеличивают его, поздние результаты со старым gen отбрасываются.
+	gen uint64
+	// states — гистерезис quality.Rank по ключу сравнения (до 3 разных окон);
+	// samples — базовые и альтернативные замеры по выходам; cycles — счётчик
+	// полных циклов (WindowID); recommend — неприменённые рекомендации;
+	// unknown — причина неизвестности замеров (no_udp_target, ...).
+	states    map[quality.Key]*quality.RankState
+	samples   map[quality.Key]map[quality.NodeID]exitSample
+	cycles    map[quality.Key]uint64
+	recommend map[quality.Key]ExitRecommendation
+	unknown   map[quality.Key]string
 }
 
 func (a *AdaptiveSession) nodeAutomation() automation.Settings {
@@ -50,6 +84,21 @@ func (a *AdaptiveSession) mayCompare() bool {
 		effectiveString(eff, automation.SwitchActiveChecks) == automation.ActiveChecksConfigured &&
 		automation.BudgetBytes(a.nodeAutomation().Budget) > 0 && a.nodeAutomation().Pool.MaxReady > 1
 }
+
+// comparePossible — можно ли вообще запускать замеры (в т.ч. ради
+// рекомендации при запрещённой автосмене): нужен пул/альтернативы, бюджет и
+// активная сессия. Запрет смены проверяется отдельно при применении.
+func (a *AdaptiveSession) comparePossible() bool {
+	return a != nil && a.nr != nil && a.owner != nil && a.owner.liveReach.Load() == a &&
+		automation.BudgetBytes(a.nodeAutomation().Budget) > 0 && a.nodeAutomation().Pool.MaxReady > 1
+}
+
+// switchApplyAllowed — разрешено ли применить подтверждённую смену выхода
+// (auto не запрещена, узел не pinned, гейты automation открыты).
+func (a *AdaptiveSession) switchApplyAllowed() bool {
+	return a.mayCompare()
+}
+
 func (a *AdaptiveSession) initAlternates(st *storage.State) {
 	if !a.mayCompare() || st.Data["selection_mode"] != "auto" {
 		return
@@ -61,6 +110,7 @@ func (a *AdaptiveSession) initAlternates(st *storage.State) {
 	if err != nil || len(targets) == 0 {
 		return
 	}
+	var added []AlternateExit
 	for _, id := range a.nr.order {
 		m := a.nr.metas[id]
 		if !slices.Contains(m.protocols, "tcp") && !slices.Contains(m.protocols, "udp") {
@@ -74,43 +124,160 @@ func (a *AdaptiveSession) initAlternates(st *storage.State) {
 		if err != nil || !ok || alias == "" {
 			continue
 		}
-		a.alt.candidates = append(a.alt.candidates, AlternateExit{ID: id, Alias: alias, Protocols: slices.Clone(m.protocols), expires: m.expires})
+		added = append(added, AlternateExit{ID: id, Alias: alias, Protocols: slices.Clone(m.protocols), expires: m.expires})
 	}
+	if len(added) > 0 {
+		a.alt.mu.Lock()
+		a.alt.candidates = append(a.alt.candidates, added...)
+		a.alt.mu.Unlock()
+	}
+}
+
+// altSnapshot — согласованный снимок кандидатов и диалов под alt.mu:
+// ConfigureExitsWithUDP пишет их под тем же мьютексом, а сравнения, реестр
+// и выбор выхода работают только со снимком.
+type altSnapshot struct {
+	candidates []AlternateExit
+	dial       probeDial
+	dialUDP    probeDial
+}
+
+func (a *AdaptiveSession) altSnapshot() altSnapshot {
+	b := &a.alt
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return altSnapshot{candidates: slices.Clone(b.candidates), dial: b.dial, dialUDP: b.dialUDP}
+}
+
+// setUnknown фиксирует причину неизвестности замеров ключа.
+func (a *AdaptiveSession) setUnknown(k quality.Key, reason string) {
+	b := &a.alt
+	b.mu.Lock()
+	if b.unknown == nil {
+		b.unknown = map[quality.Key]string{}
+	}
+	b.unknown[k] = reason
+	b.mu.Unlock()
 }
 
 // ConfigureExits must run before Arm, after the engine has accepted the local configurations.
 func (a *AdaptiveSession) AlternateExits() ([]AlternateExit, int) {
-	return slices.Clone(a.alt.candidates), a.auto.Pool.MaxReady - 1
+	return a.altSnapshot().candidates, a.auto.Pool.MaxReady - 1
 }
 func (a *AdaptiveSession) ConfigureExits(exits []AlternateExit, dial func(context.Context, string, string) (net.Conn, error)) {
-	a.alt.candidates = slices.Clone(exits)
-	a.alt.dial = dial
+	// Для тестов на loopback тот же dial обслуживает и UDP; боевой cmd
+	// вызывает ConfigureExitsWithUDP с nil (UDP через SOCKS-релей невозможен).
+	a.ConfigureExitsWithUDP(exits, dial, dial)
 }
+
+// ConfigureExitsWithUDP задаёт TCP-dial через выход и отдельный UDP-dial
+// (nil — UDP через выход технически невозможно → unknown udp_unsupported).
+func (a *AdaptiveSession) ConfigureExitsWithUDP(exits []AlternateExit, dial, udpDial func(context.Context, string, string) (net.Conn, error)) {
+	b := &a.alt
+	b.mu.Lock()
+	b.candidates = slices.Clone(exits)
+	b.dial = dial
+	b.dialUDP = udpDial
+	b.gen++
+	b.states, b.samples, b.cycles, b.recommend, b.unknown = nil, nil, nil, nil, nil
+	b.mu.Unlock()
+}
+
 func (a *AdaptiveSession) permitsExit(x AlternateExit, now time.Time) bool {
 	pool := a.nodeAutomation().Pool
 	return (len(pool.Allow) == 0 || slices.Contains(pool.Allow, x.ID)) && (x.expires.IsZero() || now.Before(x.expires))
 }
+
 func (a *AdaptiveSession) stopComparison() {
 	b := &a.alt
 	b.mu.Lock()
+	b.gen++
 	cancel, done := b.cancel, b.done
 	b.choices = nil
 	b.next = time.Time{}
+	b.states, b.samples, b.cycles, b.recommend, b.unknown = nil, nil, nil, nil, nil
 	b.mu.Unlock()
 	if cancel != nil {
 		cancel()
 		<-done
 	}
 }
-func (a *AdaptiveSession) compareVPN(k quality.Key) {
+
+// resetRankStates очищает состояния/образцы/рекомендации сравнения без
+// отмены контекста запущенной пробы (используется при смене настроек вместе
+// со stopComparison).
+func (a *AdaptiveSession) resetRankStates() {
 	b := &a.alt
-	// HTTPS-сравнение доказывает только TCP-путь. UDP-назначение не может
-	// выбираться по результату HTTPS: без настроенного доверенного
-	// UDP-ответчика его качество неизвестно (unknown = оставить текущий выход).
+	b.mu.Lock()
+	b.gen++
+	b.states, b.samples, b.cycles, b.recommend, b.unknown = nil, nil, nil, nil, nil
+	b.mu.Unlock()
+}
+
+// passiveRankWindow — окно пассивного ранжирования (пути/узлы): поколение
+// сессии + 30-секундный интервал; один интервал — одно наблюдение.
+func passiveRankWindow(a *AdaptiveSession, now time.Time) string {
+	gen := "e0"
+	if a != nil {
+		gen = fmt.Sprintf("e%d", a.Epoch())
+	}
+	return fmt.Sprintf("%s-%d", gen, now.Unix()/30)
+}
+
+// nextCompareCycle выдаёт номер полного цикла замера для ключа (WindowID).
+func (a *AdaptiveSession) nextCompareCycle(k quality.Key) uint64 {
+	b := &a.alt
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.cycles == nil {
+		b.cycles = map[quality.Key]uint64{}
+	}
+	b.cycles[k]++
+	return b.cycles[k]
+}
+
+// compareVPN — диспетчер по транспорту ключа: TCP → HTTPS-goodput
+// (compareExits), UDP → UDP-пробы к quality_udp_target (compareUDPExits).
+// Для одного IP TCP и UDP сравниваются раздельно (разные ключи).
+func (a *AdaptiveSession) compareVPN(k quality.Key) {
+	a.compareVPNMode(k, false)
+}
+
+// compareVPNMode — то же с признаком подтверждённой деградации (ускоренный
+// выбор без трёх окон, порог ≥25% и минимум класса).
+func (a *AdaptiveSession) compareVPNMode(k quality.Key, degraded bool) {
+	if k.Protocol == "udp" {
+		a.scheduleCompare(k, degraded, true)
+		return
+	}
 	if k.Protocol != "tcp" {
 		return
 	}
-	if b.dial == nil || len(b.candidates) == 0 || !a.mayCompare() || a.owner.liveReach.Load() != a {
+	a.scheduleCompare(k, degraded, false)
+}
+
+func (a *AdaptiveSession) scheduleCompare(k quality.Key, degraded, udp bool) {
+	b := &a.alt
+	snap := a.altSnapshot()
+	if udp {
+		if snap.dialUDP == nil {
+			a.setUnknown(k, reasonUDPUnsupported)
+			return
+		}
+		if _, ok := a.qualityUDPTarget(); !ok {
+			a.setUnknown(k, reasonNoUDPTarget)
+			return
+		}
+		if p, reason := a.qualityProfileStatus(); p == nil {
+			// Без валидного профиля UDP-проба бесполезна: не планируем
+			// (бюджет не тратится), фиксируем причину неизвестности.
+			a.setUnknown(k, reason)
+			return
+		}
+	} else if snap.dial == nil {
+		return
+	}
+	if len(snap.candidates) == 0 || !a.comparePossible() || a.owner.liveReach.Load() != a {
 		return
 	}
 	if match := a.match(k.Host, "", 0); match != "" && match != "adaptive" {
@@ -126,14 +293,29 @@ func (a *AdaptiveSession) compareVPN(k quality.Key) {
 	done := make(chan struct{})
 	b.cancel = cancel
 	b.done = done
-	b.next = now.Add(2 * time.Minute)
+	b.next = now.Add(30 * time.Second)
 	b.mu.Unlock()
 	go func() {
-		defer func() { cancel(); b.mu.Lock(); b.cancel = nil; close(done); b.mu.Unlock() }()
-		a.compareExits(ctx, k)
+		defer func() {
+			cancel()
+			b.mu.Lock()
+			b.cancel = nil
+			close(done)
+			b.mu.Unlock()
+		}()
+		if udp {
+			a.compareUDPExits(ctx, k, degraded)
+		} else {
+			a.compareExitsMode(ctx, k, degraded)
+		}
 	}()
 }
+
 func (a *AdaptiveSession) compareExits(ctx context.Context, k quality.Key) {
+	a.compareExitsMode(ctx, k, false)
+}
+
+func (a *AdaptiveSession) compareExitsMode(ctx context.Context, k quality.Key, degraded bool) {
 	s := a.owner
 	st, err := s.store.Load()
 	if err != nil {
@@ -148,8 +330,31 @@ func (a *AdaptiveSession) compareExits(ctx context.Context, k quality.Key) {
 	if err != nil {
 		return
 	}
+	b := &a.alt
+	snap := a.altSnapshot()
+	if snap.dial == nil {
+		return
+	}
+	b.mu.Lock()
+	gen := b.gen
+	b.mu.Unlock()
+	stillCurrent := func() bool {
+		return ctx.Err() == nil && a.owner.liveReach.Load() == a && a.Epoch() == uint64(k.StrategyGeneration) && a.networkID() == k.NetworkID &&
+			(!effectiveBool(a.switches(), automation.SwitchRespectMetered) || !s.qualityTestMeteredNow())
+	}
+	genCurrent := func() bool {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		return b.gen == gen
+	}
 	valid := func() bool {
-		return ctx.Err() == nil && a.owner.liveReach.Load() == a && a.Epoch() == uint64(k.StrategyGeneration) && a.networkID() == k.NetworkID && a.mayCompare() && (!effectiveBool(a.switches(), automation.SwitchRespectMetered) || !s.qualityTestMeteredNow())
+		if !stillCurrent() {
+			return false
+		}
+		b.mu.Lock()
+		same := b.gen == gen
+		b.mu.Unlock()
+		return same
 	}
 	const limit int64 = 128 << 10
 	// altSample — измерение выхода: полезные байты приёмника за активное
@@ -176,7 +381,7 @@ func (a *AdaptiveSession) compareExits(ctx context.Context, k quality.Key) {
 		m.mu.Unlock()
 		timed, cancel := context.WithTimeout(ctx, 6*time.Second)
 		defer cancel()
-		adapter.dial = func(c context.Context, addr string) (net.Conn, error) { return a.alt.dial(c, tag, addr) }
+		adapter.dial = func(c context.Context, addr string) (net.Conn, error) { return snap.dial(c, tag, addr) }
 		start := time.Now()
 		res := fetchQualityProbe(timed, adapter, u, limit)
 		elapsed := time.Since(start)
@@ -194,6 +399,164 @@ func (a *AdaptiveSession) compareExits(ctx context.Context, k quality.Key) {
 		}
 		return altSample{ok: true, bps: float64(res.bytesRead) / elapsed.Seconds(), ttfbMS: ttfb, bytes: res.bytesRead}
 	}
+	now := a.now()
+	reg := a.exitRegistry(now)
+	regByID := make(map[string]ExitCandidate, len(reg))
+	for _, rc := range reg {
+		regByID[rc.NodeID] = rc
+	}
+	eligibleExit := func(x AlternateExit) bool {
+		if !a.permitsExit(x, a.now()) {
+			return false
+		}
+		if rc, ok := regByID[x.ID]; ok {
+			if !rc.Usable(a.now()) || !rc.SupportsTCP() {
+				return false
+			}
+		} else if len(x.Protocols) > 0 && !slices.Contains(x.Protocols, "tcp") {
+			return false
+		}
+		return true
+	}
+	profile := a.qualityProfile()
+	// profilePath — выбор по профилю качества: quality.Rank с гистерезисом
+	// (3 разных окна), порогом ≥20% и ≥5 пунктов, свежестью и минимумом
+	// отсчётов; при деградации/отказе узла — ускоренный выбор (Degraded).
+	profilePath := func(base altSample) {
+		if profile == nil || !base.ok || !stillCurrent() {
+			return
+		}
+		cycle := a.nextCompareCycle(k)
+		generation := "g"
+		if rc, ok := regByID["proxy"]; ok && rc.Generation != "" {
+			generation = rc.Generation
+		} else if len(reg) > 0 && reg[0].Generation != "" {
+			generation = reg[0].Generation
+		}
+		windowID := fmt.Sprintf("%s-%d", generation, cycle)
+		type measured struct {
+			nodeID string
+			exit   AlternateExit
+			sample altSample
+			n      int
+		}
+		var got []measured
+		nSamples := func(x altSample) int {
+			n := int(x.bytes / 4096)
+			if n < 1 {
+				n = 1
+			}
+			return n
+		}
+		got = append(got, measured{nodeID: "proxy", sample: base, n: nSamples(base)})
+		// Слоты MaxReady-1 считаются по реально опрошенным пригодным
+		// кандидатам, а не по индексу в списке.
+		maxCands := a.nodeAutomation().Pool.MaxReady - 1
+		if maxCands < 1 {
+			maxCands = 1
+		}
+		probed := 0
+		for _, x := range snap.candidates {
+			if probed >= maxCands {
+				break
+			}
+			if !eligibleExit(x) {
+				continue
+			}
+			probed++
+			sample := probe(x.Tag)
+			if !sample.ok {
+				continue
+			}
+			got = append(got, measured{nodeID: x.ID, exit: x, sample: sample, n: nSamples(sample)})
+		}
+		if len(got) < 2 || !stillCurrent() || !genCurrent() {
+			return
+		}
+		b.mu.Lock()
+		if b.gen != gen {
+			b.mu.Unlock()
+			return
+		}
+		if b.samples == nil {
+			b.samples = map[quality.Key]map[quality.NodeID]exitSample{}
+		}
+		byExit := b.samples[k]
+		if byExit == nil {
+			byExit = map[quality.NodeID]exitSample{}
+			b.samples[k] = byExit
+		}
+		var cands []quality.Candidate
+		for _, m := range got {
+			// Goodput подтверждён приёмником; RTT/jitter/loss для TCP честно
+			// не измерены (unknown). OpenErrors=0 — успешное открытие пробы.
+			metrics := quality.Metrics{
+				Goodput:    quality.Measured(m.sample.bps),
+				OpenErrors: quality.Measured(0),
+			}
+			prev := byExit[quality.NodeID(m.nodeID)]
+			cur := exitSample{metrics: metrics, observed: a.now(), window: windowID, samples: prev.samples + m.n}
+			byExit[quality.NodeID(m.nodeID)] = cur
+			cands = append(cands, quality.Candidate{
+				NodeID: quality.NodeID(m.nodeID), Intent: "tcp.proxy", ProbeKind: "active-goodput",
+				Transport: "tcp", WindowID: windowID, Class: quality.ClassGeneral,
+				ObservedAt: cur.observed, Samples: cur.samples, Metrics: cur.metrics,
+			})
+		}
+		if b.states == nil {
+			b.states = map[quality.Key]*quality.RankState{}
+		}
+		state := b.states[k]
+		if state == nil {
+			state = quality.NewRankState()
+			b.states[k] = state
+		}
+		current := "proxy"
+		var currentExit AlternateExit
+		if c, found := b.choices[k]; found && a.now().Before(c.until) {
+			current = c.exit.ID
+			currentExit = c.exit
+		}
+		b.mu.Unlock()
+
+		switchAllowed := a.switchApplyAllowed()
+		needed := 3
+		if degraded {
+			// Подтверждённая деградация/отказ узла: ускоренный выбор без
+			// трёх разных окон; порог ≥25% и минимум класса (Degraded).
+			needed = 1
+		}
+		curGP, bestGP := candidateGoodput(cands, current)
+		cfg := quality.RankConfig{
+			Now: a.now(), Profile: profile, RequireWindows: !degraded, MaxAge: 5 * time.Minute,
+			MinSamples: 5, NeededEvaluations: needed, MinGainPct: 20, MinGainAbs: 5,
+			AllowSwitch: true, Degraded: degraded, MinGainPctDegraded: 25,
+			SpeedCriteriaMet: !(bestGP > curGP) || quality.AlternativeSufficient(curGP, bestGP, quality.ClassGeneral),
+			ClassMinGoodput:  quality.MinProfileGoodput(quality.ClassGeneral), State: state,
+		}
+		winner, changed, why := quality.Rank(quality.NodeID(current), cands, cfg)
+		if !changed || string(winner) == current {
+			return
+		}
+		var win altSample
+		var winExit AlternateExit
+		for _, m := range got {
+			if m.nodeID == string(winner) {
+				win, winExit = m.sample, m.exit
+			}
+		}
+		if string(winner) == "proxy" {
+			winExit = AlternateExit{ID: "proxy", Tag: "proxy"}
+			if current == "proxy" {
+				return
+			}
+		}
+		if winExit.ID == "" {
+			winExit = AlternateExit{ID: string(winner), Tag: string(winner)}
+		}
+		a.resolveExitDecision(ctx, k, gen, stillCurrent, switchAllowed, currentExit, winExit, "confirmed_goodput", why, degraded, false,
+			map[string]any{"transport": "tcp", "current_bps": base.bps, "alternative_bps": win.bps, "current_ttfb_ms": base.ttfbMS, "alternative_ttfb_ms": win.ttfbMS, "receiver_bytes": win.bytes})
+	}
 	// TTFB не подменяет RTT: транспортный RTT для HTTPS здесь не измеряется
 	// пассивно, поэтому RTTMS остаётся неизвестным (Metric{Valid:false}) и
 	// в оценку входит только подтверждённая приёмником скорость.
@@ -210,16 +573,28 @@ func (a *AdaptiveSession) compareExits(ctx context.Context, k quality.Key) {
 	if !base.ok {
 		return
 	}
+	if profile != nil {
+		profilePath(base)
+		return
+	}
+	// Legacy-путь (профиль качества не задан): один замер, победа при
+	// выигрыше ≥5 баллов и ≥20% goodput либо заметно меньшем TTFB.
 	best := base
 	bestScore := 0.0
 	var winner AlternateExit
-	for i, x := range a.alt.candidates {
-		if i >= a.nodeAutomation().Pool.MaxReady-1 {
+	maxCands := a.nodeAutomation().Pool.MaxReady - 1
+	if maxCands < 1 {
+		maxCands = 1
+	}
+	probed := 0
+	for _, x := range snap.candidates {
+		if probed >= maxCands {
 			break
 		}
-		if !a.permitsExit(x, a.now()) || (len(x.Protocols) > 0 && !slices.Contains(x.Protocols, "tcp")) {
+		if !eligibleExit(x) {
 			continue
 		}
+		probed++
 		sample := probe(x.Tag)
 		if !sample.ok {
 			continue
@@ -248,31 +623,21 @@ func (a *AdaptiveSession) compareExits(ctx context.Context, k quality.Key) {
 	if winner.Tag == "" || !valid() {
 		return
 	}
-	now := a.now()
-	b := &a.alt
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if ctx.Err() != nil || !a.switchBud.AllowNodeRotation(now, false) {
-		return
-	}
-	if b.choices == nil {
-		b.choices = map[quality.Key]alternateChoice{}
-	}
-	for key, c := range b.choices {
-		if !now.Before(c.until) {
-			delete(b.choices, key)
-		}
-	}
-	b.choices[k] = alternateChoice{winner, now.Add(10 * time.Minute)}
-	a.switchBud.RecordNodeRotation(now)
-	s.bus.Publish("node.changed", map[string]any{"scope": "endpoint", "old": a.nr.engine, "new": winner.ID, "reason": "confirmed_goodput", "current_bps": base.bps, "alternative_bps": best.bps, "current_ttfb_ms": base.ttfbMS, "alternative_ttfb_ms": best.ttfbMS, "receiver_bytes": best.bytes})
+	// Legacy-ветка подчиняется тем же гейтам автоматики, что и профильная:
+	// при запрете (switch_node/select_path off, pinned) — только рекомендация,
+	// choices не меняются и node.changed не публикуется.
+	// pre=stillCurrent (без захвата alt.mu: resolveExitDecision сам держит
+	// мьютекс при вызове pre и сверяет gen).
+	a.resolveExitDecision(ctx, k, gen, stillCurrent, a.switchApplyAllowed(),
+		AlternateExit{ID: "proxy", Tag: "proxy"}, winner, "confirmed_goodput", "legacy_goodput", false, false,
+		map[string]any{"transport": "tcp", "current_bps": base.bps, "alternative_bps": best.bps, "current_ttfb_ms": base.ttfbMS, "alternative_ttfb_ms": best.ttfbMS, "receiver_bytes": best.bytes})
 }
 
 // Ключ выбора включает транспорт: подтверждение для TCP-назначения не
 // действует на UDP того же IP, и наоборот. Исходный proxy остаётся резервом;
 // явные маршруты обходят ранжирование.
 func (a *AdaptiveSession) selectedExit(target string, udp bool) string {
-	if a.alt.dial == nil || !a.mayCompare() {
+	if a.altSnapshot().dial == nil || !a.mayCompare() {
 		return ""
 	}
 	k, ok := a.qualityKey(target, "proxy", udp)

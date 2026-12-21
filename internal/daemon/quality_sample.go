@@ -84,4 +84,20 @@ func (a *AdaptiveSession) sampleQualityFlows(now time.Time) {
 		}
 	}
 	a.sampleDemand = next
+
+	// UDP: если задана доверенная цель и узел поддерживает UDP, наблюдения
+	// снимаются активной пробой через выход (compareUDPExits); пассивные
+	// байты UDP-ассоциации в goodput не идут. Вызов троттлится общим
+	// расписанием сравнения (не чаще цикла).
+	if _, ok := a.qualityUDPTarget(); ok {
+		for _, f := range flows {
+			if !f.UDP || f.Epoch != epoch || f.Target == "" || f.Upstream == "" || f.Upstream == "direct" {
+				continue
+			}
+			if k, ok := a.qualityKey(f.Target, "proxy", true); ok {
+				a.compareVPNMode(k, false)
+			}
+			break
+		}
+	}
 }
