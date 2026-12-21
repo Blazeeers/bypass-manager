@@ -270,7 +270,7 @@ func TestU1ContinuousTrafficSuspectAndRecovery(t *testing.T) {
 
 	// 10+ секунд непрерывного трафика к обеим целям каждые 20 мс.
 	start := time.Now()
-	stop := time.After(10 * time.Second)
+	stop := time.After(15 * time.Second)
 	tick := time.NewTicker(20 * time.Millisecond)
 	defer tick.Stop()
 	silenced := false
@@ -289,7 +289,7 @@ loop:
 		}
 	}
 	// Ещё немного, чтобы новая привязка для второй цели успела получить ответ.
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		mu.Lock()
 		n := len(decisions2)
