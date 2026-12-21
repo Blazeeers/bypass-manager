@@ -87,3 +87,37 @@
 | U6 live direct→VPN A→VPN B с настоящим PlanFlow | BLOCKED | — | нет реального адаптивного стенда с VPN; `TestUDPPerDestinationFailoverNoReplay` сохранён как relay-тест, интеграция с настоящим AdaptiveSession.PlanFlow не дописана |
 
 Команда: `go test -count=1 -timeout 300s ./internal/component/flowproxy` → ok (99 с).
+
+## P1 · Честные измерения и выбор VPN (V1–V5) — частично
+
+Симптом: `initAlternates` отбрасывал узлы без TCP; HTTPS TTFB записывался в
+`quality.Metrics.RTTMS`; `PlanFlow` запускал HTTPS-сравнение для UDP-ключа.
+
+Исправление (`internal/daemon/alternate.go`):
+- `AlternateExit.Protocols` заполняется из метаданных узла; в реестр попадают и
+  UDP-only узлы (пустой список = legacy TCP), но в HTTPS-сравнении участвуют только
+  узлы с tcp;
+- `compareVPN` возвращается сразу для `k.Protocol != "tcp"` (UDP не выбирается по
+  HTTPS; доверенного UDP-ответчика нет → unknown → текущий выход сохраняется);
+- TTFB больше не подменяет RTT: `RTTMS` остаётся неизвестным, оценка — только по
+  подтверждённой приёмником скорости, общая цель пары = max(goodput base, candidate),
+  100×min(1, goodput/цель); TTFB используется лишь как порог переключения.
+
+| Критерий | Статус | Доказательство | Остаток |
+|---|---|---|---|
+| V1 одинаковый RTT/разный TTFB, нет подмены; UDP не по HTTPS | PASS (структурно, unit) | `TestV1UDPNotChosenByHTTPSTTBF`, `TestPhase2SelectsFasterReceiver`, `TestAlternateMeasuredVPN` | реальный транспортный RTT пассивно не снимается (RTTMS unknown) |
+| V2 перестановки/дубли/точные потери UDP (EWMA jitter 1/16, ≥5 пар, ≥30 пакетов, свежесть 120с) | NOT_RUN | — | нет UDP-ответчика с seq/сессией и метрик потерь/джиттера; пассивные данные не подключены |
+| V3 быстрее TCP A, стабильнее UDP B, разные решения для одного IP | PASS (разные ключи transport tcp/udp), NOT_RUN (UDP B по пассивным метрикам) | `TestV1UDPNotChosenByHTTPSTTBF` | UDP-измерение качества отсутствует |
+| V4 деградация goodput на 40с, новый TCP через B, открытый на A | NOT_RUN | существующий `quality.Score/Rank`/SwitchBudget не менялись | сценарий 8 МиБ/с→1 КБ/с не прогонялся |
+| V5 запрет автоматики, устаревшие образцы, одинаково плохие каналы, смена сети | NOT_RUN | — | не реализовано в этой сессии |
+
+## P1 · Каталог без привязки к сервисам (C1–C4)
+
+NOT_RUN. `policy_fallback.go` по-прежнему использует LastAppliedYouTube/Discord и
+общие hysteresisActions/hysteresisSince; карта по stable group ID, единый адаптер
+совместимости и devcheck-запрет именных условий не сделаны. `Last*` поля остаются
+источником для legacy-групп A/B.
+
+## Нагрузка D и итоговая проверка
+
+(заполняется после прогонов)

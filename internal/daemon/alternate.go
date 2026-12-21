@@ -16,7 +16,10 @@ import (
 // AlternateExit is an engine-local outbound. IDs and aliases never become protocol tags.
 type AlternateExit struct {
 	ID, Alias, Tag string
-	expires        time.Time
+	// Protocols — транспортные возможности узла (tcp/udp). TCP-only узел не
+	// может выиграть UDP-назначение; UDP-only не отбрасывается из реестра.
+	Protocols []string
+	expires   time.Time
 }
 type probeDial func(context.Context, string, string) (net.Conn, error)
 type alternateChoice struct {
@@ -60,7 +63,10 @@ func (a *AdaptiveSession) initAlternates(st *storage.State) {
 	}
 	for _, id := range a.nr.order {
 		m := a.nr.metas[id]
-		if !slices.Contains(m.protocols, "tcp") || id == a.nr.engine || m.pinned || m.explicit || !m.packageOK || (!m.expires.IsZero() && !m.expires.After(a.now())) {
+		if !slices.Contains(m.protocols, "tcp") && !slices.Contains(m.protocols, "udp") {
+			continue
+		}
+		if id == a.nr.engine || m.pinned || m.explicit || !m.packageOK || (!m.expires.IsZero() && !m.expires.After(a.now())) {
 			continue
 		}
 		ep, err := nodeEndpoint(st.Data, id)
@@ -68,7 +74,7 @@ func (a *AdaptiveSession) initAlternates(st *storage.State) {
 		if err != nil || !ok || alias == "" {
 			continue
 		}
-		a.alt.candidates = append(a.alt.candidates, AlternateExit{ID: id, Alias: alias, expires: m.expires})
+		a.alt.candidates = append(a.alt.candidates, AlternateExit{ID: id, Alias: alias, Protocols: slices.Clone(m.protocols), expires: m.expires})
 	}
 }
 
@@ -98,7 +104,13 @@ func (a *AdaptiveSession) stopComparison() {
 }
 func (a *AdaptiveSession) compareVPN(k quality.Key) {
 	b := &a.alt
-	if b.dial == nil || len(b.candidates) == 0 || (k.Protocol != "tcp" && k.Protocol != "udp") || !a.mayCompare() || a.owner.liveReach.Load() != a {
+	// HTTPS-сравнение доказывает только TCP-путь. UDP-назначение не может
+	// выбираться по результату HTTPS: без настроенного доверенного
+	// UDP-ответчика его качество неизвестно (unknown = оставить текущий выход).
+	if k.Protocol != "tcp" {
+		return
+	}
+	if b.dial == nil || len(b.candidates) == 0 || !a.mayCompare() || a.owner.liveReach.Load() != a {
 		return
 	}
 	if match := a.match(k.Host, "", 0); match != "" && match != "adaptive" {
@@ -146,7 +158,7 @@ func (a *AdaptiveSession) compareExits(ctx context.Context, k quality.Key) {
 	type altSample struct {
 		ok     bool
 		bps    float64
-		ttfbMS float64
+		ttfbMS float64 // время до первого байта (HTTPS), НЕ RTT
 		bytes  int64
 	}
 	probe := func(tag string) altSample {
@@ -182,9 +194,11 @@ func (a *AdaptiveSession) compareExits(ctx context.Context, k quality.Key) {
 		}
 		return altSample{ok: true, bps: float64(res.bytesRead) / elapsed.Seconds(), ttfbMS: ttfb, bytes: res.bytesRead}
 	}
+	// TTFB не подменяет RTT: транспортный RTT для HTTPS здесь не измеряется
+	// пассивно, поэтому RTTMS остаётся неизвестным (Metric{Valid:false}) и
+	// в оценку входит только подтверждённая приёмником скорость.
 	score := func(x altSample, required float64) float64 {
 		v, ok := quality.Score(quality.Metrics{
-			RTTMS:   quality.Measured(x.ttfbMS),
 			Goodput: quality.Measured(x.bps),
 		}, required, true, quality.ClassGeneral)
 		if !ok {
@@ -196,28 +210,36 @@ func (a *AdaptiveSession) compareExits(ctx context.Context, k quality.Key) {
 	if !base.ok {
 		return
 	}
-	baseScore := score(base, base.bps)
 	best := base
-	bestScore := baseScore
+	bestScore := 0.0
 	var winner AlternateExit
 	for i, x := range a.alt.candidates {
 		if i >= a.nodeAutomation().Pool.MaxReady-1 {
 			break
 		}
-		if !a.permitsExit(x, a.now()) {
+		if !a.permitsExit(x, a.now()) || (len(x.Protocols) > 0 && !slices.Contains(x.Protocols, "tcp")) {
 			continue
 		}
 		sample := probe(x.Tag)
 		if !sample.ok {
 			continue
 		}
-		sc := score(sample, base.bps)
+		// Общая цель для пары: 100 × min(1, goodput / цель). Оба выхода
+		// оцениваются относительно одной цели (максимум пары), иначе более
+		// быстрый получал бы те же 100 баллов, что и базовый.
+		goal := base.bps
+		if sample.bps > goal {
+			goal = sample.bps
+		}
+		bSc := score(base, goal)
+		sc := score(sample, goal)
 		// Новый выход должен дать выигрыш не меньше 5 баллов и 20% по
-		// goodput (скорость подтверждена приёмником) либо по RTT при
-		// сохранённой пропускной способности.
+		// goodput (скорость подтверждена приёмником) либо заметно меньший
+		// TTFB при сохранённой пропускной способности. TTFB здесь только
+		// порог переключения, не RTT.
 		goodputGain := quality.AlternativeSufficient(base.bps, sample.bps, quality.ClassGeneral)
-		rttGain := base.ttfbMS > 0 && sample.ttfbMS <= base.ttfbMS*0.8 && sample.bps >= base.bps*0.9
-		if sc >= bestScore+5 && sc >= baseScore+5 && (goodputGain || rttGain) {
+		ttfbGain := base.ttfbMS > 0 && sample.ttfbMS <= base.ttfbMS*0.8 && sample.bps >= base.bps*0.9
+		if sc >= bSc+5 && (winner.Tag == "" || sc >= bestScore+5) && (goodputGain || ttfbGain) {
 			winner = x
 			best = sample
 			bestScore = sc
