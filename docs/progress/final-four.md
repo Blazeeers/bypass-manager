@@ -70,4 +70,8 @@
 - Полный lab / long-стенд / реальные Xray/sing-box → BLOCKED на этой машине (нет движков/VM/второй VPN); не выдаётся за выполненное.
 
 ## Финальные команды / CI
-TODO: push в Go-migration, сверить SHA, дождаться CI.
+- Коммиты: f8a0cd1 (фаза 4), e833099 (фаза 2), a1272bc (фаза 1), 19a2cf2 (фаза 3 + совместимость), eff8099 (gofmt).
+- `git push origin HEAD:Go-migration` → удалённый SHA совпал: 19a2cf2…, затем eff8099…
+- CI на 19a2cf2: Go CI — failure (gofmt трёх файлов), Process tests — success, Windows Wintun live — success.
+- После gofmt CI на eff8099: Go CI — success, Process tests — success, Windows Wintun live — success.
+- Итог: все изменения в ветке Go-migration; реальные движки/VM/второй VPN не проверялись (BLOCKED), локальные тесты, vet, сборки Windows/Linux и CI зелёные.
