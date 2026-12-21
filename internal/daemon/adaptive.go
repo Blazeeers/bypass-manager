@@ -17,7 +17,20 @@ import (
 )
 
 // AdaptiveSession owns decisions for one confirmed external executor.
+type liveAutomation struct {
+	settings automation.Settings
+	switches map[automation.Switch]automation.State
+}
+
+func (a *AdaptiveSession) switches() map[automation.Switch]automation.State {
+	if v := a.live.Load(); v != nil {
+		return v.switches
+	}
+	return a.effective
+}
+
 type AdaptiveSession struct {
+	live      atomic.Pointer[liveAutomation]
 	owner     *Server
 	seed      map[string]storage.ReachabilityCacheEntry
 	rules     []config.ProfileRoute
@@ -65,12 +78,7 @@ type AdaptiveSession struct {
 	qualityMu     sync.Mutex
 	qualStop      chan struct{}
 	qualDone      chan struct{}
-	degraded      bool
-	pendingRecover bool
-	degradedAt    time.Time
-	degradedReason string
-	degradedKey   quality.Key
-	corrID        string
+	degradations  map[quality.Key]degradation
 	corrSeq       atomic.Uint64
 	lastEvents    map[string]time.Time
 	// actionMu/actionTokens/actionAllow/actionEvents — токены подтверждения
@@ -161,9 +169,13 @@ func effectiveString(eff map[automation.Switch]automation.State, sw automation.S
 
 // defaultPath — путь по умолчанию из automation для неизвестных назначений.
 func (a *AdaptiveSession) defaultPath() automation.Path {
-	switch a.auto.DefaultPath {
+	path := a.auto.DefaultPath
+	if v := a.live.Load(); v != nil {
+		path = v.settings.DefaultPath
+	}
+	switch path {
 	case automation.PathDirect, automation.PathProxy, automation.PathBlock:
-		return a.auto.DefaultPath
+		return path
 	}
 	if a.policy.DirectAllowed {
 		return automation.PathDirect
@@ -286,12 +298,15 @@ func (a *AdaptiveSession) planFlow(flowID uint64, target string, udp bool) (prim
 		}
 		// Одноразовое разрешение allow_once (routing.respond): только для
 		// следующего нового потока указанного scope, потребляется здесь.
+		if why == d.ReasonPolicyForced {
+			return "direct", []string{"direct"}, why
+		}
 		if a.consumeAllowOnce(target, udp) {
 			return "proxy", []string{"proxy"}, actionReasonAllow
 		}
 		// Деградация direct (пассивный классификатор): новые потоки — на
 		// разрешённый резерв proxy; открытые потоки не затрагиваются.
-		if a.qualityPlanOverride(why) {
+		if a.qualityPlanOverride(why, target, udp) {
 			a.acquireProxyLease(flowID)
 			return "proxy", []string{"proxy"}, reasonQualityDegraded
 		}
@@ -299,12 +314,12 @@ func (a *AdaptiveSession) planFlow(flowID uint64, target string, udp bool) (prim
 		// метрикам Tracker (3 оценки, выигрыш ≥20% и ≥5 пунктов, бюджет,
 		// automation-гейты). Открытые потоки уже закреплены на своём входе.
 		// Явное правило профиля (policy_forced) сильнее автоматики.
-		if why != d.ReasonPolicyForced && a.rankedPath("direct") == "proxy" {
+		if why != d.ReasonPolicyForced && a.rankedPath("direct", target, udp) == "proxy" {
 			a.acquireProxyLease(flowID)
 			return "proxy", []string{"proxy"}, reasonQualityRank
 		}
 		allowed = []string{"direct"}
-		if effectiveBool(a.effective, automation.SwitchFallback) && a.policy.ProxyAllowed {
+		if effectiveBool(a.switches(), automation.SwitchFallback) && a.policy.ProxyAllowed {
 			allowed = append(allowed, "proxy")
 		}
 		return "direct", allowed, why
@@ -312,9 +327,9 @@ func (a *AdaptiveSession) planFlow(flowID uint64, target string, udp bool) (prim
 		if !a.policy.ProxyAllowed {
 			return "", nil, "proxy_forbidden"
 		}
-		if why != d.ReasonPolicyForced && a.rankedPath("proxy") == "direct" {
+		if why != d.ReasonPolicyForced && a.rankedPath("proxy", target, udp) == "direct" {
 			allowed = []string{"direct"}
-			if effectiveBool(a.effective, automation.SwitchFallback) {
+			if effectiveBool(a.switches(), automation.SwitchFallback) {
 				allowed = append(allowed, "proxy")
 			}
 			return "direct", allowed, reasonQualityRank
@@ -361,10 +376,10 @@ func (a *AdaptiveSession) route(target string, udp bool) (string, string, error)
 	winner := a.match(key.Host, "", 0)
 	// Гейт passive=false: пассивные наблюдения не меняют маршрут; выбор —
 	// по политике (forced), иначе default_path из automation.
-	if !effectiveBool(a.effective, automation.SwitchPassive) {
-		if winner != "" && winner != "adaptive" {
-			return winner, d.ReasonPolicyForced, nil
-		}
+	if winner != "" && winner != "adaptive" {
+		return winner, d.ReasonPolicyForced, nil
+	}
+	if !effectiveBool(a.switches(), automation.SwitchPassive) {
 		if a.policy.Forced.Valid() {
 			return string(a.policy.Forced), d.ReasonPolicyForced, nil
 		}
@@ -372,7 +387,7 @@ func (a *AdaptiveSession) route(target string, udp bool) (string, string, error)
 	}
 	// Гейт unknown_destinations: неизвестное назначение без правила при
 	// default_path сразу получает путь по умолчанию; при auto — adaptive.
-	if winner == "" && effectiveString(a.effective, automation.SwitchUnknownDestinations) != automation.UnknownAuto {
+	if winner == "" && effectiveString(a.switches(), automation.SwitchUnknownDestinations) != automation.UnknownAuto {
 		if a.policy.Forced.Valid() {
 			return string(a.policy.Forced), d.ReasonPolicyForced, nil
 		}
@@ -385,7 +400,7 @@ func (a *AdaptiveSession) Epoch() uint64 { return a.epoch.Load() }
 func (a *AdaptiveSession) ObserveAt(epoch uint64, target, tag string, udp, ok bool) {
 	// passive=false: пассивные наблюдения не меняют маршрут (активные пробы
 	// пишут через record напрямую).
-	if !effectiveBool(a.effective, automation.SwitchPassive) {
+	if !effectiveBool(a.switches(), automation.SwitchPassive) {
 		return
 	}
 	a.mu.Lock()

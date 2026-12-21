@@ -69,9 +69,9 @@ func TestRelayLiveStatsMonotonic(t *testing.T) {
 	go func() {
 		defer close(done)
 		_, _ = RelayWithStats(context.Background(), clientSrv, upstreamSrv, &stats, func() {
-			firstCalls.Add(1)
 			firstAt.Store(time.Now().UnixNano())
 			firstTX.Store(stats.TX.Load())
+			firstCalls.Add(1)
 		})
 	}()
 
@@ -125,7 +125,7 @@ func TestRelayLiveStatsMonotonic(t *testing.T) {
 	if string(buf) != "hello" {
 		t.Fatalf("клиент получил %q", buf)
 	}
-	waitCond(t, time.Second, "TX", func() bool { return stats.TX.Load() == 5 })
+	waitCond(t, time.Second, "TX", func() bool { return stats.TX.Load() == 5 && firstCalls.Load() == 1 })
 	if stats.FirstByte.Load() == 0 {
 		t.Fatal("FirstByte не установлен после первого ответа")
 	}
@@ -171,13 +171,13 @@ type failWriteConn struct {
 	mu      sync.Mutex
 	limit   int
 	written int
-	failed  bool
+	failed  atomic.Bool
 }
 
 func (f *failWriteConn) Write(p []byte) (int, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.failed {
+	if f.failed.Load() {
 		return 0, errBoomWrite
 	}
 	if f.written+len(p) > f.limit {
@@ -186,7 +186,7 @@ func (f *failWriteConn) Write(p []byte) (int, error) {
 			n = 0
 		}
 		f.written += n
-		f.failed = true
+		f.failed.Store(true)
 		return n, errBoomWrite
 	}
 	n, err := f.Conn.Write(p)
@@ -210,7 +210,7 @@ func TestRelayFailedWriteNotCounted(t *testing.T) {
 	if _, err := io.WriteString(clientPeer, "abcdef"); err != nil {
 		t.Fatal(err)
 	}
-	waitCond(t, time.Second, "ошибка записи", func() bool { return badUpstream.failed })
+	waitCond(t, time.Second, "ошибка записи", func() bool { return badUpstream.failed.Load() })
 	// Ничего не должно было уйти в upstream (частичная запись отброшена).
 	_ = upstreamPeer.SetReadDeadline(time.Now().Add(150 * time.Millisecond))
 	buf := make([]byte, 16)
@@ -250,7 +250,7 @@ func TestRelayFailedWriteNotCounted(t *testing.T) {
 	if _, err := io.WriteString(upstreamPeer2, "hello"); err != nil {
 		t.Fatal(err)
 	}
-	waitCond(t, time.Second, "ошибка записи TX", func() bool { return badClient.failed })
+	waitCond(t, time.Second, "ошибка записи TX", func() bool { return badClient.failed.Load() })
 	time.Sleep(50 * time.Millisecond)
 	if got := txStats.TX.Load(); got != 0 {
 		t.Fatalf("TX=%d после ошибки записи, ожидалось 0", got)

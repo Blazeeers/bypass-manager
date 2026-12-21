@@ -167,6 +167,28 @@ func (s *Server) applySettingsPatch(id, method, digest string, patch map[string]
 			return nil, protocol.InvalidParams(err.Error())
 		}
 		candidate["automation"] = patched.ToMap()
+		// An explicit preset drives capture unless the caller supplied both settings.
+		if _, legacy := patch["xray_stream_fallback"]; !legacy {
+			candidate["xray_stream_fallback"] = effectiveBool(patched.Effective(), automation.SwitchFallback)
+		}
+		if _, explicit := autoPatch["preset"]; explicit {
+			if _, dual := patch["reachability"]; !dual {
+				rc := map[string]any{}
+				old, _ := candidate["reachability"].(map[string]any)
+				for k, v := range old {
+					rc[k] = v
+				}
+				switch patched.Preset {
+				case automation.PresetAutomatic:
+					rc["mode"] = "all_captured"
+				case automation.PresetProfile:
+					rc["mode"] = "profiles"
+				case automation.PresetManual:
+					rc["mode"] = "off"
+				}
+				candidate["reachability"] = rc
+			}
+		}
 	}
 	if perr := checkAutomationCompatibility(candidate); perr != nil {
 		return nil, perr
@@ -265,7 +287,7 @@ func (s *Server) applySettingsPatch(id, method, digest string, patch map[string]
 	}
 	// Мутация настроек будит оркестратор маршрутизации (P0.2.2).
 	for key := range patch {
-		if routing.IsSettingsKey(key) {
+		if key == "automation" || routing.IsSettingsKey(key) {
 			s.wakeRouting()
 			break
 		}
@@ -273,6 +295,10 @@ func (s *Server) applySettingsPatch(id, method, digest string, patch map[string]
 	// Любая смена настроек/профиля аннулирует pending-токены подтверждения
 	// и одноразовые разрешения allow_once.
 	if a := s.liveReach.Load(); a != nil {
+		if _, changed := patch["automation"]; changed {
+			cfg, eff := adaptiveAutomation(saved.Data, routing.SettingsFrom(saved.Data))
+			a.live.Store(&liveAutomation{settings: cfg, switches: eff})
+		}
 		a.invalidateActions("policy_changed")
 	}
 	// persist=false: прежний кеш reachability удаляется после успешного

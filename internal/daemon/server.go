@@ -107,11 +107,11 @@ type Server struct {
 	activeNodeSeen string
 	mu             sync.Mutex
 	tr             transport.Transport
-	connSem    chan struct{}
-	stopOnce   sync.Once
-	routingWG  sync.WaitGroup
-	stopCh     chan struct{}
-	acceptDone chan struct{}
+	connSem        chan struct{}
+	stopOnce       sync.Once
+	routingWG      sync.WaitGroup
+	stopCh         chan struct{}
+	acceptDone     chan struct{}
 
 	// Надзор worker'а (D05): spawn инъектируется в тестах (SetWorkerSpawn),
 	// по умолчанию — worker-роль этого же бинарника.
@@ -204,7 +204,7 @@ type Server struct {
 	qualityTestAdapter QualityTestAdapter
 	qualityTestMetered func() bool
 	healthMu           sync.Mutex
-	healthRunning bool
+	healthRunning      bool
 	// auditPending — плановый аудит маршрутов уже запущен (P1.3 heal).
 	auditPending bool
 }

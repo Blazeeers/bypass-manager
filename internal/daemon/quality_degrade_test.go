@@ -190,7 +190,7 @@ func TestQualityDegradeSwitchNewFlowsToProxy(t *testing.T) {
 	epoch := a.Epoch()
 	beforeFlows := a.Flows()
 
-	prePrimary, preAllowed, preReason := a.Plan("new.example.com:443", false)
+	prePrimary, preAllowed, preReason := a.Plan("www.example.com:443", false)
 	if prePrimary != "direct" || !reflect.DeepEqual(preAllowed, []string{"direct", "proxy"}) {
 		t.Fatalf("до деградации: primary=%q allowed=%v reason=%q, хотим direct [direct proxy]", prePrimary, preAllowed, preReason)
 	}
@@ -200,7 +200,7 @@ func TestQualityDegradeSwitchNewFlowsToProxy(t *testing.T) {
 		t.Fatalf("конец сценария = %v, хотим 50 с", end.Sub(base))
 	}
 
-	primary, allowed, reason := a.Plan("new.example.com:443", false)
+	primary, allowed, reason := a.Plan("www.example.com:443", false)
 	if primary != "proxy" || !reflect.DeepEqual(allowed, []string{"proxy"}) || reason != reasonQualityDegraded {
 		t.Fatalf("после деградации: primary=%q allowed=%v reason=%q, хотим proxy [proxy] %s", primary, allowed, reason, reasonQualityDegraded)
 	}
@@ -299,7 +299,7 @@ func TestQualityPauseNoDemandNotDegraded(t *testing.T) {
 	t3 := feedDownload(t, clk, tr, key, t2, 20, 0, false)
 	a.evaluateQuality(t3)
 
-	primary, allowed, reason := a.Plan("new.example.com:443", false)
+	primary, allowed, reason := a.Plan("pause.example.com:443", false)
 	if primary != "direct" || !reflect.DeepEqual(allowed, []string{"direct", "proxy"}) || reason == reasonQualityDegraded {
 		t.Fatalf("после паузы: primary=%q allowed=%v reason=%q, хотим direct [direct proxy]", primary, allowed, reason)
 	}
@@ -330,15 +330,15 @@ func TestQualityBlockedBySwitchPolicy(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer s.bus.Unsubscribe(sub)
-			key := directQualityKey(t, a, "blocked.example:443")
+			key := directQualityKey(t, a, "restricted-quality.example:443")
 
-			prePrimary, _, preReason := a.Plan("new.example.com:443", false)
+			prePrimary, _, preReason := a.Plan("restricted-quality.example:443", false)
 			if prePrimary != "direct" {
 				t.Fatalf("до деградации primary=%q", prePrimary)
 			}
 			warmAndDegradeDirect(t, clk, a, key)
 
-			primary, allowed, reason := a.Plan("new.example.com:443", false)
+			primary, allowed, reason := a.Plan("restricted-quality.example:443", false)
 			if primary != "direct" || !reflect.DeepEqual(allowed, []string{"direct", "proxy"}) {
 				t.Fatalf("при %s: primary=%q allowed=%v, хотим direct [direct proxy]", tc.name, primary, allowed)
 			}
@@ -395,7 +395,7 @@ func TestQualityManualPresetNoSwitch(t *testing.T) {
 	key := directQualityKey(t, a, "manual.example:443")
 
 	warmAndDegradeDirect(t, clk, a, key)
-	primary, allowed, reason := a.Plan("new.example.com:443", false)
+	primary, allowed, reason := a.Plan("manual.example:443", false)
 	if primary != "direct" || !reflect.DeepEqual(allowed, []string{"direct"}) {
 		t.Fatalf("manual: primary=%q allowed=%v reason=%q, хотим direct [direct]", primary, allowed, reason)
 	}
@@ -424,7 +424,7 @@ func TestQualityVPNOnlyNeverDirect(t *testing.T) {
 
 	check := func(stage string) {
 		t.Helper()
-		primary, allowed, _ := a.Plan("new.example.com:443", false)
+		primary, allowed, _ := a.Plan("vpn.example:443", false)
 		if primary != "proxy" || !reflect.DeepEqual(allowed, []string{"proxy"}) {
 			t.Fatalf("%s: primary=%q allowed=%v, хотим proxy [proxy]", stage, primary, allowed)
 		}
@@ -463,13 +463,13 @@ func TestQualityRecoveryAfterHoldAndTwoHealthy(t *testing.T) {
 	tr := a.qualityTracker()
 
 	t0 := warmAndDegradeDirect(t, clk, a, key)
-	if p, _, r := a.Plan("new.example.com:443", false); p != "proxy" || r != reasonQualityDegraded {
+	if p, _, r := a.Plan("recover.example:443", false); p != "proxy" || r != reasonQualityDegraded {
 		t.Fatalf("после деградации primary=%q reason=%q", p, r)
 	}
 	// Здоровые окна внутри hold (t0+15 c < t0+120 c): direct не возвращается.
 	t1 := feedDownload(t, clk, tr, key, t0, 15, degradeGoodRate, true)
 	a.evaluateQuality(t1)
-	if p, _, r := a.Plan("new.example.com:443", false); p != "proxy" || r != reasonQualityDegraded {
+	if p, _, r := a.Plan("recover.example:443", false); p != "proxy" || r != reasonQualityDegraded {
 		t.Fatalf("до истечения hold: primary=%q reason=%q, хотим proxy", p, r)
 	}
 	if got := eventsOfType(busEvents(sub), "quality.recovered"); len(got) != 0 {
@@ -486,7 +486,7 @@ func TestQualityRecoveryAfterHoldAndTwoHealthy(t *testing.T) {
 	t3 := feedDownload(t, clk, tr, key, t2, 15, degradeGoodRate, true)
 	a.evaluateQuality(t3)
 
-	primary, allowed, reason := a.Plan("new.example.com:443", false)
+	primary, allowed, reason := a.Plan("recover.example:443", false)
 	if primary != "direct" || !reflect.DeepEqual(allowed, []string{"direct", "proxy"}) || reason == reasonQualityDegraded {
 		t.Fatalf("после восстановления: primary=%q allowed=%v reason=%q, хотим direct [direct proxy]", primary, allowed, reason)
 	}
@@ -546,7 +546,7 @@ func TestQualitySharedNetworkNoSwitch(t *testing.T) {
 	tr.Tick(end)
 	a.evaluateQuality(end)
 
-	primary, allowed, reason := a.Plan("new.example.com:443", false)
+	primary, allowed, reason := a.Plan("shared.example:443", false)
 	if primary != "direct" || !reflect.DeepEqual(allowed, []string{"direct", "proxy"}) || reason == reasonQualityDegraded {
 		t.Fatalf("shared: primary=%q allowed=%v reason=%q, хотим direct без переключения", primary, allowed, reason)
 	}
@@ -588,7 +588,7 @@ func TestQualitySwitchBudgetLimit(t *testing.T) {
 	holdEnd := t0.Add(qualityDegradeHold)
 	t1 := feedDownload(t, clk, tr, key, holdEnd, 15, degradeGoodRate, true)
 	a.evaluateQuality(t1)
-	if p, _, _ := a.Plan("new.example.com:443", false); p != "direct" {
+	if p, _, _ := a.Plan("budget.example:443", false); p != "direct" {
 		t.Fatalf("после восстановления primary=%q, хотим direct", p)
 	}
 	if a.switchBud.SwitchCount(clk.now()) != 2 {
@@ -598,7 +598,7 @@ func TestQualitySwitchBudgetLimit(t *testing.T) {
 	// Для новой деградации нужны свежие 3 медленных окна.
 	t2 := feedDownload(t, clk, tr, key, t1, 15, degradeSlowRate, true)
 	a.evaluateQuality(t2)
-	primary, _, reason := a.Plan("new.example.com:443", false)
+	primary, _, reason := a.Plan("budget.example:443", false)
 	if primary != "direct" || reason == reasonQualityDegraded {
 		t.Fatalf("при исчерпанном бюджете primary=%q reason=%q, хотим direct", primary, reason)
 	}
@@ -652,7 +652,7 @@ func TestQualityBudgetPassiveNoActiveTransfer(t *testing.T) {
 	_, a := degradeSession(t, auto, clk.now, false)
 	key := directQualityKey(t, a, "passive-budget.example:443")
 	warmAndDegradeDirect(t, clk, a, key)
-	primary, allowed, reason := a.Plan("new.example.com:443", false)
+	primary, allowed, reason := a.Plan("passive-budget.example:443", false)
 	if primary != "proxy" || !reflect.DeepEqual(allowed, []string{"proxy"}) || reason != reasonQualityDegraded {
 		t.Fatalf("passive budget: primary=%q allowed=%v reason=%q, хотим proxy (пассивная классификация)", primary, allowed, reason)
 	}

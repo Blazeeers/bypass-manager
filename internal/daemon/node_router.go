@@ -74,20 +74,26 @@ type nodeMeta struct {
 }
 
 // nodeRouter — рантайм-связка AdaptiveSession с NodePool и quality.Rank.
+type endpointRank struct {
+	path string
+	rank *quality.RankState
+	seen time.Time
+}
 type nodeRouter struct {
-	mu     sync.Mutex
-	owner  *Server
-	now    func() time.Time
-	pool   *nodepool.Pool
-	metas  map[string]nodeMeta
-	order  []string
-	engine string // узел, с которым запущен движок (applied_node)
-	active string // подтверждённый движком узел (Ready)
-	pinned string // закреплённый пользователем узел (selection_mode != auto)
-	closed bool
+	endpoints map[quality.Key]*endpointRank
+	mu        sync.Mutex
+	owner     *Server
+	now       func() time.Time
+	pool      *nodepool.Pool
+	metas     map[string]nodeMeta
+	order     []string
+	engine    string // узел, с которым запущен движок (applied_node)
+	active    string // подтверждённый движком узел (Ready)
+	pinned    string // закреплённый пользователем узел (selection_mode != auto)
+	closed    bool
 
-	path         string // выбранный ранжированием выход новых потоков ("" — не выбирался)
-	pathRank     *quality.RankState
+	path string // выбранный ранжированием выход новых потоков ("" — не выбирался)
+
 	nodeRank     *quality.RankState
 	switchBud    *quality.SwitchBudget
 	degradeSince time.Time
@@ -101,7 +107,7 @@ func newAdaptiveNodeRouter(a *AdaptiveSession, st *storage.State, in *config.Inp
 	r := &nodeRouter{
 		owner: a.owner, now: func() time.Time { return a.now() },
 		engine: engineNode, pinned: pinned,
-		pathRank: quality.NewRankState(), nodeRank: quality.NewRankState(),
+		nodeRank:  quality.NewRankState(),
 		switchBud: quality.NewSwitchBudget(quality.DefaultClassifierConfig()),
 		flows:     map[uint64]string{}, flowNodes: map[uint64]string{},
 	}
@@ -109,7 +115,7 @@ func newAdaptiveNodeRouter(a *AdaptiveSession, st *storage.State, in *config.Inp
 		return r
 	}
 	maxReady := a.auto.Pool.MaxReady
-	if !effectiveBool(a.effective, automation.SwitchMultiNode) {
+	if !effectiveBool(a.switches(), automation.SwitchMultiNode) {
 		// multi_node=false: держим только один готовый узел.
 		maxReady = 1
 	}
@@ -367,21 +373,6 @@ func (r *nodeRouter) keysForNodeLocked(tr *quality.Tracker, nodeID string) []qua
 	return out
 }
 
-// pathKeys — ключи трекера выхода (direct/proxy) для ранжирования путей.
-func pathKeys(tr *quality.Tracker, path string) []quality.Key {
-	if tr == nil {
-		return nil
-	}
-	keys := tr.Keys()
-	out := make([]quality.Key, 0, 4)
-	for _, k := range keys {
-		if k.Path == path {
-			out = append(out, k)
-		}
-	}
-	return out
-}
-
 // candidatesLocked — кандидаты пула из метаданных каталога с оценкой из
 // истории трекера (Score по сравнимым метрикам узла).
 func (r *nodeRouter) candidatesLocked(tr *quality.Tracker, now time.Time) []nodepool.Candidate {
@@ -489,7 +480,7 @@ func (r *nodeRouter) confirmNode(a *AdaptiveSession, node string, transferConfir
 }
 
 // pathCandidatesLocked — кандидаты качества для выхода direct/proxy.
-func (r *nodeRouter) pathCandidatesLocked(a *AdaptiveSession, tr *quality.Tracker, now time.Time) []quality.Candidate {
+func (r *nodeRouter) pathCandidatesLocked(a *AdaptiveSession, tr *quality.Tracker, now time.Time, scope quality.Key) []quality.Candidate {
 	paths := []string{"direct", "proxy"}
 	if a != nil {
 		if !a.policy.DirectAllowed {
@@ -501,7 +492,10 @@ func (r *nodeRouter) pathCandidatesLocked(a *AdaptiveSession, tr *quality.Tracke
 	}
 	out := make([]quality.Candidate, 0, len(paths))
 	for _, p := range paths {
-		agg, ok := aggregateMetrics(tr, pathKeys(tr, p), now)
+		k := scope
+		k.Path = p
+		k.NodeID = quality.NodeID(p)
+		agg, ok := aggregateMetrics(tr, []quality.Key{k}, now)
 		if !ok {
 			continue
 		}
@@ -515,23 +509,17 @@ func (r *nodeRouter) pathCandidatesLocked(a *AdaptiveSession, tr *quality.Tracke
 }
 
 // pathDirectHealthy — прямой выход не деградировал по классификатору.
-func pathDirectHealthy(a *AdaptiveSession, now time.Time) bool {
+func pathDirectHealthy(a *AdaptiveSession, now time.Time, k quality.Key) bool {
 	if a == nil || a.tracker == nil || a.classifier == nil {
 		return true
 	}
-	tr := a.tracker
-	for _, k := range tr.Keys() {
-		if k.Path != "direct" {
-			continue
-		}
-		seen, ok := tr.LastSeen(k, now)
-		if !ok || now.Sub(seen) > qualityWindow {
-			continue
-		}
-		switch a.classifier.Snapshot(k, quality.DirDownload).State {
-		case quality.StateSuspect, quality.StateDegraded, quality.StateRecovering:
-			return false
-		}
+	seen, ok := a.tracker.LastSeen(k, now)
+	if !ok || now.Sub(seen) > qualityWindow {
+		return true
+	}
+	switch a.classifier.Snapshot(k, quality.DirDownload).State {
+	case quality.StateSuspect, quality.StateDegraded, quality.StateRecovering:
+		return false
 	}
 	return true
 }
@@ -553,23 +541,23 @@ func candidateGoodput(cands []quality.Candidate, current string) (cur, bestOther
 // pathGateLocked — automation-выключатели для автопереключения пути нового
 // потока. Пустой результат — можно; иначе причина блокировки.
 func (r *nodeRouter) pathGateLocked(a *AdaptiveSession, current, winner string) string {
-	if !effectiveBool(a.effective, automation.SwitchSelectPath) {
+	if !effectiveBool(a.switches(), automation.SwitchSelectPath) {
 		return "select_path_off"
 	}
-	if !effectiveBool(a.effective, automation.SwitchSwitchNode) {
+	if !effectiveBool(a.switches(), automation.SwitchSwitchNode) {
 		return "switch_node_off"
 	}
-	if effectiveBool(a.effective, automation.SwitchAskBeforeSwitch) {
+	if effectiveBool(a.switches(), automation.SwitchAskBeforeSwitch) {
 		return "ask_before_switch"
 	}
-	if !effectiveBool(a.effective, automation.SwitchSelectNode) {
+	if !effectiveBool(a.switches(), automation.SwitchSelectNode) {
 		return "select_node_off"
 	}
 	if current == "direct" && winner == "proxy" {
-		if !effectiveBool(a.effective, automation.SwitchFallback) {
+		if !effectiveBool(a.switches(), automation.SwitchFallback) {
 			return "fallback_off"
 		}
-		if !effectiveBool(a.effective, automation.SwitchMultiNode) {
+		if !effectiveBool(a.switches(), automation.SwitchMultiNode) {
 			return "multi_node_off"
 		}
 	}
@@ -578,19 +566,19 @@ func (r *nodeRouter) pathGateLocked(a *AdaptiveSession, current, winner string) 
 
 // nodeGateLocked — automation-выключатели для автопереключения узла пула.
 func (r *nodeRouter) nodeGateLocked(a *AdaptiveSession) string {
-	if !effectiveBool(a.effective, automation.SwitchSelectPath) {
+	if !effectiveBool(a.switches(), automation.SwitchSelectPath) {
 		return "select_path_off"
 	}
-	if !effectiveBool(a.effective, automation.SwitchSelectNode) {
+	if !effectiveBool(a.switches(), automation.SwitchSelectNode) {
 		return "select_node_off"
 	}
-	if !effectiveBool(a.effective, automation.SwitchSwitchNode) {
+	if !effectiveBool(a.switches(), automation.SwitchSwitchNode) {
 		return "switch_node_off"
 	}
-	if effectiveBool(a.effective, automation.SwitchAskBeforeSwitch) {
+	if effectiveBool(a.switches(), automation.SwitchAskBeforeSwitch) {
 		return "ask_before_switch"
 	}
-	if !effectiveBool(a.effective, automation.SwitchMultiNode) {
+	if !effectiveBool(a.switches(), automation.SwitchMultiNode) {
 		return "multi_node_off"
 	}
 	return ""
@@ -600,7 +588,7 @@ func (r *nodeRouter) nodeGateLocked(a *AdaptiveSession) string {
 // итоговый путь (direct/proxy), причину и признак смены. Метрики — из
 // реального Tracker (path-ключи direct/proxy); при неуверенности/равенстве
 // остаётся текущий путь. pin/explicit узел: автосмена пути не делается.
-func (r *nodeRouter) rankPaths(a *AdaptiveSession, now time.Time, base string) (string, string, bool) {
+func (r *nodeRouter) rankPaths(a *AdaptiveSession, now time.Time, base string, keys ...quality.Key) (string, string, bool) {
 	if a == nil || r == nil {
 		return base, "", false
 	}
@@ -616,30 +604,56 @@ func (r *nodeRouter) rankPaths(a *AdaptiveSession, now time.Time, base string) (
 	if r.pinned != "" {
 		return base, "pinned", false
 	}
-	if !effectiveBool(a.effective, automation.SwitchPassive) {
+	if !effectiveBool(a.switches(), automation.SwitchPassive) {
 		// passive=false: пассивные наблюдения не меняют маршрут.
 		return base, "passive_off", false
 	}
-	if base == "proxy" && r.path == "" {
-		// Решение координатора/правила (proxy) без ранжирования не трогаем.
+	if len(keys) == 0 {
+		return base, "missing_scope", false
+	}
+	scope := keys[0]
+	state := r.endpoints[scope]
+	if state != nil && now.Sub(state.seen) > 10*time.Minute {
+		delete(r.endpoints, scope)
+		state = nil
+	}
+	if base == "proxy" && state == nil {
 		return base, "", false
 	}
-	current := r.path
-	if current == "" {
-		current = base
+	cands := r.pathCandidatesLocked(a, tr, now, scope)
+	if len(cands) < 2 {
+		return base, "", false
 	}
-	cands := r.pathCandidatesLocked(a, tr, now)
-	if len(cands) == 0 {
-		return current, "", false
+	if state == nil {
+		if r.endpoints == nil {
+			r.endpoints = map[quality.Key]*endpointRank{}
+		}
+		if len(r.endpoints) >= 1024 {
+			for k, v := range r.endpoints {
+				if now.Sub(v.seen) > 10*time.Minute {
+					delete(r.endpoints, k)
+				}
+			}
+			if len(r.endpoints) >= 1024 {
+				return base, "capacity", false
+			}
+		}
+		state = &endpointRank{rank: quality.NewRankState()}
+		r.endpoints[scope] = state
+	}
+	state.seen = now
+	current := state.path
+	if current == "" || (current != base && r.pathGateLocked(a, base, current) != "") {
+		current = base
 	}
 	curGP, altGP := candidateGoodput(cands, current)
 	cfg := quality.RankConfig{
 		Now:              now,
 		AllowSwitch:      true,
 		PreferDirect:     a.policy.PreferDirect && current == "direct",
-		DirectHealthy:    pathDirectHealthy(a, now),
+		DirectHealthy:    pathDirectHealthy(a, now, scope),
 		SpeedCriteriaMet: !(altGP > curGP) || quality.AlternativeSufficient(curGP, altGP, quality.ClassGeneral),
-		State:            r.pathRank,
+		State:            state.rank,
 	}
 	winner, changed, why := quality.Rank(quality.NodeID(current), cands, cfg)
 	w := string(winner)
@@ -658,6 +672,7 @@ func (r *nodeRouter) rankPaths(a *AdaptiveSession, now time.Time, base string) (
 		return current, "switch_budget_exhausted", false
 	}
 	r.path = w
+	state.path = w
 	if r.switchBud != nil {
 		r.switchBud.RecordSwitch(now)
 	}
@@ -997,11 +1012,15 @@ func (r *nodeRouter) snapshot() map[string]any {
 	return out
 }
 
-func (a *AdaptiveSession) rankedPath(base string) string {
+func (a *AdaptiveSession) rankedPath(base, target string, udp bool) string {
 	if a == nil || a.nr == nil {
 		return base
 	}
-	winner, _, _ := a.nr.rankPaths(a, a.now(), base)
+	k, ok := a.qualityKey(target, "direct", udp)
+	if !ok {
+		return base
+	}
+	winner, _, _ := a.nr.rankPaths(a, a.now(), base, k)
 	if winner == "direct" || winner == "proxy" {
 		return winner
 	}

@@ -214,17 +214,17 @@ func (s *Server) handleReachabilityExplain(params map[string]any) (map[string]an
 		autoSettings = automation.FromLegacy(st.Data)
 	}
 	out := map[string]any{
-		"host":             key.Host,
-		"port":             key.Port,
-		"transport":        string(key.Transport),
-		"family":           string(key.Family),
-		"scope":            "default",
-		"route":            "",
-		"reason":           "unknown",
-		"confidence":       "none",
-		"age_ms":           0,
-		"ttl_ms":           0,
-		"active_pins":      0,
+		"host":              key.Host,
+		"port":              key.Port,
+		"transport":         string(key.Transport),
+		"family":            string(key.Family),
+		"scope":             "default",
+		"route":             "",
+		"reason":            "unknown",
+		"confidence":        "none",
+		"age_ms":            0,
+		"ttl_ms":            0,
+		"active_pins":       0,
 		"automation_preset": string(autoSettings.Preset),
 	}
 	if a := s.liveReach.Load(); a != nil {

@@ -25,7 +25,7 @@ func (a *AdaptiveSession) sampleQualityFlows(now time.Time) {
 	if a == nil || a.owner == nil || a.Flows == nil {
 		return
 	}
-	if !effectiveBool(a.effective, automation.SwitchPassive) {
+	if !effectiveBool(a.switches(), automation.SwitchPassive) {
 		return
 	}
 	if a.owner.liveReach.Load() != a {

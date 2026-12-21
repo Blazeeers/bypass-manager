@@ -105,7 +105,7 @@ func (a *AdaptiveSession) evaluateQuality(now time.Time) {
 	if a == nil || a.owner == nil {
 		return
 	}
-	if !effectiveBool(a.effective, automation.SwitchPassive) {
+	if !effectiveBool(a.switches(), automation.SwitchPassive) {
 		return
 	}
 	a.ensureQuality()
@@ -123,10 +123,20 @@ func (a *AdaptiveSession) evaluateQuality(now time.Time) {
 		}
 	}
 	a.qualityMu.Lock()
-	pending := a.degraded && a.pendingRecover
+	var pending []quality.Key
+	for k, state := range a.degradations {
+		if now.Sub(state.at) > 10*time.Minute || k.StrategyGeneration != int64(a.Epoch()) {
+			delete(a.degradations, k)
+			continue
+		}
+		if state.pending {
+			pending = append(pending, k)
+		}
+	}
 	a.qualityMu.Unlock()
-	if pending {
-		a.tryRestore(now, nil)
+	for _, k := range pending {
+		ev := syntheticRecoveredEvent(k, now)
+		a.tryRestore(now, &ev)
 	}
 	if a.nr != nil {
 		// Пул узлов и качественный выбор выхода: оценки, draining, переключение
@@ -167,19 +177,19 @@ func (a *AdaptiveSession) sharedNetwork(now time.Time) bool {
 // Пустой результат — переключать можно. Ручные запреты (block) и VPN-only
 // сюда не попадают: они обрабатываются в Plan/route и не обходятся.
 func (a *AdaptiveSession) qualityBlockedBy(now time.Time) string {
-	if !effectiveBool(a.effective, automation.SwitchSelectPath) {
+	if !effectiveBool(a.switches(), automation.SwitchSelectPath) {
 		return "select_path_off"
 	}
-	if !effectiveBool(a.effective, automation.SwitchSwitchNode) {
+	if !effectiveBool(a.switches(), automation.SwitchSwitchNode) {
 		return "switch_node_off"
 	}
-	if !effectiveBool(a.effective, automation.SwitchFallback) {
+	if !effectiveBool(a.switches(), automation.SwitchFallback) {
 		return "fallback_off"
 	}
 	if !a.policy.ProxyAllowed {
 		return "proxy_forbidden"
 	}
-	if effectiveBool(a.effective, automation.SwitchAskBeforeSwitch) {
+	if effectiveBool(a.switches(), automation.SwitchAskBeforeSwitch) {
 		return "ask_before_switch"
 	}
 	if a.sharedNetwork(now) {
@@ -250,14 +260,19 @@ func qualityDedupKey(reason, blocked, decision string, key quality.Key) string {
 	return reason + "|" + blocked + "|" + decision + "|" + maskHost(key.Host) + "|" + strconv.Itoa(key.Port) + "|" + key.Protocol
 }
 
+type degradation struct {
+	at      time.Time
+	corr    string
+	pending bool
+}
+
 func (a *AdaptiveSession) onQualityDegraded(ev quality.Event, now time.Time) {
 	a.qualityMu.Lock()
-	if a.degraded {
-		a.qualityMu.Unlock()
+	_, exists := a.degradations[ev.Key]
+	a.qualityMu.Unlock()
+	if exists {
 		return
 	}
-	a.qualityMu.Unlock()
-
 	blocked := a.qualityBlockedBy(now)
 	if blocked == "" && a.switchBud != nil && !a.switchBud.AllowSwitch(now, false) {
 		blocked = "switch_budget_exhausted"
@@ -267,15 +282,14 @@ func (a *AdaptiveSession) onQualityDegraded(ev quality.Event, now time.Time) {
 	if blocked == "" {
 		newDecision = "proxy"
 		a.qualityMu.Lock()
-		if a.degraded {
+		if a.degradations == nil {
+			a.degradations = make(map[quality.Key]degradation)
+		}
+		if _, exists := a.degradations[ev.Key]; exists || len(a.degradations) >= 1024 {
 			a.qualityMu.Unlock()
 			return
 		}
-		a.degraded = true
-		a.degradedAt = now
-		a.degradedKey = ev.Key
-		a.degradedReason = ev.Reason
-		a.corrID = corr
+		a.degradations[ev.Key] = degradation{at: now, corr: corr}
 		a.qualityMu.Unlock()
 		if a.switchBud != nil {
 			a.switchBud.RecordSwitch(now)
@@ -314,35 +328,28 @@ func syntheticRecoveredEvent(key quality.Key, now time.Time) quality.Event {
 // разрешённой политикой автосмене путей; переход учитывается в бюджете.
 func (a *AdaptiveSession) tryRestore(now time.Time, ev *quality.Event) {
 	a.qualityMu.Lock()
-	if !a.degraded {
+	state, exists := a.degradations[ev.Key]
+	if !exists {
 		a.qualityMu.Unlock()
 		return
 	}
-	degradedAt := a.degradedAt
-	corr := a.corrID
-	key := a.degradedKey
+	state.pending = true
+	a.degradations[ev.Key] = state
 	a.qualityMu.Unlock()
-
-	if now.Sub(degradedAt) < qualityDegradeHold {
+	corr := state.corr
+	if now.Sub(state.at) < qualityDegradeHold {
 		return
 	}
 	// VPN-only: direct не возвращаем и не предлагаем.
 	if !a.policy.DirectAllowed {
 		return
 	}
-	if !effectiveBool(a.effective, automation.SwitchSelectPath) ||
-		!effectiveBool(a.effective, automation.SwitchSwitchNode) ||
-		effectiveBool(a.effective, automation.SwitchAskBeforeSwitch) {
+	if !effectiveBool(a.switches(), automation.SwitchSelectPath) ||
+		!effectiveBool(a.switches(), automation.SwitchSwitchNode) ||
+		effectiveBool(a.switches(), automation.SwitchAskBeforeSwitch) {
 		return
 	}
-	if ev == nil {
-		e := syntheticRecoveredEvent(key, now)
-		ev = &e
-	}
 	if a.switchBud != nil && !a.switchBud.AllowSwitch(now, false) {
-		a.qualityMu.Lock()
-		a.pendingRecover = true
-		a.qualityMu.Unlock()
 		if corr == "" {
 			corr = a.nextCorrelation(now)
 		}
@@ -362,12 +369,7 @@ func (a *AdaptiveSession) tryRestore(now time.Time, ev *quality.Event) {
 		"hold_ms": qualityDegradeHold.Milliseconds(),
 	})
 	a.qualityMu.Lock()
-	a.degraded = false
-	a.pendingRecover = false
-	a.degradedAt = time.Time{}
-	a.degradedKey = quality.Key{}
-	a.degradedReason = ""
-	a.corrID = ""
+	delete(a.degradations, ev.Key)
 	a.qualityMu.Unlock()
 	if a.switchBud != nil {
 		a.switchBud.RecordSwitch(now)
@@ -379,20 +381,25 @@ func (a *AdaptiveSession) tryRestore(now time.Time, ev *quality.Event) {
 // proxy (reason=quality_degraded). Явное правило (policy_forced) не
 // переопределяется: ручной выбор пути сильнее автоматики. Уже открытые
 // потоки не трогаются — Plan вызывается flowproxy только на CONNECT/ASSOCIATE.
-func (a *AdaptiveSession) qualityPlanOverride(why string) bool {
+func (a *AdaptiveSession) qualityPlanOverride(why, target string, udp bool) bool {
 	if why == d.ReasonPolicyForced {
 		return false
 	}
 	if !a.policy.ProxyAllowed || !a.policy.DirectAllowed {
 		return false
 	}
-	if !effectiveBool(a.effective, automation.SwitchSelectPath) ||
-		!effectiveBool(a.effective, automation.SwitchSwitchNode) ||
-		!effectiveBool(a.effective, automation.SwitchFallback) ||
-		effectiveBool(a.effective, automation.SwitchAskBeforeSwitch) {
+	if !effectiveBool(a.switches(), automation.SwitchSelectPath) ||
+		!effectiveBool(a.switches(), automation.SwitchSwitchNode) ||
+		!effectiveBool(a.switches(), automation.SwitchFallback) ||
+		effectiveBool(a.switches(), automation.SwitchAskBeforeSwitch) {
 		return false
 	}
 	a.qualityMu.Lock()
 	defer a.qualityMu.Unlock()
-	return a.degraded
+	if len(a.degradations) == 0 {
+		return false
+	}
+	k, ok := a.qualityKey(target, "direct", udp)
+	_, exists := a.degradations[k]
+	return ok && exists
 }

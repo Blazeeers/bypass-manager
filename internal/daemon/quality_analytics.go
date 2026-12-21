@@ -109,7 +109,7 @@ func (a *AdaptiveSession) ObserveCloseFlow(flowID, epoch uint64, target, path st
 	// Lease потока освобождается независимо от passive/epoch: закрытие
 	// потока relay всегда снимает закрепление узла (draining ждёт последнего).
 	a.ReleaseFlow(flowID)
-	if !effectiveBool(a.effective, automation.SwitchPassive) {
+	if !effectiveBool(a.switches(), automation.SwitchPassive) {
 		return
 	}
 	if a.owner == nil || epoch != a.Epoch() || a.owner.liveReach.Load() != a {
@@ -133,7 +133,7 @@ func (a *AdaptiveSession) ObserveCloseFlow(flowID, epoch uint64, target, path st
 // recordQuality — пассивные открытия и RTT из наблюдений ObserveAt/Probe.
 // RTT пишется только при измеренном значении (>0), а не при заглушке -1.
 func (a *AdaptiveSession) recordQuality(key d.EndpointKey, path string, ok bool, rtt float64) {
-	if !effectiveBool(a.effective, automation.SwitchPassive) {
+	if !effectiveBool(a.switches(), automation.SwitchPassive) {
 		return
 	}
 	qk := qualityKeyFromEndpoint(key, path, a.Epoch())

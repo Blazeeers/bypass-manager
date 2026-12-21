@@ -108,7 +108,7 @@ func TestAutomationPatchGet(t *testing.T) {
 		t.Errorf("manual unknown_destinations: %v", unk)
 	}
 	compat, _ := top["compatibility"].(map[string]any)
-	if compat["migrated"] != false || compat["legacy_preset"] != "automatic" {
+	if compat["migrated"] != false || compat["legacy_preset"] != "manual" {
 		t.Errorf("compatibility = %v", compat)
 	}
 }
@@ -169,7 +169,8 @@ func TestAutomationPatchConflictWithLegacy(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, e := patchSettings(t, s, "op-auto-conflict", 1, map[string]any{
-		"automation": map[string]any{"preset": "manual", "reset_overrides": true},
+		"reachability": map[string]any{"mode": "profiles"},
+		"automation":   map[string]any{"preset": "manual", "reset_overrides": true},
 	})
 	if e == nil || e.Kind != protocol.KindInvalidParams {
 		t.Fatalf("ожидался INVALID_PARAMS: %v", e)

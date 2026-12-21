@@ -68,7 +68,7 @@ func TestQualityLiveSamplingDegradesContinuousFlow(t *testing.T) {
 		goodRate = 8 * 1024 * 1024
 		slowRate = 1024
 	)
-	if p, allowed, _ := a.Plan("new.example.com:443", false); p != "direct" || !reflect.DeepEqual(allowed, []string{"direct", "proxy"}) {
+	if p, allowed, _ := a.Plan("live.example.com:443", false); p != "direct" || !reflect.DeepEqual(allowed, []string{"direct", "proxy"}) {
 		t.Fatalf("до сэмплирования: primary=%q allowed=%v", p, allowed)
 	}
 
@@ -96,7 +96,7 @@ func TestQualityLiveSamplingDegradesContinuousFlow(t *testing.T) {
 	if eventString(t, degraded[0], "direction") != "download" || eventString(t, degraded[0], "path") != "direct" {
 		t.Fatalf("событие деградации = %#v", degraded[0])
 	}
-	primary, allowed, reason := a.Plan("new.example.com:443", false)
+	primary, allowed, reason := a.Plan("live.example.com:443", false)
 	if primary != "proxy" || !reflect.DeepEqual(allowed, []string{"proxy"}) || reason != reasonQualityDegraded {
 		t.Fatalf("после деградации: primary=%q allowed=%v reason=%q, хотим proxy [proxy] %s", primary, allowed, reason, reasonQualityDegraded)
 	}
@@ -160,7 +160,7 @@ func TestQualityLiveSamplingPauseNoDemandNoDegrade(t *testing.T) {
 	if got := eventsOfType(busEvents(sub), "quality.degraded"); len(got) != 0 {
 		t.Fatalf("пауза опубликовала quality.degraded: %v", got)
 	}
-	primary, allowed, reason := a.Plan("new.example.com:443", false)
+	primary, allowed, reason := a.Plan("live.example.com:443", false)
 	if primary != "direct" || !reflect.DeepEqual(allowed, []string{"direct", "proxy"}) || reason == reasonQualityDegraded {
 		t.Fatalf("после паузы: primary=%q allowed=%v reason=%q, хотим direct [direct proxy]", primary, allowed, reason)
 	}

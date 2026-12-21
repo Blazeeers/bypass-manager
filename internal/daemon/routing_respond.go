@@ -138,10 +138,10 @@ func (a *AdaptiveSession) actionSoftAllowed(host string, port int, udp bool) str
 	if !a.policy.DirectAllowed {
 		return "прямой путь запрещён политикой (VPN-only)"
 	}
-	if !effectiveBool(a.effective, automation.SwitchSelectPath) {
+	if !effectiveBool(a.switches(), automation.SwitchSelectPath) {
 		return "ручной режим: выбор пути отключён (select_path=false)"
 	}
-	if !effectiveBool(a.effective, automation.SwitchPassive) {
+	if !effectiveBool(a.switches(), automation.SwitchPassive) {
 		return "пассивные наблюдения отключены (passive=false)"
 	}
 	target := net.JoinHostPort(host, strconv.Itoa(port))
@@ -254,8 +254,8 @@ func (a *AdaptiveSession) consumeAllowOnce(target string, udp bool) bool {
 		return false
 	}
 	if !a.policy.ProxyAllowed || !a.policy.DirectAllowed ||
-		!effectiveBool(a.effective, automation.SwitchSelectPath) ||
-		!effectiveBool(a.effective, automation.SwitchPassive) {
+		!effectiveBool(a.switches(), automation.SwitchSelectPath) ||
+		!effectiveBool(a.switches(), automation.SwitchPassive) {
 		return false
 	}
 	host = normalizeActionHost(host)

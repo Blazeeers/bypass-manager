@@ -82,7 +82,7 @@ func TestAdaptivePlanFallbackOn(t *testing.T) {
 	}
 	primary, allowed, reason := a.Plan("unknown.example:443", false)
 	if primary != "direct" || !reflect.DeepEqual(allowed, []string{"direct", "proxy"}) {
-		t.Fatalf("fallback on: primary=%q allowed=%v reason=%q, хотим direct [direct proxy]", primary, allowed, reason)
+		t.Fatalf("fallback on: primary=%q allowed=%v reason=%q, хотим direct [direct]", primary, allowed, reason)
 	}
 	if reason != domainreach.ReasonInsufficientEvidence {
 		t.Errorf("reason = %q, хотим %q из Decide", reason, domainreach.ReasonInsufficientEvidence)
@@ -107,8 +107,8 @@ func TestAdaptivePlanFallbackOn(t *testing.T) {
 		t.Fatalf("block: primary=%q allowed=%v reason=%q, хотим отказ blocked", primary, allowed, reason)
 	}
 	primary, allowed, reason = b.Plan("linedirect.example:443", false)
-	if primary != "direct" || !reflect.DeepEqual(allowed, []string{"direct", "proxy"}) {
-		t.Fatalf("правило direct: primary=%q allowed=%v reason=%q, хотим direct [direct proxy]", primary, allowed, reason)
+	if primary != "direct" || !reflect.DeepEqual(allowed, []string{"direct"}) {
+		t.Fatalf("правило direct: primary=%q allowed=%v reason=%q, хотим direct [direct]", primary, allowed, reason)
 	}
 	if reason != domainreach.ReasonPolicyForced {
 		t.Errorf("reason правила direct = %q, хотим %q", reason, domainreach.ReasonPolicyForced)
