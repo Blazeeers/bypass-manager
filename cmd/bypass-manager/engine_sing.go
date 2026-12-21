@@ -24,7 +24,19 @@ func singConfig(dir string, node component.Node, alias string, port int, in *con
 		}
 		entries = append(entries, config.ProfileRoute{Target: rule.Domain, Path: rule.Route, Server: rule.Server})
 	}
-	if len(entries) == 0 && !in.AdaptiveAll {
+	var serviceRules []map[string]any
+	for _, sr := range in.ServiceRoutes {
+		if sr.Path != "proxy" && sr.Path != "direct" {
+			continue
+		}
+		if len(config.CompileSingServiceRules(sr, sr.Path)) == 0 {
+			for _, domain := range sr.Domains {
+				entries = append(entries, config.ProfileRoute{Target: domain, Path: sr.Path})
+			}
+		}
+		serviceRules = append(serviceRules, config.CompileSingServiceRules(sr, sr.Path)...)
+	}
+	if len(entries) == 0 && len(serviceRules) == 0 && !in.AdaptiveAll {
 		return cfg, nil
 	}
 	var proxy map[string]any
@@ -83,6 +95,7 @@ func singConfig(dir string, node component.Node, alias string, port int, in *con
 		}
 		rules = append(rules, rule)
 	}
+	rules = append(rules, serviceRules...)
 	cfg["inbounds"] = listeners
 	cfg["outbounds"] = out
 	cfg["route"] = map[string]any{"final": "proxy", "rules": rules}

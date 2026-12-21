@@ -101,8 +101,12 @@ type Server struct {
 	instanceID      string
 	profileID       string
 
-	mu         sync.Mutex
-	tr         transport.Transport
+	// nodeMu/activeNodeSeen — последний подтверждённый узел движка между
+	// поколениями сеанса (node.changed old→new при смене узла/рестарте).
+	nodeMu         sync.Mutex
+	activeNodeSeen string
+	mu             sync.Mutex
+	tr             transport.Transport
 	connSem    chan struct{}
 	stopOnce   sync.Once
 	routingWG  sync.WaitGroup
@@ -190,8 +194,16 @@ type Server struct {
 	// networkDetector — порт определения сети (P1.2.2); nil — сеть неизвестна.
 	networkDetector NetworkDetector
 	// streamProbe — пробы YouTube/Discord для zapret.sweep (P1.2.3).
-	streamProbe   StreamProbe
-	healthMu      sync.Mutex
+	streamProbe StreamProbe
+	// qualityTestMu/qualityTests — RPC quality.test: ленивое состояние
+	// (бюджет диагностических загрузок, одна активная задача, итоги);
+	// qualityTestAdapter — тестовый адаптер (по умолчанию выключен),
+	// qualityTestMetered — детектор лимитной сети (nil — без лимита).
+	qualityTestMu      sync.Mutex
+	qualityTests       *qualityTestManager
+	qualityTestAdapter QualityTestAdapter
+	qualityTestMetered func() bool
+	healthMu           sync.Mutex
 	healthRunning bool
 	// auditPending — плановый аудит маршрутов уже запущен (P1.3 heal).
 	auditPending bool
@@ -513,6 +525,18 @@ func (s *Server) handlerFor(name string) func(params map[string]any) (map[string
 		return s.handleReachabilityExplain
 	case "reachability.reset":
 		return s.handleReachabilityReset
+	case "connections.list":
+		return s.handleConnectionsList
+	case "quality.nodes":
+		return s.handleQualityNodes
+	case "quality.history":
+		return s.handleQualityHistory
+	case "quality.test":
+		return s.handleQualityTest
+	case "routing.respond":
+		return s.handleRoutingRespond
+	case "service_catalog.import":
+		return s.handleServiceCatalogImport
 	case "routes.list":
 		return s.handleRoutesList
 	case "routes.audit":
@@ -910,6 +934,8 @@ func (s *Server) Stop() {
 		// R05: собственный исполнитель сеанса гасится при остановке демона;
 		// при неподтверждённом выходе маркер владельца сохраняется.
 		_ = s.stopSessionExecutor()
+		// Пул узлов живой сессии закрывается: lease освобождаются.
+		s.closeLivePool()
 		if s.releaseTUN != nil {
 			_ = s.releaseTUN()
 		}

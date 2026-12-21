@@ -29,6 +29,7 @@
     "domains": [
      "geosite:category-ru",
      "geosite:private",
+     "domain:demo.invalid",
      "domain:example.invalid"
     ]
    },
@@ -124,6 +125,13 @@
     "outboundTag": "proxy",
     "domain": [
      "domain:api.telegram.org"
+    ]
+   },
+   {
+    "type": "field",
+    "outboundTag": "direct",
+    "domain": [
+     "domain:demo.invalid"
     ]
    },
    {

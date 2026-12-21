@@ -47,11 +47,29 @@ const usageText = `bypass-ctl — клиент публичного API ядра
     -timeout <предел>              по умолчанию 5s
   state -data-dir <каталог>        состояние профиля: state.get
   routing -data-dir <каталог>      снимок маршрутизации: routing.state
+  routing respond -data-dir <каталог>  подтверждение routing.action_required: routing.respond
+    -operation-id <id>             ключ операции (обязательно)
+    -action <действие>             allow_once|change_profile|ignore (обязательно)
+    -token <токен>                 одноразовый токен (для allow_once и ignore)
+    -patch-file <путь>             JSON-объект патча (для change_profile)
+    -expected-rev <n>              ожидаемая ревизия конфигурации (для change_profile)
   reachability status -data-dir <каталог>   сводка адаптивной маршрутизации
   reachability explain -data-dir <каталог>  объяснение решения для назначения
     -host <хост> -port <n> -transport tcp|udp [-process <имя>] [-game-port <n>]
   reachability reset -data-dir <каталог>    очистка кеша reachability
     -operation-id <id> [-scope network|all]
+  connections list -data-dir <каталог>      активные потоки relay: connections.list
+    -limit <n>                     предел (1–500, по умолчанию 100)
+  quality nodes -data-dir <каталог>         пассивная сводка качества: quality.nodes
+  quality history -data-dir <каталог>       история 10-секундных агрегатов: quality.history
+    -node <путь>                   фильтр по узлу/пути (необязательно)
+    -limit <n>                     предел (1–500, по умолчанию 100)
+  quality test -data-dir <каталог>          диагностическая загрузка: quality.test
+    -operation-id <id>             ключ операции (обязательно)
+    -action start|status|cancel    действие (по умолчанию start)
+    -mode small|extended|full      режим (full — вручную, только с -bytes)
+    -target <url>                  ресурс из quality_test_targets (по умолчанию первый)
+    -bytes <n>                     объём тела, байт
   health -data-dir <каталог>       отчёт проб: health.get
     -items <k1,k2,...>             только перечисленные пункты
   health run -data-dir <каталог>   запуск цикла проб: health.run
@@ -131,6 +149,14 @@ const usageText = `bypass-ctl — клиент публичного API ядра
     -expected-rev <n>              ожидаемая ревизия конфигурации (обязательно)
     -operation-id <id>             ключ операции (обязательно)
     -timeout <предел>              по умолчанию 20s (фоновое задание)
+  catalog import -data-dir <каталог>  доверенный импорт пакета каталога сервисов: service_catalog.import
+    -file <путь>                   локальный JSON-файл подписанного пакета (обязательно)
+    -operation-id <id>             ключ операции (обязательно)
+    -expected-rev <n>              ожидаемая ревизия конфигурации (необязательно)
+    -timeout <предел>              по умолчанию 10s
+  catalog rollback -data-dir <каталог>  откат к предыдущему снимку каталога: service_catalog.import
+    -operation-id <id>             ключ операции (обязательно)
+    -timeout <предел>              по умолчанию 10s
 
 Защита IPv4 или сетевого пространства Linux (bypass-net):
   guard-arm [-scope namespace] -data-dir DIR -instance ID -operation-id OP
@@ -279,6 +305,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runRouting(args[1:], stdout, stderr)
 	case "reachability":
 		return runReachability(args[1:], stdout, stderr)
+	case "connections":
+		return runConnections(args[1:], stdout, stderr)
+	case "quality":
+		return runQuality(args[1:], stdout, stderr)
 	case "health":
 		return runHealth(args[1:], stdout, stderr)
 	case "settings":
@@ -308,7 +338,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "events":
 		return runEvents(args[1:], stdout, stderr)
 	case "catalog":
-		return runCatalog(args[1:], stdout, stderr)
+		return runCatalogCmd(args[1:], stdout, stderr)
 	case "transfer-analyze":
 		return runTransferAnalyze(args[1:], stdout, stderr)
 	case "transfer-export":
@@ -1078,11 +1108,14 @@ func runState(args []string, stdout, stderr io.Writer) int {
 
 // runRouting — снимок маршрутизации: routing.state (P0.5.4).
 func runRouting(args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == "respond" {
+		return runRoutingRespond(args[1:], stdout, stderr)
+	}
 	fs := flag.NewFlagSet("routing", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	dataDir := fs.String("data-dir", "", "каталог данных профиля (обязательно)")
 	timeout := fs.Duration("timeout", 5*time.Second, "предел на чтение/запись")
-	if err := fs.Parse(args); err != nil {
+	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
 		return exitArgs
 	}
 	if *dataDir == "" {
@@ -1090,6 +1123,61 @@ func runRouting(args []string, stdout, stderr io.Writer) int {
 		return exitArgs
 	}
 	return callMethod(*dataDir, *timeout, "routing.state", nil, stdout, stderr)
+}
+
+// parseRoutingRespondArgs разбирает `routing respond` в параметры
+// routing.respond; возвращает exitArgs при неверных аргументах до dial.
+func parseRoutingRespondArgs(args []string, stderr io.Writer) (string, time.Duration, map[string]any, int) {
+	fs := flag.NewFlagSet("routing respond", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dataDir := fs.String("data-dir", "", "каталог данных профиля (обязательно)")
+	timeout := fs.Duration("timeout", 5*time.Second, "предел на чтение/запись")
+	opID := fs.String("operation-id", "", "ключ операции (обязательно)")
+	token := fs.String("token", "", "одноразовый токен из routing.action_required")
+	action := fs.String("action", "", "allow_once|change_profile|ignore (обязательно)")
+	patchFile := fs.String("patch-file", "", "JSON-объект патча (только change_profile)")
+	expectedRev := fs.Int("expected-rev", -1, "ожидаемая ревизия конфигурации (только change_profile)")
+	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || *dataDir == "" || *opID == "" || *action == "" {
+		fmt.Fprintln(stderr, "bypass-ctl routing respond: укажите -data-dir, -operation-id и -action")
+		return "", 0, nil, exitArgs
+	}
+	switch *action {
+	case "allow_once", "ignore":
+		if *token == "" || *patchFile != "" || *expectedRev >= 0 {
+			fmt.Fprintln(stderr, "bypass-ctl routing respond: для allow_once|ignore нужен -token")
+			return "", 0, nil, exitArgs
+		}
+	case "change_profile":
+		if *patchFile == "" || *expectedRev < 0 {
+			fmt.Fprintln(stderr, "bypass-ctl routing respond: для change_profile нужны -patch-file и -expected-rev")
+			return "", 0, nil, exitArgs
+		}
+	default:
+		fmt.Fprintln(stderr, "bypass-ctl routing respond: -action allow_once|change_profile|ignore")
+		return "", 0, nil, exitArgs
+	}
+	params := map[string]any{"operation_id": *opID, "action": *action}
+	if *token != "" {
+		params["token"] = *token
+	}
+	if *action == "change_profile" {
+		patch, perr := readJSONObjectFile(*patchFile)
+		if perr != "" {
+			fmt.Fprintf(stderr, "bypass-ctl routing respond: %s\n", perr)
+			return "", 0, nil, exitArgs
+		}
+		params["patch"] = patch
+		params["expected_config_rev"] = json.Number(fmt.Sprint(*expectedRev))
+	}
+	return *dataDir, *timeout, params, exitOK
+}
+
+func runRoutingRespond(args []string, stdout, stderr io.Writer) int {
+	dataDir, timeout, params, code := parseRoutingRespondArgs(args, stderr)
+	if code != exitOK {
+		return code
+	}
+	return callMethod(dataDir, timeout, "routing.respond", params, stdout, stderr)
 }
 
 // runReachability — адаптивная маршрутизация: status | explain | reset.
@@ -1146,6 +1234,120 @@ func runReachability(args []string, stdout, stderr io.Writer) int {
 		return callMethod(*dataDir, *timeout, "reachability.reset", params, stdout, stderr)
 	}
 	fmt.Fprintf(stderr, "bypass-ctl reachability: неизвестная подкоманда %q\n", args[0])
+	return exitArgs
+}
+
+// runConnections — активные потоки relay: `connections list` (connections.list).
+// target маскируется демоном; payload и пути программ не возвращаются.
+func runConnections(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 || args[0] != "list" {
+		fmt.Fprintln(stderr, "bypass-ctl connections: укажите подкоманду list")
+		return exitArgs
+	}
+	fs := flag.NewFlagSet("connections list", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dataDir := fs.String("data-dir", "", "каталог данных профиля (обязательно)")
+	timeout := fs.Duration("timeout", 5*time.Second, "предел на чтение/запись")
+	limit := fs.Int("limit", 0, "предел 1..500 (по умолчанию 100)")
+	if err := fs.Parse(args[1:]); err != nil || *dataDir == "" || fs.NArg() != 0 {
+		fmt.Fprintln(stderr, "bypass-ctl connections list: укажите -data-dir")
+		return exitArgs
+	}
+	limitSet := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "limit" {
+			limitSet = true
+		}
+	})
+	var params map[string]any
+	if limitSet {
+		if *limit < 1 || *limit > 500 {
+			fmt.Fprintln(stderr, "bypass-ctl connections list: -limit должен быть 1..500")
+			return exitArgs
+		}
+		params = map[string]any{"limit": *limit}
+	}
+	return callMethod(*dataDir, *timeout, "connections.list", params, stdout, stderr)
+}
+
+// runQuality — пассивная аналитика качества: nodes | history.
+func runQuality(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		fmt.Fprintln(stderr, "bypass-ctl quality: укажите подкоманду nodes|history")
+		return exitArgs
+	}
+	switch args[0] {
+	case "nodes":
+		fs := flag.NewFlagSet("quality nodes", flag.ContinueOnError)
+		fs.SetOutput(stderr)
+		dataDir := fs.String("data-dir", "", "каталог данных профиля (обязательно)")
+		timeout := fs.Duration("timeout", 5*time.Second, "предел на чтение/запись")
+		if err := fs.Parse(args[1:]); err != nil || *dataDir == "" || fs.NArg() != 0 {
+			fmt.Fprintln(stderr, "bypass-ctl quality nodes: укажите -data-dir")
+			return exitArgs
+		}
+		return callMethod(*dataDir, *timeout, "quality.nodes", nil, stdout, stderr)
+	case "history":
+		fs := flag.NewFlagSet("quality history", flag.ContinueOnError)
+		fs.SetOutput(stderr)
+		dataDir := fs.String("data-dir", "", "каталог данных профиля (обязательно)")
+		timeout := fs.Duration("timeout", 5*time.Second, "предел на чтение/запись")
+		node := fs.String("node", "", "фильтр по узлу/пути (необязательно)")
+		limit := fs.Int("limit", 100, "предел 1..500 (по умолчанию 100)")
+		if err := fs.Parse(args[1:]); err != nil || *dataDir == "" || fs.NArg() != 0 {
+			fmt.Fprintln(stderr, "bypass-ctl quality history: укажите -data-dir")
+			return exitArgs
+		}
+		if *limit < 1 || *limit > 500 {
+			fmt.Fprintln(stderr, "bypass-ctl quality history: -limit должен быть 1..500")
+			return exitArgs
+		}
+		params := map[string]any{"limit": *limit}
+		if *node != "" {
+			params["node"] = *node
+		}
+		return callMethod(*dataDir, *timeout, "quality.history", params, stdout, stderr)
+	case "test":
+		fs := flag.NewFlagSet("quality test", flag.ContinueOnError)
+		fs.SetOutput(stderr)
+		dataDir := fs.String("data-dir", "", "каталог данных профиля (обязательно)")
+		timeout := fs.Duration("timeout", 10*time.Second, "предел на чтение/запись")
+		opID := fs.String("operation-id", "", "ключ операции (обязательно)")
+		action := fs.String("action", "start", "start|status|cancel")
+		mode := fs.String("mode", "", "small|extended|full")
+		target := fs.String("target", "", "доверенный тестовый ресурс из quality_test_targets")
+		bytesFlag := fs.Int64("bytes", 0, "объём тела, байт")
+		if err := fs.Parse(args[1:]); err != nil || *dataDir == "" || *opID == "" || fs.NArg() != 0 {
+			fmt.Fprintln(stderr, "bypass-ctl quality test: укажите -data-dir, -operation-id и -action start|status|cancel")
+			return exitArgs
+		}
+		if *action != "start" && *action != "status" && *action != "cancel" {
+			fmt.Fprintln(stderr, "bypass-ctl quality test: -action должен быть start|status|cancel")
+			return exitArgs
+		}
+		params := map[string]any{"operation_id": *opID, "action": *action}
+		set := map[string]bool{}
+		fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
+		if set["mode"] {
+			if *mode != "small" && *mode != "extended" && *mode != "full" {
+				fmt.Fprintln(stderr, "bypass-ctl quality test: -mode должен быть small|extended|full")
+				return exitArgs
+			}
+			params["mode"] = *mode
+		}
+		if set["target"] {
+			params["target"] = *target
+		}
+		if set["bytes"] {
+			if *bytesFlag <= 0 {
+				fmt.Fprintln(stderr, "bypass-ctl quality test: -bytes должен быть положительным")
+				return exitArgs
+			}
+			params["bytes"] = *bytesFlag
+		}
+		return callMethod(*dataDir, *timeout, "quality.test", params, stdout, stderr)
+	}
+	fmt.Fprintf(stderr, "bypass-ctl quality: неизвестная подкоманда %q\n", args[0])
 	return exitArgs
 }
 

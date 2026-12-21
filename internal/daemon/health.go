@@ -9,6 +9,7 @@ import (
 
 	"github.com/Blazeeers/bypass-manager/internal/domain/policy"
 	"github.com/Blazeeers/bypass-manager/internal/domain/routing"
+	"github.com/Blazeeers/bypass-manager/internal/domain/servicecatalog"
 	"github.com/Blazeeers/bypass-manager/internal/kernel/jobs"
 	"github.com/Blazeeers/bypass-manager/internal/kernel/operations"
 	"github.com/Blazeeers/bypass-manager/internal/protocol"
@@ -177,13 +178,34 @@ func (s *Server) runHealthCycle(ctx context.Context, items []map[string]any) {
 	if st, err := s.store.Load(); err == nil && env.ProxyAddr != "" && !trial {
 		settings := routing.SettingsFrom(st.Data)
 		if settings.StreamFallback && !settings.TunEnabled && settings.Mode != "all" && !settings.ZapretUserOff {
+			cat := settings.ServiceCatalog
+			decision, hasDecision := s.routingAdvisorLast()
 			var retry []string
 			for _, id := range proberItems {
-				if !(id == "youtube" && env.YouTubeViaProxy && !settings.YouTubeViaVPN || id == "discord" && env.DiscordViaProxy && settings.DiscordVia != "vpn") {
+				g, ok := cat.Group(id)
+				if !ok || g.Class != "stream" {
+					continue
+				}
+				viaProxy := false
+				switch g.Legacy {
+				case servicecatalog.LegacyStreamA:
+					viaProxy = env.YouTubeViaProxy && !settings.YouTubeViaVPN
+				case servicecatalog.LegacyStreamB:
+					viaProxy = env.DiscordViaProxy && settings.DiscordVia != "vpn"
+				default:
+					path := ""
+					if hasDecision {
+						path = decision.Groups[g.ID]
+					} else if len(g.OrderedPaths) > 0 {
+						path = g.OrderedPaths[0]
+					}
+					viaProxy = path == "vpn" || path == "proxy" || path == "xray"
+				}
+				if !viaProxy {
 					continue
 				}
 				forced := false
-				for _, domain := range routing.ServiceDomains(id) {
+				for _, domain := range cat.Domains(g.ID) {
 					if settings.UserRoutes[domain] == "proxy" {
 						forced = true
 					}
@@ -247,13 +269,23 @@ func (s *Server) healthEnv() HealthEnv {
 	env.YouTubeViaProxy = eff.YouTubeViaVPN || initialRouting(st).YouTubeViaVPN
 	env.DiscordViaProxy = eff.DiscordViaVPN || initialRouting(st).DiscordViaVPN
 	settings := routing.SettingsFrom(st.Data)
-	for _, domain := range routing.ServiceDomains("youtube") {
-		if settings.UserRoutes[domain] == "proxy" {
-			env.YouTubeViaProxy = true
+	for _, g := range settings.ServiceCatalog.PlannedGroups() {
+		if g.Class != "stream" {
+			continue
 		}
-	}
-	for _, domain := range routing.ServiceDomains("discord") {
-		if settings.UserRoutes[domain] == "proxy" {
+		forced := false
+		for _, domain := range settings.ServiceCatalog.Domains(g.ID) {
+			if settings.UserRoutes[domain] == "proxy" {
+				forced = true
+			}
+		}
+		if !forced {
+			continue
+		}
+		switch g.Legacy {
+		case servicecatalog.LegacyStreamA:
+			env.YouTubeViaProxy = true
+		case servicecatalog.LegacyStreamB:
 			env.DiscordViaProxy = true
 		}
 	}

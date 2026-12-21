@@ -6,6 +6,7 @@ import (
 
 	"github.com/Blazeeers/bypass-manager/internal/domain/config"
 	"github.com/Blazeeers/bypass-manager/internal/domain/routing"
+	"github.com/Blazeeers/bypass-manager/internal/domain/servicecatalog"
 	"github.com/Blazeeers/bypass-manager/internal/storage"
 )
 
@@ -110,6 +111,7 @@ func (s *Server) buildRoutingInput(st *storage.State, eff EffectiveRouting) (*co
 		StreamViaProxy:       eff.YouTubeViaVPN,
 		DiscordViaProxy:      eff.DiscordViaVPN,
 		DiscordVia:           settings.DiscordVia,
+		ServiceRoutes:        s.serviceRoutes(settings),
 		UserRoutes:           userRoutes,
 		DirectDomains:        direct,
 		PriorityProxyDomains: priority,
@@ -118,4 +120,66 @@ func (s *Server) buildRoutingInput(st *storage.State, eff EffectiveRouting) (*co
 		GameViaProxy:         settings.DRouteGameEnabled,
 		TunEnabled:           settings.TunEnabled,
 	}, nil
+}
+
+// serviceRoutes — доменные группы эффективного каталога и их выбранный
+// путь. Устаревшие потоковые группы компилируются старыми флагами и
+// списками (совместимость); остальные (demo_media и пользовательские) —
+// по последнему решению планировщика, а до первого такта — по первому
+// пути ordered_paths из настроек.
+func (s *Server) serviceRoutes(settings routing.Settings) []config.ServiceRoute {
+	if settings.TunEnabled {
+		return nil // полный туннель: всё по умолчанию через proxy
+	}
+	cat := settings.ServiceCatalog
+	decision, hasDecision := s.routingAdvisorLast()
+	routesOut := make([]config.ServiceRoute, 0, len(cat.PlannedGroups()))
+	for _, g := range cat.PlannedGroups() {
+		if g.Class != "stream" || g.Legacy != servicecatalog.LegacyNone {
+			continue
+		}
+		path := ""
+		if hasDecision {
+			path = decision.Groups[g.ID]
+		}
+		if path == "" || path == "pending" {
+			if len(g.OrderedPaths) > 0 {
+				path = g.OrderedPaths[0]
+			}
+		}
+		viaProxy := path == "vpn" || path == "proxy" || path == "xray"
+		if settings.Mode == "all" || settings.TunEnabled {
+			viaProxy = true
+		}
+		route := "direct"
+		if viaProxy {
+			route = "proxy"
+		}
+		routesOut = append(routesOut, serviceRouteFor(cat, g, route))
+	}
+	return routesOut
+}
+
+// serviceRouteFor переносит matchers группы в config.ServiceRoute. Для
+// встроенной demo_media с чисто доменным описанием сохраняется legacy-вид
+// (Domains), чтобы golden-конфиги не менялись; пользовательские/новые
+// группы и переопределённые matchers идут полным набором.
+func serviceRouteFor(cat servicecatalog.Catalog, g servicecatalog.Group, route string) config.ServiceRoute {
+	sr := config.ServiceRoute{ID: g.ID, Path: route, Domains: cat.Domains(g.ID)}
+	m := g.Matchers
+	if g.ID == "demo_media" && len(m.Suffixes) == 0 && len(m.IPs) == 0 && len(m.CIDRs) == 0 &&
+		len(m.Protocols) == 0 && len(m.Ports) == 0 && len(m.PortRanges) == 0 &&
+		len(m.Processes) == 0 && len(m.GamePorts) == 0 {
+		return sr
+	}
+	sr.ExactDomains = append([]string(nil), m.Domains...)
+	sr.Suffixes = append([]string(nil), m.Suffixes...)
+	sr.IPs = append([]string(nil), m.IPs...)
+	sr.CIDRs = append([]string(nil), m.CIDRs...)
+	sr.Protocols = append([]string(nil), m.Protocols...)
+	sr.Ports = append([]int(nil), m.Ports...)
+	sr.PortRanges = append([]string(nil), m.PortRanges...)
+	sr.Processes = append([]string(nil), m.Processes...)
+	sr.GamePorts = append([]int(nil), m.GamePorts...)
+	return sr
 }

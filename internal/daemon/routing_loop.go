@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Blazeeers/bypass-manager/internal/domain/routing"
+	"github.com/Blazeeers/bypass-manager/internal/domain/servicecatalog"
 	"github.com/Blazeeers/bypass-manager/internal/storage"
 )
 
@@ -102,15 +103,33 @@ func (s *Server) applySystemProxy(port SystemProxyPort, st *storage.State, setti
 		return
 	}
 	eff := s.effectiveRouting(st)
+	cat := settings.ServiceCatalog
+	decision, hasDecision := s.routingAdvisorLast()
 	var streamDirect []string
-	for _, svc := range []struct {
-		name string
-		vpn  bool
-	}{{"youtube", eff.YouTubeViaVPN}, {"discord", eff.DiscordViaVPN}} {
-		if settings.Selection.ID != "" || svc.vpn || settings.Mode == "all" || (svc.name == "youtube" && settings.YouTubeViaVPN) || (svc.name == "discord" && settings.DiscordVia == "vpn") {
+	for _, g := range cat.PlannedGroups() {
+		if g.Class != "stream" {
 			continue
 		}
-		for _, domain := range routing.ServiceDomains(svc.name) {
+		viaVPN := false
+		switch g.Legacy {
+		case servicecatalog.LegacyStreamA:
+			viaVPN = eff.YouTubeViaVPN || settings.YouTubeViaVPN
+		case servicecatalog.LegacyStreamB:
+			viaVPN = eff.DiscordViaVPN || settings.DiscordVia == "vpn"
+		default:
+			path := ""
+			if hasDecision {
+				path = decision.Groups[g.ID]
+			}
+			if path == "" && len(g.OrderedPaths) > 0 {
+				path = g.OrderedPaths[0]
+			}
+			viaVPN = path == "vpn" || path == "proxy" || path == "xray"
+		}
+		if settings.Selection.ID != "" || viaVPN || settings.Mode == "all" || settings.TunEnabled {
+			continue
+		}
+		for _, domain := range cat.Domains(g.ID) {
 			if settings.UserRoutes[domain] != "proxy" {
 				streamDirect = append(streamDirect, domain)
 			}

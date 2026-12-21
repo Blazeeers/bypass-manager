@@ -190,7 +190,8 @@
      "domain:openai.com",
      "domain:chatgpt.com",
      "domain:anthropic.com",
-     "domain:claude.ai"
+     "domain:claude.ai",
+     "domain:demo.invalid"
     ]
    },
    {

@@ -85,6 +85,29 @@ type Input struct {
 	GameViaProxy         bool
 	TunEnabled           bool
 	XrayStatsPort        int
+	// ServiceRoutes — домены групп сервисного каталога с выбранным
+	// путём ("proxy"|"direct"); при непустом списке заменяет старые
+	// флаги StreamViaProxy/DiscordViaProxy для потоковых доменов.
+	ServiceRoutes []ServiceRoute
+}
+
+// ServiceRoute — группа каталога сервисов и её путь.
+// Domains — legacy-список группы (компилируется как раньше: Xray
+// "domain:x", sing-box domain+domain_suffix ".<x>"); остальные поля —
+// matcher'ы не-legacy/пользовательских групп.
+type ServiceRoute struct {
+	ID           string
+	Domains      []string
+	Path         string // "proxy" | "direct"
+	ExactDomains []string
+	Suffixes     []string
+	IPs          []string
+	CIDRs        []string
+	Protocols    []string
+	Ports        []int
+	PortRanges   []string
+	Processes    []string
+	GamePorts    []int
 }
 
 // BuiltConfig — конфигурация Xray и результат сборки.
@@ -535,6 +558,14 @@ func BuildConfig(in Input) (BuiltConfig, error) {
 	if discordProxied {
 		proxyDomains = append(proxyDomains, DiscordStreamDomains...)
 	}
+	// Доменные группы каталога (не-legacy: demo_media, пользовательские).
+	// Группы с matcher'ами нового образца компилируются ниже полным
+	// набором (домены — точные/суффиксы отдельно), legacy Domains не дублируем.
+	for _, sr := range in.ServiceRoutes {
+		if sr.Path == "proxy" && !serviceRouteHasMatchers(sr) {
+			proxyDomains = append(proxyDomains, sr.Domains...)
+		}
+	}
 	for _, d := range extraDomains {
 		if d != "" {
 			proxyDomains = append(proxyDomains, d)
@@ -555,14 +586,19 @@ func BuildConfig(in Input) (BuiltConfig, error) {
 	auditDirectSet := toSet(auditDirect)
 	var streamDirect []string
 	if mode != "all" {
-		// В режиме "all" YouTube/Discord не исключение: иначе «всё, кроме РФ»
-		// оставляло бы их на прямом канале мимо VPN.
+		// В режиме "all" потоковые группы не исключение: иначе «всё,
+		// кроме РФ» оставляло бы их на прямом канале мимо VPN.
 		var directStream []string
 		if !youtubeProxied {
 			directStream = append(directStream, YoutubeStreamDomains...)
 		}
 		if !discordProxied {
 			directStream = append(directStream, DiscordStreamDomains...)
+		}
+		for _, sr := range in.ServiceRoutes {
+			if sr.Path != "proxy" && !serviceRouteHasMatchers(sr) {
+				directStream = append(directStream, sr.Domains...)
+			}
 		}
 		for _, d := range normaliseDomains(directStream) {
 			if !userDirectSet[d] && !userProxySet[d] && !auditDirectSet[d] {
@@ -667,6 +703,22 @@ func BuildConfig(in Input) (BuiltConfig, error) {
 			"type": "field", "outboundTag": "direct",
 			"domain": domainList(streamDirect),
 		})
+	}
+	// Не-доменные matchers каталога (IP/CIDR/порт/протокол/процесс/игровой
+	// порт): после строгих пользовательских/приоритетных правил и direct
+	// stream-правил, но до общих geo-правил direct — строгий VPN/block не
+	// маскируется общим правилом процесса/порта.
+	if mode != "all" {
+		for _, sr := range in.ServiceRoutes {
+			if sr.Path != "proxy" {
+				rules = append(rules, XrayServiceRules(sr, "direct")...)
+			}
+		}
+	}
+	for _, sr := range in.ServiceRoutes {
+		if sr.Path == "proxy" {
+			rules = append(rules, XrayServiceRules(sr, "proxy")...)
+		}
 	}
 	if in.BlockedRule != "" {
 		rules = append(rules, map[string]any{

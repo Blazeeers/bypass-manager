@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/netip"
@@ -14,9 +15,10 @@ import (
 
 // UDP-параметры ассоциации (план §4).
 const (
-	udpRespTimeout    = 2 * time.Second // предел ожидания ответа цели
-	udpMaxDatagram    = 65535
-	defaultUDPIdleSec = 120
+	udpRespTimeout     = 2 * time.Second // предел ожидания ответа цели
+	udpMaxDatagram     = 65535
+	defaultUDPIdleSec  = 120
+	udpEpochPollPeriod = 250 * time.Millisecond // проверка смены поколения при простое
 )
 
 // udpFragDropped — счётчик отброшенных фрагментированных датграмм (FRAG != 0).
@@ -26,8 +28,8 @@ var udpFragDropped atomic.Int64
 func UDPFragDropped() int64 { return udpFragDropped.Load() }
 
 // handleUDPAssociate обслуживает UDP ASSOCIATE: создаёт loopback UDP-сокет,
-// отвечает адресом, держит ассоциацию до закрытия control-соединения или
-// простоя. Блокирует до завершения ассоциации (control закрывается клиентом).
+// отвечает адресом, держит ассоциацию до закрытия control-соединения, смены
+// поколения или простоя. Блокирует до завершения ассоциации.
 func (s *Server) handleUDPAssociate(conn net.Conn, req Request) {
 	idle := s.opts.UDPIdleSeconds
 	if idle <= 0 {
@@ -48,34 +50,66 @@ func (s *Server) handleUDPAssociate(conn net.Conn, req Request) {
 	if err := WriteResponse(conn, repSuccess, bound); err != nil {
 		return
 	}
-	s.emit(Event{Type: EventFlowOpen, Target: reqAddr(req)})
-	s.udpAssociateLoop(conn, udpConn, req.Addr.Port(), time.Duration(idle)*time.Second)
-	s.emit(Event{Type: EventFlowClose, Target: reqAddr(req)})
+
+	epoch := s.epoch()
+	flowID := s.flowSeq.Add(1)
+	target := reqAddr(req)
+	rec := s.addFlow(flowID, epoch, true, target, time.Now(), nil, "", "", "")
+	s.emit(Event{FlowID: flowID, Epoch: epoch, UDP: true, Type: EventFlowOpen, Target: target})
+	endReason := s.udpAssociateLoop(conn, udpConn, rec, req.Addr.Port(), time.Duration(idle)*time.Second)
+	_ = udpConn.Close()
+	s.removeFlow(flowID)
+
+	stats := rec.stats
+	rec.mu.Lock()
+	allowed := cloneStrings(rec.allowed)
+	upstream := rec.upstream
+	targetNow := rec.target
+	decisionReason, scope, policyRevision := rec.decisionReason, rec.scope, rec.policyRevision
+	rec.mu.Unlock()
+	firstReply := rec.firstReply.Load()
+	s.emit(Event{
+		FlowID: flowID, Epoch: epoch, UDP: true, Type: EventFlowClose,
+		Target: targetNow, Upstream: upstream,
+		RX: stats.RX.Load(), TX: stats.TX.Load(),
+		UDPRX: rec.udpRX.Load(), UDPTX: rec.udpTX.Load(),
+		FirstReplyAt: firstReply,
+		LastActivity: lastActive(firstReply, stats.LastRX.Load(), stats.LastTX.Load()),
+		EndReason:    endReason, Reason: endReason,
+		Allowed: allowed, DecisionReason: decisionReason,
+		Scope: scope, PolicyRevision: policyRevision,
+	})
 }
 
 // udpAssociateLoop — цикл ассоциации: читает датграммы от клиента (loopback),
 // валидирует источник и FRAG, пересылает на цель, возвращает ответ клиенту.
-// Завершается при закрытии control-соединения или простое idle.
-func (s *Server) udpAssociateLoop(conn net.Conn, udpConn net.PacketConn, requestedPort uint16, idle time.Duration) {
+// Завершается при закрытии control-соединения, смене поколения или простое
+// idle; возвращает причину завершения.
+func (s *Server) udpAssociateLoop(conn net.Conn, udpConn net.PacketConn, rec *flowRecord, requestedPort uint16, idle time.Duration) string {
+	epoch := rec.Epoch
 	// Control-watcher: закрытие TCP control очищает ассоциацию. Закрытие
 	// UDP-сокета разблокирует ReadFrom главного цикла (иначе он висит до
 	// истечения idle-deadline).
-	ctrlDone := make(chan struct{})
+	var ctrlClosed atomic.Bool
 	go func() {
 		buf := make([]byte, 1)
 		for {
 			if _, err := conn.Read(buf); err != nil {
-				close(ctrlDone)
-				udpConn.Close()
+				ctrlClosed.Store(true)
+				_ = udpConn.Close()
 				return
 			}
 		}
 	}()
 
+	var alive atomic.Bool
+	alive.Store(true)
+
 	var client netip.AddrPort
 	links := map[Request]*udpLink{}
 	var wg sync.WaitGroup
 	defer func() {
+		alive.Store(false)
 		for _, l := range links {
 			l.close()
 		}
@@ -85,22 +119,53 @@ func (s *Server) udpAssociateLoop(conn net.Conn, udpConn net.PacketConn, request
 	deadline := time.Now().Add(idle)
 	sweep := deadline
 	for {
-		_ = udpConn.SetReadDeadline(deadline)
+		now := time.Now()
+		readDeadline := deadline
+		if poll := now.Add(udpEpochPollPeriod); poll.Before(readDeadline) {
+			readDeadline = poll
+		}
+		_ = udpConn.SetReadDeadline(readDeadline)
 		n, src, err := udpConn.ReadFrom(buf)
 		if err != nil {
 			if ne, ok := err.(net.Error); ok && ne.Timeout() {
+				now = time.Now()
+				if s.epoch() != epoch {
+					return "epoch_changed"
+				}
+				if s.ctx.Err() != nil {
+					return "server_closed"
+				}
+				if ctrlClosed.Load() {
+					return "control_closed"
+				}
 				for _, link := range links {
 					if until := time.Unix(0, link.last.Load()).Add(idle); until.After(deadline) {
 						deadline = until
 					}
 				}
-				if time.Now().Before(deadline) {
-					continue
+				if !now.Before(deadline) {
+					return "idle"
 				}
+				continue
 			}
-			return
+			switch {
+			case s.ctx.Err() != nil:
+				return "server_closed"
+			case ctrlClosed.Load():
+				return "control_closed"
+			case s.epoch() != epoch:
+				return "epoch_changed"
+			default:
+				return "closed"
+			}
+		}
+		now = time.Now()
+		if s.epoch() != epoch {
+			return "epoch_changed"
 		}
 		peer := src.(*net.UDPAddr).AddrPort()
+		// Посторонний источник (не loopback, не control-порт или не
+		// зарегистрированный клиент) отбрасывается.
 		if !isLoopbackAddr(src) || requestedPort != 0 && peer.Port() != requestedPort || client.IsValid() && peer != client {
 			continue
 		}
@@ -112,13 +177,15 @@ func (s *Server) udpAssociateLoop(conn net.Conn, udpConn net.PacketConn, request
 			udpFragDropped.Add(1)
 			continue
 		}
-		target, domain, err := readAddr(bytes.NewReader(packet[4:]), packet[3])
+		rd := bytes.NewReader(packet[4:])
+		target, domain, err := readAddr(rd, packet[3])
 		if err != nil || target.Port() == 0 {
 			continue
 		}
+		payloadLen := rd.Len()
 		client = peer
 		req := Request{CMD: cmdUDPAssociate, Addr: target, Domain: domain}
-		now := time.Now()
+		rec.setTarget(reqAddr(req))
 		if !now.Before(sweep) {
 			sweep = now.Add(min(idle, time.Second))
 			for k, l := range links {
@@ -135,20 +202,19 @@ func (s *Server) udpAssociateLoop(conn net.Conn, udpConn net.PacketConn, request
 			l = nil
 		}
 		if l == nil {
-			epoch := s.epoch()
 			if len(links) >= 128 {
 				continue
 			}
-			tag, err := s.opts.Route(req)
-			up, ok := s.opts.Upstreams[tag]
-			if err != nil || !ok {
+			opened, tag := s.openUDPForRequest(req, rec, epoch)
+			if opened == nil {
 				continue
 			}
-			l, err = s.openUDP(up)
-			if err != nil {
-				continue
-			}
+			l = opened
 			links[req] = l
+			rec.setUpstream(tag)
+			tagCopy := tag
+			reqCopy := req
+			targetCopy, domainCopy := target, domain
 			wg.Go(func() { defer l.close(); _, _ = io.Copy(io.Discard, l.control) })
 			wg.Go(func() {
 				defer l.close()
@@ -159,31 +225,130 @@ func (s *Server) udpAssociateLoop(conn net.Conn, udpConn net.PacketConn, request
 					if err != nil {
 						return
 					}
+					if !alive.Load() || l.closed.Load() {
+						return
+					}
 					if count < 4 || b[0] != 0 || b[1] != 0 || b[2] != 0 {
 						continue
 					}
-					from, name, err := readAddr(bytes.NewReader(b[4:count]), b[3])
-					if err != nil || from.Port() != target.Port() || domain == "" && from != target || name != "" && name != domain {
+					cr := bytes.NewReader(b[4:count])
+					from, name, err := readAddr(cr, b[3])
+					if err != nil || from.Port() != targetCopy.Port() || domainCopy == "" && from != targetCopy || name != "" && name != domainCopy {
 						continue
+					}
+					// Без действующей ассоциации внешние датаграммы не
+					// пересылаются клиенту.
+					if !alive.Load() || l.closed.Load() {
+						return
 					}
 					if _, err := udpConn.WriteTo(b[:count], src); err != nil {
 						return
 					}
-					l.last.Store(time.Now().UnixNano())
+					nowNs := time.Now().UnixNano()
+					rec.stats.TX.Add(int64(cr.Len()))
+					rec.stats.LastTX.Store(nowNs)
+					rec.udpTX.Add(1)
+					rec.firstReply.CompareAndSwap(0, nowNs)
+					l.last.Store(nowNs)
 					if first {
 						first = false
-						s.emit(Event{Epoch: epoch, Type: EventFirstReply, Target: reqAddr(req), Upstream: tag, UDP: true})
+						rec.txMu.Lock()
+						rec.mu.Lock()
+						allowed := cloneStrings(rec.allowed)
+						decisionReason, scope, policyRevision := rec.decisionReason, rec.scope, rec.policyRevision
+						rec.mu.Unlock()
+						s.emit(Event{
+							FlowID: rec.FlowID, Epoch: epoch, UDP: true, Type: EventFirstReply,
+							Target: reqAddr(reqCopy), Upstream: tagCopy,
+							RX: rec.stats.RX.Load(), TX: rec.stats.TX.Load(),
+							UDPRX: rec.udpRX.Load(), UDPTX: rec.udpTX.Load(),
+							FirstReplyAt: nowNs, LastActivity: nowNs,
+							Allowed: allowed, DecisionReason: decisionReason,
+							Scope: scope, PolicyRevision: policyRevision,
+						})
+						rec.txMu.Unlock()
 					}
 				}
 			})
 		}
-		l.last.Store(now.UnixNano())
+		rec.txMu.Lock()
 		if _, err = l.data.Write(packet); err != nil {
+			rec.txMu.Unlock()
 			l.close()
+			delete(links, req)
 			continue
 		}
+		nowNs := now.UnixNano()
+		rec.stats.RX.Add(int64(payloadLen))
+		rec.stats.LastRX.Store(nowNs)
+		rec.udpRX.Add(1)
+		l.last.Store(nowNs)
+		rec.txMu.Unlock()
 		deadline = now.Add(idle)
 	}
+}
+
+// openUDPForRequest выбирает вход для UDP-назначения: при Decide — только
+// разрешённые пути (Primary затем Allowed), без безусловного резерва; при
+// старом Route — один тег. Отказы Decide сопровождаются EventConnectError.
+func (s *Server) openUDPForRequest(req Request, rec *flowRecord, epoch uint64) (*udpLink, string) {
+	target := reqAddr(req)
+	if s.opts.Decide != nil {
+		req.FlowID = rec.FlowID
+		decision := s.opts.Decide(req)
+		allowed := decisionAllowed(decision)
+		attempts := decisionAttempts(decision)
+		rec.setDecision(decision, allowed)
+		if len(allowed) == 0 || len(attempts) == 0 {
+			reason := decision.Reason
+			if reason == "" {
+				reason = "no allowed paths"
+			}
+			s.emit(Event{
+				FlowID: rec.FlowID, Epoch: epoch, UDP: true, Type: EventConnectError, Target: target,
+				Allowed: allowed, Reason: reason, DecisionReason: decision.Reason,
+				Scope: decision.Scope, PolicyRevision: decision.PolicyRevision, Err: reason,
+			})
+			return nil, ""
+		}
+		var lastErr error
+		for _, cand := range attempts {
+			up, ok := s.opts.Upstreams[cand]
+			if !ok {
+				lastErr = fmt.Errorf("flowproxy: неизвестный вход %s", cand)
+			} else {
+				l, err := s.openUDP(up)
+				if err == nil {
+					return l, cand
+				}
+				lastErr = err
+			}
+			reason := decision.Reason
+			if reason == "" {
+				reason = "connect_failed"
+			}
+			s.emit(Event{
+				FlowID: rec.FlowID, Epoch: epoch, UDP: true, Type: EventConnectError, Target: target, Upstream: cand,
+				Allowed: allowed, Reason: reason, DecisionReason: decision.Reason,
+				Scope: decision.Scope, PolicyRevision: decision.PolicyRevision, Err: lastErr.Error(),
+			})
+		}
+		return nil, ""
+	}
+	tag, err := s.opts.Route(req)
+	if err != nil {
+		return nil, ""
+	}
+	up, ok := s.opts.Upstreams[tag]
+	if !ok {
+		return nil, ""
+	}
+	l, err := s.openUDP(up)
+	if err != nil {
+		return nil, ""
+	}
+	rec.setAllowed([]string{tag})
+	return l, tag
 }
 
 type udpLink struct {

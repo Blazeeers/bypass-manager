@@ -17,11 +17,15 @@ func TestGoldenXrayConfigs(t *testing.T) {
 		Name: "test", Host: "example.invalid", Port: 443,
 		Outbound: map[string]any{"protocol": "vless", "settings": map[string]any{"vnext": []any{}}},
 	}
+	// Встроенная демо-группа каталога сервисов (demo.invalid) в blocked
+	// идёт через zapret (direct), в режиме all — через proxy.
+	demoDirect := []ServiceRoute{{ID: "demo_media", Domains: []string{"demo.invalid"}, Path: "direct"}}
+	demoProxy := []ServiceRoute{{ID: "demo_media", Domains: []string{"demo.invalid"}, Path: "proxy"}}
 	scenarios := map[string]Input{
-		"xray-basic":    {Server: server, Port: 10810},
-		"xray-all":      {Server: server, Port: 10810, RoutingMode: "all", DirectDomains: []string{"audit.example"}},
+		"xray-basic":    {Server: server, Port: 10810, ServiceRoutes: demoDirect},
+		"xray-all":      {Server: server, Port: 10810, RoutingMode: "all", DirectDomains: []string{"audit.example"}, ServiceRoutes: demoProxy},
 		"xray-tun":      {Server: server, Port: 10810, TunEnabled: true, UserRoutes: map[string]any{"direct.example": "direct"}},
-		"xray-fallback": {Server: server, Port: 10810, StreamViaProxy: true, DiscordViaProxy: true, GameViaProxy: true},
+		"xray-fallback": {Server: server, Port: 10810, StreamViaProxy: true, DiscordViaProxy: true, GameViaProxy: true, ServiceRoutes: demoDirect},
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {

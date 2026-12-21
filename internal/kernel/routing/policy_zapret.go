@@ -19,9 +19,12 @@ func policyZapretToggle(in Input) []Action {
 		// После остановки: подтверждённые bad-пробы напрямую → оверрайд.
 		if in.Settings.StreamFallback && !in.Trial.Active && !hasSource(in.Overrides, drouting.SourceZapretOff) {
 			enabled := 0
-			for _, svc := range []string{"youtube", "discord"} {
-				if evidenceBadPath(in.Health, svc, "direct") {
-					actions = append(actions, Action{Kind: ActEnableOverrides, Target: svc,
+			for _, g := range catalogOf(in).PlannedGroups() {
+				if g.Class != "stream" {
+					continue
+				}
+				if evidenceBadPath(in.Health, g.ID, "direct") {
+					actions = append(actions, Action{Kind: ActEnableOverrides, Target: g.ID,
 						Source: string(drouting.SourceZapretOff), Reason: "zapret_off"})
 					enabled++
 				}

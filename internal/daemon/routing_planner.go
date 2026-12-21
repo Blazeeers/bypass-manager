@@ -10,6 +10,7 @@ import (
 
 	"github.com/Blazeeers/bypass-manager/internal/domain/policy"
 	"github.com/Blazeeers/bypass-manager/internal/domain/routing"
+	"github.com/Blazeeers/bypass-manager/internal/domain/servicecatalog"
 	"github.com/Blazeeers/bypass-manager/internal/kernel/jobs"
 	"github.com/Blazeeers/bypass-manager/internal/kernel/operations"
 	krouting "github.com/Blazeeers/bypass-manager/internal/kernel/routing"
@@ -95,7 +96,7 @@ func (s *Server) recordRouting(eff EffectiveRouting, key string) {
 func (s *Server) routingSettingsKey(st *storage.State) string {
 	settings := routing.SettingsFrom(st.Data)
 	keys := map[string]any{"reach_mode": settings.Reachability.Mode, "udp_idle": settings.Reachability.UDPIdleSeconds, "checks": settings.Reachability.ActiveChecks, "workers": settings.Reachability.ProbeWorkers, "budget": settings.Reachability.ProbesPerMinute}
-	for _, key := range []string{"xray_routes", "routing_mode", "xray_stats_port", "routing_catalog", "routing_active", "routing_profiles", "droute_socks_port", "droute_game_enabled"} {
+	for _, key := range []string{"xray_routes", "routing_mode", "xray_stats_port", "routing_catalog", "routing_active", "routing_profiles", "service_catalog", "droute_socks_port", "droute_game_enabled"} {
 		keys[key] = st.Data[key]
 	}
 	if settings.Selection.ID != "" {
@@ -126,6 +127,22 @@ func (s *Server) routingTickPlanner(st *storage.State) {
 	if !in.Trial.Active && appliedKey != "" && appliedKey != wantedKey {
 		d.Actions = append(d.Actions, krouting.Action{Kind: krouting.ActReconfigureXray, Target: "xray", Reason: "settings"})
 	}
+	// Смена пути группы каталога (demo_media/пользовательские) — повод
+	// пересобрать конфигурацию движка; до первого такта без сравнения.
+	if !in.Trial.Active && hadPrev {
+		for _, g := range settings.ServiceCatalog.PlannedGroups() {
+			if g.Class != "stream" || g.Legacy != servicecatalog.LegacyNone {
+				continue
+			}
+			if prev.Groups[g.ID] != d.Groups[g.ID] {
+				d.Actions = append(d.Actions, krouting.Action{Kind: krouting.ActReconfigureXray, Target: "xray", Reason: "catalog"})
+				break
+			}
+		}
+	}
+	// Советник получает новое решение до reconfigure: сборка routing
+	// input в рестарте читает пути групп из последнего решения.
+	s.setRoutingAdvisor(d)
 	s.applyRoutingDecision(st, d)
 	// Намерение пользователя текущего такта — в бюджет (сравнение
 	// «пользователь изменил намерение» на следующий такт).
@@ -152,13 +169,19 @@ func (s *Server) routingTickPlanner(st *storage.State) {
 		}
 	}
 	eff := s.effectiveRouting(st)
-	if eff.YouTubeViaVPN != d.YouTubeViaVPN {
-		d.Groups["youtube"] = "pending"
-		d.YouTubeViaVPN = eff.YouTubeViaVPN
-	}
-	if eff.DiscordViaVPN != d.DiscordViaVPN {
-		d.Groups["discord"] = "pending"
-		d.DiscordViaVPN = eff.DiscordViaVPN
+	for _, g := range settings.ServiceCatalog.PlannedGroups() {
+		switch g.Legacy {
+		case servicecatalog.LegacyStreamA:
+			if eff.YouTubeViaVPN != d.YouTubeViaVPN {
+				d.Groups[g.ID] = "pending"
+				d.YouTubeViaVPN = eff.YouTubeViaVPN
+			}
+		case servicecatalog.LegacyStreamB:
+			if eff.DiscordViaVPN != d.DiscordViaVPN {
+				d.Groups[g.ID] = "pending"
+				d.DiscordViaVPN = eff.DiscordViaVPN
+			}
+		}
 	}
 	s.setRoutingAdvisor(d)
 	if !hadPrev || !maps.Equal(prev.Groups, d.Groups) || prev.YouTubeViaVPN != d.YouTubeViaVPN || prev.DiscordViaVPN != d.DiscordViaVPN {
@@ -202,6 +225,7 @@ func (s *Server) buildKernelInput(st *storage.State) krouting.Input {
 		Overrides: s.loadLayers(),
 		Broken:    s.brokenServices(),
 		Trial:     krouting.Trial{Active: s.trialActive(), UntilMS: s.trialUntil()},
+		Catalog:   settings.ServiceCatalog,
 		Budgets: krouting.Budgets{
 			NowMS:              now,
 			GraceMS:            routingGraceMS,
@@ -244,6 +268,15 @@ func (s *Server) brokenServices() []string {
 		return nil
 	}
 	return policy.BrokenServices(report)
+}
+
+// serviceCatalog — эффективный каталог сервисов из текущих настроек
+// (встроенный + пользовательский слой service_catalog).
+func (s *Server) serviceCatalog() servicecatalog.Catalog {
+	if st, err := s.store.Load(); err == nil {
+		return routing.SettingsFrom(st.Data).ServiceCatalog
+	}
+	return servicecatalog.Builtin()
 }
 
 // servicesForPlan — механизмы: VPN из сеанса/исполнителя (running +
@@ -296,8 +329,9 @@ func (s *Server) healthEvidence(now int64) []krouting.Evidence {
 	}
 	fresh := !report.Trial && now < report.FreshUntilMS
 	out := []krouting.Evidence{}
+	cat := s.serviceCatalog()
 	for _, it := range append(report.Items, report.Recovery...) {
-		if it.ID != "youtube" && it.ID != "discord" && it.ID != "vpn" && it.ID != "telegram" {
+		if !cat.HasEvidenceItem(it.ID) {
 			continue
 		}
 		state := krouting.HUnknown

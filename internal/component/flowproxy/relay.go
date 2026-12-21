@@ -29,6 +29,18 @@ type Stats struct {
 	TX atomic.Int64 // передано клиенту
 }
 
+// LiveStats — живые счётчики пересылки (план §6). RX — полезные байты,
+// успешно записанные во вход (клиент→вход), TX — успешно записанные
+// клиенту (вход→клиент). Время — unixnano; 0 означает «события не было».
+// Содержимое пакетов не копируется.
+type LiveStats struct {
+	RX        atomic.Int64
+	TX        atomic.Int64
+	LastRX    atomic.Int64 // время последней успешной записи RX
+	LastTX    atomic.Int64 // время последней успешной записи TX
+	FirstByte atomic.Int64 // время первого успешного байта TX (ответа входа)
+}
+
 // RelayResults — результат двусторонней пересылки.
 type RelayResults struct {
 	RX, TX int64
@@ -36,25 +48,43 @@ type RelayResults struct {
 
 // copyHalf копирует из src в dst с использованием пула буферов; учитывает
 // half-close (CloseWrite) и отмену ctx. Возвращает число байт и ошибку
-// (io.EOF — штатное завершение).
-func copyHalf(ctx context.Context, dst net.Conn, src net.Conn, first ...func()) (int64, error) {
+// (io.EOF — штатное завершение). В счётчики попадают только байты
+// полностью успешного Write; колбэк first вызывается после первой успешной
+// записи в направлении TX (ответ входа клиенту).
+func copyHalf(ctx context.Context, dst net.Conn, src net.Conn, stats *LiveStats, rx bool, first ...func()) (int64, error) {
 	buf := getBuf()
 	defer putBuf(buf)
 	b := *buf
 	var total int64
+	firstDone := rx || len(first) == 0 || first[0] == nil
 	for {
 		if ctx.Err() != nil {
 			return total, ctx.Err()
 		}
 		n, err := src.Read(b)
 		if n > 0 {
-			if total == 0 && len(first) > 0 {
-				first[0]()
-			}
 			written, werr := dst.Write(b[:n])
-			total += int64(written)
 			if werr != nil {
+				// Недописанные байты не считаются успешной передачей.
 				return total, werr
+			}
+			if written > 0 {
+				total += int64(written)
+				now := time.Now().UnixNano()
+				if stats != nil {
+					if rx {
+						stats.RX.Add(int64(written))
+						stats.LastRX.Store(now)
+					} else {
+						stats.TX.Add(int64(written))
+						stats.LastTX.Store(now)
+						stats.FirstByte.CompareAndSwap(0, now)
+					}
+				}
+				if !firstDone {
+					firstDone = true
+					first[0]()
+				}
 			}
 		}
 		if err != nil {
@@ -74,6 +104,13 @@ func copyHalf(ctx context.Context, dst net.Conn, src net.Conn, first ...func()) 
 // завершения одного из направлений или отмены ctx. Возвращает результаты и
 // ошибку. Отмена ограничивает ожидание незакрытого второго направления.
 func Relay(ctx context.Context, client, upstream net.Conn, first ...func()) (RelayResults, error) {
+	return RelayWithStats(ctx, client, upstream, nil, first...)
+}
+
+// RelayWithStats — Relay с живыми счётчиками stats (может быть nil).
+// first вызывается один раз после первой успешной записи ответа входа
+// клиенту.
+func RelayWithStats(ctx context.Context, client, upstream net.Conn, stats *LiveStats, first ...func()) (RelayResults, error) {
 	var res RelayResults
 	var once sync.Once
 	finish := func() {
@@ -87,12 +124,12 @@ func Relay(ctx context.Context, client, upstream net.Conn, first ...func()) (Rel
 	var rx, tx int64
 
 	go func() {
-		n, err := copyHalf(ctx, upstream, client)
+		n, err := copyHalf(ctx, upstream, client, stats, true)
 		atomic.AddInt64(&rx, n)
 		errc <- err
 	}()
 	go func() {
-		n, err := copyHalf(ctx, client, upstream, first...)
+		n, err := copyHalf(ctx, client, upstream, stats, false, first...)
 		atomic.AddInt64(&tx, n)
 		errc <- err
 	}()

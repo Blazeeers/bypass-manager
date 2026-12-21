@@ -44,6 +44,7 @@
      "domain:discord.media",
      "domain:discordcdn.com",
      "domain:gateway.discord.gg",
+     "domain:demo.invalid",
      "domain:example.invalid"
     ]
    },
@@ -159,7 +160,8 @@
      "domain:discordapp.net",
      "domain:discord.media",
      "domain:discordcdn.com",
-     "domain:gateway.discord.gg"
+     "domain:gateway.discord.gg",
+     "domain:demo.invalid"
     ]
    },
    {

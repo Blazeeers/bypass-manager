@@ -221,9 +221,10 @@ func (s *Server) confirmSessionExecutor(ctx context.Context) *protocol.Error {
 		return protocol.InternalError("сборка конфигурации маршрутизации")
 	}
 	tunEnabled := routing.SettingsFrom(st.Data).TunEnabled
+	adaptive := s.newAdaptive(st, applied, routingInput)
 	est, serr := ex.Start(runCtx, ExecutorCandidate{NodeID: applied, CatalogRevision: intFromValue(catalog["rev"]),
 		Generation: int64(gen), ListenAddr: "127.0.0.1:0", UpstreamAddr: upstream, Token: token,
-		OwnedFile: s.ownedMarkerFile(), Routing: routingInput, Adaptive: s.newAdaptive(st, applied, routingInput), FullTunnel: tunEnabled,
+		OwnedFile: s.ownedMarkerFile(), Routing: routingInput, Adaptive: adaptive, FullTunnel: tunEnabled,
 	})
 	if mustGuard && !s.sameGuard(proof) {
 		_ = s.stopSessionExecutor()
@@ -236,6 +237,9 @@ func (s *Server) confirmSessionExecutor(ctx context.Context) *protocol.Error {
 		return protocol.NewError(protocol.KindBusy, "сеанс не подтверждён: запуск отменён")
 	}
 	if serr != nil {
+		if adaptive != nil {
+			adaptive.engineStartFailed()
+		}
 		return &protocol.Error{
 			Kind:    protocol.KindBusy,
 			Message: "сеанс не подтверждён: исполнитель не подтвердил запуск",
@@ -243,6 +247,9 @@ func (s *Server) confirmSessionExecutor(ctx context.Context) *protocol.Error {
 		}
 	}
 	if !est.Running || est.Generation != int64(gen) {
+		if adaptive != nil {
+			adaptive.engineStartFailed()
+		}
 		return &protocol.Error{
 			Kind:    protocol.KindBusy,
 			Message: "сеанс не подтверждён: исполнитель не подтвердил запуск",

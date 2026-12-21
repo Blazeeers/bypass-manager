@@ -103,6 +103,7 @@ func (s *Server) networkTick() {
 			a.targets[host] = time.Time{}
 		}
 		a.mu.Unlock()
+		a.invalidateActions("network_changed")
 	}
 	_, _ = s.routingStore().Save(func(st *storage.State) { st.Data["network_key"] = key })
 	b := s.loadPlanBudget()

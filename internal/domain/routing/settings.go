@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/Blazeeers/bypass-manager/internal/domain/routes"
+	"github.com/Blazeeers/bypass-manager/internal/domain/servicecatalog"
 )
 
 // Path — путь маршрутизации домена/записи оверрайда.
@@ -81,6 +82,9 @@ type Settings struct {
 	Reachability Reachability
 	// RoutingActive — идентификатор активного профиля маршрутизации.
 	RoutingActive string
+	// ServiceCatalog — эффективный каталог сервисов: встроенный +
+	// пользовательский слой service_catalog (v1).
+	ServiceCatalog servicecatalog.Catalog
 }
 
 // SettingsFrom — настройки из state.Data; отсутствующие и некорректные
@@ -167,20 +171,27 @@ func SettingsFrom(data map[string]any) Settings {
 	if v, ok := data["droute_game_enabled"].(bool); ok {
 		s.DRouteGameEnabled = v
 	}
+	if cat, err := servicecatalog.Compile(data["service_catalog"]); err == nil {
+		s.ServiceCatalog = cat
+	} else {
+		s.ServiceCatalog = servicecatalog.Builtin()
+	}
 	s.Selection, _ = ResolveProfiles(data)
 	for _, rule := range s.Selection.Rules {
-		switch rule.Service {
-		case "youtube":
-			s.YouTubeViaVPN = rule.Path == "vpn"
-		case "discord":
-			s.DiscordVia = "zapret"
-			if rule.Path == "vpn" {
-				s.DiscordVia = "vpn"
-			}
-		case "telegram":
-			s.TelegramMode = "xray"
-			if rule.Path == "tgws" {
-				s.TelegramMode = "tgws"
+		if g, ok := s.ServiceCatalog.Group(rule.Service); ok {
+			switch g.Legacy {
+			case servicecatalog.LegacyStreamA:
+				s.YouTubeViaVPN = rule.Path == "vpn"
+			case servicecatalog.LegacyStreamB:
+				s.DiscordVia = "zapret"
+				if rule.Path == "vpn" {
+					s.DiscordVia = "vpn"
+				}
+			case servicecatalog.LegacyMessenger:
+				s.TelegramMode = "xray"
+				if rule.Path == "tgws" {
+					s.TelegramMode = "tgws"
+				}
 			}
 		}
 		for _, domain := range rule.Domains {
@@ -254,7 +265,7 @@ func IsSettingsKey(key string) bool {
 		"health_minutes", "route_audit_minutes", "telegram_mode", "tgws_manual_off",
 		"tgws_port", "tun_enabled", "tun_dns", "tun_bypass_subnets",
 		"droute_enabled", "droute_socks_port", "droute_game_enabled",
-		"reachability":
+		"reachability", "service_catalog":
 		return true
 	}
 	return false
@@ -322,6 +333,11 @@ func ValidateKey(key string, value any) error {
 	case "reachability":
 		_, err := NormaliseReachability(value)
 		return err
+	case "service_catalog":
+		if _, ok := value.(map[string]any); !ok {
+			return errors.New("service_catalog: требуется объект")
+		}
+		return servicecatalog.ValidateUser(value)
 	}
 	return nil
 }

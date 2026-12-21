@@ -4,6 +4,7 @@ import (
 	"context"
 	"strconv"
 
+	"github.com/Blazeeers/bypass-manager/internal/domain/automation"
 	"github.com/Blazeeers/bypass-manager/internal/domain/routing"
 	"github.com/Blazeeers/bypass-manager/internal/protocol"
 	"github.com/Blazeeers/bypass-manager/internal/storage"
@@ -98,22 +99,22 @@ func (s *Server) routingSnapshot(st *storage.State) map[string]any {
 			"escalation": len(layers.Escalation),
 			"zapret_off": len(layers.ZapretOff),
 		},
-		"automation": s.automationSnapshot(),
+		"automation": s.automationSnapshot(st),
+		"pool":       s.poolStateSnapshot(),
 	}
 }
 
-// groupsSnapshot — группы из последнего решения планировщика (P0.6);
-// до первого такта — "unknown" (unknown != ok).
+// groupsSnapshot — группы эффективного каталога из последнего решения
+// планировщика (P0.6); до первого такта — "unknown" (unknown != ok).
 func (s *Server) groupsSnapshot() map[string]any {
-	groups := map[string]any{
-		"youtube":  "unknown",
-		"discord":  "unknown",
-		"telegram": "unknown",
+	groups := map[string]any{}
+	for _, g := range s.serviceCatalog().PlannedGroups() {
+		groups[g.ID] = "unknown"
 	}
 	if d, ok := s.routingAdvisorLast(); ok {
-		for _, name := range []string{"youtube", "discord", "telegram"} {
-			if g, ok := d.Groups[name]; ok {
-				groups[name] = g
+		for id := range groups {
+			if v, ok := d.Groups[id]; ok {
+				groups[id] = v
 			}
 		}
 	}
@@ -121,19 +122,25 @@ func (s *Server) groupsSnapshot() map[string]any {
 }
 
 // automationSnapshot — состояние автоматики: последнее действие и его
-// время из бюджетов планировщика (routing-хранилище).
-func (s *Server) automationSnapshot() map[string]any {
+// время из бюджетов планировщика (routing-хранилище) и эффективная
+// политика из настроек automation (preset, custom, effective).
+func (s *Server) automationSnapshot(st *storage.State) map[string]any {
 	b := s.loadPlanBudget()
 	state := "idle"
 	if b.LastAction != "" {
 		state = "active"
 	}
+	autoSettings := automation.FromLegacy(st.Data)
 	return map[string]any{
 		"state":              state,
 		"last_action":        b.LastAction,
 		"next_allowed_at_ms": b.NextAllowedMS,
 		"last_change_ms":     b.LastChangeMS,
 		"last_reason":        b.LastReason,
+		"preset":             string(autoSettings.Preset),
+		"custom":             autoSettings.Custom,
+		"effective":          automationEffectiveView(autoSettings.Effective()),
+		"budget_bytes":       automation.BudgetBytes(autoSettings.Budget),
 	}
 }
 

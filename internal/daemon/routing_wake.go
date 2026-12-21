@@ -7,6 +7,10 @@ package daemon
 // wakeRouting — неблокирующая отправка сигнала пробуждения (буфер 1:
 // повторные сигналы не копятся, такт и так читает актуальное состояние).
 func (s *Server) wakeRouting() {
+	// Смена профиля/политики аннулирует pending-токены подтверждения.
+	if a := s.liveReach.Load(); a != nil {
+		a.invalidateActions("policy_changed")
+	}
 	select {
 	case s.routingWake <- struct{}{}:
 	default:

@@ -8,7 +8,10 @@
 // policy_escalation, фиксированный порядок вызова в Plan).
 package routing
 
-import drouting "github.com/Blazeeers/bypass-manager/internal/domain/routing"
+import (
+	drouting "github.com/Blazeeers/bypass-manager/internal/domain/routing"
+	"github.com/Blazeeers/bypass-manager/internal/domain/servicecatalog"
+)
 
 // PathKind — путь, которым сервис обслуживается.
 type PathKind string
@@ -98,6 +101,9 @@ type Input struct {
 	Broken    []string
 	Budgets   Budgets
 	Trial     Trial
+	// Catalog — эффективный каталог сервисов (доменные группы,
+	// ordered_paths, fallback); пустой — встроенный каталог.
+	Catalog servicecatalog.Catalog
 }
 
 // ActionKind — вид действия, которое демон должен применить.
@@ -144,6 +150,7 @@ type Decision struct {
 // действия складываются в один список (демон применяет оверрайды до
 // reconfigure).
 func Plan(in Input) Decision {
+	in.Catalog = catalogOf(in)
 	d := policyStreamFallback(in)
 	d.Actions = append(d.Actions, policyZapretToggle(in)...)
 	d.Actions = append(d.Actions, policyHeal(in)...)

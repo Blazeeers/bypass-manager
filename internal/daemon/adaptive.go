@@ -2,7 +2,9 @@ package daemon
 
 import (
 	"context"
+	"github.com/Blazeeers/bypass-manager/internal/domain/automation"
 	"github.com/Blazeeers/bypass-manager/internal/domain/config"
+	"github.com/Blazeeers/bypass-manager/internal/domain/quality"
 	d "github.com/Blazeeers/bypass-manager/internal/domain/reachability"
 	"github.com/Blazeeers/bypass-manager/internal/domain/routing"
 	kr "github.com/Blazeeers/bypass-manager/internal/kernel/reachability"
@@ -19,6 +21,8 @@ type AdaptiveSession struct {
 	owner     *Server
 	seed      map[string]storage.ReachabilityCacheEntry
 	rules     []config.ProfileRoute
+	auto      automation.Settings
+	effective map[automation.Switch]automation.State
 	Mode      string
 	Idle      int
 	policyID  string
@@ -34,6 +38,51 @@ type AdaptiveSession struct {
 	mu        sync.Mutex
 	targets   map[string]time.Time
 	epoch     atomic.Uint64
+	// armed — приватный relay смонтирован в конфиг движка (Arm/Ready).
+	armed atomic.Bool
+	// reserved — порты входов и релеев, которые не маршрутизируются (под mu).
+	reserved map[int]bool
+	// Flows — снимок активных потоков relay для connections.list; ставит
+	// cmd при монтировании flowproxy (nil — relay не смонтирован).
+	Flows func() []ConnectionInfo
+	// tracker — пассивная аналитика качества (ленивое создание через qonce).
+	qonce      sync.Once
+	tracker    *quality.Tracker
+	classifier *quality.Classifier
+	switchBud  *quality.SwitchBudget
+	// sampleMu/sampleDemand — спрос по ключам от посекундного сэмплирования
+	// Flows() (quality_sample.go); защищено отдельно от degraded-состояния.
+	sampleMu     sync.Mutex
+	sampleDemand map[quality.Key][2]bool
+	// closeSeq — синтетические FlowID для ObserveClose без идентификатора потока.
+	closeSeq atomic.Uint64
+	// clock — источник времени сессии качества (nil — time.Now); подмена в тестах.
+	clock func() time.Time
+	// qualityEvery — период фоновой оценки деградации (0 — qualityTickInterval).
+	qualityEvery time.Duration
+	// qualityNoLoop — тесты двигают оценку вручную через evaluateQuality.
+	qualityNoLoop bool
+	qualityMu     sync.Mutex
+	qualStop      chan struct{}
+	qualDone      chan struct{}
+	degraded      bool
+	pendingRecover bool
+	degradedAt    time.Time
+	degradedReason string
+	degradedKey   quality.Key
+	corrID        string
+	corrSeq       atomic.Uint64
+	lastEvents    map[string]time.Time
+	// actionMu/actionTokens/actionAllow/actionEvents — токены подтверждения
+	// routing.action_required, одноразовые разрешения allow_once и дедупликация
+	// события 10 минут (routing_respond.go).
+	actionMu     sync.Mutex
+	actionTokens map[string]*routeActionToken
+	actionAllow  []routeAllowance
+	actionEvents map[string]time.Time
+	// nr — пул узлов каталога и качественный выбор выхода новых потоков
+	// (node_router.go): создаётся вместе с сессией, закрывается в Retire/Stop.
+	nr *nodeRouter
 }
 
 func (s *Server) newAdaptive(st *storage.State, node string, in *config.Input) *AdaptiveSession {
@@ -52,7 +101,9 @@ func (s *Server) newAdaptive(st *storage.State, node string, in *config.Input) *
 		return nil
 	}
 	s.reachCoord.Configure(rc.MaxEntries, rc.Persist)
-	a := &AdaptiveSession{owner: s, Mode: rc.Mode, Idle: rc.UDPIdleSeconds, policyID: s.routingSettingsKey(st) + ":" + node, policy: reachPolicyFromSettings(cfg)}
+	autoSettings, eff := adaptiveAutomation(st.Data, cfg)
+	a := &AdaptiveSession{owner: s, Mode: rc.Mode, Idle: rc.UDPIdleSeconds, policyID: s.routingSettingsKey(st) + ":" + node, policy: reachPolicyFromSettings(cfg), auto: autoSettings, effective: eff}
+	a.nr = newAdaptiveNodeRouter(a, st, in, node)
 	a.rules = append([]config.ProfileRoute(nil), in.ProfileRoutes...)
 	a.network.Store(s.reachNetworkID())
 	if rc.Persist && s.reachCache != nil {
@@ -65,7 +116,9 @@ func (s *Server) newAdaptive(st *storage.State, node string, in *config.Input) *
 			}
 		}
 	}
-	if rc.ActiveChecks == "configured" {
+	// Гейт active_checks: планировщик проб создаётся и стартует только при
+	// эффективном значении configured.
+	if effectiveString(eff, automation.SwitchActiveChecks) == automation.ActiveChecksConfigured {
 		a.targets = map[string]time.Time{}
 		for _, v := range in.ProfileRoutes {
 			if v.Path == "adaptive" && v.Target != "" {
@@ -76,13 +129,84 @@ func (s *Server) newAdaptive(st *storage.State, node string, in *config.Input) *
 	}
 	return a
 }
+
+// adaptiveAutomation — настройки автоматики и эффективные переключатели
+// сессии. Для legacy-состояния без "automation" слой profile сохраняет
+// прежнее поведение reachability: неизвестные назначения идут в adaptive-
+// решение (auto), активные проверки следуют reachability.active_checks.
+func adaptiveAutomation(data map[string]any, cfg routing.Settings) (automation.Settings, map[automation.Switch]automation.State) {
+	settings := automation.FromLegacy(data)
+	var c automation.Constraints
+	if _, hasAuto := data["automation"]; !hasAuto && cfg.Reachability.Mode == "profiles" {
+		prof := map[automation.Switch]automation.Constraint{
+			automation.SwitchUnknownDestinations: {Value: automation.UnknownAuto, Reason: "legacy reachability.mode=profiles"},
+		}
+		if cfg.Reachability.ActiveChecks == automation.ActiveChecksConfigured {
+			prof[automation.SwitchActiveChecks] = automation.Constraint{Value: automation.ActiveChecksConfigured, Reason: "legacy reachability.active_checks=configured"}
+		}
+		c.Profile = prof
+	}
+	return settings, settings.EffectiveWith(c)
+}
+
+func effectiveBool(eff map[automation.Switch]automation.State, sw automation.Switch) bool {
+	b, _ := eff[sw].Effective.(bool)
+	return b
+}
+
+func effectiveString(eff map[automation.Switch]automation.State, sw automation.Switch) string {
+	s, _ := eff[sw].Effective.(string)
+	return s
+}
+
+// defaultPath — путь по умолчанию из automation для неизвестных назначений.
+func (a *AdaptiveSession) defaultPath() automation.Path {
+	switch a.auto.DefaultPath {
+	case automation.PathDirect, automation.PathProxy, automation.PathBlock:
+		return a.auto.DefaultPath
+	}
+	if a.policy.DirectAllowed {
+		return automation.PathDirect
+	}
+	return automation.PathProxy
+}
+
+// Arm фиксирует, что приватные входы уже в конфиге движка: с этого момента
+// Plan выдаёт маршруты, а зарезервированные порты (основной вход, приватные
+// выходы и сам relay) отклоняются как reserved_port.
+func (a *AdaptiveSession) Arm(reserved map[int]bool) {
+	ports := make(map[int]bool, len(reserved))
+	for p, on := range reserved {
+		if on {
+			ports[p] = true
+		}
+	}
+	a.mu.Lock()
+	a.reserved = ports
+	a.mu.Unlock()
+	a.armed.Store(true)
+}
+
+// PolicyRevision — ревизия политики, к которой привязаны решения сессии.
+func (a *AdaptiveSession) PolicyRevision() string { return a.policyID }
+
 func (a *AdaptiveSession) Ready() {
+	a.armed.Store(true)
 	a.owner.liveReach.Store(a)
+	if a.nr != nil {
+		// Движок подтверждён (старт + проверка пути): только теперь узел
+		// пула становится Ready; без подтверждения передачи — degraded.
+		a.nr.engineReady(a)
+	}
 	if a.sched != nil {
 		a.sched.Start()
 	}
+	a.startQualityLoop()
 }
 func (a *AdaptiveSession) Retire() {
+	a.stopQualityLoop()
+	a.armed.Store(false)
+	a.closeRouter()
 	if a.owner != nil {
 		a.owner.liveReach.CompareAndSwap(a, nil)
 	}
@@ -105,10 +229,111 @@ func (a *AdaptiveSession) key(target string, udp bool) (d.EndpointKey, error) {
 	}
 	return d.NewEndpointKey(a.network.Load().(string), a.policyID, "default", transport, host, port)
 }
+
+// reasonDefaultPath — путь взят из default_path автоматики, не из правила
+// и не из решения по доказательствам.
+const reasonDefaultPath = "default_path"
+
 func (a *AdaptiveSession) Route(target string, udp bool) (string, error) {
+	path, _, err := a.route(target, udp)
+	return path, err
+}
+
+// Plan — маршрут адаптивного назначения как явный список разрешённых
+// выходов, без безусловного резерва direct→proxy: движок пробует только
+// allowed (primary первым), пустой allowed — отказ. Резерв ["direct","proxy"]
+// появляется лишь при effective fallback=true и только для primary=direct;
+// для primary=proxy резерва нет. Политика, запрещающая direct (VPN-only),
+// не выпускает direct в allowed никогда.
+func (a *AdaptiveSession) Plan(target string, udp bool) (primary string, allowed []string, reason string) {
+	return a.planFlow(0, target, udp)
+}
+
+// PlanFlow — решение для конкретного нового потока relay (FlowID из
+// flowproxy.Request): для пути proxy потоку выдаётся lease на узел пула,
+// освобождаемый при закрытии потока (ReleaseFlow). Plan — тот же выбор без
+// lease (диагностика/совместимость).
+func (a *AdaptiveSession) PlanFlow(flowID uint64, target string, udp bool) (primary string, allowed []string, reason string) {
+	return a.planFlow(flowID, target, udp)
+}
+
+func (a *AdaptiveSession) planFlow(flowID uint64, target string, udp bool) (primary string, allowed []string, reason string) {
+	if a == nil || a.owner == nil || !a.armed.Load() {
+		return "", nil, "not_ready"
+	}
+	_, portStr, err := net.SplitHostPort(target)
+	if err != nil {
+		return "", nil, "invalid_target"
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil {
+		return "", nil, "invalid_target"
+	}
+	a.mu.Lock()
+	reserved := a.reserved[port]
+	a.mu.Unlock()
+	if reserved {
+		return "", nil, "reserved_port"
+	}
+	path, why, err := a.route(target, udp)
+	if err != nil {
+		return "", nil, "invalid_target"
+	}
+	switch path {
+	case "direct":
+		if !a.policy.DirectAllowed {
+			return "", nil, "direct_forbidden"
+		}
+		// Одноразовое разрешение allow_once (routing.respond): только для
+		// следующего нового потока указанного scope, потребляется здесь.
+		if a.consumeAllowOnce(target, udp) {
+			return "proxy", []string{"proxy"}, actionReasonAllow
+		}
+		// Деградация direct (пассивный классификатор): новые потоки — на
+		// разрешённый резерв proxy; открытые потоки не затрагиваются.
+		if a.qualityPlanOverride(why) {
+			a.acquireProxyLease(flowID)
+			return "proxy", []string{"proxy"}, reasonQualityDegraded
+		}
+		// quality.Rank: новый поток выбирает выход (direct/proxy) по реальным
+		// метрикам Tracker (3 оценки, выигрыш ≥20% и ≥5 пунктов, бюджет,
+		// automation-гейты). Открытые потоки уже закреплены на своём входе.
+		// Явное правило профиля (policy_forced) сильнее автоматики.
+		if why != d.ReasonPolicyForced && a.rankedPath("direct") == "proxy" {
+			a.acquireProxyLease(flowID)
+			return "proxy", []string{"proxy"}, reasonQualityRank
+		}
+		allowed = []string{"direct"}
+		if effectiveBool(a.effective, automation.SwitchFallback) && a.policy.ProxyAllowed {
+			allowed = append(allowed, "proxy")
+		}
+		return "direct", allowed, why
+	case "proxy":
+		if !a.policy.ProxyAllowed {
+			return "", nil, "proxy_forbidden"
+		}
+		if why != d.ReasonPolicyForced && a.rankedPath("proxy") == "direct" {
+			allowed = []string{"direct"}
+			if effectiveBool(a.effective, automation.SwitchFallback) {
+				allowed = append(allowed, "proxy")
+			}
+			return "direct", allowed, reasonQualityRank
+		}
+		a.acquireProxyLease(flowID)
+		return "proxy", []string{"proxy"}, why
+	case "block":
+		return "", nil, "blocked"
+	default:
+		return "", nil, "no_path"
+	}
+}
+
+// route — выбор пути и причина: явное правило или политика (policy_forced),
+// default_path автоматики либо причина решения координатора.
+func (a *AdaptiveSession) route(target string, udp bool) (string, string, error) {
 	key, err := a.key(target, udp)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	a.mu.Lock()
 	if len(a.seed) > 0 {
@@ -133,11 +358,36 @@ func (a *AdaptiveSession) Route(target string, udp bool) (string, error) {
 		}
 		a.mu.Unlock()
 	}
+	winner := a.match(key.Host, "", 0)
+	// Гейт passive=false: пассивные наблюдения не меняют маршрут; выбор —
+	// по политике (forced), иначе default_path из automation.
+	if !effectiveBool(a.effective, automation.SwitchPassive) {
+		if winner != "" && winner != "adaptive" {
+			return winner, d.ReasonPolicyForced, nil
+		}
+		if a.policy.Forced.Valid() {
+			return string(a.policy.Forced), d.ReasonPolicyForced, nil
+		}
+		return string(a.defaultPath()), reasonDefaultPath, nil
+	}
+	// Гейт unknown_destinations: неизвестное назначение без правила при
+	// default_path сразу получает путь по умолчанию; при auto — adaptive.
+	if winner == "" && effectiveString(a.effective, automation.SwitchUnknownDestinations) != automation.UnknownAuto {
+		if a.policy.Forced.Valid() {
+			return string(a.policy.Forced), d.ReasonPolicyForced, nil
+		}
+		return string(a.defaultPath()), reasonDefaultPath, nil
+	}
 	result := a.owner.reachCoord.Decide(key, a.policy, d.Availability{DirectOK: true, ProxyOK: true})
-	return string(result.Route), nil
+	return string(result.Route), result.Reason, nil
 }
 func (a *AdaptiveSession) Epoch() uint64 { return a.epoch.Load() }
 func (a *AdaptiveSession) ObserveAt(epoch uint64, target, tag string, udp, ok bool) {
+	// passive=false: пассивные наблюдения не меняют маршрут (активные пробы
+	// пишут через record напрямую).
+	if !effectiveBool(a.effective, automation.SwitchPassive) {
+		return
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if epoch != a.Epoch() {
@@ -151,6 +401,7 @@ func (a *AdaptiveSession) ObserveAt(epoch uint64, target, tag string, udp, ok bo
 		return
 	}
 	a.record(key, tag, ok, -1)
+	a.recordQuality(key, tag, ok, -1)
 }
 func (a *AdaptiveSession) record(key d.EndpointKey, tag string, ok bool, rtt float64) {
 	ev := d.Event{RTTMS: rtt, Type: d.EventFirstReply, Now: time.Now(), Path: d.Path(tag), Quality: d.QualityStrong, FlowID: a.counter.Add(1)}
@@ -189,6 +440,7 @@ func (a *AdaptiveSession) Probe(ctx context.Context, key d.EndpointKey, path d.P
 		return result
 	}
 	a.record(key, string(path), ok, result.RTTMS)
+	a.recordQuality(key, string(path), ok, result.RTTMS)
 	a.mu.Unlock()
 	if path == d.PathDirect && !ok {
 		a.sched.Schedule(key, d.PathProxy, time.Now())

@@ -56,13 +56,22 @@ func installAdaptive(cfg map[string]any, engine string, mainPort int, a *daemon.
 	configured := make(chan struct{})
 	defer close(configured)
 	srv, err := flowproxy.NewServer(flowproxy.ServerOptions{Epoch: a.Epoch, ListenAddr: host + ":0", Username: "adaptive", Password: pass, Upstreams: upstreams, UDPIdleSeconds: a.Idle,
-		Route: func(req flowproxy.Request) (string, error) {
+		// Decide заменяет Route+Fallback: движок пробует только пути из
+		// allowed, безусловного резерва direct→proxy больше нет.
+		Decide: func(req flowproxy.Request) flowproxy.RouteDecision {
 			<-configured
-			if reserved[int(req.Addr.Port())] {
-				return "", fmt.Errorf("reserved destination")
+			primary, allowed, reason := a.PlanFlow(req.FlowID, req.Target(), req.IsUDP())
+			return flowproxy.RouteDecision{Primary: primary, Allowed: allowed, Reason: reason, PolicyRevision: a.PolicyRevision(), Generation: a.Epoch(), Scope: "adaptive"}
+		}, OnEvent: func(e flowproxy.Event) {
+			if e.Type == flowproxy.EventFlowClose {
+				a.ReleaseFlow(e.FlowID)
+				a.ObserveCloseFlow(e.FlowID, e.Epoch, e.Target, e.Upstream, e.UDP, e.RX, e.TX)
 			}
-			return a.Route(req.Target(), req.IsUDP())
-		}, Fallback: true, OnEvent: func(e flowproxy.Event) {
+			// Окончательный отказ открытия (без выбранного входа) снимает
+			// lease потока; промежуточный отказ кандидата — нет.
+			if e.Type == flowproxy.EventConnectError && e.FlowID != 0 && e.Upstream == "" {
+				a.ReleaseFlow(e.FlowID)
+			}
 			if e.Type == flowproxy.EventFirstReply || e.Type == flowproxy.EventConnectError && e.Upstream != "" {
 				a.ObserveAt(e.Epoch, e.Target, e.Upstream, e.UDP, e.Type == flowproxy.EventFirstReply)
 			}
@@ -83,6 +92,19 @@ func installAdaptive(cfg map[string]any, engine string, mainPort int, a *daemon.
 	reserved[port] = true
 	a.Check = func(ctx context.Context, h, tag string) (bool, bool) { return checkAdaptive(ctx, h, upstreams[tag]) }
 	a.Counts = func() (int64, int64) { return srv.Active(), srv.ActiveUDP() }
+	a.Flows = func() []daemon.ConnectionInfo {
+		infos := srv.Flows()
+		out := make([]daemon.ConnectionInfo, 0, len(infos))
+		for _, f := range infos {
+			out = append(out, daemon.ConnectionInfo{
+				FlowID: f.FlowID, Epoch: f.Epoch, UDP: f.UDP, Target: f.Target, Upstream: f.Upstream,
+				RX: f.RX, TX: f.TX, UDPRX: f.UDPRX, UDPTX: f.UDPTX,
+				FirstReplyAt: f.FirstByteAt, LastActivity: f.LastActivity, StartedAt: f.StartedAt,
+				RXRate: f.RXRate, TXRate: f.TXRate,
+			})
+		}
+		return out
+	}
 	if sing {
 		cfg["outbounds"] = append(cfg["outbounds"].([]any), map[string]any{"type": "socks", "tag": "adaptive", "server": host, "server_port": port, "version": "5", "username": "adaptive", "password": pass})
 		if a.Mode == "all_captured" {
@@ -95,6 +117,9 @@ func installAdaptive(cfg map[string]any, engine string, mainPort int, a *daemon.
 		}
 	}
 	routing["rules"] = rules
+	// Сессия становится маршрутизируемой только теперь, когда все входы и
+	// зарезервированные порты (mainPort, приватные выходы, сам relay) известны.
+	a.Arm(reserved)
 	return func() { a.Retire(); srv.Close() }, nil
 }
 

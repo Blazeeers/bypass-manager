@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Blazeeers/bypass-manager/internal/domain/automation"
 	domainreach "github.com/Blazeeers/bypass-manager/internal/domain/reachability"
 	"github.com/Blazeeers/bypass-manager/internal/domain/routing"
 	"github.com/Blazeeers/bypass-manager/internal/kernel/operations"
@@ -120,6 +121,7 @@ func (s *Server) handleReachabilityStatus(params map[string]any) (map[string]any
 	}
 	settings := routing.SettingsFrom(st.Data)
 	rc := settings.Reachability
+	autoSettings := automation.FromLegacy(st.Data)
 	effective := "off"
 	reasons := []string{}
 	var tcp, udp int64
@@ -148,6 +150,14 @@ func (s *Server) handleReachabilityStatus(params map[string]any) (map[string]any
 			"pin":     effective != "off",
 		},
 	}
+	out["automation"] = map[string]any{
+		"preset":    string(autoSettings.Preset),
+		"custom":    autoSettings.Custom,
+		"effective": automationEffectiveView(autoSettings.Effective()),
+	}
+	out["budget_bytes"] = automation.BudgetBytes(autoSettings.Budget)
+	// Состояние пула узлов (node_router.go): active_node/ready/draining.
+	out["pool"] = s.poolStateSnapshot()
 	if s.reachCoord != nil {
 		status := s.reachCoord.Status(rc.Mode, int64(connGeneration(st)), 0, 0)
 		out["cache_size"] = status.CacheSize
@@ -199,18 +209,23 @@ func (s *Server) handleReachabilityExplain(params map[string]any) (map[string]an
 	if kerr != nil {
 		return map[string]any{"route": "", "reason": "unknown", "confidence": "none"}, nil
 	}
+	autoSettings := automation.Settings{}
+	if st, serr := s.store.Load(); serr == nil {
+		autoSettings = automation.FromLegacy(st.Data)
+	}
 	out := map[string]any{
-		"host":        key.Host,
-		"port":        key.Port,
-		"transport":   string(key.Transport),
-		"family":      string(key.Family),
-		"scope":       "default",
-		"route":       "",
-		"reason":      "unknown",
-		"confidence":  "none",
-		"age_ms":      0,
-		"ttl_ms":      0,
-		"active_pins": 0,
+		"host":             key.Host,
+		"port":             key.Port,
+		"transport":        string(key.Transport),
+		"family":           string(key.Family),
+		"scope":            "default",
+		"route":            "",
+		"reason":           "unknown",
+		"confidence":       "none",
+		"age_ms":           0,
+		"ttl_ms":           0,
+		"active_pins":      0,
+		"automation_preset": string(autoSettings.Preset),
 	}
 	if a := s.liveReach.Load(); a != nil {
 		process, _ := params["process"].(string)
@@ -223,7 +238,13 @@ func (s *Server) handleReachabilityExplain(params map[string]any) (map[string]an
 			out["route"] = winner
 			out["reason"] = "policy_forced"
 			out["confidence"] = "confirmed"
+			out["decision_source"] = "policy"
 			return out, nil
+		}
+		if passive, ok := autoSettings.Effective()[automation.SwitchPassive].Effective.(bool); ok && passive {
+			out["decision_source"] = "passive"
+		} else {
+			out["decision_source"] = "automation"
 		}
 		key.NetworkID = a.network.Load().(string)
 		key.PolicyID = a.policyID

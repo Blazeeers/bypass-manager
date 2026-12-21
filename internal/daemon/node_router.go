@@ -1,0 +1,1071 @@
+package daemon
+
+import (
+	"encoding/json"
+	"fmt"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Blazeeers/bypass-manager/internal/domain/automation"
+	"github.com/Blazeeers/bypass-manager/internal/domain/config"
+	"github.com/Blazeeers/bypass-manager/internal/domain/quality"
+	"github.com/Blazeeers/bypass-manager/internal/kernel/nodepool"
+	"github.com/Blazeeers/bypass-manager/internal/storage"
+)
+
+// Вертикальный срез «пул узлов + оценка качества → выбор для новых потоков
+// и следующего запуска движка» (план §7, этап 5).
+//
+// Границы честности. Движок в текущей архитектуре один: один процесс
+// SessionExecutor обслуживает один applied_node и один SOCKS-вход proxy.
+// Поэтому:
+//   - NodePool отражает реальный каталог узлов (фильтры профиля/протокола/
+//     UDP/движка/пакета/срока, pin/explicit) и реальные статусы: движковый
+//     узел подтверждается Ready только после успешного старта/проверки пути
+//     (AdaptiveSession.Ready вызывается после waitPath), сбой старта даёт
+//     degraded; остальные кандидаты остаются cold/failed и не выдаются за
+//     работающие.
+//   - Поток получает lease на узел, который реально его обслуживает (для
+//     пути proxy — подтверждённый движковый узел). Lease освобождается при
+//     закрытии потока relay (FlowID), старый узел после Switch дренирует до
+//     последнего lease и 60 с покоя.
+//   - quality.Rank реально влияет на решение о НОВЫХ потоках: выбор выхода
+//     direct/proxy в AdaptiveSession.Plan по метрикам Tracker (сравнимые
+//     группы, свежесть ≤5 мин, ≥5 отсчётов, гистерезис 3 оценки, выигрыш
+//     ≥20% и ≥5 пунктов, бюджет ≤2 неаварийных переключений/10 мин).
+//     Ранжирование узлов пула (NodeID-ключи трекера, отдельный маппинг от
+//     path-ключей) выбирает лучший готовый узел, когда их несколько готовых;
+//     в бою одновременно готов только узел движка, а данные для остальных
+//     узлов не собираются, поэтому ранжирование узлов консервативно
+//     оставляет текущий.
+//   - Автоматический перезапуск движка на другой узел по качеству здесь НЕ
+//     выполняется: точка выбора узла для нового поколения — обработчики
+//     connection.select/connection.restart (их вызывает recovery_loop при
+//     включённом failover); для переключения нужен отдельный цикл, потому
+//     что рестарт гасит текущую AdaptiveSession. См. отчёт этапа.
+
+const (
+	reasonQualityRank = "quality_rank"
+	poolNodeDrainIdle = 60 * time.Second
+	// intentPath/intentNode — назначения кандидатов quality.Rank: метрики
+	// путей direct/proxy и метрики узлов сравниваются только внутри своего
+	// класса (Intent+ProbeKind+набор метрик).
+	intentPath = "adaptive.path"
+	intentNode = "adaptive.node"
+)
+
+// errNodeNotSelected — кандидат рассмотрен NextStart, но движок занят
+// другим узлом: узел не запускался, поэтому Ready не подтверждается.
+var errNodeNotSelected = fmt.Errorf("узел не выбран для запуска движка")
+
+// nodeMeta — статические признаки узла каталога для пула.
+type nodeMeta struct {
+	id        string
+	protocols []string
+	udp       bool
+	engine    string
+	packageOK bool
+	expires   time.Time
+	pinned    bool
+	explicit  bool
+}
+
+// nodeRouter — рантайм-связка AdaptiveSession с NodePool и quality.Rank.
+type nodeRouter struct {
+	mu     sync.Mutex
+	owner  *Server
+	now    func() time.Time
+	pool   *nodepool.Pool
+	metas  map[string]nodeMeta
+	order  []string
+	engine string // узел, с которым запущен движок (applied_node)
+	active string // подтверждённый движком узел (Ready)
+	pinned string // закреплённый пользователем узел (selection_mode != auto)
+	closed bool
+
+	path         string // выбранный ранжированием выход новых потоков ("" — не выбирался)
+	pathRank     *quality.RankState
+	nodeRank     *quality.RankState
+	switchBud    *quality.SwitchBudget
+	degradeSince time.Time
+
+	flows     map[uint64]string // активные lease: flowID → leaseID
+	flowNodes map[uint64]string // flowID → узел (и диагностика после Release)
+}
+
+func newAdaptiveNodeRouter(a *AdaptiveSession, st *storage.State, in *config.Input, engineNode string) *nodeRouter {
+	metas, pinned := catalogNodeMetas(st, in, a.auto)
+	r := &nodeRouter{
+		owner: a.owner, now: func() time.Time { return a.now() },
+		engine: engineNode, pinned: pinned,
+		pathRank: quality.NewRankState(), nodeRank: quality.NewRankState(),
+		switchBud: quality.NewSwitchBudget(quality.DefaultClassifierConfig()),
+		flows:     map[uint64]string{}, flowNodes: map[uint64]string{},
+	}
+	if len(metas) == 0 {
+		return r
+	}
+	maxReady := a.auto.Pool.MaxReady
+	if !effectiveBool(a.effective, automation.SwitchMultiNode) {
+		// multi_node=false: держим только один готовый узел.
+		maxReady = 1
+	}
+	p, err := nodepool.New(nodepool.Config{
+		MaxReady: maxReady, DrainIdle: poolNodeDrainIdle, Now: r.now,
+	})
+	if err != nil {
+		return r
+	}
+	r.pool = p
+	r.metas = make(map[string]nodeMeta, len(metas))
+	for _, m := range metas {
+		r.metas[m.id] = m
+		r.order = append(r.order, m.id)
+	}
+	return r
+}
+
+// catalogNodeMetas — кандидаты пула из реального каталога state.Data["catalog"].
+// Обязательные поля узла — id/name (catalog.update); дополнительные признаки
+// (protocols, udp, engine, package_ok, package_expires_at, pinned, explicit)
+// читаются, если заданы. Профиль/пул: automation.pool.allow (непустой список
+// ограничивает пул), явное правило профиля с server — explicit. Ручной выбор
+// узла (selection_mode != "auto") — pin.
+func catalogNodeMetas(st *storage.State, in *config.Input, auto automation.Settings) ([]nodeMeta, string) {
+	if st == nil {
+		return nil, ""
+	}
+	catalog, _ := st.Data["catalog"].(map[string]any)
+	nodes, _ := catalog["nodes"].([]any)
+	if len(nodes) == 0 {
+		return nil, ""
+	}
+	allow := make(map[string]bool, len(auto.Pool.Allow))
+	for _, id := range auto.Pool.Allow {
+		allow[id] = true
+	}
+	allowed := func(id string) bool { return len(allow) == 0 || allow[id] }
+	pinnedNode := ""
+	if active, _ := st.Data["active_node"].(string); active != "" {
+		if mode, _ := st.Data["selection_mode"].(string); mode != "auto" {
+			pinnedNode = active
+		}
+	}
+	explicit := map[string]bool{}
+	if in != nil {
+		for _, r := range in.ProfileRoutes {
+			if r.Server != "" {
+				explicit[r.Server] = true
+			}
+		}
+	}
+	var out []nodeMeta
+	for _, item := range nodes {
+		obj, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		id, _ := obj["id"].(string)
+		if id == "" || !allowed(id) {
+			continue
+		}
+		m := nodeMeta{
+			id:        id,
+			protocols: nodeProtocols(obj),
+			udp:       true,
+			engine:    optString(obj["engine"]),
+			packageOK: true,
+			expires:   nodeExpires(obj["package_expires_at"]),
+			pinned:    optBool(obj["pinned"]) || id == pinnedNode,
+			explicit:  optBool(obj["explicit"]) || explicit[id],
+		}
+		if v, ok := obj["udp"].(bool); ok {
+			m.udp = v
+		}
+		if v, ok := obj["package_ok"].(bool); ok {
+			m.packageOK = v
+		}
+		out = append(out, m)
+	}
+	return out, pinnedNode
+}
+
+func optString(v any) string {
+	s, _ := v.(string)
+	return s
+}
+
+func optBool(v any) bool {
+	b, _ := v.(bool)
+	return b
+}
+
+func nodeProtocols(obj map[string]any) []string {
+	collect := func(list []any) []string {
+		out := make([]string, 0, len(list))
+		for _, it := range list {
+			if s, ok := it.(string); ok {
+				s = strings.ToLower(strings.TrimSpace(s))
+				if s != "" {
+					out = append(out, s)
+				}
+			}
+		}
+		return out
+	}
+	switch v := obj["protocols"].(type) {
+	case []any:
+		if p := collect(v); len(p) > 0 {
+			return p
+		}
+	case []string:
+		out := make([]string, 0, len(v))
+		for _, s := range v {
+			if s = strings.ToLower(strings.TrimSpace(s)); s != "" {
+				out = append(out, s)
+			}
+		}
+		if len(out) > 0 {
+			return out
+		}
+	}
+	if s := strings.ToLower(strings.TrimSpace(optString(obj["protocol"]))); s != "" {
+		return []string{s}
+	}
+	return []string{"tcp"}
+}
+
+func nodeExpires(v any) time.Time {
+	switch t := v.(type) {
+	case string:
+		if t == "" {
+			return time.Time{}
+		}
+		if ts, err := time.Parse(time.RFC3339, t); err == nil {
+			return ts
+		}
+		if ms, err := strconv.ParseInt(t, 10, 64); err == nil && ms > 0 {
+			return time.UnixMilli(ms)
+		}
+	case json.Number:
+		if ms, err := t.Int64(); err == nil && ms > 0 {
+			return time.UnixMilli(ms)
+		}
+	case int64:
+		if t > 0 {
+			return time.UnixMilli(t)
+		}
+	case float64:
+		if t > 0 {
+			return time.UnixMilli(int64(t))
+		}
+	}
+	return time.Time{}
+}
+
+// nodeAgg — агрегат метрик трекера по узлу/пути.
+type nodeAgg struct {
+	metrics  quality.Metrics
+	observed time.Time
+	samples  int
+}
+
+// aggregateMetrics сводит ключи трекера в одну оценку: метрики усредняются по
+// ключам с данными (отсутствующая метрика остаётся недействительной и
+// исключается из Score), ObservedAt — самый свежий LastSeen, Samples —
+// число непустых 10-секундных агрегатов (QualitySample) по ключам.
+func aggregateMetrics(tr *quality.Tracker, keys []quality.Key, now time.Time) (nodeAgg, bool) {
+	var agg nodeAgg
+	if tr == nil || len(keys) == 0 {
+		return agg, false
+	}
+	type acc struct {
+		sum float64
+		n   int
+	}
+	var rtt, jitter, loss, goodput, opens acc
+	any := false
+	for _, k := range keys {
+		seen, ok := tr.LastSeen(k, now)
+		if !ok {
+			continue
+		}
+		any = true
+		if seen.After(agg.observed) {
+			agg.observed = seen
+		}
+		for _, b := range tr.Buckets(k, now) {
+			if b.Covered > 0 {
+				agg.samples++
+			}
+		}
+		if v, ok := tr.RTT(k); ok {
+			rtt.sum += v
+			rtt.n++
+		}
+		if v, ok := tr.Jitter(k); ok {
+			jitter.sum += v
+			jitter.n++
+		}
+		if v, ok := tr.Loss(k); ok {
+			loss.sum += v
+			loss.n++
+		}
+		if v, ok := tr.Goodput(k, quality.DirDownload, qualityWindow, now); ok {
+			goodput.sum += v
+			goodput.n++
+		}
+		if v, ok := tr.OpenErrorRate(k, now); ok {
+			opens.sum += v
+			opens.n++
+		}
+	}
+	if !any {
+		return agg, false
+	}
+	if rtt.n > 0 {
+		agg.metrics.RTTMS = quality.Measured(rtt.sum / float64(rtt.n))
+	}
+	if jitter.n > 0 {
+		agg.metrics.JitterMS = quality.Measured(jitter.sum / float64(jitter.n))
+	}
+	if loss.n > 0 {
+		agg.metrics.Loss = quality.Measured(loss.sum / float64(loss.n))
+	}
+	if goodput.n > 0 {
+		agg.metrics.Goodput = quality.Measured(goodput.sum / float64(goodput.n))
+	}
+	if opens.n > 0 {
+		agg.metrics.OpenErrors = quality.Measured(opens.sum / float64(opens.n))
+	}
+	return agg, true
+}
+
+// keysForNodeLocked — ключи трекера, относящиеся к узлу пула: отдельный
+// маппинг по nodeID (NodeID == id) и, для подтверждённого движкового узла,
+// реальный path-ключ proxy (сейчас сбор пишет NodeID = path «direct»/
+// «proxy»; path-ключи direct/proxy для существующего сбора не меняются).
+func (r *nodeRouter) keysForNodeLocked(tr *quality.Tracker, nodeID string) []quality.Key {
+	if tr == nil || nodeID == "" {
+		return nil
+	}
+	keys := tr.Keys()
+	out := make([]quality.Key, 0, 4)
+	proxyNode := nodeID == r.active
+	for _, k := range keys {
+		if string(k.NodeID) == nodeID {
+			out = append(out, k)
+			continue
+		}
+		if proxyNode && k.Path == "proxy" && (k.NodeID == "proxy" || k.NodeID == "") {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+// pathKeys — ключи трекера выхода (direct/proxy) для ранжирования путей.
+func pathKeys(tr *quality.Tracker, path string) []quality.Key {
+	if tr == nil {
+		return nil
+	}
+	keys := tr.Keys()
+	out := make([]quality.Key, 0, 4)
+	for _, k := range keys {
+		if k.Path == path {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+// candidatesLocked — кандидаты пула из метаданных каталога с оценкой из
+// истории трекера (Score по сравнимым метрикам узла).
+func (r *nodeRouter) candidatesLocked(tr *quality.Tracker, now time.Time) []nodepool.Candidate {
+	out := make([]nodepool.Candidate, 0, len(r.order))
+	aggs := make(map[string]nodeAgg, len(r.order))
+	maxGP := 0.0
+	for _, id := range r.order {
+		m := r.metas[id]
+		c := nodepool.Candidate{
+			ID: id, Pinned: m.pinned, Explicit: m.explicit, ProfileAllowed: true,
+			Protocols: append([]string(nil), m.protocols...), UDP: m.udp,
+			Engine: m.engine, PackageOK: m.packageOK, PackageExpiresAt: m.expires,
+		}
+		if tr != nil {
+			if agg, ok := aggregateMetrics(tr, r.keysForNodeLocked(tr, id), now); ok {
+				aggs[id] = agg
+				c.LastUsed = agg.observed
+				if agg.metrics.Goodput.Valid && agg.metrics.Goodput.Value > maxGP {
+					maxGP = agg.metrics.Goodput.Value
+				}
+			}
+		}
+		out = append(out, c)
+	}
+	if tr != nil && maxGP > 0 {
+		for i := range out {
+			agg, ok := aggs[out[i].ID]
+			if !ok {
+				continue
+			}
+			if sc, sok := quality.Score(agg.metrics, maxGP, true, quality.ClassGeneral); sok {
+				out[i].Score, out[i].HasScore = sc, true
+			}
+		}
+	}
+	return out
+}
+
+// engineReady — движок подтверждён (старт + проверка пути). Единственный
+// запускаемый кандидат проходит NextStart → MarkReady(gen, true) только для
+// реально работающего узла; прочие кандидаты, рассмотренные NextStart,
+// помечаются failed (не запускались) и после cooldown снова cold.
+func (r *nodeRouter) engineReady(a *AdaptiveSession) {
+	if a == nil || r == nil {
+		return
+	}
+	now := r.now()
+	if !r.confirmNode(a, r.engine, true, now) {
+		return
+	}
+	prev := ""
+	if r.owner != nil {
+		prev = r.owner.rememberActiveNode(r.engine)
+	}
+	if prev != r.engine {
+		r.publishNodeChanged(a, now, "node", prev, r.engine, "engine_ready")
+	}
+}
+
+// engineStartFailed — старт движка не подтверждён: узел не Ready.
+func (r *nodeRouter) engineStartFailed(a *AdaptiveSession) {
+	if a == nil || r == nil {
+		return
+	}
+	r.confirmNode(a, r.engine, false, r.now())
+}
+
+// confirmNode проводит кандидата через NextStart до node и подтверждает
+// готовность (transferConfirmed=true — реальный успешный старт/передача).
+func (r *nodeRouter) confirmNode(a *AdaptiveSession, node string, transferConfirmed bool, now time.Time) bool {
+	if a == nil {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed || r.pool == nil {
+		return false
+	}
+	if _, ok := r.metas[node]; !ok {
+		return false
+	}
+	p := r.pool
+	p.Offer(r.candidatesLocked(a.qualityTracker(), now))
+	for i := 0; i < len(r.order)+1; i++ {
+		id, gen, ok := p.NextStart()
+		if !ok {
+			return false
+		}
+		if id == node {
+			if !transferConfirmed {
+				_ = p.MarkDegraded(id, gen, "ready без подтверждения реальной передачи")
+				return false
+			}
+			if err := p.MarkReady(id, gen, true); err != nil {
+				return false
+			}
+			r.active = p.ActiveNode()
+			return true
+		}
+		// Движок один: прочие кандидаты NextStart не запускаются; короткий
+		// cooldown не даёт повторно выбирать их в этом же проходе.
+		_ = p.MarkFailed(id, gen, errNodeNotSelected)
+	}
+	return false
+}
+
+// pathCandidatesLocked — кандидаты качества для выхода direct/proxy.
+func (r *nodeRouter) pathCandidatesLocked(a *AdaptiveSession, tr *quality.Tracker, now time.Time) []quality.Candidate {
+	paths := []string{"direct", "proxy"}
+	if a != nil {
+		if !a.policy.DirectAllowed {
+			paths = []string{"proxy"}
+		}
+		if !a.policy.ProxyAllowed {
+			paths = []string{"direct"}
+		}
+	}
+	out := make([]quality.Candidate, 0, len(paths))
+	for _, p := range paths {
+		agg, ok := aggregateMetrics(tr, pathKeys(tr, p), now)
+		if !ok {
+			continue
+		}
+		out = append(out, quality.Candidate{
+			NodeID: quality.NodeID(p), Intent: intentPath, ProbeKind: "passive",
+			ObservedAt: agg.observed, Samples: agg.samples, Metrics: agg.metrics,
+			Class: quality.ClassGeneral, Direct: p == "direct",
+		})
+	}
+	return out
+}
+
+// pathDirectHealthy — прямой выход не деградировал по классификатору.
+func pathDirectHealthy(a *AdaptiveSession, now time.Time) bool {
+	if a == nil || a.tracker == nil || a.classifier == nil {
+		return true
+	}
+	tr := a.tracker
+	for _, k := range tr.Keys() {
+		if k.Path != "direct" {
+			continue
+		}
+		seen, ok := tr.LastSeen(k, now)
+		if !ok || now.Sub(seen) > qualityWindow {
+			continue
+		}
+		switch a.classifier.Snapshot(k, quality.DirDownload).State {
+		case quality.StateSuspect, quality.StateDegraded, quality.StateRecovering:
+			return false
+		}
+	}
+	return true
+}
+
+func candidateGoodput(cands []quality.Candidate, current string) (cur, bestOther float64) {
+	for _, c := range cands {
+		if !c.Metrics.Goodput.Valid {
+			continue
+		}
+		if string(c.NodeID) == current {
+			cur = c.Metrics.Goodput.Value
+		} else if c.Metrics.Goodput.Value > bestOther {
+			bestOther = c.Metrics.Goodput.Value
+		}
+	}
+	return cur, bestOther
+}
+
+// pathGateLocked — automation-выключатели для автопереключения пути нового
+// потока. Пустой результат — можно; иначе причина блокировки.
+func (r *nodeRouter) pathGateLocked(a *AdaptiveSession, current, winner string) string {
+	if !effectiveBool(a.effective, automation.SwitchSelectPath) {
+		return "select_path_off"
+	}
+	if !effectiveBool(a.effective, automation.SwitchSwitchNode) {
+		return "switch_node_off"
+	}
+	if effectiveBool(a.effective, automation.SwitchAskBeforeSwitch) {
+		return "ask_before_switch"
+	}
+	if !effectiveBool(a.effective, automation.SwitchSelectNode) {
+		return "select_node_off"
+	}
+	if current == "direct" && winner == "proxy" {
+		if !effectiveBool(a.effective, automation.SwitchFallback) {
+			return "fallback_off"
+		}
+		if !effectiveBool(a.effective, automation.SwitchMultiNode) {
+			return "multi_node_off"
+		}
+	}
+	return ""
+}
+
+// nodeGateLocked — automation-выключатели для автопереключения узла пула.
+func (r *nodeRouter) nodeGateLocked(a *AdaptiveSession) string {
+	if !effectiveBool(a.effective, automation.SwitchSelectPath) {
+		return "select_path_off"
+	}
+	if !effectiveBool(a.effective, automation.SwitchSelectNode) {
+		return "select_node_off"
+	}
+	if !effectiveBool(a.effective, automation.SwitchSwitchNode) {
+		return "switch_node_off"
+	}
+	if effectiveBool(a.effective, automation.SwitchAskBeforeSwitch) {
+		return "ask_before_switch"
+	}
+	if !effectiveBool(a.effective, automation.SwitchMultiNode) {
+		return "multi_node_off"
+	}
+	return ""
+}
+
+// rankPaths — решение quality.Rank для выхода НОВЫХ потоков. Возвращает
+// итоговый путь (direct/proxy), причину и признак смены. Метрики — из
+// реального Tracker (path-ключи direct/proxy); при неуверенности/равенстве
+// остаётся текущий путь. pin/explicit узел: автосмена пути не делается.
+func (r *nodeRouter) rankPaths(a *AdaptiveSession, now time.Time, base string) (string, string, bool) {
+	if a == nil || r == nil {
+		return base, "", false
+	}
+	if base != "direct" && base != "proxy" {
+		return base, "", false
+	}
+	tr := a.qualityTracker()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return base, "", false
+	}
+	if r.pinned != "" {
+		return base, "pinned", false
+	}
+	if !effectiveBool(a.effective, automation.SwitchPassive) {
+		// passive=false: пассивные наблюдения не меняют маршрут.
+		return base, "passive_off", false
+	}
+	if base == "proxy" && r.path == "" {
+		// Решение координатора/правила (proxy) без ранжирования не трогаем.
+		return base, "", false
+	}
+	current := r.path
+	if current == "" {
+		current = base
+	}
+	cands := r.pathCandidatesLocked(a, tr, now)
+	if len(cands) == 0 {
+		return current, "", false
+	}
+	curGP, altGP := candidateGoodput(cands, current)
+	cfg := quality.RankConfig{
+		Now:              now,
+		AllowSwitch:      true,
+		PreferDirect:     a.policy.PreferDirect && current == "direct",
+		DirectHealthy:    pathDirectHealthy(a, now),
+		SpeedCriteriaMet: !(altGP > curGP) || quality.AlternativeSufficient(curGP, altGP, quality.ClassGeneral),
+		State:            r.pathRank,
+	}
+	winner, changed, why := quality.Rank(quality.NodeID(current), cands, cfg)
+	w := string(winner)
+	if w != "direct" && w != "proxy" {
+		w = current
+	}
+	if !changed || w == current {
+		return current, why, false
+	}
+	if blocked := r.pathGateLocked(a, current, w); blocked != "" {
+		a.publishRankBlocked(now, blocked, "path", current, w, why)
+		return current, blocked, false
+	}
+	if r.switchBud != nil && !r.switchBud.AllowSwitch(now, false) {
+		a.publishRankBlocked(now, "switch_budget_exhausted", "path", current, w, why)
+		return current, "switch_budget_exhausted", false
+	}
+	r.path = w
+	if r.switchBud != nil {
+		r.switchBud.RecordSwitch(now)
+	}
+	r.publishNodeChanged(a, now, "path", current, w, "rank:"+why)
+	return w, why, true
+}
+
+// nodeCandidatesLocked — кандидаты ранжирования узлов пула: текущий узел и
+// готовые незакреплённые узлы с историей (NodeID-ключи трекера).
+func (r *nodeRouter) nodeCandidatesLocked(tr *quality.Tracker, snap nodepool.Snapshot, current string, now time.Time) []quality.Candidate {
+	out := make([]quality.Candidate, 0, len(snap.Nodes))
+	for _, n := range snap.Nodes {
+		m, known := r.metas[n.ID]
+		if !known {
+			continue
+		}
+		if n.ID != current && n.Status != nodepool.StatusReady {
+			continue
+		}
+		if n.ID != current && (m.pinned || m.explicit) {
+			continue // чужие закреплённые узлы не цель автоподмены
+		}
+		agg, ok := aggregateMetrics(tr, r.keysForNodeLocked(tr, n.ID), now)
+		if !ok {
+			continue
+		}
+		out = append(out, quality.Candidate{
+			NodeID: quality.NodeID(n.ID), Intent: intentNode, ProbeKind: "passive",
+			ObservedAt: agg.observed, Samples: agg.samples, Metrics: agg.metrics,
+			Class: quality.ClassGeneral,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].NodeID < out[j].NodeID })
+	return out
+}
+
+// activeDegradedLocked — подтверждённый движковый узел деградировал: статус
+// пула degraded/failed либо классификатор по его ключам в StateDegraded.
+func (r *nodeRouter) activeDegradedLocked(a *AdaptiveSession, snap nodepool.Snapshot) bool {
+	if r.active == "" {
+		return false
+	}
+	for _, n := range snap.Nodes {
+		if n.ID == r.active && (n.Status == nodepool.StatusDegraded || n.Status == nodepool.StatusFailed) {
+			return true
+		}
+	}
+	if a.classifier != nil && a.tracker != nil {
+		for _, k := range r.keysForNodeLocked(a.tracker, r.active) {
+			if a.classifier.Snapshot(k, quality.DirDownload).State == quality.StateDegraded {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// evaluateNodes — такт пула: обновить оценки/статусы, закрыть отстоявшиеся
+// draining-узлы, при необходимости переключить основной узел по quality.Rank
+// (с удержанием 120 с при деградации и бюджетом неаварийных переключений).
+func (r *nodeRouter) evaluateNodes(a *AdaptiveSession, now time.Time) {
+	if a == nil || r == nil {
+		return
+	}
+	tr := a.qualityTracker()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed || r.pool == nil {
+		return
+	}
+	p := r.pool
+	p.Offer(r.candidatesLocked(tr, now))
+	p.Tick()
+	if r.active == "" {
+		if cur := p.ActiveNode(); cur != "" {
+			r.active = cur
+		}
+	}
+	snap := p.Snapshot()
+	current := p.ActiveNode()
+	if current == "" {
+		current = r.active
+	}
+	if current != r.active {
+		r.active = current
+	}
+	cands := r.nodeCandidatesLocked(tr, snap, current, now)
+	if len(cands) < 2 {
+		r.degradeSince = time.Time{}
+		return
+	}
+	degraded := r.activeDegradedLocked(a, snap)
+	curGP, altGP := candidateGoodput(cands, current)
+	cfg := quality.RankConfig{
+		Now:              now,
+		AllowSwitch:      true,
+		PinnedNode:       quality.NodeID(r.pinned),
+		State:            r.nodeRank,
+		SpeedCriteriaMet: !(altGP > curGP) || quality.AlternativeSufficient(curGP, altGP, quality.ClassGeneral),
+	}
+	if degraded {
+		if r.degradeSince.IsZero() {
+			r.degradeSince = now
+		}
+		// Критерии quality/degrade: удержание 120 с и выигрыш ≥25% при
+		// достижении минимального уровня класса.
+		if now.Sub(r.degradeSince) < qualityDegradeHold {
+			return
+		}
+		cfg.SpeedCriteriaMet = quality.AlternativeSufficient(curGP, altGP, quality.ClassGeneral)
+		// Удержание 120 с — уже гистерезис деградации; отдельные три оценки
+		// нужны обычной оптимизации, а не аварийной замене деградировавшего узла.
+		cfg.NeededEvaluations = 1
+	} else {
+		r.degradeSince = time.Time{}
+	}
+	winner, changed, why := quality.Rank(quality.NodeID(current), cands, cfg)
+	w := string(winner)
+	if !changed || w == current {
+		return
+	}
+	if blocked := r.nodeGateLocked(a); blocked != "" {
+		a.publishRankBlocked(now, blocked, "node", current, w, why)
+		return
+	}
+	if r.switchBud != nil && !r.switchBud.AllowSwitch(now, false) {
+		a.publishRankBlocked(now, "switch_budget_exhausted", "node", current, w, why)
+		return
+	}
+	var gen uint64
+	found := false
+	for _, n := range snap.Nodes {
+		if n.ID == w {
+			gen, found = n.Generation, true
+			break
+		}
+	}
+	if !found {
+		return
+	}
+	if err := p.Switch(w, gen); err != nil {
+		return
+	}
+	r.active = w
+	r.degradeSince = time.Time{}
+	if r.switchBud != nil {
+		r.switchBud.RecordSwitch(now)
+	}
+	r.publishNodeChanged(a, now, "node", current, w, "rank:"+why)
+}
+
+// acquireFlow выдаёт lease потоку на узел: для пути proxy — подтверждённый
+// движковый узел (или закреплённый, если он же обслуживает движок). Ошибки
+// пула не ломают пересылку: поток продолжает идти прежним путём.
+func (r *nodeRouter) acquireFlow(a *AdaptiveSession, flowID uint64, now time.Time) error {
+	if r == nil || a == nil || flowID == 0 {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed || r.pool == nil {
+		return nil
+	}
+	if _, ok := r.flows[flowID]; ok {
+		return nil
+	}
+	p := r.pool
+	p.Offer(r.candidatesLocked(a.qualityTracker(), now))
+	req := nodepool.AcquireRequest{FlowID: flowLeaseFlowID(flowID), CurrentNode: r.active}
+	if r.pinned != "" && r.pinned == r.active {
+		req.PinnedNode = r.pinned
+	}
+	lease, err := p.Acquire(req)
+	if err != nil {
+		return err
+	}
+	r.flows[flowID] = lease.ID
+	r.flowNodes[flowID] = lease.NodeID
+	return nil
+}
+
+func flowLeaseFlowID(flowID uint64) string {
+	return "flow-" + strconv.FormatUint(flowID, 10)
+}
+
+// releaseFlow освобождает lease потока; повторный вызов безопасен.
+func (r *nodeRouter) releaseFlow(flowID uint64) {
+	if r == nil || flowID == 0 {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	lid, ok := r.flows[flowID]
+	if !ok {
+		return
+	}
+	if r.pool != nil {
+		_ = r.pool.Release(lid)
+	}
+	delete(r.flows, flowID)
+}
+
+// tick — продвинуть время пула (закрытие draining после 60 с покоя,
+// cooldown, тайм-аут starting). События пула пока не публикуются отдельно:
+// изменения активного узла идут через node.changed.
+func (r *nodeRouter) tick(now time.Time) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed || r.pool == nil {
+		return
+	}
+	r.pool.Tick()
+	_ = now
+}
+
+// close закрывает пул (lease освобождаются), идемпотентно.
+func (r *nodeRouter) close() {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	if r.closed {
+		r.mu.Unlock()
+		return
+	}
+	r.closed = true
+	p := r.pool
+	r.mu.Unlock()
+	if p != nil {
+		p.Close()
+	}
+}
+
+// publishNodeChanged публикует неблокирующее событие node.changed с
+// old/new/reason/generation/timestamp (формат как у quality.degraded).
+func (r *nodeRouter) publishNodeChanged(a *AdaptiveSession, now time.Time, scope, oldID, newID, reason string) {
+	if a == nil || a.owner == nil || a.owner.bus == nil || oldID == newID {
+		return
+	}
+	gen := a.Epoch()
+	if r != nil && r.pool != nil {
+		gen = r.pool.Snapshot().Generation
+	}
+	data := map[string]any{
+		"type":         "node.changed",
+		"scope":        scope,
+		"old":          oldID,
+		"new":          newID,
+		"reason":       reason,
+		"generation":   gen,
+		"epoch":        a.Epoch(),
+		"timestamp":    now.UTC().Format(time.RFC3339Nano),
+		"timestamp_ms": now.UnixMilli(),
+	}
+	a.owner.bus.Publish("node.changed", data)
+}
+
+// publishRankBlocked — предупреждение routing.action_required, когда
+// quality.Rank нашёл лучший узел/путь, но автоматическое переключение
+// запрещено выключателем automation или исчерпан бюджет (дедуп 30 с).
+func (a *AdaptiveSession) publishRankBlocked(now time.Time, blocked, scope, oldID, newID, why string) bool {
+	if a == nil || a.owner == nil || a.owner.bus == nil {
+		return false
+	}
+	data := map[string]any{
+		"type":            "routing.action_required",
+		"timestamp":       now.UTC().Format(time.RFC3339Nano),
+		"timestamp_ms":    now.UnixMilli(),
+		"reason":          reasonQualityRank,
+		"blocked_by":      blocked,
+		"scope":           "adaptive",
+		"rank_scope":      scope,
+		"old_decision":    oldID,
+		"new_decision":    newID,
+		"rank_reason":     why,
+		"correlation_id":  a.nextCorrelation(now),
+		"policy_revision": a.PolicyRevision(),
+		"generation":      a.Epoch(),
+		"allowed_actions": []string{actionChangeProfile, actionIgnore},
+		"ttl_ms":          qualityActionTTL.Milliseconds(),
+	}
+	return a.publishQuality("routing.action_required", reasonQualityRank+"|"+blocked+"|"+scope+"|"+oldID+"|"+newID, data)
+}
+
+// snapshot — состояние пула для reachability.status/routing.state.
+func (r *nodeRouter) snapshot() map[string]any {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := map[string]any{
+		"enabled": r.pool != nil, "active_node": "", "ready": 0, "draining": 0,
+		"starting": 0, "degraded": 0, "path": r.path, "pinned_node": r.pinned,
+		"closed": r.closed,
+	}
+	if r.pool == nil {
+		return out
+	}
+	snap := r.pool.Snapshot()
+	ready, draining, starting, degraded, failed, cold := 0, 0, 0, 0, 0, 0
+	nodes := make([]any, 0, len(snap.Nodes))
+	for _, n := range snap.Nodes {
+		switch n.Status {
+		case nodepool.StatusReady:
+			ready++
+		case nodepool.StatusDraining:
+			draining++
+		case nodepool.StatusStarting:
+			starting++
+		case nodepool.StatusDegraded:
+			degraded++
+		case nodepool.StatusFailed:
+			failed++
+		case nodepool.StatusCold:
+			cold++
+		}
+		nodes = append(nodes, map[string]any{
+			"id": n.ID, "status": string(n.Status), "generation": n.Generation,
+			"leases": n.Leases, "pinned": n.Pinned, "score": n.Score, "has_score": n.HasScore,
+		})
+	}
+	out["active_node"] = r.pool.ActiveNode()
+	out["ready"] = ready
+	out["draining"] = draining
+	out["starting"] = starting
+	out["degraded"] = degraded
+	out["failed"] = failed
+	out["cold"] = cold
+	out["max_ready"] = snap.MaxReady
+	out["generation"] = snap.Generation
+	out["closed"] = snap.Closed || r.closed
+	out["nodes"] = nodes
+	return out
+}
+
+func (a *AdaptiveSession) rankedPath(base string) string {
+	if a == nil || a.nr == nil {
+		return base
+	}
+	winner, _, _ := a.nr.rankPaths(a, a.now(), base)
+	if winner == "direct" || winner == "proxy" {
+		return winner
+	}
+	return base
+}
+
+func (a *AdaptiveSession) acquireProxyLease(flowID uint64) {
+	if a == nil || a.nr == nil || flowID == 0 {
+		return
+	}
+	_ = a.nr.acquireFlow(a, flowID, a.now())
+}
+
+// ReleaseFlow освобождает lease потока relay (вызывается при закрытии/
+// окончательном отказе потока flowproxy; не зависит от passive).
+func (a *AdaptiveSession) ReleaseFlow(flowID uint64) {
+	if a == nil || a.nr == nil || flowID == 0 {
+		return
+	}
+	a.nr.releaseFlow(flowID)
+}
+
+// engineStartFailed — старт движка не подтверждён: узел пула не Ready.
+func (a *AdaptiveSession) engineStartFailed() {
+	if a == nil || a.nr == nil {
+		return
+	}
+	a.nr.engineStartFailed(a)
+}
+
+func (a *AdaptiveSession) closeRouter() {
+	if a == nil || a.nr == nil {
+		return
+	}
+	a.nr.close()
+}
+
+func (a *AdaptiveSession) nodePoolSnapshot() map[string]any {
+	if a == nil || a.nr == nil {
+		return nil
+	}
+	return a.nr.snapshot()
+}
+
+// poolStateSnapshot — блок pool для reachability.status и routing.state.
+func (s *Server) poolStateSnapshot() map[string]any {
+	if a := s.liveReach.Load(); a != nil && a.nr != nil {
+		if sn := a.nr.snapshot(); sn != nil {
+			return sn
+		}
+	}
+	return map[string]any{"enabled": false, "active_node": "", "ready": 0, "draining": 0}
+}
+
+func (s *Server) rememberActiveNode(node string) string {
+	s.nodeMu.Lock()
+	defer s.nodeMu.Unlock()
+	prev := s.activeNodeSeen
+	s.activeNodeSeen = node
+	return prev
+}
+
+func (s *Server) closeLivePool() {
+	if a := s.liveReach.Load(); a != nil {
+		a.closeRouter()
+	}
+}

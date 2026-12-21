@@ -168,7 +168,13 @@ func (s *Server) plannerSettings(data map[string]any) routing.Settings {
 		return cfg
 	}
 	for _, r := range cfg.Selection.Rules {
-		if r.Service == "telegram" {
+		if r.Path == "tgws" {
+			return cfg
+		}
+		if r.Service == "" {
+			continue
+		}
+		if g, ok := cfg.ServiceCatalog.Group(r.Service); ok && g.UsesMechanism("tgws") {
 			return cfg
 		}
 	}

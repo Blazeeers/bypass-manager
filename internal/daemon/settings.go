@@ -2,8 +2,10 @@ package daemon
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 
+	"github.com/Blazeeers/bypass-manager/internal/domain/automation"
 	"github.com/Blazeeers/bypass-manager/internal/domain/routing"
 	"github.com/Blazeeers/bypass-manager/internal/kernel/operations"
 	"github.com/Blazeeers/bypass-manager/internal/observability"
@@ -22,7 +24,9 @@ func (s *Server) handleSettingsGet(params map[string]any) (map[string]any, *prot
 		return nil, protocol.InternalError("чтение настроек")
 	}
 	wanted := []string{}
+	keysGiven := false
 	if keys, ok := params["keys"].([]any); ok {
+		keysGiven = true
 		for _, k := range keys {
 			if name, ok := k.(string); ok {
 				wanted = append(wanted, name)
@@ -36,10 +40,32 @@ func (s *Server) handleSettingsGet(params map[string]any) (map[string]any, *prot
 		for _, ref := range secretRefs(st) {
 			wanted = append(wanted, ref)
 		}
+		// Автоматика: сохранённая или производная от legacy (без записи).
+		if _, ok := st.Data["automation"]; !ok && legacyAutomationFieldsPresent(st.Data) {
+			wanted = append(wanted, "automation")
+		}
 	}
+	storedAuto, hasStoredAuto := storedAutomation(st.Data)
 	out := map[string]any{}
 	for _, name := range wanted {
 		if !settingKey(name) {
+			continue
+		}
+		if name == "automation" {
+			switch {
+			case hasStoredAuto:
+				out[name] = storedAuto.ToMap()
+			case keysGiven || legacyAutomationFieldsPresent(st.Data):
+				out[name] = automation.FromLegacy(st.Data).ToMap()
+			}
+			continue
+		}
+		if name == "service_catalog" {
+			if _, ok := st.Data[name]; ok || keysGiven {
+				catMap := routing.SettingsFrom(st.Data).ServiceCatalog.ToMap()
+				applyCatalogMeta(catMap, st.Data)
+				out[name] = catMap
+			}
 			continue
 		}
 		if observability.MaskKey(name) {
@@ -57,7 +83,11 @@ func (s *Server) handleSettingsGet(params map[string]any) (map[string]any, *prot
 		}
 		out[name] = observability.MaskDTO(value)
 	}
-	return map[string]any{"settings": out, "config_rev": st.Revision}, nil
+	return map[string]any{
+		"settings":   out,
+		"config_rev": st.Revision,
+		"automation": automationGetResponse(st.Data),
+	}, nil
 }
 
 // handleSettingsPatch — точечное изменение настроек (Q4-G02):
@@ -69,8 +99,13 @@ func (s *Server) handleSettingsPatch(params map[string]any) (map[string]any, *pr
 	patch, _ := params["patch"].(map[string]any)
 	revNumber, _ := params["expected_config_rev"].(json.Number)
 	expected, convErr := revNumber.Int64()
-	if !validPatch(patch) {
+	if len(patch) == 0 {
 		return nil, protocol.InvalidParams("недопустимые поля или типы настроек")
+	}
+	for k, v := range patch {
+		if err := validatePatchField(k, v); err != nil {
+			return nil, protocol.InvalidParams(err.Error())
+		}
 	}
 	if id == "" || convErr != nil {
 		return nil, protocol.InvalidParams("нужны operation_id и expected_config_rev")
@@ -83,6 +118,16 @@ func (s *Server) handleSettingsPatch(params map[string]any) (map[string]any, *pr
 	} else if result != nil {
 		return result, nil
 	}
+	return s.applySettingsPatch(id, "settings.patch", digest, patch, expected, func(rev int) map[string]any {
+		return map[string]any{"operation_id": id, "config_rev": rev}
+	})
+}
+
+// applySettingsPatch — применение патча настроек под operationMu (общий
+// хелпер settings.patch и routing.respond change_profile): кандидат,
+// expected_config_rev, журнал operation_id, wakeRouting и аннулирование
+// pending-токенов. wrap собирает итог операции, в т.ч. для повтора из журнала.
+func (s *Server) applySettingsPatch(id, method, digest string, patch map[string]any, expected int64, wrap func(int) map[string]any) (map[string]any, *protocol.Error) {
 	st, err := s.store.Load()
 	if err != nil {
 		return nil, protocol.InternalError("чтение настроек")
@@ -94,17 +139,70 @@ func (s *Server) handleSettingsPatch(params map[string]any) (map[string]any, *pr
 		return nil, protocol.NewError(protocol.KindStaleRevision,
 			fmt.Sprintf("ревизия настроек: ожидается %d, фактическая %d", expected, st.Revision))
 	}
-	candidate := make(map[string]any, len(st.Data)+len(patch))
+	base := make(map[string]any, len(st.Data))
 	for k, v := range st.Data {
+		base[k] = v
+	}
+	candidate := make(map[string]any, len(st.Data)+len(patch))
+	for k, v := range base {
 		candidate[k] = v
 	}
 	for k, v := range patch {
 		candidate[k] = v
 	}
+	// Ручная правка каталога в обход пакета: метаданные пакета и снимок
+	// отката больше не соответствуют состоянию — сбрасываем, чтобы откат
+	// не затёр ручные изменения.
+	if _, ok := patch["service_catalog"]; ok {
+		delete(candidate, keyServiceCatalogMeta)
+		delete(candidate, keyServiceCatalogBack)
+	}
+	// Контракт automation: объект заменяет прежний, но поля патча
+	// применяются ApplyPatch к текущему Settings (сохранённому или
+	// производному от legacy) — отсутствующие поля сохраняют значения.
+	if rawAuto, ok := patch["automation"]; ok {
+		autoPatch, _ := rawAuto.(map[string]any)
+		patched, err := automation.FromLegacy(base).ApplyPatch(autoPatch)
+		if err != nil {
+			return nil, protocol.InvalidParams(err.Error())
+		}
+		candidate["automation"] = patched.ToMap()
+	}
+	if perr := checkAutomationCompatibility(candidate); perr != nil {
+		return nil, perr
+	}
+	// Миграция: первый settings.patch на legacy-состоянии без "automation"
+	// сохраняет мигрированный объект и резервную копию старых ключей тем
+	// же Save; повторный patch ключ уже видит и миграцию не повторяет.
+	if _, hasKey := st.Data["automation"]; !hasKey && legacyAutomationFieldsPresent(candidate) {
+		if _, hasAuto := candidate["automation"]; !hasAuto {
+			migrated, changed, err := automation.Migrate(candidate)
+			if err != nil {
+				return nil, protocol.InvalidParams(err.Error())
+			}
+			if changed {
+				candidate = migrated
+			}
+		}
+		if _, hasBackup := candidate["automation_backup"]; !hasBackup {
+			backup := map[string]any{}
+			for _, k := range []string{"reachability", "routing_profiles"} {
+				if v, ok := st.Data[k]; ok {
+					backup[k] = v
+				}
+			}
+			if len(backup) > 0 {
+				candidate["automation_backup"] = backup
+			}
+		}
+		if perr := checkAutomationCompatibility(candidate); perr != nil {
+			return nil, perr
+		}
+	}
 	if _, err := routing.ResolveProfiles(candidate); err != nil {
 		return nil, protocol.InvalidParams(err.Error())
 	}
-	entry := map[string]any{"operation_id": id, "method": "settings.patch", "digest": digest, "status": "pending"}
+	entry := map[string]any{"operation_id": id, "method": method, "digest": digest, "status": "pending"}
 	if err := s.journal.Append(entry); err != nil {
 		return nil, protocol.InternalError("фиксация намерения патча")
 	}
@@ -112,14 +210,15 @@ func (s *Server) handleSettingsPatch(params map[string]any) (map[string]any, *pr
 	// разрешается в момент использования); в состояние попадает только
 	// ссылка. Открытое поле старого формата не сохраняется.
 	secretPatch := map[string]string{}
-	data := make(map[string]any, len(st.Data)+len(patch))
-	for k, v := range st.Data {
-		data[k] = v
-	}
 	for k, v := range patch {
 		if isSecretKey(k) {
 			text, _ := v.(string)
 			secretPatch[k] = text
+		}
+	}
+	data := make(map[string]any, len(candidate))
+	for k, v := range candidate {
+		if _, ok := secretPatch[k]; ok {
 			continue
 		}
 		data[k] = v
@@ -171,6 +270,11 @@ func (s *Server) handleSettingsPatch(params map[string]any) (map[string]any, *pr
 			break
 		}
 	}
+	// Любая смена настроек/профиля аннулирует pending-токены подтверждения
+	// и одноразовые разрешения allow_once.
+	if a := s.liveReach.Load(); a != nil {
+		a.invalidateActions("policy_changed")
+	}
 	// persist=false: прежний кеш reachability удаляется после успешного
 	// применения настройки (план §6).
 	if _, ok := data["reachability"]; ok {
@@ -180,7 +284,7 @@ func (s *Server) handleSettingsPatch(params map[string]any) (map[string]any, *pr
 			_ = s.reachCache.Delete()
 		}
 	}
-	result := map[string]any{"operation_id": id, "config_rev": saved.Revision}
+	result := wrap(saved.Revision)
 	entry["status"] = "completed"
 	entry["result"] = result
 	if err := s.journal.Append(entry); err != nil {
@@ -191,7 +295,7 @@ func (s *Server) handleSettingsPatch(params map[string]any) (map[string]any, *pr
 
 func settingKey(k string) bool {
 	switch k {
-	case "mode", "api_key", "profiles", "catalog":
+	case "mode", "api_key", "profiles", "catalog", "automation", settingQualityTestTargets:
 		return true
 	}
 	// Ключи маршрутизации (P0.2.2): справочник — internal/domain/routing.
@@ -224,37 +328,81 @@ func validItems(raw any) bool {
 	return true
 }
 
+// validatePatchField — проверка типа и значения одного поля патча:
+// automation — строго через automation.Parse, ключи маршрутизации —
+// справочник routing, остальные — по формату поля.
+func validatePatchField(k string, v any) error {
+	switch k {
+	case "mode", "api_key":
+		if _, ok := v.(string); !ok {
+			return errors.New("недопустимые поля или типы настроек")
+		}
+	case "profiles":
+		if !validItems(v) {
+			return errors.New("недопустимые поля или типы настроек")
+		}
+	case "catalog":
+		obj, _ := v.(map[string]any)
+		rev, ok := intParam(obj, "rev")
+		if len(obj) != 2 || !ok || rev < 0 || rev > 1<<53-1 || !validItems(obj["nodes"]) {
+			return errors.New("недопустимые поля или типы настроек")
+		}
+	case "automation":
+		obj, ok := v.(map[string]any)
+		if !ok {
+			return errors.New("automation: требуется объект")
+		}
+		if _, err := automation.Parse(obj); err != nil {
+			return err
+		}
+	case settingQualityTestTargets:
+		if _, err := validateQualityTargetList(v, false); err != nil {
+			return err
+		}
+	default:
+		// Ключи маршрутизации: тип и значение — справочник routing
+		// (routing_mode/discord_via — строки, флаги — bool, порты —
+		// целое 1..65535, xray_routes — объект домен→direct|proxy).
+		if routing.IsSettingsKey(k) {
+			return routing.ValidateKey(k, v)
+		}
+		return errors.New("недопустимое поле настроек: " + k)
+	}
+	return nil
+}
+
 func validPatch(p map[string]any) bool {
+	if len(p) == 0 {
+		return false
+	}
 	for k, v := range p {
-		switch k {
-		case "mode", "api_key":
-			if _, ok := v.(string); !ok {
-				return false
-			}
-		case "profiles":
-			if !validItems(v) {
-				return false
-			}
-		case "catalog":
-			obj, _ := v.(map[string]any)
-			rev, ok := intParam(obj, "rev")
-			if len(obj) != 2 || !ok || rev < 0 || rev > 1<<53-1 || !validItems(obj["nodes"]) {
-				return false
-			}
-		default:
-			// Ключи маршрутизации: тип и значение — справочник routing
-			// (routing_mode/discord_via — строки, флаги — bool, порты —
-			// целое 1..65535, xray_routes — объект домен→direct|proxy).
-			if routing.IsSettingsKey(k) {
-				if routing.ValidateKey(k, v) != nil {
-					return false
-				}
-				continue
-			}
+		if validatePatchField(k, v) != nil {
 			return false
 		}
 	}
-	return len(p) > 0
+	return true
+}
+
+// checkAutomationCompatibility — automation кандидата не противоречит
+// legacy reachability.mode / xray_stream_fallback (automation.ResolveLegacy).
+func checkAutomationCompatibility(candidate map[string]any) *protocol.Error {
+	raw, ok := candidate["automation"]
+	if !ok {
+		return nil
+	}
+	obj, ok := raw.(map[string]any)
+	if !ok {
+		return protocol.InvalidParams("automation: требуется объект")
+	}
+	s, err := automation.Parse(obj)
+	if err != nil {
+		return protocol.InvalidParams(err.Error())
+	}
+	legacyMode := legacyReachabilityModeValue(candidate)
+	if _, err := automation.ResolveLegacy(s, legacyMode, legacyFallbackValue(candidate)); err != nil {
+		return protocol.InvalidParams(err.Error())
+	}
+	return nil
 }
 
 func publicSnapshot(data map[string]any) map[string]any {

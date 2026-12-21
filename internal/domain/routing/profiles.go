@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/Blazeeers/bypass-manager/internal/domain/config"
+	"github.com/Blazeeers/bypass-manager/internal/domain/servicecatalog"
 )
 
 type ProfileRule struct {
@@ -84,8 +85,12 @@ func ResolveProfiles(data map[string]any) (Selection, error) {
 	if len(profiles) > 64 || len(catalog) > 256 {
 		return empty, fmt.Errorf("routing limits exceeded")
 	}
+	effectiveCatalog, err := servicecatalog.Compile(data["service_catalog"])
+	if err != nil {
+		return empty, err
+	}
 	for id, domains := range catalog {
-		if len(ServiceDomains(id)) > 0 {
+		if len(ServiceDomains(id)) > 0 || effectiveCatalog.HasGroup(id) {
 			return empty, fmt.Errorf("reserved service %q", id)
 		}
 		if !validID(id) || len(domains) == 0 || len(domains) > 256 {
@@ -116,6 +121,9 @@ func ResolveProfiles(data map[string]any) (Selection, error) {
 				}
 				targets, ok := catalog[r.Service]
 				if !ok {
+					targets = effectiveCatalog.Targets(r.Service)
+				}
+				if len(targets) == 0 {
 					targets = ServiceDomains(r.Service)
 				}
 				if len(targets) == 0 {
@@ -151,8 +159,9 @@ func ResolveProfiles(data map[string]any) (Selection, error) {
 					return empty, fmt.Errorf("automatic path requires targets")
 				}
 			case "tgws":
-				if r.Service != "telegram" || r.Process != "" || r.GamePort != 0 || len(r.Domains) != len(ServiceDomains("telegram")) {
-					return empty, fmt.Errorf("TGWS requires Telegram MTProto")
+				g, ok := effectiveCatalog.Group(r.Service)
+				if !ok || !g.UsesMechanism("tgws") || r.Process != "" || r.GamePort != 0 || len(r.Domains) != len(effectiveCatalog.Targets(g.ID)) {
+					return empty, fmt.Errorf("TGWS requires a tgws group")
 				}
 			default:
 				return empty, fmt.Errorf("unknown route path")

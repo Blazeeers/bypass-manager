@@ -3,6 +3,7 @@ package routing
 import (
 	dpolicy "github.com/Blazeeers/bypass-manager/internal/domain/policy"
 	drouting "github.com/Blazeeers/bypass-manager/internal/domain/routing"
+	"github.com/Blazeeers/bypass-manager/internal/domain/servicecatalog"
 )
 
 // Эскалация (P1.3): VPN-путь bad (сессия не работает или VPN-проба bad)
@@ -15,6 +16,7 @@ func policyEscalation(in Input) []Action {
 	networkChanged := in.Budgets.PrevNetworkKey != "" && in.Budgets.NetworkKey != in.Budgets.PrevNetworkKey
 	if len(in.Overrides.Escalation) > 0 {
 		if networkChanged || escalatedRecovered(in) {
+
 			return []Action{
 				{Kind: ActRemoveOverrides, Source: string(drouting.SourceEscalation), Reason: "escalation_recover"},
 				{Kind: ActReconfigureXray, Target: "xray", Reason: "escalation_recover"},
@@ -47,7 +49,7 @@ func policyEscalation(in Input) []Action {
 // восстановлены (свежая ok-проба пункта). Упрощение: путь пробы не
 // учитывается — ok на любом пути означает, что сервис работает.
 func escalatedRecovered(in Input) bool {
-	services := escalatedServices(in.Overrides.Escalation)
+	services := escalatedServices(catalogOf(in), in.Overrides.Escalation)
 	if len(services) == 0 {
 		return false
 	}
@@ -59,14 +61,14 @@ func escalatedRecovered(in Input) bool {
 	return true
 }
 
-// escalatedServices — сервисы, чьи домены есть в слое эскалации.
-func escalatedServices(list []drouting.Override) []string {
+// escalatedServices — группы каталога, чьи домены есть в слое эскалации.
+func escalatedServices(cat servicecatalog.Catalog, list []drouting.Override) []string {
 	var services []string
-	for _, svc := range []string{"youtube", "discord", "telegram"} {
-		domains := drouting.ServiceDomains(svc)
+	for _, g := range cat.PlannedGroups() {
+		domains := cat.Domains(g.ID)
 		for _, o := range list {
 			if containsDomain(domains, o.Domain) {
-				services = append(services, svc)
+				services = append(services, g.ID)
 				break
 			}
 		}

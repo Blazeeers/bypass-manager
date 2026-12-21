@@ -145,7 +145,9 @@ func TestZapretSweepAllBad(t *testing.T) {
 	if _, e := s.dispatch("zapret.sweep", map[string]any{"operation_id": "op-sweep-2"}); e != nil {
 		t.Fatal(e)
 	}
-	waitFor(t, func() bool { return len(dpi.settled()) > 0 })
+	// Ждём и завершения задания: defer clearTrial() пишет в routing-хранилище,
+	// и без этого TempDir мог удаляться прямо во время записи.
+	waitFor(t, func() bool { return len(dpi.settled()) > 0 && !s.trialActive() })
 	if got := dpi.settled(); len(got) != 1 || got[0] != "old" {
 		t.Errorf("SetStrategy = %v, хотим восстановление [old]", got)
 	}

@@ -1,0 +1,273 @@
+//go:build lab
+
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+)
+
+func writeOutputs(rc runConfig, rep *BenchReport) error {
+	if dir := filepath.Dir(rc.Out); dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+	}
+	jb, err := json.MarshalIndent(rep, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(rc.Out, append(jb, '\n'), 0o644); err != nil {
+		return err
+	}
+	md := renderMarkdown(rep)
+	if dir := filepath.Dir(rc.MD); dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+	}
+	return os.WriteFile(rc.MD, []byte(md), 0o644)
+}
+
+func statRange(s Stat, prec int) string {
+	if s.N == 0 {
+		return "—"
+	}
+	return fmt.Sprintf("%.*f [%.*f..%.*f]", prec, s.Median, prec, s.Min, prec, s.Max)
+}
+
+func mb(b uint64) float64 { return float64(b) / 1048576 }
+
+func renderMarkdown(rep *BenchReport) string {
+	var b strings.Builder
+	w := func(format string, args ...any) { fmt.Fprintf(&b, format, args...) }
+
+	w("# Нагрузочный стенд автоматики — результаты\n\n")
+	w("Сгенерировано: %s · Go: `%s` · ОС: `%s` · логических ядер: %d\n\n", rep.GeneratedAt, rep.GoVersion, rep.OS, rep.NumCPU)
+	w("Команда запуска (файл перезаписывается каждым прогоном):\n\n```\n%s\n```\n\n", rep.Command)
+	w("**Тракты (один и тот же генератор и приёмник, отдельные процессы):**\n\n")
+	for _, v := range []string{"A", "B", "C"} {
+		w("- **%s** — %s\n", v, rep.Variants[v])
+	}
+	w("\n")
+
+	w("## Условия прогона\n\n| Параметр | Значение |\n|---|---|\n")
+	w("| seed | %d |\n| scale | %g |\n| повторов на сценарий | %d |\n| прогрев перед каждым замером | %d мс |\n| сценариев | %d |\n| long включён | %v |\n\n",
+		rep.Seed, rep.Scale, rep.Repeats, rep.WarmupMs, len(rep.Scenarios), rep.Long)
+
+	w("## Сценарии: план и фактические длительности\n\n")
+	w("| Сценарий | Нагрузка | План, с | Факт. длительность замера, с | Прогрев, с | Масштаб |\n|---|---|---:|---:|---:|---:|\n")
+	for _, sc := range rep.Scenarios {
+		w("| %s | %s | %.0f | %.2f | %.2f | %g |\n", sc, rep.Plan[sc], rep.PlannedSec[sc], rep.EffectiveSec[sc], float64(rep.WarmupMs)/1000, rep.Scale)
+	}
+	w("\n")
+
+	// --- агрегат по сценариям ---
+	w("## Сводка по сценариям (медиана [min..max] по повторам)\n\n")
+	for _, sa := range rep.Aggregate {
+		w("### %s\n\n", sa.Scenario)
+		w("| Путь | CPU, п.п. | RSS пик, МБ | Горутин пик | Байт/с | p50, мс | p95, мс | p99, мс | Ошибки |\n|---|---|---|---|---|---|---|---|---|\n")
+		for _, v := range []string{"A", "B", "C"} {
+			va, ok := sa.Variants[v]
+			if !ok {
+				continue
+			}
+			w("| %s | %s | %s | %s | %s | %s | %s | %s | %s |\n", v,
+				statRange(va.CPUPct, 3), statRange(va.RSSPeakMB, 2), statRange(va.GoroutinesPeak, 0),
+				statRange(va.BytesPerSec, 0), statRange(va.P50Ms, 3), statRange(va.P95Ms, 3), statRange(va.P99Ms, 3),
+				statRange(va.Errors, 0))
+		}
+		w("\n")
+	}
+
+	w("## Цена аналитики (C−B) и полная добавочная стоимость (C−A)\n\n")
+	w("| Сценарий | C−B CPU, п.п. | C−A CPU, п.п. | C−B p50, мс | C−B p95, мс | C−B p99, мс | C−B RSS пик, МБ |\n|---|---|---|---|---|---|---|\n")
+	for _, sa := range rep.Aggregate {
+		w("| %s | %s | %s | %s | %s | %s | %s |\n", sa.Scenario,
+			statRange(sa.DeltaCPU_CminusB, 4), statRange(sa.DeltaCPU_CminusA, 4),
+			statRange(sa.DeltaP50_CminusB, 3), statRange(sa.DeltaP95_CminusB, 3), statRange(sa.DeltaP99_CminusB, 3), statRange(sa.DeltaRSS_CminusB, 2))
+	}
+	w("\n")
+
+	// --- throttle phases ---
+	for _, sa := range rep.Aggregate {
+		if sa.Scenario != "throttle" {
+			continue
+		}
+		w("### throttle — фазы (медиана по повторам)\n\n")
+		w("Эхо-байты/с — сколько байт прошло через лимитер приёмника за фазу, делённое на длительность фазы (главный показатель темпа). recv Б/с — сколько байт генератор получил эхом обратно за фазу. goodput — оценка quality.Tracker.Goodput(окно 30 с) в C на конец измерения.\n\n")
+		w("| Путь | Фаза 1 длит., мс | Ф1 эхо Б/с | Ф1 recv Б/с | Ф1 p50/p95/p99, мс | Фаза 2 длит., мс | Ф2 эхо Б/с | Ф2 recv Б/с | Ф2 p50/p95/p99, мс |\n|---|---|---|---|---|---|---|---|---|\n")
+		for _, v := range []string{"A", "B", "C"} {
+			var e1, e2, r1, r2, p50a, p95a, p99a, p50b, p95b, p99b, d1, d2 []float64
+			for _, r := range rep.Results {
+				if r.Scenario != "throttle" || r.Variant != v || len(r.Phases) < 2 {
+					continue
+				}
+				e1 = append(e1, r.Phases[0].EchoRateBps)
+				e2 = append(e2, r.Phases[1].EchoRateBps)
+				r1 = append(r1, r.Phases[0].RecvRateBps)
+				r2 = append(r2, r.Phases[1].RecvRateBps)
+				p50a = append(p50a, r.Phases[0].Latency.P50Ms)
+				p95a = append(p95a, r.Phases[0].Latency.P95Ms)
+				p99a = append(p99a, r.Phases[0].Latency.P99Ms)
+				p50b = append(p50b, r.Phases[1].Latency.P50Ms)
+				p95b = append(p95b, r.Phases[1].Latency.P95Ms)
+				p99b = append(p99b, r.Phases[1].Latency.P99Ms)
+				d1 = append(d1, float64(r.Phases[0].DurationMs))
+				d2 = append(d2, float64(r.Phases[1].DurationMs))
+			}
+			if len(e1) == 0 {
+				continue
+			}
+			w("| %s | %.0f | %.0f | %.0f | %.2f / %.2f / %.2f | %.0f | %.0f | %.0f | %.2f / %.2f / %.2f |\n", v,
+				statOf(d1).Median, statOf(e1).Median, statOf(r1).Median, statOf(p50a).Median, statOf(p95a).Median, statOf(p99a).Median,
+				statOf(d2).Median, statOf(e2).Median, statOf(r2).Median, statOf(p50b).Median, statOf(p95b).Median, statOf(p99b).Median)
+		}
+		w("\n")
+	}
+
+	// --- сырые повторы ---
+	w("## Сырые повторы\n\n")
+	for _, sc := range rep.Scenarios {
+		w("### %s\n\n", sc)
+		w("| Повтор | Порядок | Путь | CPU, п.п. | RSS пик, МБ | RSS конец, МБ | Heap пик, МБ | Горутин пик/конец | GC | Байт/с | p50, мс | p95, мс | p99, мс | N | Ошибки | Отправлено / принято, байт |\n|---|---:|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n")
+		for _, r := range rep.Results {
+			if r.Scenario != sc {
+				continue
+			}
+			w("| %d | %d | %s | %.4f | %.2f | %.2f | %.2f | %d / %d | %d | %.0f | %.3f | %.3f | %.3f | %d | %d | %d / %d |\n",
+				r.Repeat, r.Order, r.Variant, r.CPUPct, mb(r.RSSPeakBytes), mb(r.RSSEndBytes), mb(r.HeapAllocPeakBytes),
+				r.GoroutinesPeak, r.GoroutinesEnd, r.GCCount, r.BytesPerSec, r.P50Ms, r.P95Ms, r.P99Ms, r.LatencyN, r.ConnErrors+r.VerifyErrors+r.PacketsLost,
+				r.BytesSent, r.BytesRecv)
+		}
+		w("\n")
+	}
+
+	// --- аналитика C ---
+	w("## Пассивная аналитика (вариант C)\n\n")
+	w("| Сценарий | Повтор | Тиков | Снимков Flows() | Событий классификатора | suspect | degraded | recovered | insufficient_data | Ключей | Overflow | probes | cacheWrites | OnDemand переключений | Uplink/Downlink байт | Состояния | Goodput (окно 30 с), Б/с |\n|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|---|\n")
+	anyAnalytics := false
+	for _, r := range rep.Results {
+		if r.Variant != "C" || r.Analytics == nil {
+			continue
+		}
+		anyAnalytics = true
+		a := r.Analytics
+		w("| %s | %d | %d | %d | %d | %d | %d | %d | %d | %d | %d | %d | %d | %d | %d / %d | %s | %s |\n",
+			r.Scenario, r.Repeat, a.Ticks, a.FlowSnapshots, a.ClassifierEvents,
+			a.Events["suspect"], a.Events["degraded"], a.Events["recovered"], a.Events["insufficient_data"],
+			a.Keys, a.TrackerOverflow, a.Probes, a.CacheWrites, a.OnDemandToggles, a.BytesUp, a.BytesDown,
+			mdMap(a.States, "%.0f"), mdMapFloat(a.GoodputBps))
+	}
+	if !anyAnalytics {
+		w("_Нет данных: вариант C не запускался._\n")
+	}
+	w("\n")
+
+	// события классификатора
+	var evRows []struct {
+		sc string
+		rp int
+		ev EventRec
+	}
+	for _, r := range rep.Results {
+		if r.Variant != "C" || r.Analytics == nil {
+			continue
+		}
+		for _, ev := range r.Analytics.EventList {
+			evRows = append(evRows, struct {
+				sc string
+				rp int
+				ev EventRec
+			}{r.Scenario, r.Repeat, ev})
+		}
+	}
+	if len(evRows) > 0 {
+		w("### Переходы классификатора (вариант C)\n\n")
+		w("| Сценарий | Повтор | at, мс | kind | reason | направление | состояние | windowGoodput, Б/с | baseline, Б/с | drop | slowWindows | ключ |\n|---|---:|---:|---|---|---|---|---:|---:|---:|---:|---|\n")
+		for _, row := range evRows {
+			ev := row.ev
+			w("| %s | %d | %d | %s | %s | %s | %s | %.0f | %.0f | %.2f | %d | %s |\n", row.sc, row.rp, ev.AtMs, ev.Kind, ev.Reason, ev.Direction, ev.State, ev.WindowGoodputBps, ev.BaselineBps, ev.Drop, ev.SlowWindows, ev.Key)
+		}
+		w("\n")
+	} else if anyAnalytics {
+		w("Переходов классификатора (suspect/degraded/recovered/insufficient_data) в этом прогоне не зафиксировано.\n\n")
+	}
+
+	// --- вердикты ---
+	w("## Проверка ориентиров (только по измеренному)\n\n")
+	w("| Сценарий | Проверка | Ориентир | Измерено | Итог |\n|---|---|---|---|---|\n")
+	for _, sa := range rep.Aggregate {
+		for _, v := range sa.Verdicts {
+			w("| %s | %s | %s | %s | %s |\n", sa.Scenario, v.Check, v.Target, v.Measured, v.Pass)
+		}
+	}
+	w("\n")
+
+	// --- long series ---
+	for _, r := range rep.Results {
+		if r.Scenario == "long" && len(r.RSSSeriesMB) > 0 {
+			w("### long — ряд RSS после Stop (МБ)\n\n")
+			w("- путь %s, повтор %d: %s\n", r.Variant, r.Repeat, joinFloats(r.RSSSeriesMB))
+		}
+	}
+
+	// --- ограничения ---
+	w("## Ограничения и примечания\n\n")
+	for _, n := range rep.Notes {
+		w("- %s\n", n)
+	}
+	w("- Генератор эха использует полезную нагрузку с номером порции/датаграммы в первых 8 байтах и сверяет номера при приёме; для game измеряется RTT по номеру датаграммы и потери = отправлено − получено после паузы %.0f мс.\n", float64(gameGrace/time.Millisecond))
+	w("- Сценарий throttle: лимитер стоит на приёмнике (эхо-процесс, глобальный token bucket: сначала 8 МиБ/с, затем 1024 байт/с). В стенде Decide фиксирован (один разрешённый выход), поэтому «B держит стабильный путь» как смена пути не моделируется: измеряется падение пропускной способности на всех трактах и фиксация degraded классификатором C (когда длительности хватает на 3 окна по 5 с после базы).\n")
+	w("- Сценарий video: порции по 8 с с темпом 512 КиБ/с и паузы 2,5 с без записи; пауза распознаётся пассивно (тишина потока > 0,75 с снимает OnDemand). Полноценная проверка «пауза не деградация» требует длительности ≥ 10,5 с; при меньшем масштабе она помечена «н/п», а семантика классификатора дополнительно покрыта тестом с fake clock (`go test -tags lab ./tools/lab/bench`).\n")
+	w("- Сценарий long включается флагом `-long` (по умолчанию выключен); при scale=1 это около 15 минут.\n")
+	w("- Внешние процессы (echo, upstream-заглушка, генератор) не входят в CPU/RSS измеряемого процесса; их собственные накладные расходы не измеряются.\n")
+	w("- CPU/RSS — показатели процесса стенда: на Windows CPU через GetProcessTimes, RSS через GetProcessMemoryInfo (psapi); на Linux — getrusage и /proc/self/statm; на прочих ОС CPU = 0 (заглушка), RSS = MemStats.Sys.\n")
+	w("- Публичные сервисы не используются: только loopback 127.0.0.1.\n")
+	return b.String()
+}
+
+func mdMap(m map[string]string, _ string) string {
+	if len(m) == 0 {
+		return "—"
+	}
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		parts = append(parts, k+"="+m[k])
+	}
+	return strings.Join(parts, "; ")
+}
+
+func mdMapFloat(m map[string]float64) string {
+	if len(m) == 0 {
+		return "—"
+	}
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		parts = append(parts, fmt.Sprintf("%s=%.0f", k, m[k]))
+	}
+	return strings.Join(parts, "; ")
+}
+
+func joinFloats(v []float64) string {
+	parts := make([]string, 0, len(v))
+	for _, x := range v {
+		parts = append(parts, fmt.Sprintf("%.2f", x))
+	}
+	return strings.Join(parts, ", ")
+}

@@ -578,6 +578,8 @@ func (s *Server) handlePanicDisableAll(params map[string]any) (map[string]any, *
 			completed = append(completed, "session_executor")
 		}
 	}
+	// Паника закрывает и пул узлов живой адаптивной сессии (lease освобождаются).
+	s.closeLivePool()
 	if s.releaseTUN != nil {
 		if err := s.releaseTUN(); err != nil {
 			uncertain = append(uncertain, "tun")

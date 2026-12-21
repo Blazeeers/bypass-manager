@@ -1,0 +1,166 @@
+//go:build lab
+
+package main
+
+import "time"
+
+// Внутренние реквизиты стенда (только loopback, не секреты).
+const (
+	socksUser = "lab"
+	socksPass = "lab-pass"
+	upUser    = "lab-up"
+	upPass    = "lab-up-pass"
+)
+
+// Параметры сценариев плана §11 (полные длительности при scale=1).
+const (
+	browserRate        = 20
+	browserSize        = 16 * 1024
+	browserMaxInFlight = 64
+
+	gameRate  = 120
+	gameSize  = 256
+	gameGrace = 500 * time.Millisecond
+
+	videoBurstMs = 8000
+	videoPauseMs = 2500
+	videoRateBps = 512 * 1024
+	videoChunk   = 16 * 1024
+	videoWindow  = 8
+
+	bulkBps    = 100_000_000 / 8 // 100 Мбит/с = 12.5e6 байт/с
+	bulkChunk  = 64 * 1024
+	bulkWindow = 32
+
+	massRate        = 200
+	massSize        = 64
+	massMaxInFlight = 128
+
+	throttlePhase1Ms = 40_000
+	throttlePhase2Ms = 60_000
+	throttleRate1    = 8 * 1024 * 1024 // 8 МиБ/с
+	throttleRate2    = 1024            // 1024 байт/с
+	throttleChunk    = 1024
+	throttleWindow   = 16
+
+	longActiveMs = 30_000
+	longPauseMs  = 2_000
+	longRate     = 5
+	longSize     = 16 * 1024
+)
+
+// scenarioSpec — описание сценария для плана и отчёта.
+type scenarioSpec struct {
+	Name     string
+	PlanSec  float64
+	Optional bool
+	Load     string
+}
+
+var scenarioSpecs = []scenarioSpec{
+	{Name: "idle", PlanSec: 120, Load: "120 с без трафика после прогрева"},
+	{Name: "browser", PlanSec: 60, Load: "20 TCP/с × 16 КиБ"},
+	{Name: "game", PlanSec: 60, Load: "120 UDP/с × 256 байт"},
+	{Name: "video", PlanSec: 60, Load: "порции 8 с / пауза 2.5 с, 512 КиБ/с"},
+	{Name: "bulk", PlanSec: 60, Load: "100 Мбит/с"},
+	{Name: "massConnect", PlanSec: 30, Load: "200 новых TCP-соединений/с"},
+	{Name: "throttle", PlanSec: 100, Load: "40 с × 8 МиБ/с, затем 60 с × 1024 байт/с (лимитер на приёмнике)"},
+	{Name: "long", PlanSec: 900, Optional: true, Load: "циклы Start/Stop: 30 с лёгкой нагрузки (5 TCP/с × 16 КиБ), Stop и очистка, 2 с паузы"},
+}
+
+func specByName(name string) (scenarioSpec, bool) {
+	for _, s := range scenarioSpecs {
+		if s.Name == name {
+			return s, true
+		}
+	}
+	return scenarioSpec{}, false
+}
+
+// scenarioDuration — длительность сценария при данном масштабе (не меньше 100 мс).
+func scenarioDuration(spec scenarioSpec, scale float64) time.Duration {
+	d := time.Duration(spec.PlanSec * scale * float64(time.Second))
+	if d < 100*time.Millisecond {
+		d = 100 * time.Millisecond
+	}
+	return d
+}
+
+// stateClass — класс трафика для классификатора качества (вариант C).
+func stateClass(scenario string) string {
+	switch scenario {
+	case "bulk", "throttle", "long":
+		return "bulk"
+	case "video":
+		return "video"
+	case "game":
+		return "realtime"
+	default:
+		return "general"
+	}
+}
+
+// --- конфигурации helper-процессов ---
+
+type echoConfig struct {
+	TCPListeners int     `json:"tcpListeners"`
+	Throttle     bool    `json:"throttle"`
+	Phase1Ms     int64   `json:"phase1Ms"`
+	Phase2Ms     int64   `json:"phase2Ms"`
+	Rate1Bps     float64 `json:"rate1Bps"`
+	Rate2Bps     float64 `json:"rate2Bps"`
+}
+
+type echoReady struct {
+	Ready bool     `json:"ready"`
+	TCP   []string `json:"tcp"`
+	UDP   string   `json:"udp"`
+	Error string   `json:"error,omitempty"`
+}
+
+type echoStats struct {
+	TotalBytes    int64    `json:"totalBytes"`
+	PhaseBytes    [2]int64 `json:"phaseBytes"`
+	ConnsAccepted int64    `json:"connsAccepted"`
+	UDPPackets    int64    `json:"udpPackets"`
+	Errors        int64    `json:"errors"`
+}
+
+type upstreamConfig struct {
+	User string `json:"user"`
+	Pass string `json:"pass"`
+}
+
+type upstreamReady struct {
+	Ready bool   `json:"ready"`
+	Addr  string `json:"addr"`
+	Error string `json:"error,omitempty"`
+}
+
+type genConfig struct {
+	Scenario   string   `json:"scenario"`
+	Variant    string   `json:"variant"`
+	DurationMs int64    `json:"durationMs"`
+	Seed       int64    `json:"seed"`
+	SocksAddr  string   `json:"socksAddr,omitempty"`
+	SocksUser  string   `json:"socksUser,omitempty"`
+	SocksPass  string   `json:"socksPass,omitempty"`
+	EchoTCP    []string `json:"echoTcp"`
+	EchoUDP    string   `json:"echoUdp"`
+
+	Rate        int   `json:"rate"`
+	Size        int   `json:"size"`
+	MaxInFlight int   `json:"maxInFlight"`
+	RateBps     int64 `json:"rateBps"`
+	ChunkSize   int   `json:"chunkSize"`
+	Window      int   `json:"window"`
+
+	BurstMs int64 `json:"burstMs"`
+	PauseMs int64 `json:"pauseMs"`
+
+	Phase1Ms int64 `json:"phase1Ms"`
+	Phase2Ms int64 `json:"phase2Ms"`
+
+	// MaxChunks — верхняя граница числа порций в потоковых сценариях.
+	MaxChunks int `json:"maxChunks"`
+}

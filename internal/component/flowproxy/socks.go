@@ -59,6 +59,9 @@ type Request struct {
 	Addr netip.AddrPort
 	// Domain — исходное доменное имя (при atypDomain), иначе пустое.
 	Domain string
+	// FlowID — идентификатор потока relay, назначенный сервером; Decide
+	// получает его для закрепления потокового lease (PlanFlow/ReleaseFlow).
+	FlowID uint64
 }
 
 // ReadGreeting читает приветствие и выбирает метод. Возвращает выбранный
