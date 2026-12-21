@@ -71,7 +71,7 @@ func addProfileRoutes(in Input, cfg map[string]any, targets proxyTargetsResult) 
 		ordered = append(ordered, rule)
 	}
 	start := 1
-	if in.TunEnabled {
+	if in.tunFull() {
 		start++
 	}
 	merged := append([]map[string]any{}, rules[:start]...)

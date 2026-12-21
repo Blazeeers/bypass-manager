@@ -126,7 +126,7 @@ func (s *Server) applySystemProxy(port SystemProxyPort, st *storage.State, setti
 			}
 			viaVPN = path == "vpn" || path == "proxy" || path == "xray"
 		}
-		if settings.Selection.ID != "" || viaVPN || settings.Mode == "all" || settings.TunEnabled {
+		if settings.Selection.ID != "" || viaVPN || settings.Mode == "all" || settings.TunFull() {
 			continue
 		}
 		for _, domain := range cat.Domains(g.ID) {

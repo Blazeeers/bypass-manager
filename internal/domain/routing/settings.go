@@ -54,6 +54,13 @@ const (
 // DefaultTunBypassSubnets — приватные диапазоны вне полного туннеля (P1.4).
 var DefaultTunBypassSubnets = []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"}
 
+// Режимы захвата (политика выхода отделена от способа захвата).
+const (
+	CaptureExistingProxy = "existing_proxy" // только SOCKS-вход, без TUN
+	CaptureTunSplit      = "tun_split"      // TUN + единый планировщик (direct/vpn по правилам)
+	CaptureTunFull       = "tun_full"       // строгий полный туннель, direct запрещён
+)
+
 // Settings — валидированные настройки маршрутизации из state.Data.
 type Settings struct {
 	Selection         Selection
@@ -71,7 +78,8 @@ type Settings struct {
 	TelegramMode      string            // telegram_mode: "xray"|"tgws" (self-heal P1.3; полный P1.5)
 	TgwsManualOff     bool              // tgws_manual_off: ручной выключ tg-ws-proxy (P1.3/P1.5)
 	TgwsPort          int               // tgws_port: MTProto-порт tg-ws-proxy (P1.5)
-	TunEnabled        bool              // tun_enabled: полный туннель (P1.4)
+	TunEnabled        bool              // фактический захват TUN (tun_split или tun_full)
+	CaptureMode       string            // capture_mode: existing_proxy|tun_split|tun_full
 	TunDNS            string            // tun_dns: DNS TUN-моста (P1.4; пока не потребляется)
 	TunBypassSubnets  []string          // tun_bypass_subnets: CIDR/IP вне туннеля (P1.4)
 	DRouteEnabled     bool              // droute_enabled: Droute-механизм (P1.5)
@@ -101,12 +109,13 @@ func SettingsFrom(data map[string]any) Settings {
 		HealthMinutes:     DefaultHealthMinutes,
 		RouteAuditMinutes: DefaultRouteAuditMinute,
 		TelegramMode:      "xray",
-		TgwsPort:          DefaultTgwsPort,
-		TunDNS:            DefaultTunDNS,
+		TgwsPort: DefaultTgwsPort,
+		TunDNS:   DefaultTunDNS,
 		TunBypassSubnets:  append([]string(nil), DefaultTunBypassSubnets...),
 		DRouteSocksPort:   DefaultDRouteSocksPort,
 	}
 	if data == nil {
+		s.CaptureMode = CaptureExistingProxy
 		return s
 	}
 	if v, ok := data["routing_mode"].(string); ok && (v == "blocked" || v == "all") {
@@ -153,6 +162,19 @@ func SettingsFrom(data map[string]any) Settings {
 	}
 	if v, ok := data["tun_enabled"].(bool); ok {
 		s.TunEnabled = v
+	}
+	if v, ok := data["capture_mode"].(string); ok && validCaptureMode(v) {
+		s.CaptureMode = v
+		// Явный режим захвата приоритетнее старого флага; all и
+		// tun_enabled не превращаются автоматически в split.
+		s.TunEnabled = v == CaptureTunSplit || v == CaptureTunFull
+	}
+	if s.CaptureMode == "" {
+		if s.TunEnabled {
+			s.CaptureMode = CaptureTunFull
+		} else {
+			s.CaptureMode = CaptureExistingProxy
+		}
 	}
 	if v, ok := data["tun_dns"].(string); ok && v != "" {
 		s.TunDNS = v
@@ -257,13 +279,25 @@ func normalisePrefix(raw string) (string, error) {
 	return netip.PrefixFrom(addr, bits).String(), nil
 }
 
+func validCaptureMode(s string) bool {
+	return s == CaptureExistingProxy || s == CaptureTunSplit || s == CaptureTunFull
+}
+
+// TunSplit — захват TUN с единым планировщиком (не полный туннель).
+func (s Settings) TunSplit() bool { return s.CaptureMode == CaptureTunSplit }
+
+// TunFull — строгий полный туннель (direct пользователя запрещён).
+func (s Settings) TunFull() bool {
+	return s.CaptureMode == CaptureTunFull || (s.CaptureMode == "" && s.TunEnabled)
+}
+
 // IsSettingsKey — ключ в справочнике маршрутизации (P0; P1.x расширит).
 func IsSettingsKey(key string) bool {
 	switch key {
 	case "routing_profiles", "routing_active", "routing_catalog", "routing_mode", "youtube_via_vpn", "discord_via", "xray_stream_fallback",
 		"xray_system_proxy", "zapret_user_off", "xray_port", "xray_stats_port", "xray_routes",
 		"health_minutes", "route_audit_minutes", "telegram_mode", "tgws_manual_off",
-		"tgws_port", "tun_enabled", "tun_dns", "tun_bypass_subnets",
+		"tgws_port", "tun_enabled", "capture_mode", "tun_dns", "tun_bypass_subnets",
 		"droute_enabled", "droute_socks_port", "droute_game_enabled",
 		"reachability", "service_catalog":
 		return true
@@ -294,6 +328,11 @@ func ValidateKey(key string, value any) error {
 	case "youtube_via_vpn", "xray_stream_fallback", "xray_system_proxy", "zapret_user_off", "tgws_manual_off", "tun_enabled", "droute_enabled", "droute_game_enabled":
 		if _, ok := value.(bool); !ok {
 			return fmt.Errorf("%s: требуется bool", key)
+		}
+	case "capture_mode":
+		s, ok := value.(string)
+		if !ok || !validCaptureMode(s) {
+			return errors.New("capture_mode: требуется existing_proxy, tun_split или tun_full")
 		}
 	case "tun_dns":
 		s, ok := value.(string)

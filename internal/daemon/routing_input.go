@@ -40,7 +40,7 @@ func (s *Server) effectiveRouting(st *storage.State) EffectiveRouting {
 
 func initialRouting(st *storage.State) EffectiveRouting {
 	settings := routing.SettingsFrom(st.Data)
-	if settings.Mode == "all" || settings.TunEnabled {
+	if settings.Mode == "all" || settings.TunFull() {
 		return EffectiveRouting{true, true}
 	}
 	return defaultEffective(st)
@@ -98,27 +98,28 @@ func (s *Server) buildRoutingInput(st *storage.State, eff EffectiveRouting) (*co
 	if len(selection.Rules) > 0 {
 		zapret = s.servicesForPlan().Zapret && !settings.ZapretUserOff
 	}
-	profile := selection.Compile(layers, zapret, settings.Mode == "all" || settings.TunEnabled, settings.Reachability.Mode != "off")
-	if settings.Reachability.Mode != "off" && !settings.TunEnabled && settings.Mode != "all" {
+	profile := selection.Compile(layers, zapret, settings.Mode == "all" || settings.TunFull(), settings.Reachability.Mode != "off")
+	if settings.Reachability.Mode != "off" && !settings.TunFull() && settings.Mode != "all" {
 		for _, r := range routes.NormaliseRoutes(userRoutes) {
 			profile = append(profile, config.ProfileRoute{Target: r.Domain, Path: r.Route, Server: r.Server})
 		}
 		config.OrderProfile(profile)
 	}
 	return &config.Input{
-		ProfileRoutes: profile, AdaptiveAll: settings.Reachability.Mode == "all_captured" && settings.Mode != "all" && !settings.TunEnabled,
+		ProfileRoutes: profile, AdaptiveAll: settings.Reachability.Mode == "all_captured" && settings.Mode != "all" && !settings.TunFull(),
 		RoutingMode:     settings.Mode,
 		StreamViaProxy:  eff.YouTubeViaVPN,
 		DiscordViaProxy: eff.DiscordViaVPN,
 		DiscordVia:      settings.DiscordVia,
-		CatalogStreams:  !settings.TunEnabled, ServiceRoutes: s.serviceRoutes(settings, eff),
+		CatalogStreams:  !settings.TunFull(), ServiceRoutes: s.serviceRoutes(settings, eff),
 		UserRoutes:           userRoutes,
 		DirectDomains:        direct,
 		PriorityProxyDomains: priority,
 		XrayStatsPort:        settings.XrayStatsPort,
 		DroutePort:           settings.DRouteSocksPort,
 		GameViaProxy:         settings.DRouteGameEnabled,
-		TunEnabled:           settings.TunEnabled,
+		TunEnabled:           settings.TunFull(),
+		TunSplit:             settings.TunSplit(),
 	}, nil
 }
 
@@ -127,7 +128,7 @@ func isVPNPath(path string) bool { return path == "proxy" || path == "vpn" || pa
 // serviceRoutes supplies both engines with the same effective stream groups.
 // Legacy settings only select a path. Matchers always come from the catalog.
 func (s *Server) serviceRoutes(settings routing.Settings, eff EffectiveRouting) []config.ServiceRoute {
-	if settings.TunEnabled {
+	if settings.TunFull() {
 		return nil // полный туннель: всё по умолчанию через proxy
 	}
 	cat := settings.ServiceCatalog
@@ -154,7 +155,7 @@ func (s *Server) serviceRoutes(settings routing.Settings, eff EffectiveRouting) 
 		case servicecatalog.LegacyStreamB:
 			viaProxy = eff.DiscordViaVPN || primaryVPN
 		}
-		if settings.Mode == "all" || settings.TunEnabled {
+		if settings.Mode == "all" || settings.TunFull() {
 			// An all-mode engine already defaults to proxy. Do not add a direct exception.
 			if g.Legacy != servicecatalog.LegacyNone && !viaProxy {
 				continue

@@ -100,7 +100,7 @@ func (s *Server) routingSettingsKey(st *storage.State) string {
 		keys[key] = st.Data[key]
 	}
 	if settings.Selection.ID != "" {
-		keys["resolved"] = settings.Selection.Compile(s.loadLayers(), s.servicesForPlan().Zapret && !settings.ZapretUserOff, settings.Mode == "all" || settings.TunEnabled, settings.Reachability.Mode != "off")
+		keys["resolved"] = settings.Selection.Compile(s.loadLayers(), s.servicesForPlan().Zapret && !settings.ZapretUserOff, settings.Mode == "all" || settings.TunFull(), settings.Reachability.Mode != "off")
 	}
 	return operations.Fingerprint(keys)
 }
@@ -155,13 +155,13 @@ func (s *Server) routingTickPlanner(st *storage.State) {
 	}
 	// Keep pending user intent actionable across restart cooldown and failure.
 	if b.LastYouTubeVPN == d.YouTubeViaVPN {
-		b.LastUserYouTube = settings.YouTubeViaVPN || settings.Mode == "all" || settings.TunEnabled
+		b.LastUserYouTube = settings.YouTubeViaVPN || settings.Mode == "all" || settings.TunFull()
 	}
 	if b.LastDiscordVPN == d.DiscordViaVPN {
-		b.LastUserDiscord = settings.DiscordVia == "vpn" || settings.Mode == "all" || settings.TunEnabled
+		b.LastUserDiscord = settings.DiscordVia == "vpn" || settings.Mode == "all" || settings.TunFull()
 	}
 	s.savePlanBudget(b)
-	if !in.Trial.Active && in.Services.VPN && !settings.TunEnabled && settings.Mode != "all" && normalizeSessionState(connStatus(st)) == SessionRunning && len(settings.Selection.AuditTargets(settings.Reachability.Mode != "off")) > 0 && b.AppliedSettings == wantedKey {
+	if !in.Trial.Active && in.Services.VPN && !settings.TunFull() && settings.Mode != "all" && normalizeSessionState(connStatus(st)) == SessionRunning && len(settings.Selection.AuditTargets(settings.Reachability.Mode != "off")) > 0 && b.AppliedSettings == wantedKey {
 		id := operations.Fingerprint(map[string]any{"profile": settings.Selection, "network": in.Budgets.NetworkKey})
 		saved, err := s.routingStore().Load()
 		if err == nil && saved.Data["profile_audit"] != id && !s.stopping() {
@@ -396,7 +396,7 @@ func (s *Server) applyRoutingDecision(st *storage.State, d krouting.Decision) {
 			}
 		case krouting.ActAuditRoutes:
 			settings := routing.SettingsFrom(st.Data)
-			if settings.TunEnabled || settings.Mode == "all" || normalizeSessionState(connStatus(st)) != SessionRunning ||
+			if settings.TunFull() || settings.Mode == "all" || normalizeSessionState(connStatus(st)) != SessionRunning ||
 				!s.servicesForPlan().VPN || !s.startScheduledAudit(now, "") {
 				continue // аудит уже запущен: событие не дублируем
 			}

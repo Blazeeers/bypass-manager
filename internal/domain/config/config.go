@@ -84,6 +84,7 @@ type Input struct {
 	DiscordVia           string
 	GameViaProxy         bool
 	TunEnabled           bool
+	TunSplit             bool // захват TUN без запрета direct (единый планировщик)
 	XrayStatsPort        int
 	// ServiceRoutes — домены групп сервисного каталога с выбранным
 	// путём ("proxy"|"direct"); при непустом списке заменяет старые
@@ -92,10 +93,27 @@ type Input struct {
 	ServiceRoutes  []ServiceRoute
 }
 
+// tunFull — строгий полный туннель: direct пользователя запрещён.
+// В tun_split захват идёт через TUN, но выходы выбирает политика.
+func (in Input) tunFull() bool { return in.TunEnabled && !in.TunSplit }
+
 // ServiceRoute — группа каталога сервисов и её путь.
 // Domains — legacy-список группы (компилируется как раньше: Xray
 // "domain:x", sing-box domain+domain_suffix ".<x>"); остальные поля —
 // matcher'ы не-legacy/пользовательских групп.
+// hasServiceRoute — есть ли решение каталога для группы (по ID или
+// DomainSource). Для неё старый запасной список с geosite не добавляется.
+func hasServiceRoute(in Input, ids ...string) bool {
+	for _, sr := range in.ServiceRoutes {
+		for _, id := range ids {
+			if sr.ID == id || sr.DomainSource == id {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (sr ServiceRoute) xrayDomains() []string {
 	if sr.DomainSource != "" && len(catalog[sr.DomainSource]) != 0 {
 		return catalog[sr.DomainSource]
@@ -508,7 +526,7 @@ func sortedExtraOutbounds(outbounds map[string]map[string]any) []map[string]any 
 func BuildConfig(in Input) (BuiltConfig, error) {
 	warnings := []string{}
 	mode := NormaliseRoutingMode(in.RoutingMode)
-	if in.TunEnabled {
+	if in.tunFull() {
 		// Полный туннель: маршрут по умолчанию обязан быть proxy — иначе
 		// direct-выход Xray снова попадает в перехват и зацикливается.
 		mode = "all"
@@ -523,7 +541,7 @@ func BuildConfig(in Input) (BuiltConfig, error) {
 			userProxy = append(userProxy, e.Domain)
 		}
 	}
-	if in.TunEnabled {
+	if in.tunFull() {
 		// Пользовательские direct-правила под TUN тоже зациклились бы.
 		userDirect = nil
 	}
@@ -541,7 +559,7 @@ func BuildConfig(in Input) (BuiltConfig, error) {
 	discordZapret := NormaliseDiscordVia(in.DiscordVia) == "zapret"
 	extraDomains := in.ExtraDomains
 	priorityProxyDomains := in.PriorityProxyDomains
-	if discordZapret && !in.CatalogStreams {
+	if discordZapret && !in.CatalogStreams && !hasServiceRoute(in, "discord") {
 		notDiscord := func(entry string) bool {
 			name := normaliseDomains([]string{entry})
 			return len(name) == 0 || !discordGroup[name[0]]
@@ -561,10 +579,10 @@ func BuildConfig(in Input) (BuiltConfig, error) {
 	}
 	youtubeProxied := in.StreamViaProxy
 	discordProxied := in.DiscordViaProxy || !discordZapret
-	if youtubeProxied && !in.CatalogStreams {
+	if youtubeProxied && !in.CatalogStreams && !hasServiceRoute(in, "youtube") {
 		proxyDomains = append(proxyDomains, YoutubeStreamDomains...)
 	}
-	if discordProxied && !in.CatalogStreams {
+	if discordProxied && !in.CatalogStreams && !hasServiceRoute(in, "discord") {
 		proxyDomains = append(proxyDomains, DiscordStreamDomains...)
 	}
 	// Доменные группы каталога (не-legacy: demo_media, пользовательские).
@@ -598,10 +616,10 @@ func BuildConfig(in Input) (BuiltConfig, error) {
 		// В режиме "all" потоковые группы не исключение: иначе «всё,
 		// кроме РФ» оставляло бы их на прямом канале мимо VPN.
 		var directStream []string
-		if !in.CatalogStreams && !youtubeProxied {
+		if !in.CatalogStreams && !youtubeProxied && !hasServiceRoute(in, "youtube") {
 			directStream = append(directStream, YoutubeStreamDomains...)
 		}
-		if !in.CatalogStreams && !discordProxied {
+		if !in.CatalogStreams && !discordProxied && !hasServiceRoute(in, "discord") {
 			directStream = append(directStream, DiscordStreamDomains...)
 		}
 		for _, sr := range in.ServiceRoutes {
@@ -652,7 +670,7 @@ func BuildConfig(in Input) (BuiltConfig, error) {
 			"domain": []string{domainRule(VerifyHost)},
 		},
 	}
-	if !in.TunEnabled {
+	if !in.tunFull() {
 		// Bot API Telegram не должен уходить напрямую даже если попал в
 		// direct-списки: health и бот получают TimeoutError.
 		rules = append(rules, map[string]any{
@@ -660,7 +678,7 @@ func BuildConfig(in Input) (BuiltConfig, error) {
 			"domain": []string{"domain:api.telegram.org"},
 		})
 	}
-	if in.TunEnabled {
+	if in.tunFull() {
 		// В TUN отвечаем на любые запросы :53 внутри Xray его DoH-апстримами.
 		rules = insertAt(rules, 0, map[string]any{
 			"type": "field", "port": "53", "outboundTag": "dns",
@@ -741,7 +759,7 @@ func BuildConfig(in Input) (BuiltConfig, error) {
 		"type": "field", "outboundTag": "proxy",
 		"ip": []string{"geoip:telegram"},
 	})
-	if in.TunEnabled {
+	if in.tunFull() {
 		// Полный туннель: напрямую только приватные адреса.
 		rules = append(rules,
 			map[string]any{"type": "field", "outboundTag": "direct",
@@ -849,14 +867,14 @@ func BuildConfig(in Input) (BuiltConfig, error) {
 	if err != nil {
 		return BuiltConfig{}, err
 	}
-	if in.TunEnabled {
+	if in.tunFull() {
 		outbounds = append(outbounds, map[string]any{
 			"tag": "dns", "protocol": "dns",
 			"settings": map[string]any{"nonIPQuery": "drop"},
 		})
 	}
 	domainStrategy := "IPIfNonMatch"
-	if in.TunEnabled {
+	if in.tunFull() {
 		domainStrategy = "AsIs"
 	}
 
