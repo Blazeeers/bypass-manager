@@ -19,6 +19,20 @@ const (
 	udpMaxDatagram     = 65535
 	defaultUDPIdleSec  = 120
 	udpEpochPollPeriod = 250 * time.Millisecond // проверка смены поколения при простое
+	udpSuspectWindows  = 3                      // пустых окон до suspect
+	udpMinWindow       = 2 * time.Second
+	udpMaxWindow       = 10 * time.Second
+	udpRetryCooldown   = time.Second
+	udpActionTTL       = 30 * time.Second
+)
+
+// Состояния привязки UDP-назначения.
+const (
+	udpUnknown int32 = iota
+	udpHealthy
+	udpSuspect
+	udpFailed
+	udpRecovering
 )
 
 // udpFragDropped — счётчик отброшенных фрагментированных датграмм (FRAG != 0).
@@ -107,6 +121,10 @@ func (s *Server) udpAssociateLoop(conn net.Conn, udpConn net.PacketConn, rec *fl
 
 	var client netip.AddrPort
 	links := map[Request]*udpLink{}
+	gens := map[Request]*atomic.Uint64{}
+	lastAttempt := map[Request]time.Time{}
+	actionSent := map[Request]time.Time{}
+	var linkGen uint64
 	var wg sync.WaitGroup
 	defer func() {
 		alive.Store(false)
@@ -138,9 +156,33 @@ func (s *Server) udpAssociateLoop(conn net.Conn, udpConn net.PacketConn, rec *fl
 				if ctrlClosed.Load() {
 					return "control_closed"
 				}
-				for _, link := range links {
+				for k, link := range links {
 					if until := time.Unix(0, link.last.Load()).Add(idle); until.After(deadline) {
 						deadline = until
+					}
+					// Одиночное молчание не считается отказом: после
+					// продолжающегося спроса (исходящие есть, ответов нет)
+					// три пустых окна max(2с, 4×RTT) → suspect, и только
+					// новая попытка приложения пробует альтернативу.
+					if link.state.Load() == udpHealthy && link.sent.Load() > link.replies.Load() {
+						lastIn := link.lastReply.Load()
+						if lastIn == 0 {
+							lastIn = link.lastOut.Load()
+						}
+						win := link.window
+						if win <= 0 {
+							win = udpMinWindow
+						}
+						if lastIn != 0 && now.Sub(time.Unix(0, lastIn)) >= win*time.Duration(link.emptyWindows.Load()+1) {
+							if link.emptyWindows.Add(1) >= udpSuspectWindows {
+								link.state.Store(udpSuspect)
+								link.close()
+								delete(links, k)
+								s.emit(Event{FlowID: rec.FlowID, Epoch: epoch, UDP: true, Type: EventConnectError, Target: reqAddr(k), Reason: "udp_suspect", DecisionReason: "udp_suspect", Err: "no replies after repeated demand"})
+								lastAttempt[k] = now
+								continue
+							}
+						}
 					}
 				}
 				if !now.Before(deadline) {
@@ -205,10 +247,26 @@ func (s *Server) udpAssociateLoop(conn net.Conn, udpConn net.PacketConn, rec *fl
 			if len(links) >= 128 {
 				continue
 			}
-			opened, tag := s.openUDPForRequest(req, rec, epoch)
+			// Ограничение частоты новых попыток на назначение: пакеты
+			// пользователя не повторяются и не дублируются по выходам.
+			if !lastAttempt[req].IsZero() && now.Sub(lastAttempt[req]) < udpRetryCooldown {
+				continue
+			}
+			lastAttempt[req] = now
+			linkGen++
+			opened, tag := s.openUDPForRequest(req, rec, epoch, actionSent, now)
 			if opened == nil {
 				continue
 			}
+			opened.gen = linkGen
+			opened.state.Store(udpRecovering)
+			opened.window = udpMinWindow
+			genPtr := gens[req]
+			if genPtr == nil {
+				genPtr = &atomic.Uint64{}
+				gens[req] = genPtr
+			}
+			genPtr.Store(linkGen)
 			l = opened
 			links[req] = l
 			rec.setUpstream(tag)
@@ -225,7 +283,7 @@ func (s *Server) udpAssociateLoop(conn net.Conn, udpConn net.PacketConn, rec *fl
 					if err != nil {
 						return
 					}
-					if !alive.Load() || l.closed.Load() {
+					if !alive.Load() || l.closed.Load() || genPtr.Load() != l.gen {
 						return
 					}
 					if count < 4 || b[0] != 0 || b[1] != 0 || b[2] != 0 {
@@ -237,8 +295,9 @@ func (s *Server) udpAssociateLoop(conn net.Conn, udpConn net.PacketConn, rec *fl
 						continue
 					}
 					// Без действующей ассоциации внешние датаграммы не
-					// пересылаются клиенту.
-					if !alive.Load() || l.closed.Load() {
+					// пересылаются клиенту. Поздний ответ старого выхода
+					// отсекается по поколению привязки.
+					if !alive.Load() || l.closed.Load() || genPtr.Load() != l.gen {
 						return
 					}
 					if _, err := udpConn.WriteTo(b[:count], src); err != nil {
@@ -250,6 +309,12 @@ func (s *Server) udpAssociateLoop(conn net.Conn, udpConn net.PacketConn, rec *fl
 					rec.udpTX.Add(1)
 					rec.firstReply.CompareAndSwap(0, nowNs)
 					l.last.Store(nowNs)
+					// Первый корректный ответ подтверждает двустороннюю
+					// связь; успешный WriteTo — только отправку.
+					l.replies.Add(1)
+					l.lastReply.Store(nowNs)
+					l.emptyWindows.Store(0)
+					l.state.Store(udpHealthy)
 					if first {
 						first = false
 						rec.txMu.Lock()
@@ -274,8 +339,13 @@ func (s *Server) udpAssociateLoop(conn net.Conn, udpConn net.PacketConn, rec *fl
 		rec.txMu.Lock()
 		if _, err = l.data.Write(packet); err != nil {
 			rec.txMu.Unlock()
+			// Транспортный отказ подтверждает недоступность выхода: пакет
+			// не переигрывается, следующая новая попытка приложения откроет
+			// привязку заново (и получит разрешённую цепочку заново).
+			l.state.Store(udpFailed)
 			l.close()
 			delete(links, req)
+			lastAttempt[req] = now
 			continue
 		}
 		nowNs := now.UnixNano()
@@ -283,6 +353,8 @@ func (s *Server) udpAssociateLoop(conn net.Conn, udpConn net.PacketConn, rec *fl
 		rec.stats.LastRX.Store(nowNs)
 		rec.udpRX.Add(1)
 		l.last.Store(nowNs)
+		l.sent.Add(1)
+		l.lastOut.Store(nowNs)
 		rec.txMu.Unlock()
 		deadline = now.Add(idle)
 	}
@@ -291,7 +363,7 @@ func (s *Server) udpAssociateLoop(conn net.Conn, udpConn net.PacketConn, rec *fl
 // openUDPForRequest выбирает вход для UDP-назначения: при Decide — только
 // разрешённые пути (Primary затем Allowed), без безусловного резерва; при
 // старом Route — один тег. Отказы Decide сопровождаются EventConnectError.
-func (s *Server) openUDPForRequest(req Request, rec *flowRecord, epoch uint64) (*udpLink, string) {
+func (s *Server) openUDPForRequest(req Request, rec *flowRecord, epoch uint64, actionSent map[Request]time.Time, now time.Time) (*udpLink, string) {
 	target := reqAddr(req)
 	if s.opts.Decide != nil {
 		req.FlowID = rec.FlowID
@@ -309,6 +381,18 @@ func (s *Server) openUDPForRequest(req Request, rec *flowRecord, epoch uint64) (
 				Allowed: allowed, Reason: reason, DecisionReason: decision.Reason,
 				Scope: decision.Scope, PolicyRevision: decision.PolicyRevision, Err: reason,
 			})
+			// Запрещённый переход: одно уведомление на назначение за TTL.
+			if prev, ok := actionSent[req]; !ok || now.Sub(prev) >= udpActionTTL {
+				if actionSent != nil {
+					actionSent[req] = now
+				}
+				s.emit(Event{
+					FlowID: rec.FlowID, Epoch: epoch, UDP: true, Type: EventActionRequired, Target: target,
+					Allowed: allowed, Reason: reason, DecisionReason: decision.Reason, RuleID: decision.Scope,
+					Actions: []string{"allow_once", "keep_blocked"}, TTLMS: udpActionTTL.Milliseconds(),
+					Scope: decision.Scope, PolicyRevision: decision.PolicyRevision, Err: reason,
+				})
+			}
 			return nil, ""
 		}
 		var lastErr error
@@ -357,6 +441,16 @@ type udpLink struct {
 	last    atomic.Int64
 	closed  atomic.Bool
 	owner   *Server
+	// Состояние достижимости назначения: unknown → healthy по первому
+	// корректному ответу; suspect/failed после подтверждённого отказа.
+	state        atomic.Int32
+	sent         atomic.Int64
+	replies      atomic.Int64
+	lastReply    atomic.Int64
+	lastOut      atomic.Int64
+	emptyWindows atomic.Int32
+	window       time.Duration
+	gen          uint64
 }
 
 func (l *udpLink) close() {

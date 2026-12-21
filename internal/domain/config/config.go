@@ -97,19 +97,10 @@ type Input struct {
 // "domain:x", sing-box domain+domain_suffix ".<x>"); остальные поля —
 // matcher'ы не-legacy/пользовательских групп.
 func (sr ServiceRoute) xrayDomains() []string {
-	// Единое решение по группе каталога: только нормализованные домены
-	// группы. Удалённый matcher не возвращается через legacy-список
-	// (geosite) источника.
-	if len(sr.Domains) != 0 {
-		return sr.Domains
+	if sr.DomainSource != "" && len(catalog[sr.DomainSource]) != 0 {
+		return catalog[sr.DomainSource]
 	}
-	return nil
-}
-
-// legacyStreamsAllowed — старые списки доменов (с geosite) применяются
-// только для профиля без решений каталога (совместимость).
-func legacyStreamsAllowed(in Input) bool {
-	return !in.CatalogStreams && len(in.ServiceRoutes) == 0
+	return sr.Domains
 }
 
 type ServiceRoute struct {
@@ -550,7 +541,7 @@ func BuildConfig(in Input) (BuiltConfig, error) {
 	discordZapret := NormaliseDiscordVia(in.DiscordVia) == "zapret"
 	extraDomains := in.ExtraDomains
 	priorityProxyDomains := in.PriorityProxyDomains
-	if discordZapret && legacyStreamsAllowed(in) {
+	if discordZapret && !in.CatalogStreams {
 		notDiscord := func(entry string) bool {
 			name := normaliseDomains([]string{entry})
 			return len(name) == 0 || !discordGroup[name[0]]
@@ -570,10 +561,10 @@ func BuildConfig(in Input) (BuiltConfig, error) {
 	}
 	youtubeProxied := in.StreamViaProxy
 	discordProxied := in.DiscordViaProxy || !discordZapret
-	if youtubeProxied && legacyStreamsAllowed(in) {
+	if youtubeProxied && !in.CatalogStreams {
 		proxyDomains = append(proxyDomains, YoutubeStreamDomains...)
 	}
-	if discordProxied && legacyStreamsAllowed(in) {
+	if discordProxied && !in.CatalogStreams {
 		proxyDomains = append(proxyDomains, DiscordStreamDomains...)
 	}
 	// Доменные группы каталога (не-legacy: demo_media, пользовательские).
@@ -607,10 +598,10 @@ func BuildConfig(in Input) (BuiltConfig, error) {
 		// В режиме "all" потоковые группы не исключение: иначе «всё,
 		// кроме РФ» оставляло бы их на прямом канале мимо VPN.
 		var directStream []string
-		if legacyStreamsAllowed(in) && !youtubeProxied {
+		if !in.CatalogStreams && !youtubeProxied {
 			directStream = append(directStream, YoutubeStreamDomains...)
 		}
-		if legacyStreamsAllowed(in) && !discordProxied {
+		if !in.CatalogStreams && !discordProxied {
 			directStream = append(directStream, DiscordStreamDomains...)
 		}
 		for _, sr := range in.ServiceRoutes {

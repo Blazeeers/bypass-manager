@@ -98,7 +98,7 @@ func (a *AdaptiveSession) stopComparison() {
 }
 func (a *AdaptiveSession) compareVPN(k quality.Key) {
 	b := &a.alt
-	if b.dial == nil || len(b.candidates) == 0 || k.Protocol != "tcp" || !a.mayCompare() || a.owner.liveReach.Load() != a {
+	if b.dial == nil || len(b.candidates) == 0 || (k.Protocol != "tcp" && k.Protocol != "udp") || !a.mayCompare() || a.owner.liveReach.Load() != a {
 		return
 	}
 	if match := a.match(k.Host, "", 0); match != "" && match != "adaptive" {
@@ -246,12 +246,14 @@ func (a *AdaptiveSession) compareExits(ctx context.Context, k quality.Key) {
 	s.bus.Publish("node.changed", map[string]any{"scope": "endpoint", "old": a.nr.engine, "new": winner.ID, "reason": "confirmed_goodput", "current_bps": base.bps, "alternative_bps": best.bps, "current_ttfb_ms": base.ttfbMS, "alternative_ttfb_ms": best.ttfbMS, "receiver_bytes": best.bytes})
 }
 
-// TCP only. The original proxy stays available as a fallback. Explicit routes bypass ranking.
+// Ключ выбора включает транспорт: подтверждение для TCP-назначения не
+// действует на UDP того же IP, и наоборот. Исходный proxy остаётся резервом;
+// явные маршруты обходят ранжирование.
 func (a *AdaptiveSession) selectedExit(target string, udp bool) string {
-	if udp || a.alt.dial == nil || !a.mayCompare() {
+	if a.alt.dial == nil || !a.mayCompare() {
 		return ""
 	}
-	k, ok := a.qualityKey(target, "proxy", false)
+	k, ok := a.qualityKey(target, "proxy", udp)
 	if !ok {
 		return ""
 	}

@@ -271,7 +271,13 @@ func (a *AdaptiveSession) Plan(target string, udp bool) (primary string, allowed
 func (a *AdaptiveSession) PlanFlow(flowID uint64, target string, udp bool) (primary string, allowed []string, reason string) {
 	primary, allowed, reason = a.planFlow(flowID, target, udp)
 	if a != nil && len(allowed) > 0 && allowed[len(allowed)-1] == "proxy" && reason != d.ReasonPolicyForced {
-		if tag := a.selectedExit(target, udp); tag != "" {
+		if tag := a.selectedExit(target, udp); tag == "" && udp && a.alt.dial != nil && len(a.alt.candidates) > 0 {
+			// Для UDP-назначения подтверждённый выбор запрашивается по его
+			// собственному ключу (транспорт udp), не по TCP-статистике.
+			if k, ok := a.qualityKey(target, "proxy", true); ok {
+				a.compareVPN(k)
+			}
+		} else if tag != "" {
 			if primary == "proxy" {
 				a.ReleaseFlow(flowID)
 				primary = tag
