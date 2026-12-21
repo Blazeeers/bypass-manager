@@ -76,6 +76,11 @@ type Settings struct {
 	DRouteEnabled     bool              // droute_enabled: Droute-механизм (P1.5)
 	DRouteSocksPort   int               // droute_socks_port: SOCKS-порт Droute (P1.5)
 	DRouteGameEnabled bool              // droute_game_enabled: игровые фильтры через Droute (P1.5)
+	// Reachability — адаптивная маршрутизация (ключ reachability). Отсутствующий
+	// объект на старой установке — режим off (ReachabilityOff).
+	Reachability Reachability
+	// RoutingActive — идентификатор активного профиля маршрутизации.
+	RoutingActive string
 }
 
 // SettingsFrom — настройки из state.Data; отсутствующие и некорректные
@@ -189,6 +194,19 @@ func SettingsFrom(data map[string]any) Settings {
 			}
 		}
 	}
+	// Reachability: отсутствующий или некорректный объект — прежний режим off.
+	if raw, ok := data["reachability"]; ok {
+		if rc, err := NormaliseReachability(raw); err == nil {
+			s.Reachability = rc
+		} else {
+			s.Reachability = ReachabilityOff()
+		}
+	} else {
+		s.Reachability = ReachabilityOff()
+	}
+	if v, ok := data["routing_active"].(string); ok {
+		s.RoutingActive = v
+	}
 	return s
 }
 
@@ -235,7 +253,8 @@ func IsSettingsKey(key string) bool {
 		"xray_system_proxy", "zapret_user_off", "xray_port", "xray_stats_port", "xray_routes",
 		"health_minutes", "route_audit_minutes", "telegram_mode", "tgws_manual_off",
 		"tgws_port", "tun_enabled", "tun_dns", "tun_bypass_subnets",
-		"droute_enabled", "droute_socks_port", "droute_game_enabled":
+		"droute_enabled", "droute_socks_port", "droute_game_enabled",
+		"reachability":
 		return true
 	}
 	return false
@@ -299,6 +318,9 @@ func ValidateKey(key string, value any) error {
 		}
 	case "xray_routes":
 		_, err := NormaliseUserRoutes(value)
+		return err
+	case "reachability":
+		_, err := NormaliseReachability(value)
 		return err
 	}
 	return nil

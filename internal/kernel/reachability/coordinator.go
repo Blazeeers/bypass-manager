@@ -1,0 +1,180 @@
+package reachability
+
+import (
+	"container/list"
+	"sync"
+	"time"
+
+	domain "github.com/Blazeeers/bypass-manager/internal/domain/reachability"
+)
+
+// CoordinatorOptions — параметры координатора.
+type CoordinatorOptions struct {
+	Clock           Clock
+	Probe           Probe
+	EventSink       EventSink
+	MaxEntries      int // лимит кеша (256..16384)
+	Workers         int
+	ProbesPerMinute int
+	// TTLDirect/TTLProxy — базовые TTL доказательств (план §5.3).
+	TTLDirect time.Duration
+	TTLProxy  time.Duration
+}
+
+// Coordinator — один координатор на сервер: память доказательств (Tracker +
+// LRU-кеш), планировщик, сводка. Decide чистый (домен); координатор хранит
+// состояние и связывает его с flowproxy через Route.
+type Coordinator struct {
+	clock      Clock
+	sink       EventSink
+	maxEntries int
+	ttlDirect  time.Duration
+	ttlProxy   time.Duration
+
+	mu      sync.Mutex
+	tracker *domain.Tracker
+	order   *list.List // LRU: front — недавно использованные
+	index   map[domain.EndpointKey]*list.Element
+	sched   *Scheduler
+
+	// счётчики сводки.
+	probesRun int64
+	dropped   int64
+	lastFlush time.Time
+
+	// персистентный кеш (порт SnapshotStore внедряется демоном).
+	store   SnapshotStore
+	persist bool
+	dirty   bool
+}
+
+// NewCoordinator создаёт координатор.
+func NewCoordinator(opts CoordinatorOptions) *Coordinator {
+	if opts.Clock == nil {
+		opts.Clock = realClock{}
+	}
+	if opts.MaxEntries <= 0 {
+		opts.MaxEntries = 8192
+	}
+	if opts.TTLDirect <= 0 {
+		opts.TTLDirect = 5 * time.Minute
+	}
+	if opts.TTLProxy <= 0 {
+		opts.TTLProxy = 2 * time.Minute
+	}
+	c := &Coordinator{
+		clock: opts.Clock, sink: opts.EventSink, maxEntries: opts.MaxEntries,
+		ttlDirect: opts.TTLDirect, ttlProxy: opts.TTLProxy,
+		tracker: domain.NewTracker(0), order: list.New(), index: map[domain.EndpointKey]*list.Element{},
+	}
+	c.sched = NewScheduler(SchedulerOptions{
+		Clock: opts.Clock, Probe: opts.Probe, Workers: opts.Workers,
+		ProbesPerMinute: opts.ProbesPerMinute,
+	})
+	return c
+}
+
+// Start запускает планировщик фоновых проверок.
+func (c *Coordinator) Start() { c.sched.Start() }
+
+// Stop останавливает планировщик; штатная остановка делает дополнительный
+// снимок кеша в бюджете 1 с (план §6).
+func (c *Coordinator) Stop() {
+	c.SaveOnStop()
+	c.sched.Stop()
+}
+
+// touch обновляет позицию ключа в LRU.
+func (c *Coordinator) touch(key domain.EndpointKey) {
+	if el, ok := c.index[key]; ok {
+		c.order.MoveToFront(el)
+		return
+	}
+	el := c.order.PushFront(key)
+	c.index[key] = el
+	// Вытеснение: только истёкшие записи, иначе самый старый (ленивое
+	// обновление при событиях, не при каждом пакете).
+	for c.order.Len() > c.maxEntries {
+		oldest := c.order.Back()
+		if oldest == nil {
+			break
+		}
+		k := oldest.Value.(domain.EndpointKey)
+		c.order.Remove(oldest)
+		delete(c.index, k)
+	}
+}
+
+// RecordEvent применяет событие назначения к состоянию.
+func (c *Coordinator) RecordEvent(key domain.EndpointKey, ev domain.Event) domain.State {
+	c.mu.Lock()
+	c.touch(key)
+	st := c.tracker.Apply(key, ev)
+	c.dirty = true
+	c.mu.Unlock()
+	c.persistIfDirty() // снимок не чаще раза в 60 с при изменениях
+	return st
+}
+
+// Decide чистый выбор пути для нового соединения (доменный Decide по
+// снимку состояния и доступности путей).
+func (c *Coordinator) Decide(key domain.EndpointKey, policy domain.Policy, avail domain.Availability) domain.Decision {
+	c.mu.Lock()
+	rec := c.tracker.Record(key)
+	snap := rec.Snapshot()
+	c.mu.Unlock()
+	return domain.Decide(c.clock.Now(), policy, snap, avail)
+}
+
+// Snapshot возвращает снимок состояния назначения (для RPC explain).
+func (c *Coordinator) Snapshot(key domain.EndpointKey) (domain.State, domain.Path, domain.Path) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	rec := c.tracker.Record(key)
+	return rec.State, rec.Preferred, rec.LastConfirmed
+}
+
+// Status — сводка для RPC reachability.status.
+type Status struct {
+	Mode       string
+	Generation int64
+	CacheSize  int
+	QueueDepth int
+	Dropped    int64
+	ProbesRun  int64
+	LastFlush  time.Time
+	ActiveTCP  int64
+	ActiveUDP  int64
+}
+
+// Status возвращает сводку координатора.
+func (c *Coordinator) Status(mode string, generation int64, activeTCP, activeUDP int64) Status {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return Status{
+		Mode: mode, Generation: generation, CacheSize: c.order.Len(),
+		QueueDepth: c.sched.Pending(), Dropped: c.dropped, ProbesRun: c.probesRun,
+		LastFlush: c.lastFlush, ActiveTCP: activeTCP, ActiveUDP: activeUDP,
+	}
+}
+
+// Reset очищает состояние назначения (текущей сети или всего кеша) без
+// разрыва закреплённых потоков; идемпотентен.
+func (c *Coordinator) Reset(all bool) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	removed := 0
+	if all {
+		removed = c.order.Len()
+		c.order.Init()
+		c.index = map[domain.EndpointKey]*list.Element{}
+		c.tracker = domain.NewTracker(0)
+		return removed
+	}
+	return removed
+}
+
+// ScheduleProbe откладывает фоновую проверку пути (через планировщик).
+func (c *Coordinator) ScheduleProbe(key domain.EndpointKey, path domain.Path, due time.Time) bool {
+	return c.sched.Schedule(key, path, due)
+}

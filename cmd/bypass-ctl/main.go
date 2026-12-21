@@ -47,6 +47,11 @@ const usageText = `bypass-ctl — клиент публичного API ядра
     -timeout <предел>              по умолчанию 5s
   state -data-dir <каталог>        состояние профиля: state.get
   routing -data-dir <каталог>      снимок маршрутизации: routing.state
+  reachability status -data-dir <каталог>   сводка адаптивной маршрутизации
+  reachability explain -data-dir <каталог>  объяснение решения для назначения
+    -host <хост> -port <n> -transport tcp|udp [-process <имя>] [-game-port <n>]
+  reachability reset -data-dir <каталог>    очистка кеша reachability
+    -operation-id <id> [-scope network|all]
   health -data-dir <каталог>       отчёт проб: health.get
     -items <k1,k2,...>             только перечисленные пункты
   health run -data-dir <каталог>   запуск цикла проб: health.run
@@ -272,6 +277,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runState(args[1:], stdout, stderr)
 	case "routing":
 		return runRouting(args[1:], stdout, stderr)
+	case "reachability":
+		return runReachability(args[1:], stdout, stderr)
 	case "health":
 		return runHealth(args[1:], stdout, stderr)
 	case "settings":
@@ -1083,6 +1090,63 @@ func runRouting(args []string, stdout, stderr io.Writer) int {
 		return exitArgs
 	}
 	return callMethod(*dataDir, *timeout, "routing.state", nil, stdout, stderr)
+}
+
+// runReachability — адаптивная маршрутизация: status | explain | reset.
+// Входные адреса в аудит открытым текстом не пишутся (план §7).
+func runReachability(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		fmt.Fprintln(stderr, "bypass-ctl reachability: укажите подкоманду status|explain|reset")
+		return exitArgs
+	}
+	switch args[0] {
+	case "status":
+		fs := flag.NewFlagSet("reachability status", flag.ContinueOnError)
+		fs.SetOutput(stderr)
+		dataDir := fs.String("data-dir", "", "каталог данных профиля (обязательно)")
+		timeout := fs.Duration("timeout", 5*time.Second, "предел на чтение/запись")
+		if err := fs.Parse(args[1:]); err != nil || *dataDir == "" {
+			return exitArgs
+		}
+		return callMethod(*dataDir, *timeout, "reachability.status", nil, stdout, stderr)
+	case "explain":
+		fs := flag.NewFlagSet("reachability explain", flag.ContinueOnError)
+		fs.SetOutput(stderr)
+		dataDir := fs.String("data-dir", "", "каталог данных профиля (обязательно)")
+		timeout := fs.Duration("timeout", 5*time.Second, "предел на чтение/запись")
+		host := fs.String("host", "", "хост назначения (обязательно)")
+		port := fs.Int("port", 0, "порт назначения (обязательно)")
+		transport := fs.String("transport", "tcp", "транспорт tcp|udp (обязательно)")
+		process := fs.String("process", "", "имя процесса (необязательно)")
+		gamePort := fs.Int("game-port", 0, "игровой порт (необязательно)")
+		if err := fs.Parse(args[1:]); err != nil || *dataDir == "" || *host == "" || *port == 0 {
+			fmt.Fprintln(stderr, "bypass-ctl reachability explain: укажите -data-dir, -host и -port")
+			return exitArgs
+		}
+		params := map[string]any{"host": *host, "port": *port, "transport": *transport}
+		if *process != "" {
+			params["process"] = *process
+		}
+		if *gamePort != 0 {
+			params["game_port"] = *gamePort
+		}
+		return callMethod(*dataDir, *timeout, "reachability.explain", params, stdout, stderr)
+	case "reset":
+		fs := flag.NewFlagSet("reachability reset", flag.ContinueOnError)
+		fs.SetOutput(stderr)
+		dataDir := fs.String("data-dir", "", "каталог данных профиля (обязательно)")
+		timeout := fs.Duration("timeout", 5*time.Second, "предел на чтение/запись")
+		opID := fs.String("operation-id", "", "ключ операции (обязательно)")
+		scope := fs.String("scope", "network", "очистка network|all")
+		if err := fs.Parse(args[1:]); err != nil || *dataDir == "" || *opID == "" {
+			fmt.Fprintln(stderr, "bypass-ctl reachability reset: укажите -data-dir и -operation-id")
+			return exitArgs
+		}
+		params := map[string]any{"operation_id": *opID, "scope": *scope}
+		return callMethod(*dataDir, *timeout, "reachability.reset", params, stdout, stderr)
+	}
+	fmt.Fprintf(stderr, "bypass-ctl reachability: неизвестная подкоманда %q\n", args[0])
+	return exitArgs
 }
 
 // runHealth — отчёт проб: health.get; `health run` — запуск цикла: health.run.

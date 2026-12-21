@@ -44,6 +44,17 @@ func TestExternalComponents(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// Geo-данные (geoip.dat/geosite.dat) нужны правилам geoip:/geosite:
+	// в рабочем каталоге движка. Копируются, если присутствуют в BM_COMPONENTS.
+	for _, geo := range []string{"geoip.dat", "geosite.dat"} {
+		data, err := os.ReadFile(filepath.Join(base, geo))
+		if err != nil {
+			continue // нет в комплекте — движок стартует без geo-правил
+		}
+		if err := os.WriteFile(filepath.Join(components, geo), data, 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for _, engine := range []string{"xray", "sing-box"} {
 		t.Run(engine, func(t *testing.T) { exerciseExternal(t, manager, ctl, components, engine, false, false) })
 		t.Run(engine+"-managed", func(t *testing.T) { exerciseExternal(t, manager, ctl, components, engine, false, true) })

@@ -79,6 +79,8 @@ JSON. Источник истины — [contracts/ipc/v1/](../contracts/ipc/v1/
 | operations | operations.get | результат операции по operation_id |
 | settings | settings.get, settings.patch | чтение/точечное изменение настроек |
 | profiles | profiles.list, profiles.apply | профили маршрутов/настроек |
+| routing | routing.state | снимок маршрутизации |
+| reachability | reachability.status, reachability.explain, reachability.reset | адаптивная маршрутизация по назначениям: сводка, объяснение решения (чистое чтение), очистка кеша |
 | connection | connection.nodes, connection.select, connection.start, connection.stop, connection.restart | управление соединением |
 | guard | guard.arm | Однократное включение защиты заранее выбранного адреса Linux через bypass-net |
 | checks | checks.run | проверки (долгая задача) |

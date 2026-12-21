@@ -19,6 +19,7 @@ import (
 	"github.com/Blazeeers/bypass-manager/internal/kernel"
 	"github.com/Blazeeers/bypass-manager/internal/kernel/failover"
 	"github.com/Blazeeers/bypass-manager/internal/kernel/jobs"
+	kreach "github.com/Blazeeers/bypass-manager/internal/kernel/reachability"
 	"github.com/Blazeeers/bypass-manager/internal/kernel/session"
 	"github.com/Blazeeers/bypass-manager/internal/kernel/stats"
 	"github.com/Blazeeers/bypass-manager/internal/modulestore"
@@ -74,6 +75,13 @@ type Server struct {
 	// routingAdv — последнее решение планировщика маршрутизации (P0.6);
 	// читается IPC-обработчиками (routing.state, health).
 	routingAdv routingAdvisorState
+	// reachCoord — координатор адаптивной маршрутизации (reachability);
+	// создаётся в NewServer, запускается в Start, останавливается в Stop.
+	// В режиме off планировщик простой.
+	reachCoord *kreach.Coordinator
+	// reachCache — персистентный кеш reachability.v1.json (HMAC ключей);
+	// nil если секрет недоступен (только RAM).
+	reachCache *storage.ReachabilityCache
 	// routingRestartFn — шов reconfigure планировщика (тесты); по умолчанию
 	// handleConnectionRestart.
 	routingRestartFn func(map[string]any) (map[string]any, *protocol.Error)
@@ -396,6 +404,11 @@ func NewServer(dataDir string) (*Server, error) {
 	srv.updateScheduler = policy.NewScheduler(policy.Policy{})
 	srv.nowFunc = time.Now
 	srv.panicTimeout = 8 * time.Second
+	// reachCoord — координатор адаптивной маршрутизации (создаётся всегда;
+	// в режиме off простой, планировщик не запускается до Start). Кеш в RAM;
+	// персистентный кеш — internal/storage/reachability_cache.go.
+	srv.reachCoord = kreach.NewCoordinator(kreach.CoordinatorOptions{MaxEntries: 8192})
+	srv.initReachabilityCache(dataDir)
 	return srv, nil
 }
 
@@ -492,6 +505,12 @@ func (s *Server) handlerFor(name string) func(params map[string]any) (map[string
 		return s.handleConnectionRestart
 	case "routing.state":
 		return s.handleRoutingState
+	case "reachability.status":
+		return s.handleReachabilityStatus
+	case "reachability.explain":
+		return s.handleReachabilityExplain
+	case "reachability.reset":
+		return s.handleReachabilityReset
 	case "routes.list":
 		return s.handleRoutesList
 	case "routes.audit":
@@ -748,6 +767,11 @@ func (s *Server) Start() error {
 	if !s.updaterOnly {
 		s.routingWG.Go(s.routingLoop)
 	}
+	// Координатор адаптивной маршрутизации: планировщик фоновых проб
+	// запускается вместе с сервером (в режиме off задач нет — простой).
+	if s.reachCoord != nil {
+		s.reachCoord.Start()
+	}
 	go s.acceptLoop(tr, lock)
 	return nil
 }
@@ -886,6 +910,10 @@ func (s *Server) Stop() {
 		_ = s.stopSessionExecutor()
 		if s.releaseTUN != nil {
 			_ = s.releaseTUN()
+		}
+		// Координатор адаптивной маршрутизации: остановка планировщика.
+		if s.reachCoord != nil {
+			s.reachCoord.Stop()
 		}
 	})
 }

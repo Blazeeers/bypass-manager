@@ -171,6 +171,13 @@ func (s *Server) handleSettingsPatch(params map[string]any) (map[string]any, *pr
 			break
 		}
 	}
+	// persist=false: прежний кеш reachability удаляется после успешного
+	// применения настройки (план §6).
+	if reachObj, ok := data["reachability"].(map[string]any); ok {
+		if persist, _ := reachObj["persist"].(bool); !persist && s.reachCache != nil {
+			_ = s.reachCache.Delete()
+		}
+	}
 	result := map[string]any{"operation_id": id, "config_rev": saved.Revision}
 	entry["status"] = "completed"
 	entry["result"] = result
