@@ -246,7 +246,7 @@ func TestAdaptivePrivateExits(t *testing.T) {
 				}
 				cfg := value.(map[string]any)
 				a := &daemon.AdaptiveSession{Mode: mode}
-				closeRelay, err := installAdaptive(cfg, engine, 10810, a)
+				closeRelay, err := installAdaptive(cfg, engine, 10810, a, "", "")
 				if err != nil {
 					t.Fatal(err)
 				}

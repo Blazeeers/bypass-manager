@@ -30,6 +30,7 @@ func (a *AdaptiveSession) switches() map[automation.Switch]automation.State {
 }
 
 type AdaptiveSession struct {
+	alt       alternateState
 	live      atomic.Pointer[liveAutomation]
 	owner     *Server
 	seed      map[string]storage.ReachabilityCacheEntry
@@ -112,6 +113,7 @@ func (s *Server) newAdaptive(st *storage.State, node string, in *config.Input) *
 	autoSettings, eff := adaptiveAutomation(st.Data, cfg)
 	a := &AdaptiveSession{owner: s, Mode: rc.Mode, Idle: rc.UDPIdleSeconds, policyID: s.routingSettingsKey(st) + ":" + node, policy: reachPolicyFromSettings(cfg), auto: autoSettings, effective: eff}
 	a.nr = newAdaptiveNodeRouter(a, st, in, node)
+	a.initAlternates(st)
 	a.rules = append([]config.ProfileRoute(nil), in.ProfileRoutes...)
 	a.network.Store(s.reachNetworkID())
 	if rc.Persist && s.reachCache != nil {
@@ -217,6 +219,7 @@ func (a *AdaptiveSession) Ready() {
 }
 func (a *AdaptiveSession) Retire() {
 	a.stopQualityLoop()
+	a.stopComparison()
 	a.armed.Store(false)
 	a.closeRouter()
 	if a.owner != nil {
@@ -266,7 +269,23 @@ func (a *AdaptiveSession) Plan(target string, udp bool) (primary string, allowed
 // освобождаемый при закрытии потока (ReleaseFlow). Plan — тот же выбор без
 // lease (диагностика/совместимость).
 func (a *AdaptiveSession) PlanFlow(flowID uint64, target string, udp bool) (primary string, allowed []string, reason string) {
-	return a.planFlow(flowID, target, udp)
+	primary, allowed, reason = a.planFlow(flowID, target, udp)
+	if a != nil && len(allowed) > 0 && allowed[len(allowed)-1] == "proxy" && reason != d.ReasonPolicyForced {
+		if tag := a.selectedExit(target, udp); tag != "" {
+			if primary == "proxy" {
+				a.ReleaseFlow(flowID)
+				primary = tag
+				allowed = []string{tag}
+				if effectiveBool(a.switches(), automation.SwitchFallback) {
+					allowed = append(allowed, "proxy")
+				}
+				reason = "confirmed_goodput"
+			} else {
+				allowed[len(allowed)-1] = tag
+			}
+		}
+	}
+	return
 }
 
 func (a *AdaptiveSession) planFlow(flowID uint64, target string, udp bool) (primary string, allowed []string, reason string) {
@@ -361,7 +380,7 @@ func (a *AdaptiveSession) route(target string, udp bool) (string, string, error)
 		}
 	}
 	a.mu.Unlock()
-	if a.sched != nil && !udp && key.Port == 443 && key.Family == d.FamilyName {
+	if a.sched != nil && effectiveString(a.switches(), automation.SwitchActiveChecks) == automation.ActiveChecksConfigured && !udp && key.Port == 443 && key.Family == d.FamilyName {
 		a.mu.Lock()
 		next, exists := a.targets[key.Host]
 		now := time.Now()
@@ -379,7 +398,7 @@ func (a *AdaptiveSession) route(target string, udp bool) (string, string, error)
 	if winner != "" && winner != "adaptive" {
 		return winner, d.ReasonPolicyForced, nil
 	}
-	if !effectiveBool(a.switches(), automation.SwitchPassive) {
+	if !effectiveBool(a.switches(), automation.SwitchPassive) || (a.nodeAutomation().Preset == automation.PresetAutomatic && !effectiveBool(a.switches(), automation.SwitchSelectPath)) {
 		if a.policy.Forced.Valid() {
 			return string(a.policy.Forced), d.ReasonPolicyForced, nil
 		}
@@ -415,7 +434,14 @@ func (a *AdaptiveSession) ObserveAt(epoch uint64, target, tag string, udp, ok bo
 	if err != nil {
 		return
 	}
-	a.record(key, tag, ok, -1)
+	reachTag := tag
+	for _, x := range a.alt.candidates {
+		if x.Tag != "" && x.Tag == tag {
+			reachTag = "proxy"
+			break
+		}
+	}
+	a.record(key, reachTag, ok, -1)
 	a.recordQuality(key, tag, ok, -1)
 }
 func (a *AdaptiveSession) record(key d.EndpointKey, tag string, ok bool, rtt float64) {
@@ -436,7 +462,7 @@ func (a *AdaptiveSession) Probe(ctx context.Context, key d.EndpointKey, path d.P
 	result := kr.ProbeResult{Key: key, Path: path}
 	epoch := a.epoch.Load()
 	current := func() bool {
-		return a.owner.liveReach.Load() == a && a.epoch.Load() == epoch && a.network.Load() == key.NetworkID
+		return effectiveString(a.switches(), automation.SwitchActiveChecks) == automation.ActiveChecksConfigured && a.owner.liveReach.Load() == a && a.epoch.Load() == epoch && a.network.Load() == key.NetworkID
 	}
 	if !current() || a.Check == nil {
 		return result

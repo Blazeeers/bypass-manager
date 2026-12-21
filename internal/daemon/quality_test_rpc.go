@@ -55,6 +55,7 @@ const (
 // httptest.NewTLSServer и доверяет её сертификату; в продакшне не ставится.
 // Тайм-ауты и часы — швы тестов (0 и nil — значения по умолчанию).
 type QualityTestAdapter struct {
+	dial            func(context.Context, string) (net.Conn, error)
 	AllowLoopback   bool
 	TLSConfig       *tls.Config
 	TimeoutSmall    time.Duration
@@ -140,6 +141,8 @@ type qualityTestTask struct {
 }
 
 type qualityTestManager struct {
+	comparing  bool
+	persistMu  sync.Mutex
 	srv        *Server
 	mu         sync.Mutex
 	budget     *quality.Budget
@@ -279,6 +282,8 @@ func (m *qualityTestManager) cancel(opID string) (map[string]any, *protocol.Erro
 // persistBudget сохраняет бюджет в каталог профиля (атомарно через
 // временный файл). Сбой записи не отменяет измерение: в RAM бюджет верен.
 func (m *qualityTestManager) persistBudget() {
+	m.persistMu.Lock()
+	defer m.persistMu.Unlock()
 	data, err := m.budget.Persist()
 	if err != nil {
 		return
@@ -455,6 +460,10 @@ func (s *Server) qualityTestStart(m *qualityTestManager, opID string, params map
 			Message: "уже выполняется диагностическая проверка (" + cur + "); дождитесь завершения или отмените её",
 			Data:    map[string]any{"operation_id": cur, "reason_code": "quality_test_running"},
 		}
+	}
+	if m.comparing {
+		m.mu.Unlock()
+		return nil, protocol.NewError(protocol.KindBusy, "VPN comparison running")
 	}
 	m.budget.SetLimit(budgetLimit)
 	if !m.budget.Reserve(limit * 2) {
@@ -892,7 +901,13 @@ func fetchQualityProbe(ctx context.Context, adapter QualityTestAdapter, u *url.U
 		DisableKeepAlives:  true,
 		DialTLSContext: func(dctx context.Context, network, _ string) (net.Conn, error) {
 			d := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: -1}
-			raw, derr := d.DialContext(dctx, network, dialAddr)
+			var raw net.Conn
+			var derr error
+			if adapter.dial != nil {
+				raw, derr = adapter.dial(dctx, dialAddr)
+			} else {
+				raw, derr = d.DialContext(dctx, network, dialAddr)
+			}
 			if derr != nil {
 				return nil, derr
 			}

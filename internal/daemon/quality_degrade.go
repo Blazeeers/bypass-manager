@@ -112,6 +112,9 @@ func (a *AdaptiveSession) evaluateQuality(now time.Time) {
 	a.sampleQualityFlows(now)
 	events := a.classifier.Evaluate(now)
 	for _, ev := range events {
+		if ev.Direction == quality.DirDownload && ev.Key.Path == "proxy" && ev.Kind == quality.KindDegraded {
+			a.compareVPN(ev.Key)
+		}
 		if ev.Direction != quality.DirDownload || ev.Key.Path != "direct" {
 			continue
 		}

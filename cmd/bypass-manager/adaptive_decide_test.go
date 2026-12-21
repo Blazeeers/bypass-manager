@@ -61,7 +61,7 @@ func TestAdaptiveDecideRejectsWithoutRoute(t *testing.T) {
 			}
 			cfg := value.(map[string]any)
 			a := &daemon.AdaptiveSession{Mode: "all_captured"}
-			closeRelay, err := installAdaptive(cfg, engine, 10810, a)
+			closeRelay, err := installAdaptive(cfg, engine, 10810, a, "", "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -126,7 +126,7 @@ func TestAdaptiveInstallWiresFlows(t *testing.T) {
 	}
 	cfg := value.(map[string]any)
 	a := &daemon.AdaptiveSession{Mode: "all_captured"}
-	closeRelay, err := installAdaptive(cfg, "xray", 10810, a)
+	closeRelay, err := installAdaptive(cfg, "xray", 10810, a, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}

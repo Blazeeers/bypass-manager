@@ -370,7 +370,10 @@ func TestCatalogImportNoEmbeddedSourceOrKeys(t *testing.T) {
 		"service_catalog_import.go",
 		filepath.Join("..", "..", "cmd", "bypass-ctl", "catalog_import.go"),
 	}
-	forbidden := []string{"http://", "https://", "ed25519.NewKeyFromSeed", "BEGIN PRIVATE KEY", "BEGIN PUBLIC KEY"}
+	forbidden := []string{"http://", "https://", "ed25519.NewKeyFromSeed"}
+	for _, kind := range []string{"PRIVATE", "PUBLIC", "RSA PRIVATE", "EC PRIVATE", "OPENSSH PRIVATE"} {
+		forbidden = append(forbidden, "BEGIN "+kind+" KEY")
+	}
 	for _, name := range files {
 		raw, err := os.ReadFile(name)
 		if err != nil {

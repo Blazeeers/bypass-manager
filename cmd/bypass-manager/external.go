@@ -105,7 +105,7 @@ func startExternal(ctx context.Context, dir, registry, alias string, gen int64, 
 		if fullTunnel || node.TUN {
 			return nil, errors.New("adaptive routing unavailable for TUN")
 		}
-		cleanup, err = installAdaptive(cfg.(map[string]any), node.Engine, port, adaptive[0])
+		cleanup, err = installAdaptive(cfg.(map[string]any), node.Engine, port, adaptive[0], dir, alias)
 		if err != nil {
 			return nil, err
 		}

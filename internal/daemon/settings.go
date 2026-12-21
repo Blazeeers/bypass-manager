@@ -162,7 +162,11 @@ func (s *Server) applySettingsPatch(id, method, digest string, patch map[string]
 	// производному от legacy) — отсутствующие поля сохраняют значения.
 	if rawAuto, ok := patch["automation"]; ok {
 		autoPatch, _ := rawAuto.(map[string]any)
-		patched, err := automation.FromLegacy(base).ApplyPatch(autoPatch)
+		initial := automation.FromLegacy(base)
+		if _, explicit := autoPatch["preset"]; explicit && base["automation"] == nil && !legacyAutomationFieldsPresent(base) {
+			initial = automation.Defaults()
+		}
+		patched, err := initial.ApplyPatch(autoPatch)
 		if err != nil {
 			return nil, protocol.InvalidParams(err.Error())
 		}
@@ -298,6 +302,9 @@ func (s *Server) applySettingsPatch(id, method, digest string, patch map[string]
 		if _, changed := patch["automation"]; changed {
 			cfg, eff := adaptiveAutomation(saved.Data, routing.SettingsFrom(saved.Data))
 			a.live.Store(&liveAutomation{settings: cfg, switches: eff})
+		}
+		if _, changed := patch["automation"]; changed || patch[settingQualityTestTargets] != nil {
+			a.stopComparison()
 		}
 		a.invalidateActions("policy_changed")
 	}

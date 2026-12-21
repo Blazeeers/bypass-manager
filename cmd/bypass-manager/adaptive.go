@@ -5,8 +5,10 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Blazeeers/bypass-manager/internal/component"
 	"github.com/Blazeeers/bypass-manager/internal/component/flowproxy"
 	"github.com/Blazeeers/bypass-manager/internal/daemon"
 	"net"
@@ -19,7 +21,7 @@ func relayPassword() string { var b [32]byte; rand.Read(b[:]); return hex.Encode
 
 // Both private inbounds terminate in native exits before any profile rule.
 // Their ports stay reserved until the config is complete.
-func installAdaptive(cfg map[string]any, engine string, mainPort int, a *daemon.AdaptiveSession) (func(), error) {
+func installAdaptive(cfg map[string]any, engine string, mainPort int, a *daemon.AdaptiveSession, dir, alias string) (func(), error) {
 	const host = "127.0.0.1"
 	sing := engine == "sing-box"
 	section := "routing"
@@ -30,7 +32,46 @@ func installAdaptive(cfg map[string]any, engine string, mainPort int, a *daemon.
 	rules, _ := routing["rules"].([]map[string]any)
 	upstreams := map[string]flowproxy.UpstreamConfig{}
 	reserved := map[int]bool{mainPort: true}
-	for _, tag := range []string{"direct", "proxy"} {
+	tags := []string{"direct", "proxy"}
+	exits, limit := a.AlternateExits()
+	var enabled []daemon.AlternateExit
+	seen := map[string]bool{alias: true}
+	for _, x := range exits {
+		if len(enabled) >= limit {
+			break
+		}
+		if seen[x.Alias] {
+			continue
+		}
+		other, err := component.Load(dir, x.Alias)
+		if err != nil || other.Engine != engine || other.TUN || other.Policy != nil {
+			continue
+		}
+		var out map[string]any
+		if json.Unmarshal(other.Outbound, &out) != nil || len(out) == 0 {
+			continue
+		}
+		kind := out["protocol"]
+		if sing {
+			kind = out["type"]
+		}
+		switch kind {
+		case "vless", "vmess", "shadowsocks", "trojan", "socks", "http", "hysteria2", "tuic":
+		default:
+			continue
+		}
+		x.Tag = "vpn-" + relayPassword()[:12]
+		out["tag"] = x.Tag
+		if sing {
+			cfg["outbounds"] = append(cfg["outbounds"].([]any), out)
+		} else {
+			cfg["outbounds"] = append(cfg["outbounds"].([]map[string]any), out)
+		}
+		tags = append(tags, x.Tag)
+		enabled = append(enabled, x)
+		seen[x.Alias] = true
+	}
+	for _, tag := range tags {
 		ln, err := net.Listen("tcp4", "127.0.0.1:0")
 		if err != nil {
 			return nil, err
@@ -90,6 +131,19 @@ func installAdaptive(cfg map[string]any, engine string, mainPort int, a *daemon.
 		return nil, fmt.Errorf("relay port conflict")
 	}
 	reserved[port] = true
+	if len(enabled) > 0 {
+		a.ConfigureExits(enabled, func(ctx context.Context, tag, addr string) (net.Conn, error) {
+			target, err := netip.ParseAddrPort(addr)
+			if err != nil {
+				return nil, err
+			}
+			up, ok := upstreams[tag]
+			if !ok {
+				return nil, errors.New("unknown upstream")
+			}
+			return flowproxy.DialUpstreamEstablished(ctx, nil, up, target, "")
+		})
+	}
 	a.Check = func(ctx context.Context, h, tag string) (bool, bool) { return checkAdaptive(ctx, h, upstreams[tag]) }
 	a.Counts = func() (int64, int64) { return srv.Active(), srv.ActiveUDP() }
 	a.Flows = func() []daemon.ConnectionInfo {
