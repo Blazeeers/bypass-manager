@@ -107,6 +107,9 @@ func (s *Server) handleSettingsPatch(params map[string]any) (map[string]any, *pr
 			return nil, protocol.InvalidParams(err.Error())
 		}
 	}
+	if err := routing.ValidateCapturePatch(patch); err != nil {
+		return nil, protocol.InvalidParams(err.Error())
+	}
 	if id == "" || convErr != nil {
 		return nil, protocol.InvalidParams("нужны operation_id и expected_config_rev")
 	}

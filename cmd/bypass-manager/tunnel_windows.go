@@ -34,6 +34,15 @@ func openTunnel(target string, port int, routes []string) (func() error, error) 
 	return owner.ReleaseAll, nil
 }
 
+// openSplitTunnel — захват с политикой (tun_split). Пока платформа не умеет
+// привязывать транспортные сокеты движка к физическому выходу (защита от
+// рекурсивного захвата direct-исходящих), адаптер отказывает до любых
+// изменений системы: capability_missing. Маршруты основной машины не
+// трогаются.
+func openSplitTunnel(port int, exclude []string) (func() error, error) {
+	return nil, &capabilityMissingError{Feature: "tun_split on windows: loop-free direct-exit binding is not implemented"}
+}
+
 // openFullTunnel — полный туннель (P1.4.2): TUN ловит весь трафик кроме
 // exclude; финальный outbound — локальный SOCKS-прокси на port.
 func openFullTunnel(port int, exclude []string) (func() error, error) {

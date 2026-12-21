@@ -74,8 +74,21 @@ func (e *processExecutor) Start(ctx context.Context, cand daemon.ExecutorCandida
 		return e.status, errors.New("исполнитель уже запущен")
 	}
 	sampleRef := daemon.ExecutorCandidate{NodeID: cand.NodeID, CatalogRevision: cand.CatalogRevision}
+	capture := cand.CaptureMode
+	if capture == "" {
+		capture = "existing_proxy"
+		if cand.FullTunnel {
+			capture = "tun_full"
+		}
+	}
+	if cand.FullTunnel && capture != "tun_full" || capture == "tun_full" && cand.Adaptive != nil {
+		return e.status, errors.New("capture mode conflict: strict full tunnel cannot carry adaptive split entry")
+	}
+	if capture == "tun_split" && cand.FullTunnel {
+		return e.status, errors.New("capture mode conflict: split requested as full tunnel")
+	}
 	if alias, ok := strings.CutPrefix(cand.UpstreamAddr, "external:"); ok {
-		ext, err := startExternal(ctx, e.components, e.registry, alias, cand.Generation, e.managed, e.noMonitor, cand.Routing, cand.FullTunnel, func(state string, cost time.Duration) { e.advisor.observe(sampleRef, state, cost, time.Now()) }, cand.Adaptive)
+		ext, err := startExternal(ctx, e.components, e.registry, alias, cand.Generation, e.managed, e.noMonitor, cand.Routing, capture, func(state string, cost time.Duration) { e.advisor.observe(sampleRef, state, cost, time.Now()) }, cand.Adaptive)
 		if err != nil {
 			return daemon.ExecutorStatus{}, err
 		}

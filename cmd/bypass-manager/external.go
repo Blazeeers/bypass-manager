@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"sync"
 	"time"
@@ -62,10 +63,26 @@ func (s *externalSession) health() daemon.ExecutorStatus {
 	return st
 }
 
-func startExternal(ctx context.Context, dir, registry, alias string, gen int64, managed, noMonitor bool, routing *config.Input, fullTunnel bool, observe func(string, time.Duration), adaptive ...*daemon.AdaptiveSession) (*externalSession, error) {
+func startExternal(ctx context.Context, dir, registry, alias string, gen int64, managed, noMonitor bool, routing *config.Input, capture string, observe func(string, time.Duration), adaptive ...*daemon.AdaptiveSession) (*externalSession, error) {
+	// Capture mode is explicit end to end: legacy empty means existing proxy
+	// entries; strict full tunnel is derived only from tun_full. A node that
+	// brings its own TUN is rejected before any system change in split mode.
+	switch capture {
+	case "", "existing_proxy", "tun_full", "tun_split":
+	default:
+		return nil, fmt.Errorf("unknown capture mode %q", capture)
+	}
+	if capture == "" {
+		capture = "existing_proxy"
+	}
+	fullTunnel := capture == "tun_full"
+	split := capture == "tun_split"
 	node, err := component.Load(dir, alias)
 	if err != nil {
 		return nil, err
+	}
+	if split && node.TUN {
+		return nil, errors.New("tun_split incompatible: node brings its own TUN")
 	}
 	var lease func()
 	if registry != "" {
@@ -105,6 +122,7 @@ func startExternal(ctx context.Context, dir, registry, alias string, gen int64, 
 		if fullTunnel || node.TUN {
 			return nil, errors.New("adaptive routing unavailable for TUN")
 		}
+		_ = split // split keeps its policy entry in the common engine config
 		cleanup, err = installAdaptive(cfg.(map[string]any), node.Engine, port, adaptive[0], dir, alias)
 		if err != nil {
 			return nil, err
@@ -129,6 +147,22 @@ func startExternal(ctx context.Context, dir, registry, alias string, gen int64, 
 		// Полный туннель (P1.4): TUN ловит весь трафик кроме exclude;
 		// финальный outbound — SOCKS на port.
 		s.release, err = openFullTunnel(port, tunExclude(node))
+		if err == nil {
+			err = s.waitPath(ctx, "")
+		}
+		if err != nil {
+			if s.release != nil {
+				err = errors.Join(err, s.release())
+			}
+			return nil, errors.Join(err, child.Stop())
+		}
+		s.state.TUN = true
+	} else if split {
+		// Split capture sends new TUN flows into the common policy entry and
+		// only allows exits permitted by the rule. Opening it is delegated to
+		// the platform adapter, which refuses with capability_missing when it
+		// cannot guarantee a loop-free direct exit.
+		s.release, err = openSplitTunnel(port, tunExclude(node))
 		if err == nil {
 			err = s.waitPath(ctx, "")
 		}

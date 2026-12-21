@@ -291,6 +291,33 @@ func (s Settings) TunFull() bool {
 	return s.CaptureMode == CaptureTunFull || (s.CaptureMode == "" && s.TunEnabled)
 }
 
+// Capture returns the normalised capture mode; explicit capture_mode wins
+// over the legacy tun_enabled flag.
+func (s Settings) Capture() string {
+	if s.TunSplit() {
+		return CaptureTunSplit
+	}
+	if s.TunFull() {
+		return CaptureTunFull
+	}
+	return CaptureExistingProxy
+}
+
+// ValidateCapturePatch rejects contradictory explicit capture settings in a
+// single patch. A lone legacy tun_enabled keeps its previous full-tunnel
+// meaning; conflicting pairs are an explicit error.
+func ValidateCapturePatch(patch map[string]any) error {
+	cm, hasCM := patch["capture_mode"].(string)
+	te, hasTE := patch["tun_enabled"].(bool)
+	if hasCM && hasTE {
+		want := cm == CaptureTunSplit || cm == CaptureTunFull
+		if te != want {
+			return errors.New("capture_mode conflicts with tun_enabled: choose one explicit mode")
+		}
+	}
+	return nil
+}
+
 // IsSettingsKey — ключ в справочнике маршрутизации (P0; P1.x расширит).
 func IsSettingsKey(key string) bool {
 	switch key {

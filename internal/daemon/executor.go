@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/Blazeeers/bypass-manager/internal/domain/config"
-	"github.com/Blazeeers/bypass-manager/internal/domain/routing"
 	"github.com/Blazeeers/bypass-manager/internal/guardipc"
 	"github.com/Blazeeers/bypass-manager/internal/protocol"
 )
@@ -38,8 +37,12 @@ type ExecutorCandidate struct {
 	Routing         *config.Input
 	Adaptive        *AdaptiveSession
 	// FullTunnel — полный туннель (P1.4):cmd поднимает openFullTunnel
-	// вместо openTunnel; ExecutorStatus.TUN=true.
+	// вместо openTunnel; ExecutorStatus.TUN=true. Выводится только из
+	// строгого режима (CaptureMode==tun_full), никогда из факта захвата.
 	FullTunnel bool
+	// CaptureMode — типизированный режим захвата: existing_proxy, tun_split
+	// или tun_full. Передаётся платформенному адаптеру без догадок по флагам.
+	CaptureMode string
 }
 
 // ExecutorStatus — наблюдаемый статус исполнителя: запуск, поколение,
@@ -220,11 +223,15 @@ func (s *Server) confirmSessionExecutor(ctx context.Context) *protocol.Error {
 	if rerr != nil {
 		return protocol.InternalError("сборка конфигурации маршрутизации")
 	}
-	tunEnabled := routing.SettingsFrom(st.Data).TunEnabled
+	// FullTunnel derives only from the strict mode; split capture still keeps
+	// a policy entry and must never be passed to the executor as full tunnel.
+	fullTunnel := routingInput.FullTunnel()
+	captureMode := routingInput.CaptureMode()
 	adaptive := s.newAdaptive(st, applied, routingInput)
 	est, serr := ex.Start(runCtx, ExecutorCandidate{NodeID: applied, CatalogRevision: intFromValue(catalog["rev"]),
 		Generation: int64(gen), ListenAddr: "127.0.0.1:0", UpstreamAddr: upstream, Token: token,
-		OwnedFile: s.ownedMarkerFile(), Routing: routingInput, Adaptive: adaptive, FullTunnel: tunEnabled,
+		OwnedFile: s.ownedMarkerFile(), Routing: routingInput, Adaptive: adaptive, FullTunnel: fullTunnel,
+		CaptureMode: captureMode,
 	})
 	if mustGuard && !s.sameGuard(proof) {
 		_ = s.stopSessionExecutor()
@@ -239,6 +246,16 @@ func (s *Server) confirmSessionExecutor(ctx context.Context) *protocol.Error {
 	if serr != nil {
 		if adaptive != nil {
 			adaptive.engineStartFailed()
+		}
+		// A platform that cannot guarantee safe capture refuses before any
+		// system change; surface that as capability_missing, not a generic
+		// start failure.
+		if strings.Contains(serr.Error(), "capability_missing") {
+			return &protocol.Error{
+				Kind:    protocol.KindBusy,
+				Message: "сеанс не подтверждён: " + serr.Error(),
+				Data:    map[string]any{"reason_code": "capability_missing"},
+			}
 		}
 		return &protocol.Error{
 			Kind:    protocol.KindBusy,

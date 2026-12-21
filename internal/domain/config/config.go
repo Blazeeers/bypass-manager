@@ -97,6 +97,22 @@ type Input struct {
 // В tun_split захват идёт через TUN, но выходы выбирает политика.
 func (in Input) tunFull() bool { return in.TunEnabled && !in.TunSplit }
 
+// CaptureMode is the single authoritative capture description derived from
+// the split fields: legacy TunEnabled alone means strict full tunnel.
+func (in Input) CaptureMode() string {
+	if in.TunSplit {
+		return "tun_split"
+	}
+	if in.TunEnabled {
+		return "tun_full"
+	}
+	return "existing_proxy"
+}
+
+// FullTunnel is true only for the strict full tunnel. Split capture keeps
+// per-rule direct exits and therefore must never be reported as strict.
+func (in Input) FullTunnel() bool { return in.tunFull() }
+
 // ServiceRoute — группа каталога сервисов и её путь.
 // Domains — legacy-список группы (компилируется как раньше: Xray
 // "domain:x", sing-box domain+domain_suffix ".<x>"); остальные поля —

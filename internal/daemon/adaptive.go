@@ -97,10 +97,18 @@ type AdaptiveSession struct {
 func (s *Server) newAdaptive(st *storage.State, node string, in *config.Input) *AdaptiveSession {
 	cfg := routing.SettingsFrom(st.Data)
 	rc := cfg.Reachability
-	if rc.Mode == "off" || rc.Mode == "" || cfg.TunEnabled || cfg.Mode == "all" {
+	// Full tunnel stays strict (no adaptive session, everything via proxy).
+	// Split capture routes new TUN flows through the policy entry, so it needs
+	// a session even when reachability automation is off: manual policy keeps
+	// its own switches and is never promoted to automatic here.
+	if cfg.Mode == "all" || cfg.TunFull() {
 		return nil
 	}
-	needed := rc.Mode == "all_captured"
+	split := cfg.TunSplit() || in.CaptureMode() == "tun_split"
+	if !split && (rc.Mode == "off" || rc.Mode == "") {
+		return nil
+	}
+	needed := split || rc.Mode == "all_captured"
 	for _, v := range in.ProfileRoutes {
 		if v.Path == "adaptive" {
 			needed = true
