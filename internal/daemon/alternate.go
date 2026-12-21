@@ -166,7 +166,8 @@ func (a *AdaptiveSession) AlternateExits() ([]AlternateExit, int) {
 }
 func (a *AdaptiveSession) ConfigureExits(exits []AlternateExit, dial func(context.Context, string, string) (net.Conn, error)) {
 	// Для тестов на loopback тот же dial обслуживает и UDP; боевой cmd
-	// вызывает ConfigureExitsWithUDP с nil (UDP через SOCKS-релей невозможен).
+	// вызывает ConfigureExitsWithUDP с отдельным UDP-диалом (SOCKS5 UDP
+	// ASSOCIATE к приватному входу движка).
 	a.ConfigureExitsWithUDP(exits, dial, dial)
 }
 

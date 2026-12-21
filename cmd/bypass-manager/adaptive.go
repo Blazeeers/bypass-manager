@@ -19,6 +19,38 @@ import (
 
 func relayPassword() string { var b [32]byte; rand.Read(b[:]); return hex.EncodeToString(b[:]) }
 
+// resolveUDPTarget принимает числовой "ip:port" либо "host:port": quality_udp_target
+// валидируется как host:port, а UDP-клиент SOCKS5 работает только с адресом.
+// Имя резолвится один раз на пробу, предпочтение — IPv4.
+func resolveUDPTarget(ctx context.Context, addr string) (netip.AddrPort, error) {
+	if target, err := netip.ParseAddrPort(addr); err == nil {
+		return target, nil
+	}
+	host, portStr, err := net.SplitHostPort(addr)
+	if err != nil {
+		return netip.AddrPort{}, err
+	}
+	port, err := strconv.ParseUint(portStr, 10, 16)
+	if err != nil {
+		return netip.AddrPort{}, err
+	}
+	ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	if err != nil {
+		return netip.AddrPort{}, err
+	}
+	if len(ips) == 0 {
+		return netip.AddrPort{}, fmt.Errorf("no addresses for %s", host)
+	}
+	chosen := ips[0]
+	for _, ip := range ips {
+		if ip.Unmap().Is4() {
+			chosen = ip
+			break
+		}
+	}
+	return netip.AddrPortFrom(chosen.Unmap(), uint16(port)), nil
+}
+
 // Both private inbounds terminate in native exits before any profile rule.
 // Their ports stay reserved until the config is complete.
 func installAdaptive(cfg map[string]any, engine string, mainPort int, a *daemon.AdaptiveSession, dir, alias string) (func(), error) {
@@ -158,8 +190,10 @@ func installAdaptive(cfg map[string]any, engine string, mainPort int, a *daemon.
 	}
 	reserved[port] = true
 	if len(enabled) > 0 {
-		// SOCKS-релей несёт только TCP (CONNECT): UDP через выход технически
-		// невозможен, udpDial=nil → UDP-пробы дают unknown udp_unsupported.
+		// UDP-пробы идут к тому же приватному SOCKS5-входу движка, но своей
+		// ассоциацией: UDP ASSOCIATE от клиента напрямую к inbound движка
+		// (Xray inbound уже с udp:true). Отказ движка в ASSOCIATE — это
+		// ошибка пробы (probe_failed), а не отсутствие UDP-диала.
 		a.ConfigureExitsWithUDP(enabled, func(ctx context.Context, tag, addr string) (net.Conn, error) {
 			target, err := netip.ParseAddrPort(addr)
 			if err != nil {
@@ -170,7 +204,17 @@ func installAdaptive(cfg map[string]any, engine string, mainPort int, a *daemon.
 				return nil, errors.New("unknown upstream")
 			}
 			return flowproxy.DialUpstreamEstablished(ctx, nil, up, target, "")
-		}, nil)
+		}, func(ctx context.Context, tag, addr string) (net.Conn, error) {
+			up, ok := upstreams[tag]
+			if !ok {
+				return nil, fmt.Errorf("unknown upstream: %s", tag)
+			}
+			target, err := resolveUDPTarget(ctx, addr)
+			if err != nil {
+				return nil, err
+			}
+			return flowproxy.DialUpstreamUDP(ctx, nil, up, target)
+		})
 	}
 	a.Check = func(ctx context.Context, h, tag string) (bool, bool) { return checkAdaptive(ctx, h, upstreams[tag]) }
 	a.Counts = func() (int64, int64) { return srv.Active(), srv.ActiveUDP() }

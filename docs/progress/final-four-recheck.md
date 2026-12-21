@@ -241,3 +241,26 @@ UDP-ключа; выбора по классам/окнам и UDP-измере�
     Регрессия: `TestReviewDesireChangeInGraceDoesNotReconfigure` (на старом условии падал).
   - Локально: `TestExecutorChainQR07` ok 13.7 с; весь `tests/integration` ok 46.6 с; daemon 54 с ok; routing ok.
   - CI на 363e98f: Go CI push/PR success, Process tests push/PR success, Windows Wintun live success.
+
+### Боевой UDP-диал через выход (SOCKS5 UDP ASSOCIATE) и живой loopback-стенд
+
+- Причина: `installAdaptive` передавал в `ConfigureExitsWithUDP` `udpDial=nil`, поэтому в бою UDP-пробы
+  давали `udp_unsupported`; клиента SOCKS5 UDP ASSOCIATE в `flowproxy` не было.
+- `internal/component/flowproxy/upstream_udp.go` — `DialUpstreamUDP(ctx, d, up, target)`: RFC1929 → `UDP ASSOCIATE`
+  → loopback BND (unspecified/`::ffff:` нормализуются, порт 0 и не-loopback отвергаются) → UDP-сокет;
+  `Write` шлёт датаграмму с SOCKS5-заголовком на фиксированную цель, `Read` проверяет RSV=0/FRAG=0 и источник,
+  дедлайны проброшены, `Close` идемпотентен (UDP + control). Тесты — `upstream_udp_test.go` (реальный upsRelay).
+- `cmd/bypass-manager/adaptive.go` — `udpDial` идёт через `flowproxy.DialUpstreamUDP` к `upstreams[tag]`
+  (приватный SOCKS-inbound движка, Xray `udp:true`); цель-имя хоста резолвится в `resolveUDPTarget` (IPv4 в приоритете).
+  `sing-box` ветка не проверялась вживую; отказ ASSOCIATE → `probe_failed` (код `udp_unsupported` остался для `dialUDP==nil`).
+- `internal/daemon/live_udp_xray_test.go` (`//go:build live_udp`, `TestLiveUDPSelectionThroughRealXray`):
+  настоящий `F:\Plugins\bypass-tray\bin\xray.exe` (SHA-256 `1ca7a2cf…` сверяется), два socks-inbound 127.0.0.1
+  с auth и `udp:true`, freedom+redirect на Go-форвардеры (A режет каждый 3-й пакет, B чистый), udpresponder BMU1,
+  боевые `ConfigureExitsWithUDP` + `compareUDPExits`; всё только loopback, системный прокси/TUN не трогаются.
+  - Прогон (×2 + ревьюер): PASS 4.6 с; `selected="alt-b"`, `lossA=0.3333`, `lossB=0.0000`, RTT/Jitter B валидны,
+    lossy 90→60, clean 90→90, responder 150, `budgetUsed=16500`, `dialCalls=6`; после — Xray остановлен, temp удалён.
+  - Приёмка: build/vet 0; flowproxy 101 с; daemon 47–48 с; `devcheck arch` 235/0; `naming` 0; `gofmt` чисто.
+  - Ревью: approve; 🟡 (цель-имя хоста в `ParseAddrPort`) закрыт `resolveUDPTarget` + `TestResolveUDPTarget`;
+    остаток `udpDial==nil` — только в тесте `quality_p1_test.go`.
+- Не закрыто: боевой путь через реальный VPN-выход (VLESS/TLS) не гонялся — стенд доказывает механику ASSOCIATE
+  на живом Xray; `sing-box` socks-inbound не проверялся; IPv6-loopback живьём не проверялся; `-race` локально недоступен.
