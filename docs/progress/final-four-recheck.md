@@ -139,3 +139,15 @@ NOT_RUN. `policy_fallback.go` по-прежнему использует LastApp
   `tools/lab/bench` не изменялись.
 - `gofmt` измененных файлов чист; `os.Stat`/секреты не затронуты; привилегированных
   операций и изменений маршрутов основной машины не было.
+
+## Коммиты и CI
+
+- f4f252f — routing: carry tun_split explicitly to executor, keep full tunnel strict
+- 40afcc6 — flowproxy: periodic UDP window evaluation, per-destination bindings, domain targets and action delivery
+- 5a4aa68 — daemon: keep TTFB separate from RTT, never pick UDP exits from HTTPS results
+- fac7c2e — test/docs (U5 relay, журнал)
+- e9f5605 — test: give UDP window evaluation enough wall time under CI load (U1)
+- CI на e9f5605: Go CI success (50867252546, 50867267022), Process tests success (50867252569, 50867267365),
+  Windows Wintun live success (50867252594).
+- Промежуточный fac7c2e: Go CI failure на ubuntu — U1 не успел за 10 с под нагрузкой (решения [direct]);
+  исправлено увеличением окна отправки в тесте до 15 с, код не менялся.
