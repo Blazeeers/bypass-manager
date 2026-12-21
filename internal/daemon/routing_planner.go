@@ -94,7 +94,7 @@ func (s *Server) recordRouting(eff EffectiveRouting, key string) {
 
 func (s *Server) routingSettingsKey(st *storage.State) string {
 	settings := routing.SettingsFrom(st.Data)
-	keys := map[string]any{"reach_mode": settings.Reachability.Mode, "udp_idle": settings.Reachability.UDPIdleSeconds}
+	keys := map[string]any{"reach_mode": settings.Reachability.Mode, "udp_idle": settings.Reachability.UDPIdleSeconds, "checks": settings.Reachability.ActiveChecks, "workers": settings.Reachability.ProbeWorkers, "budget": settings.Reachability.ProbesPerMinute}
 	for _, key := range []string{"xray_routes", "routing_mode", "xray_stats_port", "routing_catalog", "routing_active", "routing_profiles", "droute_socks_port", "droute_game_enabled"} {
 		keys[key] = st.Data[key]
 	}

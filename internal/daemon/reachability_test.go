@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"strings"
@@ -200,5 +201,111 @@ func TestReachabilityCacheLookupByKey(t *testing.T) {
 	other, _ := domainreach.NewEndpointKey("n", "p", "s", domainreach.TransportTCP, "other.example", 443)
 	if _, _, ok := s.reachCachedRecord(other); ok {
 		t.Error("неизвестный ключ не должен находиться в кеше")
+	}
+}
+
+func TestAdaptiveSessionDestinationsAndRestart(t *testing.T) {
+	dir := t.TempDir()
+	s, err := NewServer(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.SetNetworkDetector(&fakeNetDetector{ssid: "test"})
+	s.networkTick()
+	st, err := s.store.Save(func(st *storage.State) {
+		st.Data["reachability"] = map[string]any{"mode": "profiles", "active_checks": "off", "persist": true}
+		st.Data["routing_profiles"] = map[string]any{"games": map[string]any{"rules": []any{map[string]any{"path": "auto", "game_port": 10830}, map[string]any{"path": "vpn", "domains": []string{"private.example"}}}}}
+		st.Data["routing_active"] = "games"
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := func(s *Server) *AdaptiveSession {
+		in, err := s.buildRoutingInput(st, initialRouting(st))
+		if err != nil {
+			t.Fatal(err)
+		}
+		a := s.newAdaptive(st, "A", in)
+		if a == nil || a.sched != nil {
+			t.Fatal("expected passive relay")
+		}
+		a.Counts = func() (int64, int64) { return 0, 0 }
+		a.Ready()
+		if a.match("private.example", "", 10830) != "proxy" || a.match("other.example", "", 10830) != "adaptive" {
+			t.Fatal("incorrect precedence")
+		}
+		return a
+	}
+	a := start(s)
+	check := func(a *AdaptiveSession, host string, udp bool, want string) {
+		t.Helper()
+		got, err := a.Route(host, udp)
+		if err != nil || got != want {
+			t.Fatalf("%s udp=%t got %q want %q err=%v", host, udp, got, want, err)
+		}
+	}
+	const dst = "auth.example:443"
+	check(a, dst, false, "direct")
+	for i := 0; i < 2; i++ {
+		a.Observe(dst, "direct", false, false)
+		a.Observe(dst, "proxy", false, true)
+	}
+	check(a, dst, false, "proxy")
+	check(a, dst, true, "direct")
+	check(a, "cdn.example:443", false, "direct")
+	a.Retire()
+	s.reachCoord.SaveOnStop()
+	other, err := NewServer(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other.SetNetworkDetector(&fakeNetDetector{ssid: "test"})
+	next := start(other)
+	defer next.Retire()
+	check(next, dst, false, "proxy")
+	other.SetNetworkDetector(&fakeNetDetector{ssid: "other"})
+	other.networkTick()
+	check(next, dst, false, "direct")
+	other.SetNetworkDetector(&fakeNetDetector{ssid: "test"})
+	other.networkTick()
+	if _, e := other.dispatch("reachability.reset", map[string]any{"scope": "network", "operation_id": "network-reset"}); e != nil {
+		t.Fatal(e)
+	}
+	check(next, dst, false, "direct")
+}
+
+func TestAdaptiveSessionConfiguredOnly(t *testing.T) {
+	s, err := NewServer(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := &storage.State{Data: map[string]any{"reachability": map[string]any{"mode": "profiles", "persist": false}, "routing_active": "p", "routing_profiles": map[string]any{"p": map[string]any{"rules": []any{map[string]any{"path": "auto", "domains": []string{"cdn.example"}}}}}}}
+	in, err := s.buildRoutingInput(st, initialRouting(st))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := s.newAdaptive(st, "A", in)
+	if a == nil {
+		t.Fatal("missing adaptive session")
+	}
+	got := make(chan string, 4)
+	a.Check = func(ctx context.Context, h, p string) (bool, bool) { got <- h + "/" + p; return p == "proxy", true }
+	a.Ready()
+	defer a.Retire()
+	a.Route("cdn.example:443", true)
+	a.Route("unknown.example:443", false)
+	a.Route("cdn.example:8443", false)
+	for i := 0; i < 20; i++ {
+		a.Route("cdn.example:443", false)
+	}
+	for _, expected := range []string{"cdn.example/direct", "cdn.example/proxy"} {
+		select {
+		case v := <-got:
+			if v != expected {
+				t.Fatalf("%s != %s", v, expected)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("probe timeout")
+		}
 	}
 }

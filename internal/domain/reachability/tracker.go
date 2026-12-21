@@ -110,13 +110,14 @@ func (t *Tracker) Apply(key EndpointKey, ev Event) State {
 	switch ev.Type {
 	case EventNetworkChange:
 		// Смена сети: unknown для новых потоков.
-		r.State = StateUnknown
-		r.Preferred = ""
+		*r = *newRecord(t.generation)
 		r.failFlows = map[uint64]time.Time{}
 		r.directWins = nil
 		r.proxyWins = nil
 		return r.State
-	case EventConnectOK, EventFirstReply:
+	case EventConnectOK:
+		return r.State
+	case EventFirstReply:
 		return r.applySuccess(ev)
 	case EventConnectError, EventTimeout, EventReset:
 		return r.applyFailure(ev)
@@ -141,7 +142,10 @@ func (r *Record) applySuccess(ev Event) State {
 			if ev.Now.Before(r.HoldUntil) {
 				return r.State
 			}
-			r.directWins = append(trimWindow(r.directWins, ev.Now, directWindow), ev.Now)
+			r.directWins = trimWindow(r.directWins, ev.Now, directWindow)
+			if len(r.directWins) == 0 || ev.Now.Sub(r.directWins[0]) >= directGapMin {
+				r.directWins = append(r.directWins, ev.Now)
+			}
 			if len(r.directWins) < 2 || ev.Now.Sub(r.directWins[0]) < directGapMin {
 				r.State = StateRecovering
 				return r.State
@@ -162,8 +166,7 @@ func (r *Record) applySuccess(ev Event) State {
 		return r.State
 	}
 	// proxy success
-	r.proxyWins = append(r.proxyWins, ev.Now)
-	r.proxyWins = trimWindow(r.proxyWins, ev.Now, proxyFreshWindow)
+	r.proxyWins = []time.Time{ev.Now}
 	return r.State
 }
 
@@ -191,6 +194,14 @@ func (r *Record) applyFailure(ev Event) State {
 	}
 	r.failFlows[ev.FlowID] = ev.Now
 	r.failFlows = trimFailFlows(r.failFlows, ev.Now, failWindow)
+	if len(r.failFlows) > 2 {
+		for id := range r.failFlows {
+			if id != ev.FlowID {
+				delete(r.failFlows, id)
+				break
+			}
+		}
+	}
 
 	if r.State == StateUnavailable {
 		return r.State

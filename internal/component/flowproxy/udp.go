@@ -87,6 +87,16 @@ func (s *Server) udpAssociateLoop(conn net.Conn, udpConn net.PacketConn, request
 		_ = udpConn.SetReadDeadline(deadline)
 		n, src, err := udpConn.ReadFrom(buf)
 		if err != nil {
+			if ne, ok := err.(net.Error); ok && ne.Timeout() {
+				for _, link := range links {
+					if until := time.Unix(0, link.last.Load()).Add(idle); until.After(deadline) {
+						deadline = until
+					}
+				}
+				if time.Now().Before(deadline) {
+					continue
+				}
+			}
 			return
 		}
 		peer := src.(*net.UDPAddr).AddrPort()

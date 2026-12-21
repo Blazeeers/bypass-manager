@@ -124,6 +124,13 @@ func (c *Coordinator) Decide(key domain.EndpointKey, policy domain.Policy, avail
 	c.mu.Lock()
 	rec := c.tracker.Lookup(key)
 	snap := rec.Snapshot()
+	now := c.clock.Now()
+	if snap.State == domain.StateDirectOK && !snap.Direct.Fresh(now) {
+		snap = domain.Snapshot{}
+	}
+	if snap.State == domain.StateRecovering && now.Sub(snap.Direct.LastGood) >= 10*time.Second {
+		snap.State = domain.StateProxyOK
+	}
 	c.mu.Unlock()
 	return domain.Decide(c.clock.Now(), policy, snap, avail)
 }

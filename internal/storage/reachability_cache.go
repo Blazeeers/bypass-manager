@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -80,12 +81,20 @@ func (c *ReachabilityCache) KeyHMAC(canonicalKey string) string {
 // версии). Отсутствующий файл — пустой кеш. Ошибка диска — пустой кеш и
 // ошибка (ядро продолжает работать в памяти).
 func (c *ReachabilityCache) Load() (*ReachabilityCacheData, error) {
-	data, err := os.ReadFile(c.path)
+	f, err := os.Open(c.path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return &ReachabilityCacheData{Version: ReachabilityCacheVersion, Entries: []ReachabilityCacheEntry{}}, nil
 		}
 		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, reachabilityCacheMaxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > reachabilityCacheMaxBytes {
+		return nil, fmt.Errorf("reachability cache too large")
 	}
 	var parsed struct {
 		Version   int                      `json:"version"`

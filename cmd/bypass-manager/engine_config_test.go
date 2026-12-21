@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"github.com/Blazeeers/bypass-manager/internal/daemon"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -221,5 +222,45 @@ func TestEngineGameProfile(t *testing.T) {
 				t.Errorf("%s missing %s", engine, key)
 			}
 		}
+	}
+}
+
+func TestAdaptivePrivateExits(t *testing.T) {
+	for _, engine := range []string{"xray", "sing-box"} {
+		t.Run(engine, func(t *testing.T) {
+			n := testNode()
+			n.Engine = engine
+			if engine == "sing-box" {
+				n.Outbound = json.RawMessage(`{"type":"direct"}`)
+			}
+			for _, all := range []bool{false, true} {
+				in := &config.Input{AdaptiveAll: all}
+				mode := "all_captured"
+				if !all {
+					mode = "profiles"
+					in.ProfileRoutes = []config.ProfileRoute{{Path: "adaptive", GamePort: 10830}}
+				}
+				value, err := engineConfig(n, "A", 10810, in)
+				if err != nil {
+					t.Fatal(err)
+				}
+				cfg := value.(map[string]any)
+				a := &daemon.AdaptiveSession{Mode: mode}
+				closeRelay, err := installAdaptive(cfg, engine, 10810, a)
+				if err != nil {
+					t.Fatal(err)
+				}
+				raw, err := json.Marshal(cfg)
+				closeRelay()
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, k := range []string{"private-direct", "private-proxy", "adaptive", "127.0.0.1"} {
+					if !strings.Contains(string(raw), k) {
+						t.Fatalf("missing %s", k)
+					}
+				}
+			}
+		})
 	}
 }

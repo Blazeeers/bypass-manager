@@ -4,13 +4,16 @@ package integration
 
 import (
 	"crypto/sha256"
+	"encoding/binary"
 	"fmt"
 	mod "github.com/Blazeeers/bypass-manager/contracts/modules/v1"
+	"github.com/Blazeeers/bypass-manager/internal/component/flowproxy"
 	"github.com/Blazeeers/bypass-manager/internal/testkit"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
@@ -230,7 +233,11 @@ func exerciseExternal(t *testing.T, manager, ctl, components, engine string, tun
 	if gamePort != 0 {
 		gameProxy := &url.URL{Scheme: "socks5", Host: fmt.Sprintf("127.0.0.1:%d", gamePort)}
 		gameClient := http.Client{Transport: &http.Transport{DisableKeepAlives: true, Proxy: http.ProxyURL(gameProxy)}, Timeout: 5 * time.Second}
-		response, err := gameClient.Get(probe)
+		gameTarget := probe
+		if managed {
+			gameTarget = srv.URL + "/probe"
+		}
+		response, err := gameClient.Get(gameTarget)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -240,8 +247,9 @@ func exerciseExternal(t *testing.T, manager, ctl, components, engine string, tun
 			t.Fatal("game route", err)
 		}
 		if managed {
+			verifyGameUDP(t, gameProxy.Host)
 			status := ctlRun(t, ctl, "reachability", "status", "-data-dir", dir)
-			if status["effective_mode"] != "profiles" || intFromJSON(status["cache_size"]) < 1 {
+			if status["effective_mode"] != "profiles" || intFromJSON(status["cache_size"]) < 2 {
 				t.Fatal("relay not used", status)
 			}
 		}
@@ -289,4 +297,68 @@ func tunnelPresent(t *testing.T) bool {
 		}
 	}
 	return false
+}
+
+// Cross the actual engine twice, with a SOCKS5 ASSOCIATE on each side of the relay.
+func verifyGameUDP(t *testing.T, addr string) {
+	t.Helper()
+	local := netip.MustParseAddr("127.0.0.1")
+	target, err := net.ListenUDP("udp4", net.UDPAddrFromAddrPort(netip.AddrPortFrom(local, 0)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer target.Close()
+	c, err := net.DialTimeout("tcp4", addr, 3*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	until := time.Now().Add(6 * time.Second)
+	c.SetDeadline(until)
+	target.SetDeadline(until)
+	if _, err = c.Write([]byte{5, 1, 0}); err != nil {
+		t.Fatal(err)
+	}
+	var reply [2]byte
+	if _, err = io.ReadFull(c, reply[:]); err != nil || reply != [2]byte{5, 0} {
+		t.Fatal("UDP greeting", reply, err)
+	}
+	if _, err = c.Write(flowproxy.WriteRequestBytes(3, netip.AddrPortFrom(netip.IPv4Unspecified(), 0))); err != nil {
+		t.Fatal(err)
+	}
+	rep, bound, err := flowproxy.ReadResponse(c)
+	if err != nil || rep != 0 || bound.Port() == 0 {
+		t.Fatal("UDP associate", rep, bound, err)
+	}
+	sock, err := net.DialUDP("udp4", nil, net.UDPAddrFromAddrPort(netip.AddrPortFrom(local, bound.Port())))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sock.Close()
+	sock.SetDeadline(until)
+	packet := binary.BigEndian.AppendUint16([]byte{0, 0, 0, 1, 127, 0, 0, 1}, uint16(target.LocalAddr().(*net.UDPAddr).Port))
+	var peer netip.AddrPort
+	for i := 0; i < 2; i++ {
+		payload := fmt.Sprintf("game-%d", i)
+		if _, err = sock.Write(append(packet, payload...)); err != nil {
+			t.Fatal(err)
+		}
+		b := make([]byte, 512)
+		n, from, err := target.ReadFromUDPAddrPort(b)
+		if err != nil || string(b[:n]) != payload {
+			t.Fatal("game UDP forward", err)
+		}
+		if i > 0 && peer != from {
+			t.Fatal("UDP source changed within association")
+		}
+		peer = from
+		if _, err = target.WriteToUDPAddrPort([]byte("ack-"+payload), from); err != nil {
+			t.Fatal(err)
+		}
+		n, err = sock.Read(b)
+		if err != nil || n < 10 || string(b[10:n]) != "ack-"+payload {
+			t.Fatal("game UDP response", n, err)
+		}
+	}
+	t.Log("Game UDP round trips verified with stable source")
 }

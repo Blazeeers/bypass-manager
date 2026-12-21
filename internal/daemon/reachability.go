@@ -2,8 +2,14 @@ package daemon
 
 import (
 	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/netip"
+	"path/filepath"
+	"strings"
+	"time"
 
 	domainreach "github.com/Blazeeers/bypass-manager/internal/domain/reachability"
 	"github.com/Blazeeers/bypass-manager/internal/domain/routing"
@@ -13,19 +19,33 @@ import (
 	"github.com/Blazeeers/bypass-manager/internal/storage"
 )
 
-// initReachabilityCache создаёт персистентный кеш reachability.v1.json.
-// HMAC-ключ — process-local (crypto/rand): ключ не проходит через общее
-// хранилище секретов, чтобы не замораживать счётчик секретов профиля (см.
-// миграцию секретов). Кеш пишется с HMAC этим ключом; поиск по ключу работает
-// в пределах процесса. Кросс-рестарт поиск по ключу требует persist-ключа —
-// зафиксированное ограничение (RAM-кеш координатора основной при старте).
+// A separate private secret store keeps cache keys outside exported settings.
 func (s *Server) initReachabilityCache(dataDir string) {
 	hmacKey := make([]byte, 32)
-	if _, err := rand.Read(hmacKey); err != nil {
-		hmacKey = nil // ключ недоступен — кеш без HMAC (только запись состояний)
+	rand.Read(hmacKey)
+	s.reachSession = hex.EncodeToString(hmacKey[:12])
+	secrets := storage.NewFileSecretsStore(filepath.Join(dataDir, "reachability-secrets"))
+	st, err := s.store.Load()
+	persist := true
+	if err == nil && st.Data["reachability"] != nil {
+		persist = routing.SettingsFrom(st.Data).Reachability.Persist
+	}
+	if persist && err == nil && st.Data["reachability"] != nil {
+		if raw, e := secrets.Get("index"); e == nil {
+			key, e := hex.DecodeString(raw)
+			if e != nil || len(key) != 32 {
+				return
+			}
+			hmacKey = key
+		} else if !errors.Is(e, storage.ErrSecretsNotFound) || secrets.Set("index", hex.EncodeToString(hmacKey)) != nil {
+			return
+		}
 	}
 	s.reachCache = storage.NewReachabilityCache(dataDir, hmacKey)
-	s.reachCoord.SetStore(&reachStoreAdapter{cache: s.reachCache}, true)
+	if _, err := s.reachCache.Load(); err != nil {
+		return
+	}
+	s.reachCoord.SetStore(&reachStoreAdapter{cache: s.reachCache, secret: secrets, indexKey: hex.EncodeToString(hmacKey)}, persist)
 }
 
 // reachStoreAdapter — мост координатора (SnapshotStore) и персистентного кеша.
@@ -34,10 +54,21 @@ func (s *Server) initReachabilityCache(dataDir string) {
 // восстановление ключей невозможно — кеш служит индексом поиска по известному
 // ключу (см. reachCachedRecord в explain).
 type reachStoreAdapter struct {
-	cache *storage.ReachabilityCache
+	cache    *storage.ReachabilityCache
+	secret   storage.SecretsStore
+	indexKey string
 }
 
 func (a *reachStoreAdapter) Save(records map[domainreach.EndpointKey]kreach.PersistedRecord) error {
+	if a.secret != nil && len(records) > 0 {
+		if value, err := a.secret.Get("index"); errors.Is(err, storage.ErrSecretsNotFound) {
+			if err := a.secret.Set("index", a.indexKey); err != nil {
+				return err
+			}
+		} else if err != nil || value != a.indexKey {
+			return errors.New("cache key unavailable")
+		}
+	}
 	entries := make([]storage.ReachabilityCacheEntry, 0, len(records))
 	for key, rec := range records {
 		entries = append(entries, storage.ReachabilityCacheEntry{
@@ -72,7 +103,7 @@ func (s *Server) reachCachedRecord(key domainreach.EndpointKey) (string, int64, 
 		return "", 0, false
 	}
 	for _, e := range data.Entries {
-		if e.KeyHMAC == hmac {
+		if e.KeyHMAC == hmac && validCached(e, time.Now()) {
 			return e.State, e.LastGoodMS, true
 		}
 	}
@@ -123,6 +154,14 @@ func (s *Server) handleReachabilityStatus(params map[string]any) (map[string]any
 		out["queue_depth"] = status.QueueDepth
 		out["dropped"] = status.Dropped
 		out["probe_counts"] = map[string]any{"run": status.ProbesRun}
+		if !status.LastFlush.IsZero() {
+			out["last_flush"] = status.LastFlush.UnixMilli()
+		}
+		if a := s.liveReach.Load(); a != nil && a.sched != nil {
+			out["queue_depth"] = a.sched.Pending()
+			out["dropped"] = a.dropped.Load()
+			out["probe_counts"] = map[string]any{"run": a.probes.Load()}
+		}
 	}
 	return out, nil
 }
@@ -174,6 +213,18 @@ func (s *Server) handleReachabilityExplain(params map[string]any) (map[string]an
 		"active_pins": 0,
 	}
 	if a := s.liveReach.Load(); a != nil {
+		process, _ := params["process"].(string)
+		game, _ := intParam(params, "game_port")
+		winner := a.match(key.Host, process, int(game))
+		if winner == "" {
+			return out, nil
+		}
+		if winner != "adaptive" {
+			out["route"] = winner
+			out["reason"] = "policy_forced"
+			out["confidence"] = "confirmed"
+			return out, nil
+		}
 		key.NetworkID = a.network.Load().(string)
 		key.PolicyID = a.policyID
 		st, err := s.store.Load()
@@ -185,6 +236,10 @@ func (s *Server) handleReachabilityExplain(params map[string]any) (map[string]an
 			state, preferred, lastConfirmed := s.reachCoord.Snapshot(key)
 			out["route"] = string(d.Route)
 			out["reason"] = d.Reason
+			out["age_ms"] = max(int64(0), d.EvidenceAge.Milliseconds())
+			if !d.ValidUntil.IsZero() {
+				out["ttl_ms"] = max(int64(0), time.Until(d.ValidUntil).Milliseconds())
+			}
 			out["confidence"] = confidenceFor(state)
 			out["preferred"] = string(preferred)
 			out["last_confirmed"] = string(lastConfirmed)
@@ -232,7 +287,7 @@ func (s *Server) reachNetworkID() string {
 			return id
 		}
 	}
-	return "session"
+	return s.reachSession
 }
 
 // reachPolicyID — канонический digest влияющих на разрешения параметров
@@ -265,6 +320,19 @@ func (s *Server) handleReachabilityReset(params map[string]any) (map[string]any,
 	} else if result != nil {
 		return result, nil
 	}
+	if _, ok := params["expected_config_rev"]; ok {
+		rev, valid := intParam(params, "expected_config_rev")
+		st, err := s.store.Load()
+		if err != nil || !valid || int64(st.Revision) != int64(rev) {
+			return nil, protocol.NewError(protocol.KindStaleRevision, "stale revision")
+		}
+	}
+	if a := s.liveReach.Load(); a != nil {
+		a.epoch.Add(1)
+		a.mu.Lock()
+		a.seed = nil
+		a.mu.Unlock()
+	}
 	removed := 0
 	if s.reachCoord != nil {
 		switch scope {
@@ -282,4 +350,33 @@ func (s *Server) handleReachabilityReset(params map[string]any) (map[string]any,
 		return nil, protocol.NewError(protocol.KindOutcomeUnknown, "итог сброса требует сверки")
 	}
 	return map[string]any{"operation_id": id, "scope": scope, "removed": removed}, nil
+}
+
+func validCached(e storage.ReachabilityCacheEntry, now time.Time) bool {
+	age := now.UnixMilli() - e.LastGoodMS
+	return age >= 0 && age < e.TTLMs && e.TTLMs <= int64((24*time.Hour)/time.Millisecond)
+}
+func (a *AdaptiveSession) match(host, process string, game int) string {
+	ip, _ := netip.ParseAddr(host)
+	for _, r := range a.rules {
+		if r.Process != "" && strings.EqualFold(process, r.Process) || r.GamePort != 0 && game == r.GamePort {
+			return r.Path
+		}
+		if r.Target == "" {
+			continue
+		}
+		if prefix, err := netip.ParsePrefix(r.Target); err == nil {
+			if prefix.Contains(ip) {
+				return r.Path
+			}
+			continue
+		}
+		if host == r.Target || !ip.IsValid() && strings.HasSuffix(host, "."+r.Target) {
+			return r.Path
+		}
+	}
+	if a.Mode == "all_captured" {
+		return "adaptive"
+	}
+	return ""
 }

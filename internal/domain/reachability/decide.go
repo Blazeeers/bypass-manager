@@ -76,10 +76,9 @@ func choose(now time.Time, policy Policy, snap Snapshot, avail Availability) Dec
 	case StateUnknown:
 		// Нет истории: direct, если разрешён и доступен.
 		if directOK {
-			return directDecision(snap, now)
+			return Decision{Route: PathDirect, Reason: ReasonInsufficientEvidence, FallbackOK: proxyOK}
 		}
-		return proxyDecision(snap, now)
-
+		return Decision{Route: PathProxy, Reason: ReasonInsufficientEvidence}
 	case StateDirectOK:
 		if directOK {
 			return directDecision(snap, now)

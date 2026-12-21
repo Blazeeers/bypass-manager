@@ -136,3 +136,25 @@ func (c *Coordinator) SaveOnStop() {
 	case <-time.After(time.Second):
 	}
 }
+
+// Restore materializes a hashed entry only after a real request for this key.
+func (c *Coordinator) Restore(key domain.EndpointKey, path domain.Path, at time.Time, ttl time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.persist || !path.Valid() || c.index[key] != nil || at.After(c.clock.Now()) || !at.Add(ttl).After(c.clock.Now()) {
+		return
+	}
+	c.touch(key)
+	r := c.tracker.Record(key)
+	r.Preferred = path
+	r.LastConfirmed = path
+	ev := &r.Direct
+	r.State = domain.StateDirectOK
+	if path == domain.PathProxy {
+		ev = &r.Proxy
+		r.State = domain.StateProxyOK
+		r.HoldUntil = at.Add(ttl)
+	}
+	ev.LastGood = at
+	ev.ExpiresAt = at.Add(ttl)
+}

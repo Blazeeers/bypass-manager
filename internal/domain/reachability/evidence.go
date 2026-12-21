@@ -33,7 +33,7 @@ const (
 func (c ErrorClass) HurtsRating() bool {
 	switch c {
 	case ErrClassNone, ErrClassCancel, ErrClassEOF, ErrClassLocalAuth,
-		ErrClassNetwork, ErrClassOverload, ErrClassLocalTLS:
+		ErrClassNetwork, ErrClassOverload, ErrClassLocalTLS, ErrClassEngineDown, ErrClassNoNetwork:
 		return false
 	default:
 		return true
@@ -80,6 +80,7 @@ type PathEvidence struct {
 func (e *PathEvidence) RecordSuccess(now time.Time, quality Quality, rttMS float64) {
 	e.Successes++
 	e.LastGood = now
+	e.ExpiresAt = now.Add(5 * time.Minute)
 	if quality >= QualityStrong {
 		e.connAttempts++ // успешная попытка соединения
 	}

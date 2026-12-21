@@ -1,12 +1,17 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
+	"crypto/tls"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"github.com/Blazeeers/bypass-manager/internal/component/flowproxy"
 	"github.com/Blazeeers/bypass-manager/internal/daemon"
 	"net"
+	"net/http"
+	"net/netip"
 	"strconv"
 )
 
@@ -76,6 +81,7 @@ func installAdaptive(cfg map[string]any, engine string, mainPort int, a *daemon.
 		return nil, fmt.Errorf("relay port conflict")
 	}
 	reserved[port] = true
+	a.Check = func(ctx context.Context, h, tag string) (bool, bool) { return checkAdaptive(ctx, h, upstreams[tag]) }
 	a.Counts = func() (int64, int64) { return srv.Active(), srv.ActiveUDP() }
 	if sing {
 		cfg["outbounds"] = append(cfg["outbounds"].([]any), map[string]any{"type": "socks", "tag": "adaptive", "server": host, "server_port": port, "version": "5", "username": "adaptive", "password": pass})
@@ -90,4 +96,38 @@ func installAdaptive(cfg map[string]any, engine string, mainPort int, a *daemon.
 	}
 	routing["rules"] = rules
 	return func() { a.Retire(); srv.Close() }, nil
+}
+
+// Pin the validated address for the duration of a check. No redirects,
+// environment proxy, credentials or application payloads are forwarded.
+func checkAdaptive(ctx context.Context, host string, up flowproxy.UpstreamConfig) (bool, bool) {
+	ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	if err != nil || len(ips) == 0 {
+		return false, false
+	}
+	for _, addr := range ips {
+		ip := addr.Unmap()
+		if !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() || netip.MustParsePrefix("100.64.0.0/10").Contains(ip) {
+			return false, false
+		}
+	}
+	target := netip.AddrPortFrom(ips[0].Unmap(), 443)
+	tr := &http.Transport{DisableKeepAlives: true, MaxResponseHeaderBytes: 32768, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return flowproxy.DialUpstreamEstablished(ctx, nil, up, target, "")
+	}}
+	defer tr.CloseIdleConnections()
+	req, err := http.NewRequestWithContext(ctx, "GET", "https://"+host+"/", nil)
+	if err != nil {
+		return false, false
+	}
+	resp, err := tr.RoundTrip(req)
+	if err != nil {
+		var cert *tls.CertificateVerificationError
+		return false, !errors.As(err, &cert)
+	}
+	resp.Body.Close()
+	if resp.StatusCode == 407 || resp.StatusCode >= 500 {
+		return false, false
+	}
+	return resp.StatusCode != 451, true
 }

@@ -77,7 +77,7 @@ func TestDecideUnknownGoesDirect(t *testing.T) {
 	pol := Policy{DirectAllowed: true, ProxyAllowed: true}
 	avail := Availability{DirectOK: true, ProxyOK: true}
 	d := Decide(baseNow, pol, snap, avail)
-	if d.Route != PathDirect || d.Reason != ReasonDirectConfirmed {
+	if d.Route != PathDirect || d.Reason != ReasonInsufficientEvidence {
 		t.Errorf("unknown: получен %+v; ожидался direct", d)
 	}
 }

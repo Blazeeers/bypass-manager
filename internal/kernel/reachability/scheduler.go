@@ -84,6 +84,8 @@ func (h *taskHeap) Pop() any {
 // (probesPerMinute попыток в минуту, burst 2). Каждое сетевое соединение пробы
 // расходует отдельный токен.
 type Scheduler struct {
+	ctx             context.Context
+	cancel          context.CancelFunc
 	clock           Clock
 	probe           Probe
 	workers         int
@@ -127,7 +129,8 @@ func NewScheduler(opts SchedulerOptions) *Scheduler {
 	if opts.MaxPending <= 0 {
 		opts.MaxPending = 512
 	}
-	return &Scheduler{
+	ctx, cancel := context.WithCancel(context.Background())
+	return &Scheduler{ctx: ctx, cancel: cancel,
 		clock: opts.Clock, probe: opts.Probe, workers: opts.Workers,
 		probesPerMinute: opts.ProbesPerMinute, maxPending: opts.MaxPending,
 		inFlight: map[string]bool{}, wake: make(chan struct{}, 1), stopCh: make(chan struct{}),
@@ -149,7 +152,7 @@ func (s *Scheduler) Schedule(key domain.EndpointKey, path domain.Path, due time.
 	id := key.String() + "|" + string(path)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.inFlight[id] {
+	if s.ctx.Err() != nil || s.inFlight[id] {
 		return false
 	}
 	if s.h.Len() >= s.maxPending {
@@ -162,7 +165,7 @@ func (s *Scheduler) Schedule(key domain.EndpointKey, path domain.Path, due time.
 }
 
 func (s *Scheduler) signalTimerLocked() {
-	if s.h.Len() == 0 {
+	if s.ctx.Err() != nil || s.h.Len() == 0 {
 		if s.timer != nil {
 			s.timer.Stop()
 			s.timer = nil
@@ -170,7 +173,7 @@ func (s *Scheduler) signalTimerLocked() {
 		return
 	}
 	next := s.h.items[0].due
-	d := time.Until(next)
+	d := next.Sub(s.clock.Now())
 	if d < 0 {
 		d = 0
 	}
@@ -199,28 +202,36 @@ func (s *Scheduler) worker() {
 }
 
 func (s *Scheduler) dueTasks() {
-	now := s.clock.Now()
-	for {
+	for s.ctx.Err() == nil {
+		now := s.clock.Now()
 		s.mu.Lock()
 		if s.h.Len() == 0 || s.h.items[0].due.After(now) {
 			s.mu.Unlock()
 			return
 		}
 		t := heap.Pop(&s.h).(*task)
-		delete(s.inFlight, t.key.String()+"|"+string(t.path))
+		id := t.key.String() + "|" + string(t.path)
 		s.signalTimerLocked()
 		s.mu.Unlock()
 
 		// Token bucket: каждая проба расходует токен.
 		if !s.takeToken(now) {
 			// Бюджет исчерпан — задача переносится на следующий интервал.
-			s.Schedule(t.key, t.path, now.Add(time.Minute))
+			s.mu.Lock()
+			t.due = s.tokenReset
+			heap.Push(&s.h, t)
+			s.signalTimerLocked()
+			s.mu.Unlock()
 			continue
 		}
 		if s.probe != nil {
-			res := s.probe.Probe(context.Background(), t.key, t.path)
-			_ = res
+			ctx, cancel := context.WithTimeout(s.ctx, 4*time.Second)
+			s.probe.Probe(ctx, t.key, t.path)
+			cancel()
 		}
+		s.mu.Lock()
+		delete(s.inFlight, id)
+		s.mu.Unlock()
 	}
 }
 
@@ -228,12 +239,14 @@ func (s *Scheduler) dueTasks() {
 func (s *Scheduler) takeToken(now time.Time) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if now.After(s.tokenReset) {
-		s.tokens = s.probesPerMinute // burst: не более probesPerMinute, старт с 2
-		if s.tokens > 2 {
-			s.tokens = 2
-		}
-		s.tokenReset = now.Add(time.Minute)
+	interval := time.Minute / time.Duration(s.probesPerMinute)
+	if s.tokenReset.IsZero() {
+		s.tokens = min(2, s.probesPerMinute)
+		s.tokenReset = now.Add(interval)
+	} else if !now.Before(s.tokenReset) {
+		steps := 1 + int(now.Sub(s.tokenReset)/interval)
+		s.tokens = min(2, s.tokens+steps)
+		s.tokenReset = s.tokenReset.Add(time.Duration(steps) * interval)
 	}
 	if s.tokens <= 0 {
 		return false
@@ -244,7 +257,15 @@ func (s *Scheduler) takeToken(now time.Time) bool {
 
 // Stop останавливает workers и ждёт их завершения.
 func (s *Scheduler) Stop() {
-	s.stopOnce.Do(func() { close(s.stopCh) })
+	s.stopOnce.Do(func() {
+		s.cancel()
+		s.mu.Lock()
+		if s.timer != nil {
+			s.timer.Stop()
+		}
+		s.mu.Unlock()
+		close(s.stopCh)
+	})
 	s.wg.Wait()
 }
 

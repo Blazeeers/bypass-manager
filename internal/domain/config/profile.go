@@ -56,7 +56,7 @@ func addProfileRoutes(in Input, cfg map[string]any, targets proxyTargetsResult) 
 			}
 			used[r.GamePort] = true
 			name := fmt.Sprintf("game-%d", r.GamePort)
-			inbound = append(inbound, map[string]any{"tag": name, "listen": "127.0.0.1", "port": r.GamePort, "protocol": "socks", "settings": map[string]any{"auth": "noauth", "udp": true}})
+			inbound = append(inbound, map[string]any{"tag": name, "listen": "127.0.0.1", "port": r.GamePort, "protocol": "socks", "settings": map[string]any{"auth": "noauth", "udp": true, "ip": "127.0.0.1"}})
 			ordered = append(ordered, map[string]any{"type": "field", "inboundTag": []string{name}, "outboundTag": tag})
 			continue
 		}

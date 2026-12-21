@@ -170,6 +170,9 @@ func (s *Server) runRoutesAudit(ctx context.Context, id string, dryRun, full boo
 		if ctx.Err() != nil || s.stopping() {
 			return nil, protocol.InternalError("аудит прерван")
 		}
+		if a := s.liveReach.Load(); a != nil && a.match(domain, "", 0) == "adaptive" {
+			continue
+		}
 		if _, explicit := settings.UserRoutes[domain]; explicit {
 			continue
 		}

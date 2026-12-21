@@ -78,8 +78,9 @@ type Server struct {
 	// reachCoord — координатор адаптивной маршрутизации (reachability);
 	// создаётся в NewServer, запускается в Start, останавливается в Stop.
 	// В режиме off планировщик простой.
-	reachCoord *kreach.Coordinator
-	liveReach  atomic.Pointer[AdaptiveSession]
+	reachCoord   *kreach.Coordinator
+	reachSession string
+	liveReach    atomic.Pointer[AdaptiveSession]
 	// reachCache — персистентный кеш reachability.v1.json (HMAC ключей);
 	// nil если секрет недоступен (только RAM).
 	reachCache *storage.ReachabilityCache
