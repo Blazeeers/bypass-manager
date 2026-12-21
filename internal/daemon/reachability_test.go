@@ -54,8 +54,8 @@ func TestReachabilityStatusProfiles(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if out["mode"] != "profiles" || out["effective_mode"] != "profiles" {
-		t.Errorf("ожидался profiles, получено %v/%v", out["mode"], out["effective_mode"])
+	if out["mode"] != "profiles" || out["effective_mode"] != "off" {
+		t.Errorf("ожидался profiles/off до запуска, получено %v/%v", out["mode"], out["effective_mode"])
 	}
 	caps, _ := out["capabilities"].(map[string]any)
 	if caps["udp"] != false {

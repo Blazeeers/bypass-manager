@@ -173,8 +173,10 @@ func (s *Server) handleSettingsPatch(params map[string]any) (map[string]any, *pr
 	}
 	// persist=false: прежний кеш reachability удаляется после успешного
 	// применения настройки (план §6).
-	if reachObj, ok := data["reachability"].(map[string]any); ok {
-		if persist, _ := reachObj["persist"].(bool); !persist && s.reachCache != nil {
+	if _, ok := data["reachability"]; ok {
+		rc := routing.SettingsFrom(saved.Data).Reachability
+		s.reachCoord.Configure(rc.MaxEntries, rc.Persist)
+		if !rc.Persist && s.reachCache != nil {
 			_ = s.reachCache.Delete()
 		}
 	}

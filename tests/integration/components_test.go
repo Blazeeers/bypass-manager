@@ -153,8 +153,15 @@ func exerciseExternal(t *testing.T, manager, ctl, components, engine string, tun
 		gamePort = ln.Addr().(*net.TCPAddr).Port
 		ln.Close()
 		patch["routing_active"] = "games"
+		if managed {
+			patch["reachability"] = map[string]any{"mode": "profiles", "active_checks": "off"}
+		}
+		path := "vpn"
+		if managed {
+			path = "auto"
+		}
 		patch["routing_profiles"] = map[string]any{"games": map[string]any{"rules": []any{
-			map[string]any{"path": "vpn", "game_port": gamePort},
+			map[string]any{"path": path, "game_port": gamePort},
 			map[string]any{"path": "direct", "process": "sample-game.exe"},
 			map[string]any{"path": "block", "domains": []string{"denied.invalid"}},
 		}}}
@@ -231,6 +238,12 @@ func exerciseExternal(t *testing.T, manager, ctl, components, engine string, tun
 		response.Body.Close()
 		if err != nil || string(payload) != "component-round-trip" {
 			t.Fatal("game route", err)
+		}
+		if managed {
+			status := ctlRun(t, ctl, "reachability", "status", "-data-dir", dir)
+			if status["effective_mode"] != "profiles" || intFromJSON(status["cache_size"]) < 1 {
+				t.Fatal("relay not used", status)
+			}
 		}
 		t.Log("Dedicated game SOCKS payload verified")
 	}

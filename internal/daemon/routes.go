@@ -158,7 +158,7 @@ func (s *Server) runRoutesAudit(ctx context.Context, id string, dryRun, full boo
 	for _, domain := range domains {
 		seen[domain] = true
 	}
-	for _, domain := range settings.Selection.AuditTargets() {
+	for _, domain := range settings.Selection.AuditTargets(settings.Reachability.Mode != "off") {
 		if !seen[domain] {
 			domains = append(domains, domain)
 			seen[domain] = true

@@ -89,23 +89,32 @@ func (s *Server) handleReachabilityStatus(params map[string]any) (map[string]any
 	}
 	settings := routing.SettingsFrom(st.Data)
 	rc := settings.Reachability
+	effective := "off"
+	reasons := []string{}
+	var tcp, udp int64
+	if a := s.liveReach.Load(); a != nil {
+		effective = a.Mode
+		tcp, udp = a.Counts()
+	} else if rc.Mode != "off" {
+		reasons = append(reasons, "no_active_relay")
+	}
 	out := map[string]any{
 		"mode":             rc.Mode,
-		"effective_mode":   effectiveReachabilityMode(rc.Mode),
+		"effective_mode":   effective,
 		"generation":       connGeneration(st),
 		"cache_size":       0,
-		"active_tcp":       0,
-		"active_udp":       0,
+		"active_tcp":       tcp,
+		"active_udp":       udp,
 		"queue_depth":      0,
 		"dropped":          0,
 		"probe_counts":     map[string]any{"run": 0},
 		"last_flush":       nil,
-		"degraded_reasons": []string{},
+		"degraded_reasons": reasons,
 		"capabilities": map[string]any{
-			"tcp":     rc.Mode != "off",
-			"udp":     false, // UDP ASSOCIATE не реализован в этой версии
-			"process": rc.Mode != "off",
-			"pin":     rc.Mode != "off",
+			"tcp":     effective != "off",
+			"udp":     effective != "off",
+			"process": effective != "off",
+			"pin":     effective != "off",
 		},
 	}
 	if s.reachCoord != nil {
@@ -164,7 +173,9 @@ func (s *Server) handleReachabilityExplain(params map[string]any) (map[string]an
 		"ttl_ms":      0,
 		"active_pins": 0,
 	}
-	if s.reachCoord != nil {
+	if a := s.liveReach.Load(); a != nil {
+		key.NetworkID = a.network.Load().(string)
+		key.PolicyID = a.policyID
 		st, err := s.store.Load()
 		if err == nil {
 			settings := routing.SettingsFrom(st.Data)
@@ -206,7 +217,7 @@ func reachPolicyFromSettings(settings routing.Settings) domainreach.Policy {
 		ProxyAllowed:  true,
 		PreferDirect:  settings.Reachability.PreferDirect,
 	}
-	if settings.Mode == "all" {
+	if settings.Mode == "all" || settings.TunEnabled {
 		// Полный туннель: direct через auto запрещён (иначе петля).
 		p.DirectAllowed = false
 	}
@@ -216,7 +227,7 @@ func reachPolicyFromSettings(settings routing.Settings) domainreach.Policy {
 // reachNetworkID — идентификатор текущей сети (заглушка до подключения
 // netinfo-наблюдателя; стабильные признаки физического маршрута).
 func (s *Server) reachNetworkID() string {
-	if s.networkDetector != nil {
+	if s.networkDetectorPort() != nil {
 		if id := s.currentNetworkKey(); id != "" {
 			return id
 		}
@@ -256,7 +267,14 @@ func (s *Server) handleReachabilityReset(params map[string]any) (map[string]any,
 	}
 	removed := 0
 	if s.reachCoord != nil {
-		removed = s.reachCoord.Reset(scope == "all")
+		switch scope {
+		case "all":
+			removed = s.reachCoord.Reset(true)
+		case "network":
+			removed = s.reachCoord.ResetScope(s.reachNetworkID(), nil)
+		default:
+			return nil, protocol.InvalidParams("scope: network or all")
+		}
 	}
 	entry := map[string]any{"operation_id": id, "method": "reachability.reset", "digest": digest, "status": "completed",
 		"result": map[string]any{"operation_id": id, "scope": scope, "removed": removed}}

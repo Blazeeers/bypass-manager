@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"net/netip"
+	"sort"
 
 	"github.com/Blazeeers/bypass-manager/internal/domain/routes"
 )
@@ -37,7 +38,7 @@ func addProfileRoutes(in Input, cfg map[string]any, targets proxyTargetsResult) 
 	}
 	section := cfg["routing"].(map[string]any)
 	rules := section["rules"].([]map[string]any)
-	var games, domains []map[string]any
+	var ordered []map[string]any
 	for i, r := range in.ProfileRoutes {
 		tag := r.Path
 		if r.Server != "" {
@@ -46,7 +47,7 @@ func addProfileRoutes(in Input, cfg map[string]any, targets proxyTargetsResult) 
 			}
 		}
 		if r.Process != "" {
-			games = append(games, map[string]any{"type": "field", "process": []string{r.Process}, "outboundTag": tag})
+			ordered = append(ordered, map[string]any{"type": "field", "process": []string{r.Process}, "outboundTag": tag})
 			continue
 		}
 		if r.GamePort != 0 {
@@ -56,7 +57,7 @@ func addProfileRoutes(in Input, cfg map[string]any, targets proxyTargetsResult) 
 			used[r.GamePort] = true
 			name := fmt.Sprintf("game-%d", r.GamePort)
 			inbound = append(inbound, map[string]any{"tag": name, "listen": "127.0.0.1", "port": r.GamePort, "protocol": "socks", "settings": map[string]any{"auth": "noauth", "udp": true}})
-			games = append(games, map[string]any{"type": "field", "inboundTag": []string{name}, "outboundTag": tag})
+			ordered = append(ordered, map[string]any{"type": "field", "inboundTag": []string{name}, "outboundTag": tag})
 			continue
 		}
 		rule := map[string]any{"type": "field", "outboundTag": tag}
@@ -67,16 +68,45 @@ func addProfileRoutes(in Input, cfg map[string]any, targets proxyTargetsResult) 
 		} else {
 			rule["domain"] = []string{"domain:" + r.Target}
 		}
-		domains = append(domains, rule)
+		ordered = append(ordered, rule)
 	}
 	start := 1
 	if in.TunEnabled {
 		start++
 	}
 	merged := append([]map[string]any{}, rules[:start]...)
-	merged = append(merged, games...)
-	merged = append(merged, domains...)
+	merged = append(merged, ordered...)
 	section["rules"] = append(merged, rules[start:]...)
 	cfg["inbounds"] = inbound
 	return nil
+}
+
+// OrderProfile is shared by the Xray and sing-box generators.
+func OrderProfile(entries []ProfileRoute) {
+	rank := func(r ProfileRoute) (int, int) {
+		priority := 1
+		if r.Path == "block" {
+			priority = 0
+		} else if r.Path == "adaptive" {
+			priority = 2
+		}
+		if r.Process != "" {
+			return priority, -2
+		}
+		if r.GamePort != 0 {
+			return priority, -1
+		}
+		if p, err := netip.ParsePrefix(r.Target); err == nil {
+			return priority, p.Bits()
+		}
+		if _, err := netip.ParseAddr(r.Target); err == nil {
+			return priority, 129
+		}
+		return priority, len(r.Target)
+	}
+	sort.SliceStable(entries, func(i, j int) bool {
+		a, x := rank(entries[i])
+		b, y := rank(entries[j])
+		return a < b || a == b && x > y
+	})
 }

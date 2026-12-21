@@ -62,7 +62,7 @@ func (s *externalSession) health() daemon.ExecutorStatus {
 	return st
 }
 
-func startExternal(ctx context.Context, dir, registry, alias string, gen int64, managed, noMonitor bool, routing *config.Input, fullTunnel bool, observe func(string, time.Duration)) (*externalSession, error) {
+func startExternal(ctx context.Context, dir, registry, alias string, gen int64, managed, noMonitor bool, routing *config.Input, fullTunnel bool, observe func(string, time.Duration), adaptive ...*daemon.AdaptiveSession) (*externalSession, error) {
 	node, err := component.Load(dir, alias)
 	if err != nil {
 		return nil, err
@@ -98,6 +98,22 @@ func startExternal(ctx context.Context, dir, registry, alias string, gen int64, 
 		if err := prepareXrayRuntime(cfg.(map[string]any), binDir, node, port); err != nil {
 			return nil, err
 		}
+	}
+	var cleanup func()
+	var live bool
+	if len(adaptive) > 0 && adaptive[0] != nil {
+		if fullTunnel || node.TUN {
+			return nil, errors.New("adaptive routing unavailable for TUN")
+		}
+		cleanup, err = installAdaptive(cfg.(map[string]any), node.Engine, port, adaptive[0])
+		if err != nil {
+			return nil, err
+		}
+		defer func() {
+			if !live {
+				cleanup()
+			}
+		}()
 	}
 	child, err := component.Start(binDir, node.Engine, cfg)
 	if err != nil {
@@ -170,10 +186,17 @@ func startExternal(ctx context.Context, dir, registry, alias string, gen int64, 
 	s.state.Path = "verified"
 	s.state.PathMeasuredAt = time.Now()
 	s.watchCtx, s.watchCancel = context.WithCancel(context.Background())
+	if cleanup != nil {
+		live = true
+		adaptive[0].Ready()
+	}
 	releaseLease := lease
 	lease = nil
 	go func() {
 		defer close(s.finished)
+		if cleanup != nil {
+			defer cleanup()
+		}
 		if releaseLease != nil {
 			defer releaseLease()
 		}

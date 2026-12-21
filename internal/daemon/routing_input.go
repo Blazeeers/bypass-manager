@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"github.com/Blazeeers/bypass-manager/internal/domain/routes"
 	"sort"
 
 	"github.com/Blazeeers/bypass-manager/internal/domain/config"
@@ -96,9 +97,15 @@ func (s *Server) buildRoutingInput(st *storage.State, eff EffectiveRouting) (*co
 	if len(selection.Rules) > 0 {
 		zapret = s.servicesForPlan().Zapret && !settings.ZapretUserOff
 	}
-	profile := selection.Compile(layers, zapret, settings.Mode == "all" || settings.TunEnabled)
+	profile := selection.Compile(layers, zapret, settings.Mode == "all" || settings.TunEnabled, settings.Reachability.Mode != "off")
+	if settings.Reachability.Mode != "off" && !settings.TunEnabled && settings.Mode != "all" {
+		for _, r := range routes.NormaliseRoutes(userRoutes) {
+			profile = append(profile, config.ProfileRoute{Target: r.Domain, Path: r.Route, Server: r.Server})
+		}
+		config.OrderProfile(profile)
+	}
 	return &config.Input{
-		ProfileRoutes:        profile,
+		ProfileRoutes: profile, AdaptiveAll: settings.Reachability.Mode == "all_captured" && settings.Mode != "all" && !settings.TunEnabled,
 		RoutingMode:          settings.Mode,
 		StreamViaProxy:       eff.YouTubeViaVPN,
 		DiscordViaProxy:      eff.DiscordViaVPN,

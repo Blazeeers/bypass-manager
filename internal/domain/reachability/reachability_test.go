@@ -102,13 +102,13 @@ func TestDecideForcedOverrides(t *testing.T) {
 	}
 }
 
-func TestDecideBothFailedUsesLastConfirmed(t *testing.T) {
+func TestDecideBothFailedRejectsStalePath(t *testing.T) {
 	snap := Snapshot{State: StateUnavailable, LastConfirmed: PathDirect}
 	pol := Policy{DirectAllowed: true, ProxyAllowed: true}
 	avail := Availability{DirectOK: false, ProxyOK: false}
 	d := Decide(baseNow, pol, snap, avail)
-	if d.Route != PathDirect || d.Reason != ReasonBothFailed {
-		t.Errorf("both_failed: получен %+v; ожидался direct/both_failed", d)
+	if d.Route != "" || d.Reason != ReasonBothFailed {
+		t.Errorf("both_failed: получен %+v; ожидался отказ/both_failed", d)
 	}
 }
 

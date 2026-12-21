@@ -26,46 +26,14 @@ type UpstreamConfig struct {
 // установленное соединение. Бюджет: 5 с на авторизацию и разбор заголовков
 // (план §4), после установки handshake-deadline снят.
 func DialUpstreamEstablished(ctx context.Context, d Dialer, up UpstreamConfig, target netip.AddrPort, domain string) (net.Conn, error) {
-	if d == nil {
-		d = (&net.Dialer{Timeout: 5 * time.Second}).DialContext
-	}
-	conn, err := d(ctx, "tcp", up.Addr)
+	conn, err := openControl(ctx, d, up)
 	if err != nil {
-		return nil, fmt.Errorf("flowproxy: вход %s: %w", up.Tag, err)
+		return nil, err
 	}
-	// Deadline на авторизацию и разбор заголовков.
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stop()
 	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
-	defer conn.SetDeadline(time.Time{}) // после установки — снять
-
-	// Приветствие: предлагаем только user/pass.
-	if _, err := conn.Write([]byte{socksVersion, 1, methodUserPass}); err != nil {
-		conn.Close()
-		return nil, err
-	}
-	var sel [2]byte
-	if _, err := readFull(conn, sel[:]); err != nil {
-		conn.Close()
-		return nil, err
-	}
-	if sel[0] != socksVersion || sel[1] != methodUserPass {
-		conn.Close()
-		return nil, fmt.Errorf("flowproxy: вход %s: метод %02x не принят", up.Tag, sel[1])
-	}
-	// Аутентификация RFC 1929.
-	if err := writeUserPass(conn, up.Username, up.Password); err != nil {
-		conn.Close()
-		return nil, err
-	}
-	var authRes [2]byte
-	if _, err := readFull(conn, authRes[:]); err != nil {
-		conn.Close()
-		return nil, err
-	}
-	if authRes[0] != 1 || authRes[1] != 0 {
-		conn.Close()
-		return nil, errors.New("flowproxy: вход " + up.Tag + ": отказ аутентификации")
-	}
-
+	defer conn.SetDeadline(time.Time{})
 	// CONNECT к цели.
 	var req []byte
 	if domain != "" {
@@ -113,4 +81,50 @@ func writeUserPass(w net.Conn, user, pass string) error {
 	b = append(b, pass...)
 	_, err := w.Write(b)
 	return err
+}
+
+func openControl(ctx context.Context, d Dialer, up UpstreamConfig) (net.Conn, error) {
+	if d == nil {
+		d = (&net.Dialer{Timeout: 5 * time.Second}).DialContext
+	}
+	conn, err := d(ctx, "tcp", up.Addr)
+	if err != nil {
+		return nil, fmt.Errorf("flowproxy: вход %s: %w", up.Tag, err)
+	}
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stop()
+	// Deadline на авторизацию и разбор заголовков.
+	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+	defer conn.SetDeadline(time.Time{}) // после установки — снять
+
+	// Приветствие: предлагаем только user/pass.
+	if _, err := conn.Write([]byte{socksVersion, 1, methodUserPass}); err != nil {
+		conn.Close()
+		return nil, err
+	}
+	var sel [2]byte
+	if _, err := readFull(conn, sel[:]); err != nil {
+		conn.Close()
+		return nil, err
+	}
+	if sel[0] != socksVersion || sel[1] != methodUserPass {
+		conn.Close()
+		return nil, fmt.Errorf("flowproxy: вход %s: метод %02x не принят", up.Tag, sel[1])
+	}
+	// Аутентификация RFC 1929.
+	if err := writeUserPass(conn, up.Username, up.Password); err != nil {
+		conn.Close()
+		return nil, err
+	}
+	var authRes [2]byte
+	if _, err := readFull(conn, authRes[:]); err != nil {
+		conn.Close()
+		return nil, err
+	}
+	if authRes[0] != 1 || authRes[1] != 0 {
+		conn.Close()
+		return nil, errors.New("flowproxy: вход " + up.Tag + ": отказ аутентификации")
+	}
+
+	return conn, nil
 }

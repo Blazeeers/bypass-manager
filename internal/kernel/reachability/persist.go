@@ -36,7 +36,7 @@ func (c *Coordinator) SetStore(store SnapshotStore, persist bool) {
 	c.store = store
 	c.persist = persist
 	c.mu.Unlock()
-	if store == nil {
+	if store == nil || !persist {
 		return
 	}
 	records, err := store.Load()
@@ -84,6 +84,8 @@ func (c *Coordinator) snapshotRecords() map[domain.EndpointKey]PersistedRecord {
 
 // flush сохраняет кеш, если есть изменения и прошёл flushInterval.
 func (c *Coordinator) flush() {
+	c.writer.Lock()
+	defer c.writer.Unlock()
 	c.mu.Lock()
 	if !c.persist || c.store == nil || !c.dirty {
 		c.mu.Unlock()
@@ -97,7 +99,11 @@ func (c *Coordinator) flush() {
 	c.lastFlush = c.clock.Now()
 	c.dirty = false
 	c.mu.Unlock()
-	_ = c.store.Save(records) // ошибка диска: ядро продолжает в RAM
+	if err := c.store.Save(records); err != nil {
+		c.mu.Lock()
+		c.dirty = true
+		c.mu.Unlock()
+	} // ошибка диска: ядро продолжает в RAM
 }
 
 // persistIfDirty — вызов после событий назначения.
@@ -119,7 +125,10 @@ func (c *Coordinator) SaveOnStop() {
 	}
 	done := make(chan struct{})
 	go func() {
-		_ = store.Save(c.snapshotRecords())
+		c.mu.Lock()
+		c.lastFlush = time.Time{}
+		c.mu.Unlock()
+		c.flush()
 		close(done)
 	}()
 	select {

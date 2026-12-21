@@ -49,7 +49,7 @@ func (s *Server) routingSnapshot(st *storage.State) map[string]any {
 		}
 	}
 	layers := s.loadLayers()
-	resolved := settings.Selection.Compile(layers, s.servicesForPlan().Zapret && !settings.ZapretUserOff, settings.Mode == "all" || settings.TunEnabled)
+	resolved := settings.Selection.Compile(layers, s.servicesForPlan().Zapret && !settings.ZapretUserOff, settings.Mode == "all" || settings.TunEnabled, settings.Reachability.Mode != "off")
 	paths := map[string]any{}
 	games := map[string]any{}
 	for _, entry := range resolved {
@@ -76,7 +76,8 @@ func (s *Server) routingSnapshot(st *storage.State) map[string]any {
 			}
 		}
 	}
-	return map[string]any{
+	reach, _ := s.handleReachabilityStatus(nil)
+	return map[string]any{"reachability": reach,
 		"routing_active":        settings.Selection.ID,
 		"profile_routes":        paths,
 		"game_routes":           games,

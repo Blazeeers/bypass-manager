@@ -37,7 +37,7 @@ type RelayResults struct {
 // copyHalf копирует из src в dst с использованием пула буферов; учитывает
 // half-close (CloseWrite) и отмену ctx. Возвращает число байт и ошибку
 // (io.EOF — штатное завершение).
-func copyHalf(ctx context.Context, dst net.Conn, src net.Conn) (int64, error) {
+func copyHalf(ctx context.Context, dst net.Conn, src net.Conn, first ...func()) (int64, error) {
 	buf := getBuf()
 	defer putBuf(buf)
 	b := *buf
@@ -48,6 +48,9 @@ func copyHalf(ctx context.Context, dst net.Conn, src net.Conn) (int64, error) {
 		}
 		n, err := src.Read(b)
 		if n > 0 {
+			if total == 0 && len(first) > 0 {
+				first[0]()
+			}
 			written, werr := dst.Write(b[:n])
 			total += int64(written)
 			if werr != nil {
@@ -70,7 +73,7 @@ func copyHalf(ctx context.Context, dst net.Conn, src net.Conn) (int64, error) {
 // Relay выполняет двустороннюю пересылку между client и upstream до
 // завершения одного из направлений или отмены ctx. Возвращает результаты и
 // ошибку. Отмена ограничивает ожидание незакрытого второго направления.
-func Relay(ctx context.Context, client, upstream net.Conn) (RelayResults, error) {
+func Relay(ctx context.Context, client, upstream net.Conn, first ...func()) (RelayResults, error) {
 	var res RelayResults
 	var once sync.Once
 	finish := func() {
@@ -89,7 +92,7 @@ func Relay(ctx context.Context, client, upstream net.Conn) (RelayResults, error)
 		errc <- err
 	}()
 	go func() {
-		n, err := copyHalf(ctx, client, upstream)
+		n, err := copyHalf(ctx, client, upstream, first...)
 		atomic.AddInt64(&tx, n)
 		errc <- err
 	}()

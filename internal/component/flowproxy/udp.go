@@ -1,10 +1,13 @@
 package flowproxy
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
+	"io"
 	"net"
 	"net/netip"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -46,14 +49,14 @@ func (s *Server) handleUDPAssociate(conn net.Conn, req Request) {
 		return
 	}
 	s.emit(Event{Type: EventFlowOpen, Target: reqAddr(req)})
-	s.udpAssociateLoop(conn, udpConn, time.Duration(idle)*time.Second)
+	s.udpAssociateLoop(conn, udpConn, req.Addr.Port(), time.Duration(idle)*time.Second)
 	s.emit(Event{Type: EventFlowClose, Target: reqAddr(req)})
 }
 
 // udpAssociateLoop — цикл ассоциации: читает датграммы от клиента (loopback),
 // валидирует источник и FRAG, пересылает на цель, возвращает ответ клиенту.
 // Завершается при закрытии control-соединения или простое idle.
-func (s *Server) udpAssociateLoop(conn net.Conn, udpConn net.PacketConn, idle time.Duration) {
+func (s *Server) udpAssociateLoop(conn net.Conn, udpConn net.PacketConn, requestedPort uint16, idle time.Duration) {
 	// Control-watcher: закрытие TCP control очищает ассоциацию. Закрытие
 	// UDP-сокета разблокирует ReadFrom главного цикла (иначе он висит до
 	// истечения idle-deadline).
@@ -69,63 +72,158 @@ func (s *Server) udpAssociateLoop(conn net.Conn, udpConn net.PacketConn, idle ti
 		}
 	}()
 
-	var clientAddr *net.UDPAddr
-	deadline := time.Now().Add(idle)
+	var client netip.AddrPort
+	links := map[Request]*udpLink{}
+	var wg sync.WaitGroup
+	defer func() {
+		for _, l := range links {
+			l.close()
+		}
+		wg.Wait()
+	}()
 	buf := make([]byte, udpMaxDatagram)
+	deadline := time.Now().Add(idle)
 	for {
-		select {
-		case <-ctrlDone:
-			return
-		default:
-		}
-		if err := udpConn.SetReadDeadline(deadline); err != nil {
-			return
-		}
+		_ = udpConn.SetReadDeadline(deadline)
 		n, src, err := udpConn.ReadFrom(buf)
 		if err != nil {
-			return // тайм-аут простоя или закрытие сокета
+			return
 		}
-		// Источник — только loopback (внешний UDP не принимается).
-		if !isLoopbackAddr(src) {
+		peer := src.(*net.UDPAddr).AddrPort()
+		if !isLoopbackAddr(src) || requestedPort != 0 && peer.Port() != requestedPort || client.IsValid() && peer != client {
 			continue
 		}
-		target, data, frag, perr := parseUDPDatagram(buf[:n])
-		if perr != nil {
+		packet := buf[:n]
+		if n < 4 || packet[0] != 0 || packet[1] != 0 {
 			continue
 		}
-		if frag != 0 {
+		if packet[2] != 0 {
 			udpFragDropped.Add(1)
 			continue
 		}
-		clientAddr = src.(*net.UDPAddr) // закрепляем исходный порт
-		s.forwardUDP(udpConn, clientAddr, target, data)
-		deadline = time.Now().Add(idle)
+		target, domain, err := readAddr(bytes.NewReader(packet[4:]), packet[3])
+		if err != nil || target.Port() == 0 {
+			continue
+		}
+		client = peer
+		req := Request{CMD: cmdUDPAssociate, Addr: target, Domain: domain}
+		now := time.Now()
+		for k, l := range links {
+			if l.closed.Load() || now.Sub(time.Unix(0, l.last.Load())) >= idle {
+				l.close()
+				delete(links, k)
+			}
+		}
+		l := links[req]
+		if l == nil {
+			if len(links) >= 128 {
+				continue
+			}
+			tag, err := s.opts.Route(req)
+			up, ok := s.opts.Upstreams[tag]
+			if err != nil || !ok {
+				continue
+			}
+			l, err = s.openUDP(up)
+			if err != nil {
+				continue
+			}
+			links[req] = l
+			wg.Go(func() { defer l.close(); _, _ = io.Copy(io.Discard, l.control) })
+			wg.Go(func() {
+				defer l.close()
+				b := make([]byte, udpMaxDatagram)
+				first := true
+				for {
+					count, err := l.data.Read(b)
+					if err != nil {
+						return
+					}
+					if count < 4 || b[0] != 0 || b[1] != 0 || b[2] != 0 {
+						continue
+					}
+					from, name, err := readAddr(bytes.NewReader(b[4:count]), b[3])
+					if err != nil || from.Port() != target.Port() || domain == "" && from != target || name != "" && name != domain {
+						continue
+					}
+					if _, err := udpConn.WriteTo(b[:count], src); err != nil {
+						return
+					}
+					l.last.Store(time.Now().UnixNano())
+					if first {
+						first = false
+						s.emit(Event{Type: EventFirstReply, Target: reqAddr(req), Upstream: tag, UDP: true})
+					}
+				}
+			})
+		}
+		l.last.Store(now.UnixNano())
+		if _, err = l.data.Write(packet); err != nil {
+			l.close()
+			continue
+		}
+		deadline = now.Add(idle)
 	}
 }
 
-// forwardUDP пересылает DATA на цель и возвращает ответ клиенту (прямой путь;
-// proxy-путь для UDP требует исходящего ASSOCIATE движка — не реализован).
-func (s *Server) forwardUDP(udpConn net.PacketConn, clientAddr *net.UDPAddr, target netip.AddrPort, data []byte) {
-	respConn, err := net.DialUDP("udp", nil, &net.UDPAddr{IP: target.Addr().AsSlice(), Port: int(target.Port())})
+type udpLink struct {
+	control net.Conn
+	data    *net.UDPConn
+	last    atomic.Int64
+	closed  atomic.Bool
+	owner   *Server
+}
+
+func (l *udpLink) close() {
+	if l.closed.CompareAndSwap(false, true) {
+		l.control.Close()
+		l.data.Close()
+		l.owner.udpCount.Add(-1)
+	}
+}
+func (s *Server) openUDP(up UpstreamConfig) (*udpLink, error) {
+	if s.udpCount.Add(1) > 512 {
+		s.udpCount.Add(-1)
+		return nil, errors.New("UDP capacity")
+	}
+	ok := false
+	defer func() {
+		if !ok {
+			s.udpCount.Add(-1)
+		}
+	}()
+	c, err := openControl(s.ctx, s.opts.Dialer, up)
 	if err != nil {
-		return
+		return nil, err
 	}
-	defer respConn.Close()
-	_ = respConn.SetDeadline(time.Now().Add(udpRespTimeout))
-	if _, err := respConn.Write(data); err != nil {
-		return
+	defer func() {
+		if !ok {
+			c.Close()
+		}
+	}()
+	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+	if _, err = c.Write(WriteRequestBytes(cmdUDPAssociate, netip.AddrPortFrom(netip.IPv4Unspecified(), 0))); err != nil {
+		return nil, err
 	}
-	respBuf := make([]byte, udpMaxDatagram)
-	rn, _, err := respConn.ReadFrom(respBuf)
-	if err != nil || rn == 0 {
-		return // молчание цели: ответ не возвращаем, ассоциация живёт
+	rep, bound, err := ReadResponse(c)
+	if err != nil || rep != repSuccess || bound.Port() == 0 {
+		return nil, errors.New("UDP association refused")
 	}
-	header := buildUDPResponseHeader(target)
-	_, _ = udpConn.WriteTo(append(header, respBuf[:rn]...), clientAddr)
+	if bound.Addr().IsUnspecified() {
+		bound = netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), bound.Port())
+	}
+	if !bound.Addr().IsLoopback() {
+		return nil, errors.New("nonlocal UDP relay")
+	}
+	_ = c.SetDeadline(time.Time{})
+	data, err := net.DialUDP("udp", nil, net.UDPAddrFromAddrPort(bound))
+	if err != nil {
+		return nil, err
+	}
+	ok = true
+	return &udpLink{control: c, data: data, owner: s}, nil
 }
 
-// parseUDPDatagram разбирает заголовок SOCKS UDP-датграммы (RSV, FRAG, ATYP,
-// ADDR, PORT) и возвращает цель, данные и признак фрагментации.
 func parseUDPDatagram(b []byte) (netip.AddrPort, []byte, byte, error) {
 	if len(b) < 4 {
 		return netip.AddrPort{}, nil, 0, errors.New("короткий UDP-заголовок")

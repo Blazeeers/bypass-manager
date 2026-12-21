@@ -94,6 +94,9 @@ func (s *Server) networkTick() {
 		return
 	}
 	prev := s.currentNetworkKey()
+	if a := s.liveReach.Load(); a != nil {
+		a.network.Store(key)
+	}
 	_, _ = s.routingStore().Save(func(st *storage.State) { st.Data["network_key"] = key })
 	b := s.loadPlanBudget()
 	b.PrevNetworkKey = prev

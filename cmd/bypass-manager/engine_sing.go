@@ -24,7 +24,7 @@ func singConfig(dir string, node component.Node, alias string, port int, in *con
 		}
 		entries = append(entries, config.ProfileRoute{Target: rule.Domain, Path: rule.Route, Server: rule.Server})
 	}
-	if len(entries) == 0 {
+	if len(entries) == 0 && !in.AdaptiveAll {
 		return cfg, nil
 	}
 	var proxy map[string]any

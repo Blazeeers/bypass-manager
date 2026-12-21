@@ -36,6 +36,7 @@ type ExecutorCandidate struct {
 	Token           string
 	OwnedFile       string
 	Routing         *config.Input
+	Adaptive        *AdaptiveSession
 	// FullTunnel — полный туннель (P1.4):cmd поднимает openFullTunnel
 	// вместо openTunnel; ExecutorStatus.TUN=true.
 	FullTunnel bool
@@ -222,7 +223,7 @@ func (s *Server) confirmSessionExecutor(ctx context.Context) *protocol.Error {
 	tunEnabled := routing.SettingsFrom(st.Data).TunEnabled
 	est, serr := ex.Start(runCtx, ExecutorCandidate{NodeID: applied, CatalogRevision: intFromValue(catalog["rev"]),
 		Generation: int64(gen), ListenAddr: "127.0.0.1:0", UpstreamAddr: upstream, Token: token,
-		OwnedFile: s.ownedMarkerFile(), Routing: routingInput, FullTunnel: tunEnabled,
+		OwnedFile: s.ownedMarkerFile(), Routing: routingInput, Adaptive: s.newAdaptive(st, applied, routingInput), FullTunnel: tunEnabled,
 	})
 	if mustGuard && !s.sameGuard(proof) {
 		_ = s.stopSessionExecutor()

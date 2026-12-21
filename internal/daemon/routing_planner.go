@@ -94,12 +94,12 @@ func (s *Server) recordRouting(eff EffectiveRouting, key string) {
 
 func (s *Server) routingSettingsKey(st *storage.State) string {
 	settings := routing.SettingsFrom(st.Data)
-	keys := map[string]any{}
+	keys := map[string]any{"reach_mode": settings.Reachability.Mode, "udp_idle": settings.Reachability.UDPIdleSeconds}
 	for _, key := range []string{"xray_routes", "routing_mode", "xray_stats_port", "routing_catalog", "routing_active", "routing_profiles", "droute_socks_port", "droute_game_enabled"} {
 		keys[key] = st.Data[key]
 	}
 	if settings.Selection.ID != "" {
-		keys["resolved"] = settings.Selection.Compile(s.loadLayers(), s.servicesForPlan().Zapret && !settings.ZapretUserOff, settings.Mode == "all" || settings.TunEnabled)
+		keys["resolved"] = settings.Selection.Compile(s.loadLayers(), s.servicesForPlan().Zapret && !settings.ZapretUserOff, settings.Mode == "all" || settings.TunEnabled, settings.Reachability.Mode != "off")
 	}
 	return operations.Fingerprint(keys)
 }
@@ -144,7 +144,7 @@ func (s *Server) routingTickPlanner(st *storage.State) {
 		b.LastUserDiscord = settings.DiscordVia == "vpn" || settings.Mode == "all" || settings.TunEnabled
 	}
 	s.savePlanBudget(b)
-	if !in.Trial.Active && in.Services.VPN && !settings.TunEnabled && settings.Mode != "all" && normalizeSessionState(connStatus(st)) == SessionRunning && len(settings.Selection.AuditTargets()) > 0 && b.AppliedSettings == wantedKey {
+	if !in.Trial.Active && in.Services.VPN && !settings.TunEnabled && settings.Mode != "all" && normalizeSessionState(connStatus(st)) == SessionRunning && len(settings.Selection.AuditTargets(settings.Reachability.Mode != "off")) > 0 && b.AppliedSettings == wantedKey {
 		id := operations.Fingerprint(map[string]any{"profile": settings.Selection, "network": in.Budgets.NetworkKey})
 		saved, err := s.routingStore().Load()
 		if err == nil && saved.Data["profile_audit"] != id && !s.stopping() {

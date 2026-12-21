@@ -66,6 +66,7 @@ type Server struct {
 // DiscordVia → "zapret", DroutePort → 10819, XrayStatsPort → 10085.
 type Input struct {
 	ProfileRoutes        []ProfileRoute
+	AdaptiveAll          bool
 	Server               Server
 	Port                 int
 	ExtraDomains         []string

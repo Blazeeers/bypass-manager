@@ -104,7 +104,7 @@ func TestUDPAssociateEcho(t *testing.T) {
 
 	srv, err := NewServer(ServerOptions{
 		ListenAddr: "127.0.0.1:0", Username: "svc", Password: "secret",
-		Upstreams:      map[string]UpstreamConfig{"direct": {Tag: "direct", Addr: "127.0.0.1:1", Username: "u", Password: "p"}},
+		Upstreams:      map[string]UpstreamConfig{"direct": {Tag: "direct", Addr: testUDPRelay(t), Username: "u", Password: "p"}},
 		Route:          func(req Request) (string, error) { return "direct", nil },
 		UDPIdleSeconds: 5,
 	})
@@ -144,8 +144,8 @@ func TestUDPAssociateEcho(t *testing.T) {
 		t.Fatalf("короткий ответ: %d", n)
 	}
 	payload := string(buf[10 : 10+4]) // пропуск заголовка (RSV2+FRAG1+ATYP1+ADDR4+PORT2=10)
-	if !bytes.HasPrefix([]byte(payload), []byte("UDP|")) {
-		t.Errorf("ожидался маркер UDP|, получен %q", payload)
+	if !bytes.HasPrefix([]byte(payload), []byte("UPR|")) {
+		t.Errorf("ожидался маркер UPR|, получен %q", payload)
 	}
 }
 
@@ -238,4 +238,43 @@ func TestUDPControlCloseClears(t *testing.T) {
 	// Закрытие control очищает ассоциацию (handler завершается).
 	ctrl.Close()
 	time.Sleep(200 * time.Millisecond)
+}
+
+// The marker can only come from the authenticated upstream, never the target.
+func testUDPRelay(t *testing.T) string {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close(); pc.Close() })
+	go func() {
+		c, e := ln.Accept()
+		if e != nil {
+			return
+		}
+		defer c.Close()
+		if _, e = ReadGreeting(c, true); e != nil || ReadUserPass(c, c, "u", "p") != nil {
+			return
+		}
+		r, e := ReadRequest(c)
+		if e != nil || r.CMD != cmdUDPAssociate {
+			return
+		}
+		if WriteResponse(c, repSuccess, pc.LocalAddr().(*net.UDPAddr).AddrPort()) != nil {
+			return
+		}
+		b := make([]byte, 65535)
+		for {
+			n, a, e := pc.ReadFrom(b)
+			if e != nil || n < 10 {
+				return
+			}
+			_, _ = pc.WriteTo(append(append(append([]byte{}, b[:10]...), []byte("UPR|")...), b[10:n]...), a)
+		}
+	}()
+	return ln.Addr().String()
 }

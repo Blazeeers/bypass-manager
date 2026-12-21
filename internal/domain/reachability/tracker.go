@@ -104,7 +104,7 @@ func (t *Tracker) Record(key EndpointKey) *Record {
 // События устаревшего поколения отбрасываются. Возвращает новое состояние.
 func (t *Tracker) Apply(key EndpointKey, ev Event) State {
 	if ev.Generation != 0 && ev.Generation != t.generation {
-		return t.Record(key).State // stale_generation: состояние не меняется
+		return t.Lookup(key).State // stale_generation: состояние не меняется
 	}
 	r := t.Record(key)
 	switch ev.Type {
@@ -136,21 +136,29 @@ func (t *Tracker) Apply(key EndpointKey, ev Event) State {
 func (r *Record) applySuccess(ev Event) State {
 	pe := r.evidenceFor(ev.Path)
 	pe.RecordSuccess(ev.Now, ev.Quality, ev.RTTMS)
+	if ev.Path == PathDirect {
+		if r.State == StateProxyOK || r.State == StateRecovering {
+			if ev.Now.Before(r.HoldUntil) {
+				return r.State
+			}
+			r.directWins = append(trimWindow(r.directWins, ev.Now, directWindow), ev.Now)
+			if len(r.directWins) < 2 || ev.Now.Sub(r.directWins[0]) < directGapMin {
+				r.State = StateRecovering
+				return r.State
+			}
+		}
+		r.directWins = nil
+		r.failFlows = map[uint64]time.Time{}
+		r.State = StateDirectOK
+		r.HoldUntil = time.Time{}
+	} else if len(trimFailFlows(r.failFlows, ev.Now, failWindow)) >= 2 && r.State != StateProxyOK {
+		r.State = StateProxyOK
+		r.HoldUntil = ev.Now.Add(proxyHold)
+		r.directWins = nil
+	}
 	r.LastConfirmed = ev.Path
 	r.Preferred = ev.Path
-
 	if ev.Path == PathDirect {
-		r.failFlows = map[uint64]time.Time{}
-		r.directWins = append(r.directWins, ev.Now)
-		r.directWins = trimWindow(r.directWins, ev.Now, directWindow)
-		// Два прямых успеха с интервалом от 10 с за 2 минуты → direct_ok.
-		if len(r.directWins) >= 2 && gapOK(r.directWins, directGapMin) {
-			r.State = StateDirectOK
-			r.HoldUntil = time.Time{}
-		} else if r.State != StateDirectOK {
-			r.State = StateDirectOK
-		}
-		r.HoldUntil = time.Time{}
 		return r.State
 	}
 	// proxy success
@@ -173,6 +181,14 @@ func (r *Record) applyFailure(ev Event) State {
 		return r.State // тот же поток — не новый отказ
 	}
 	r.lastFlow = ev.FlowID
+	if ev.Path != PathDirect {
+		return r.State
+	}
+	r.directWins = nil
+	if r.State == StateRecovering {
+		r.State = StateProxyOK
+		r.HoldUntil = ev.Now.Add(proxyHold)
+	}
 	r.failFlows[ev.FlowID] = ev.Now
 	r.failFlows = trimFailFlows(r.failFlows, ev.Now, failWindow)
 
@@ -247,4 +263,12 @@ func gapOK(times []time.Time, minGap time.Duration) bool {
 		}
 	}
 	return true
+}
+
+func (t *Tracker) Forget(k EndpointKey) { delete(t.records, k) }
+func (t *Tracker) Lookup(k EndpointKey) Record {
+	if r := t.records[k]; r != nil {
+		return *r
+	}
+	return Record{}
 }

@@ -31,6 +31,7 @@ const (
 
 // Event — событие пересылки для наблюдателя.
 type Event struct {
+	UDP      bool
 	Type     EventType
 	Target   string // host:port назначения (без секретов)
 	Upstream string // тег выбранного входа
@@ -49,6 +50,7 @@ type ServerOptions struct {
 	Username   string
 	Password   string
 	Route      RouteFunc
+	Fallback   bool
 	Upstreams  map[string]UpstreamConfig
 	Dialer     Dialer
 	OnEvent    func(Event)
@@ -63,13 +65,16 @@ type ServerOptions struct {
 // Server — SOCKS5-сервер ядра: принимает соединения от движка, выбирает путь
 // и пересылает через выбранный служебный вход.
 type Server struct {
-	opts   ServerOptions
-	ln     net.Listener
-	mu     sync.Mutex
-	closed bool
-	active atomic.Int64
-	wg     sync.WaitGroup
-	done   chan struct{}
+	udpCount atomic.Int64
+	opts     ServerOptions
+	ln       net.Listener
+	mu       sync.Mutex
+	closed   bool
+	ctx      context.Context
+	cancel   context.CancelFunc
+	active   atomic.Int64
+	wg       sync.WaitGroup
+	done     chan struct{}
 }
 
 // NewServer валидирует параметры и создаёт сервер (без прослушивания).
@@ -97,7 +102,12 @@ func NewServer(opts ServerOptions) (*Server, error) {
 			return nil, fmt.Errorf("flowproxy: вход %s без адреса", tag)
 		}
 	}
-	return &Server{opts: opts, done: make(chan struct{})}, nil
+	host, _, err := net.SplitHostPort(opts.ListenAddr)
+	if err != nil || host != "127.0.0.1" {
+		return nil, errors.New("flowproxy: loopback required")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	return &Server{ctx: ctx, cancel: cancel, opts: opts, done: make(chan struct{})}, nil
 }
 
 // Listen начинает прослушивание. Возвращает фактический адрес.
@@ -107,6 +117,12 @@ func (s *Server) Listen() (string, error) {
 		return "", err
 	}
 	s.mu.Lock()
+	if s.closed || s.ln != nil {
+		s.mu.Unlock()
+		ln.Close()
+		return "", net.ErrClosed
+	}
+	s.wg.Add(1)
 	s.ln = ln
 	s.mu.Unlock()
 	go s.acceptLoop()
@@ -127,6 +143,7 @@ func (s *Server) Addr() string {
 func (s *Server) Active() int64 { return s.active.Load() }
 
 func (s *Server) acceptLoop() {
+	defer s.wg.Done()
 	for {
 		conn, err := s.ln.Accept()
 		if err != nil {
@@ -146,6 +163,7 @@ func (s *Server) acceptLoop() {
 			s.emit(Event{Type: EventConnectError, Err: "limit_exceeded"})
 			continue
 		}
+		s.active.Add(1)
 		s.wg.Add(1)
 		go func() {
 			defer s.wg.Done()
@@ -155,7 +173,8 @@ func (s *Server) acceptLoop() {
 }
 
 func (s *Server) handle(conn net.Conn) {
-	s.active.Add(1)
+	stop := context.AfterFunc(s.ctx, func() { conn.Close() })
+	defer stop()
 	defer func() {
 		s.active.Add(-1)
 		conn.Close()
@@ -180,6 +199,7 @@ func (s *Server) handle(conn net.Conn) {
 	}
 	if req.CMD == cmdUDPAssociate {
 		// UDP ASSOCIATE: loopback UDP-сокет, жизненный цикл по control.
+		_ = conn.SetDeadline(time.Time{})
 		s.handleUDPAssociate(conn, req)
 		return
 	}
@@ -202,10 +222,17 @@ func (s *Server) handle(conn net.Conn) {
 
 	// Deadline снят после разбора заголовков: пересылка без общего idle.
 	_ = conn.SetDeadline(time.Time{})
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(s.ctx)
 	defer cancel()
 
 	upstream, err := DialUpstreamEstablished(ctx, s.opts.Dialer, up, req.Addr, req.Domain)
+	if err != nil && s.opts.Fallback && ctx.Err() == nil && tag == "direct" {
+		if backup, ok := s.opts.Upstreams["proxy"]; ok {
+			s.emit(Event{Type: EventConnectError, Target: reqAddr(req), Upstream: tag})
+			tag = "proxy"
+			upstream, err = DialUpstreamEstablished(ctx, s.opts.Dialer, backup, req.Addr, req.Domain)
+		}
+	}
 	if err != nil {
 		_ = WriteResponse(conn, repGeneralFailure, netipAddrPort())
 		s.emit(Event{Type: EventConnectError, Target: reqAddr(req), Upstream: tag, Err: err.Error()})
@@ -215,7 +242,7 @@ func (s *Server) handle(conn net.Conn) {
 	// нулевой адрес (клиент уже получил соединение).
 	_ = WriteResponse(conn, repSuccess, netipAddrPort())
 	s.emit(Event{Type: EventConnectOK, Target: reqAddr(req), Upstream: tag})
-	res, _ := Relay(ctx, conn, upstream)
+	res, _ := Relay(ctx, conn, upstream, func() { s.emit(Event{Type: EventFirstReply, Target: reqAddr(req), Upstream: tag}) })
 	s.emit(Event{Type: EventFlowClose, Target: reqAddr(req), Upstream: tag, RX: res.RX, TX: res.TX})
 }
 
@@ -235,6 +262,7 @@ func (s *Server) Close() error {
 	s.closed = true
 	ln := s.ln
 	s.mu.Unlock()
+	s.cancel()
 	close(s.done)
 	if ln != nil {
 		ln.Close()
@@ -249,3 +277,7 @@ func reqAddr(req Request) string {
 	}
 	return req.Addr.String()
 }
+
+func (r Request) Target() string   { return reqAddr(r) }
+func (r Request) IsUDP() bool      { return r.CMD == cmdUDPAssociate }
+func (s *Server) ActiveUDP() int64 { return s.udpCount.Load() }

@@ -67,6 +67,8 @@ func validID(s string) bool { return len(s) <= 64 && asciiName(s) }
 // before settings.patch commits a catalog or selection change.
 func ResolveProfiles(data map[string]any) (Selection, error) {
 	var empty Selection
+	rc, _ := NormaliseReachability(data["reachability"])
+	adaptive := data["reachability"] != nil && rc.Mode != "" && rc.Mode != "off"
 	var active string
 	catalog := map[string][]string{}
 	profiles := map[string]RouteProfile{}
@@ -145,7 +147,7 @@ func ResolveProfiles(data map[string]any) (Selection, error) {
 						hasDomain = true
 					}
 				}
-				if !hasDomain {
+				if !hasDomain && !(adaptive && r.Path == "auto" && (r.Process != "" || r.GamePort != 0)) {
 					return empty, fmt.Errorf("automatic path requires targets")
 				}
 			case "tgws":
@@ -179,9 +181,12 @@ func ResolveProfiles(data map[string]any) (Selection, error) {
 	return Selection{ID: active, Rules: selected.Rules}, nil
 }
 
-func (s Selection) AuditTargets() []string {
+func (s Selection) AuditTargets(dynamic ...bool) []string {
 	var out []string
 	for _, r := range s.Rules {
+		if len(dynamic) > 0 && dynamic[0] && r.Path == "auto" {
+			continue
+		}
 		if r.Path == "auto" || r.Path == "zapret" {
 			for _, target := range r.Domains {
 				if _, err := netip.ParseAddr(target); err == nil || strings.Contains(target, "/") {
@@ -197,11 +202,14 @@ func (s Selection) AuditTargets() []string {
 
 // Compile resolves the chosen profile into ordered rules. Automatic choices
 // are per destination, not shared between applications.
-func (s Selection) Compile(layers Layers, zapret, full bool) []config.ProfileRoute {
+func (s Selection) Compile(layers Layers, zapret, full bool, dynamic ...bool) []config.ProfileRoute {
 	effective := layers.Effective()
 	var out []config.ProfileRoute
 	for _, r := range s.Rules {
 		resolve := func(target string) string {
+			if len(dynamic) > 0 && dynamic[0] && !full && r.Path == "auto" {
+				return "adaptive"
+			}
 			switch r.Path {
 			case "vpn", "tgws":
 				return "proxy"

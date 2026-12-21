@@ -31,6 +31,7 @@ type Coordinator struct {
 	ttlDirect  time.Duration
 	ttlProxy   time.Duration
 
+	writer  sync.Mutex
 	mu      sync.Mutex
 	tracker *domain.Tracker
 	order   *list.List // LRU: front — недавно использованные
@@ -102,6 +103,7 @@ func (c *Coordinator) touch(key domain.EndpointKey) {
 		k := oldest.Value.(domain.EndpointKey)
 		c.order.Remove(oldest)
 		delete(c.index, k)
+		c.tracker.Forget(k)
 	}
 }
 
@@ -120,7 +122,7 @@ func (c *Coordinator) RecordEvent(key domain.EndpointKey, ev domain.Event) domai
 // снимку состояния и доступности путей).
 func (c *Coordinator) Decide(key domain.EndpointKey, policy domain.Policy, avail domain.Availability) domain.Decision {
 	c.mu.Lock()
-	rec := c.tracker.Record(key)
+	rec := c.tracker.Lookup(key)
 	snap := rec.Snapshot()
 	c.mu.Unlock()
 	return domain.Decide(c.clock.Now(), policy, snap, avail)
@@ -130,7 +132,7 @@ func (c *Coordinator) Decide(key domain.EndpointKey, policy domain.Policy, avail
 func (c *Coordinator) Snapshot(key domain.EndpointKey) (domain.State, domain.Path, domain.Path) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	rec := c.tracker.Record(key)
+	rec := c.tracker.Lookup(key)
 	return rec.State, rec.Preferred, rec.LastConfirmed
 }
 
@@ -161,20 +163,45 @@ func (c *Coordinator) Status(mode string, generation int64, activeTCP, activeUDP
 // Reset очищает состояние назначения (текущей сети или всего кеша) без
 // разрыва закреплённых потоков; идемпотентен.
 func (c *Coordinator) Reset(all bool) int {
+	network := ""
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	removed := 0
-	if all {
-		removed = c.order.Len()
-		c.order.Init()
-		c.index = map[domain.EndpointKey]*list.Element{}
-		c.tracker = domain.NewTracker(0)
-		return removed
+	if !all && c.order.Front() != nil {
+		network = c.order.Front().Value.(domain.EndpointKey).NetworkID
 	}
+	c.mu.Unlock()
+	return c.ResetScope(network, nil)
+}
+func (c *Coordinator) ResetScope(network string, target *domain.EndpointKey) int {
+	c.mu.Lock()
+	removed := 0
+	for key, el := range c.index {
+		if network != "" && key.NetworkID != network || target != nil && key != *target {
+			continue
+		}
+		c.order.Remove(el)
+		delete(c.index, key)
+		c.tracker.Forget(key)
+		removed++
+	}
+	c.dirty = true
+	c.lastFlush = time.Time{}
+	c.mu.Unlock()
+	c.flush()
 	return removed
 }
-
-// ScheduleProbe откладывает фоновую проверку пути (через планировщик).
+func (c *Coordinator) Configure(limit int, persist bool) {
+	c.writer.Lock()
+	defer c.writer.Unlock()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.persist = persist
+	if limit > 0 {
+		c.maxEntries = limit
+		if el := c.order.Front(); el != nil {
+			c.touch(el.Value.(domain.EndpointKey))
+		}
+	}
+}
 func (c *Coordinator) ScheduleProbe(key domain.EndpointKey, path domain.Path, due time.Time) bool {
 	return c.sched.Schedule(key, path, due)
 }

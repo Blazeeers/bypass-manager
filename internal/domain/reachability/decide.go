@@ -34,6 +34,20 @@ type Decision struct {
 //     путь с резервом, proxy_ok→удержание, recovering→подтверждение,
 //     unavailable→последняя разрешённая политика.
 func Decide(now time.Time, policy Policy, snap Snapshot, avail Availability) Decision {
+	allowed := func(p Path) bool {
+		return p == PathDirect && policy.DirectAllowed && avail.DirectOK || p == PathProxy && policy.ProxyAllowed && avail.ProxyOK
+	}
+	if policy.Forced.Valid() && !allowed(policy.Forced) {
+		return Decision{Reason: ReasonBothFailed}
+	}
+	result := choose(now, policy, snap, avail)
+	if result.Route.Valid() && !allowed(result.Route) {
+		return Decision{Reason: ReasonBothFailed}
+	}
+	result.FallbackOK = result.FallbackOK && allowed(PathDirect) && allowed(PathProxy) && !policy.Forced.Valid()
+	return result
+}
+func choose(now time.Time, policy Policy, snap Snapshot, avail Availability) Decision {
 	// 1. Принудительный путь никогда не ослабляется auto.
 	if policy.Forced.Valid() {
 		return Decision{Route: policy.Forced, Reason: ReasonPolicyForced}
