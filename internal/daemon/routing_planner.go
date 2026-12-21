@@ -136,20 +136,23 @@ func (s *Server) routingTickPlanner(st *storage.State) {
 	if !in.Trial.Active && settingsChanged {
 		d.Actions = append(d.Actions, krouting.Action{Kind: krouting.ActReconfigureXray, Target: "xray", Reason: "settings"})
 	}
-	// Смена пути любой группы каталога — повод пересобрать конфигурацию
-	// движка; несколько групп за такт объединяются в один routingReconfigure.
-	// Pending — не смена: группа уже ждёт применения. До первого такта
-	// сравнения нет.
+	candidateGroups := reconfigureGroups(settings.ServiceCatalog, d, in.Budgets.Groups, settingsChanged)
+	// Смена применяемого пути любой группы каталога — повод пересобрать
+	// конфигурацию движка; несколько групп за такт объединяются в один
+	// routingReconfigure. Сравнивается именно кандидат на применение, а не
+	// желаемый путь: смена желания в гистерезисе (или из-за свежего отчёта
+	// здоровья) не должна пересобирать движок в обход grace. Pending — не
+	// смена: группа уже ждёт применения. До первого такта сравнения нет.
 	if !in.Trial.Active && hadPrev && !hasReconfigure(d.Actions) {
 		for _, g := range settings.ServiceCatalog.PlannedGroups() {
-			if prev.Groups[g.ID] == "pending" || prev.Groups[g.ID] == d.Groups[g.ID] {
+			prevPath := prev.Groups[g.ID]
+			if prevPath == "pending" || prevPath == candidateGroups[g.ID] {
 				continue
 			}
 			d.Actions = append(d.Actions, krouting.Action{Kind: krouting.ActReconfigureXray, Target: "xray", Group: g.ID, Reason: "catalog"})
 			break
 		}
 	}
-	candidateGroups := reconfigureGroups(settings.ServiceCatalog, d, in.Budgets.Groups, settingsChanged)
 	// Советник получает новое решение до reconfigure: сборка routing
 	// input в рестарте читает пути групп из последнего решения.
 	s.setRoutingAdvisor(d)

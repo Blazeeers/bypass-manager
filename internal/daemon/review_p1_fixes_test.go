@@ -563,3 +563,94 @@ func TestReviewLateResultAfterNetworkChangeAndConfigureExits(t *testing.T) {
 		}
 	})
 }
+
+// TestReviewDesireChangeInGraceDoesNotReconfigure — регрессия QR07: смена
+// желания группы в гистерезисе (telegram: xray→none при пропаже VPN) не
+// должна запускать reconfigure через триггер «catalog» до истечения grace;
+// конфиг остаётся на прежнем Applied; после grace — ровно одна пересборка,
+// применяющая none.
+func TestReviewDesireChangeInGraceDoesNotReconfigure(t *testing.T) {
+	s, _, restarts := plannerServer(t)
+	// zapret работает: stream-группы стабильны (zapret), реагирует только
+	// telegram (xray доступен лишь при verified VPN).
+	s.SetDPIController(&fakeDPI{observed: "running"})
+	ex, ok := s.currentExecutor().(*fakeExecutor)
+	if !ok {
+		t.Fatal("исполнитель не fakeExecutor")
+	}
+	now := time.Now()
+	plannerNow(s, now)
+
+	// Такт 1: сессия running+verified, telegram (legacy-мессенджер, цепочка
+	// xray) получает Applied==Desired==xray, пересобирать нечего.
+	s.routingTick()
+	if *restarts != 0 {
+		t.Fatalf("reconfigure на первом такте = %d, хотим 0", *restarts)
+	}
+	d, hasDecision := s.routingAdvisorLast()
+	if !hasDecision || d.Groups["telegram"] != "xray" {
+		t.Fatalf("такт 1: decision telegram = %q (ok=%v), хотим xray", d.Groups["telegram"], hasDecision)
+	}
+	b := s.loadPlanBudget()
+	if tg := b.Groups["telegram"]; tg.Applied != "xray" || tg.Desired != "xray" || tg.MismatchMS != 0 {
+		t.Fatalf("такт 1: telegram state = %+v, хотим Applied=Desired=xray", tg)
+	}
+
+	// Такт 2 (+5 с): VPN пропал (executor не verified) → путь xray
+	// недоступен, желание меняется на none; стартует только grace.
+	ex.mu.Lock()
+	ex.status = ExecutorStatus{Running: false}
+	ex.mu.Unlock()
+	t2 := now.Add(5 * time.Second)
+	plannerNow(s, t2)
+	s.routingTick()
+	if *restarts != 0 {
+		t.Fatalf("reconfigure на смене желания в grace = %d, хотим 0", *restarts)
+	}
+	d, _ = s.routingAdvisorLast()
+	if d.Groups["telegram"] != "pending" {
+		t.Fatalf("такт 2: decision telegram = %q, хотим pending (Applied xray, Desired none)", d.Groups["telegram"])
+	}
+	b = s.loadPlanBudget()
+	tg := b.Groups["telegram"]
+	if tg.Applied != "xray" || tg.Desired != "none" || tg.MismatchMS != t2.UnixMilli() {
+		t.Fatalf("такт 2: telegram state = %+v, хотим Applied=xray Desired=none MismatchMS=%d", tg, t2.UnixMilli())
+	}
+	// Применяемый путь-кандидат (конфиг) остаётся прежним Applied.
+	st, err := s.store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := s.effectiveRouting(st).Groups["telegram"]; got != "xray" {
+		t.Fatalf("такт 2: effective telegram = %q, хотим xray", got)
+	}
+
+	// +44 с от старта расхождения: grace ещё не истёк — пересборки нет.
+	plannerNow(s, now.Add(49*time.Second))
+	s.routingTick()
+	if *restarts != 0 {
+		t.Fatalf("reconfigure до истечения grace = %d, хотим 0", *restarts)
+	}
+
+	// Ровно grace (+45 с от t2): одна пересборка, применяет none.
+	plannerNow(s, now.Add(50*time.Second))
+	s.routingTick()
+	if *restarts != 1 {
+		t.Fatalf("reconfigure после grace = %d, хотим 1", *restarts)
+	}
+	b = s.loadPlanBudget()
+	if tg := b.Groups["telegram"]; tg.Applied != "none" || tg.Desired != "none" || tg.MismatchMS != 0 {
+		t.Fatalf("после grace: telegram state = %+v, хотим Applied=Desired=none", tg)
+	}
+	d, _ = s.routingAdvisorLast()
+	if d.Groups["telegram"] != "none" {
+		t.Fatalf("после grace: decision telegram = %q, хотим none", d.Groups["telegram"])
+	}
+	st, err = s.store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := s.effectiveRouting(st).Groups["telegram"]; got != "none" {
+		t.Fatalf("после grace: effective telegram = %q, хотим none", got)
+	}
+}
