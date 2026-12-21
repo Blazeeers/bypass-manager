@@ -21,10 +21,10 @@ func netipAddrPort() netip.AddrPort {
 type EventType string
 
 const (
-	EventFlowOpen     EventType = "open"
-	EventFlowClose    EventType = "close"
-	EventConnectOK    EventType = "connect_ok"
-	EventConnectError EventType = "connect_error"
+	EventFlowOpen       EventType = "open"
+	EventFlowClose      EventType = "close"
+	EventConnectOK      EventType = "connect_ok"
+	EventConnectError   EventType = "connect_error"
 	EventFirstReply     EventType = "first_reply"
 	EventAuthRejected   EventType = "auth_rejected"
 	EventActionRequired EventType = "routing.action_required"

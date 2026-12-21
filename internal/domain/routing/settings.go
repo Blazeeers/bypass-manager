@@ -109,8 +109,8 @@ func SettingsFrom(data map[string]any) Settings {
 		HealthMinutes:     DefaultHealthMinutes,
 		RouteAuditMinutes: DefaultRouteAuditMinute,
 		TelegramMode:      "xray",
-		TgwsPort: DefaultTgwsPort,
-		TunDNS:   DefaultTunDNS,
+		TgwsPort:          DefaultTgwsPort,
+		TunDNS:            DefaultTunDNS,
 		TunBypassSubnets:  append([]string(nil), DefaultTunBypassSubnets...),
 		DRouteSocksPort:   DefaultDRouteSocksPort,
 	}

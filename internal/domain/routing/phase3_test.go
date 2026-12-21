@@ -6,12 +6,12 @@ import "testing"
 // не превращаются в split; full сохраняет строгий запрет direct.
 func TestCaptureModeExplicitAndBackwardCompatible(t *testing.T) {
 	cases := []struct {
-		name   string
-		data   map[string]any
-		mode   string
-		tun    bool
-		full   bool
-		split  bool
+		name  string
+		data  map[string]any
+		mode  string
+		tun   bool
+		full  bool
+		split bool
 	}{
 		{"default", nil, CaptureExistingProxy, false, false, false},
 		{"legacy_tun_full", map[string]any{"tun_enabled": true}, CaptureTunFull, true, true, false},
