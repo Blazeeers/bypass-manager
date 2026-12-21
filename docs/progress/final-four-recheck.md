@@ -264,3 +264,41 @@ UDP-ключа; выбора по классам/окнам и UDP-измере�
     остаток `udpDial==nil` — только в тесте `quality_p1_test.go`.
 - Не закрыто: боевой путь через реальный VPN-выход (VLESS/TLS) не гонялся — стенд доказывает механику ASSOCIATE
   на живом Xray; `sing-box` socks-inbound не проверялся; IPv6-loopback живьём не проверялся; `-race` локально недоступен.
+
+### Итоговая проверка §5 на 8552e47 (tester, независимо)
+
+HEAD `8552e47b1f26ec75ef405066aec6544417c3c8b7`, дерево до и после чистое.
+
+| Команда | Exit | Итог |
+| --- | --- | --- |
+| `git diff --check` | 0 | чисто |
+| `gofmt -l .` | 0 | 506 файлов в списке — все только из-за CRLF (`listed=506 withoutCR=0`); на 6 изменённых в 8552e47 `.go` — пусто |
+| `go mod verify` / `go mod tidy -diff` | 0 | `all modules verified` / пусто |
+| `go run ./cmd/devcheck arch` | 0 | 235 рёбер, 0 нарушений, `result=pass`, 935 мс |
+| `go run ./cmd/devcheck parity` | 0 | `result=pass` (362 строки, `DIVERGENCE_OK: 0`, `NOT_STARTED: 305`) |
+| `go vet -tags 'integration components' ./...` | 0 | пусто |
+| `go test -count=1 -timeout 300s ./...` | 1 | 110 с; единственный FAIL — известный флейк `internal/supervisor TestSupervisor_RealWorkerGracefulStopNoProcessAfter` (`real_worker_test.go:81: лимит перезапусков исчерпан`); изолированный пакет — `ok` 3.0 с |
+| `go test -tags integration -count=1 -timeout 180s ./tests/integration` | 0 | `ok` 42.8 с |
+| `go test -tags lab -count=1 -timeout 180s ./tools/lab/...` | 0 | `ok` 0.45 с |
+| `GOOS=windows GOARCH=amd64 go build ./...` / `GOOS=linux GOARCH=amd64 go build ./...` | 0 / 0 | 2 с / 6 с, дерево чистое |
+| `go test -tags live_udp -count=1 -run TestLiveUDPSelectionThroughRealXray ./internal/daemon/` | 0 | PASS 4.61 с; `selected="alt-b"`, `lossA=0.3333`, `lossB=0.0000`, `lossy 90→60`, `clean 90→90`, `budgetUsed=16500`, `dialCalls=6`; новых процессов Xray нет |
+| `go test -count=1 -run TestResolveUDPTarget ./cmd/bypass-manager/` | 0 | `ok` 0.13 с |
+
+Не запускалось осознанно: `-race` (нет gcc/cgo — BLOCKED, делается job'ом Go CI на ubuntu), bench C/D (`tools/lab/bench -scale 1 …` и `-long` — тяжёлые профили, D документирован как NOT_RUN).
+
+### Статус пунктов плана (итог после 8552e47)
+
+| Пункт | Статус | Чем подтверждён |
+| --- | --- | --- |
+| T1 TestReviewSplit | PASS | `TestReviewSplit`; было FAIL до фикса |
+| T2 Split+adaptive | PASS | `TestReviewSplitCandidateAndFullStrict`, `TestReviewCaptureModeConflict`, `TestReviewSplitPlatformRefusal`, `TestReviewUnknownCaptureRejected` |
+| T3 Split-туннель через Xray | BLOCKED | нет VM/TUN; `openSplitTunnel` → `capability_missing` |
+| T4 TUN-жизнь (DNS/IPv6/утечки) | BLOCKED | нет TUN/админ-стенда; CI wintun-live |
+| U1–U5 | PASS | `TestU1…`, `TestU2…`, `TestU3…`, `TestU4…`, `TestU5…` |
+| U6 live VPN A↔B | BLOCKED | нет реальных VPN-выходов; relay-тест есть |
+| V1–V5 | PASS | `TestV1…`, `TestV2…`, `TestV3…`, `TestV4…`, `TestV5…` |
+| C1–C4 | PASS | `TestC1…`, `TestC2…`, `TestC3…`, `TestC4…`; `devcheck naming` 0 |
+| -race | BLOCKED локально | нет cgo/gcc; Go CI job (ubuntu, race) |
+| bench D | NOT_RUN | тяжёлый профиль производительности, не в этой сессии |
+
+Живые блокированные пункты требуют внешнего ресурса: VM с TUN-стендом (T3/T4), реального VPN-выхода (U6). Всё, закрываемое кодом, закрыто и запушено.
