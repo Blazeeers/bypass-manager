@@ -102,7 +102,30 @@ func installAdaptive(cfg map[string]any, engine string, mainPort int, a *daemon.
 		Decide: func(req flowproxy.Request) flowproxy.RouteDecision {
 			<-configured
 			primary, allowed, reason := a.PlanFlow(req.FlowID, req.Target(), req.IsUDP())
-			return flowproxy.RouteDecision{Primary: primary, Allowed: allowed, Reason: reason, PolicyRevision: a.PolicyRevision(), Generation: a.Epoch(), Scope: "adaptive"}
+			// Подтверждённо отказавший выход исключается на cooldown: политика
+			// вызывается заново, но не получает его в списке кандидатов.
+			if req.Avoid != "" {
+				filtered := make([]string, 0, len(allowed))
+				for _, t := range allowed {
+					if t != req.Avoid {
+						filtered = append(filtered, t)
+					}
+				}
+				if primary == req.Avoid {
+					primary = ""
+					if len(filtered) > 0 {
+						primary = filtered[0]
+					}
+				}
+				allowed = filtered
+				if len(allowed) == 0 {
+					if reason == "" || reason == "confirmed_goodput" {
+						reason = "avoided_upstream_unavailable"
+					}
+				}
+			}
+			strict := reason == "blocked" || reason == "direct_forbidden" || reason == "proxy_forbidden"
+			return flowproxy.RouteDecision{Primary: primary, Allowed: allowed, Reason: reason, Strict: strict, PolicyRevision: a.PolicyRevision(), Generation: a.Epoch(), Scope: "adaptive"}
 		}, OnEvent: func(e flowproxy.Event) {
 			if e.Type == flowproxy.EventFlowClose {
 				a.ReleaseFlow(e.FlowID)
@@ -115,6 +138,9 @@ func installAdaptive(cfg map[string]any, engine string, mainPort int, a *daemon.
 			}
 			if e.Type == flowproxy.EventFirstReply || e.Type == flowproxy.EventConnectError && e.Upstream != "" {
 				a.ObserveAt(e.Epoch, e.Target, e.Upstream, e.UDP, e.Type == flowproxy.EventFirstReply)
+			}
+			if e.Type == flowproxy.EventActionRequired {
+				a.PublishActionRequired(e.Target, e.Reason, e.RuleID, e.Actions, e.TTLMS, e.PolicyRevision)
 			}
 		}})
 	if err != nil {

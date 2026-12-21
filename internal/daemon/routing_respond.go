@@ -123,7 +123,52 @@ func (a *AdaptiveSession) invalidateActions(why string) {
 		}
 	}
 	a.actionAllow = nil
+	// Смена профиля/сети/поколения аннулирует и дедупликацию событий:
+	// следующее уведомление по тому же назначению с новой ревизией не
+	// глотается старым ключом.
+	for k, ts := range a.actionEvents {
+		if now.Sub(ts) >= actionEventDedup {
+			delete(a.actionEvents, k)
+		}
+	}
 	a.actionMu.Unlock()
+}
+
+// PublishActionRequired публикует routing.action_required от flowproxy (UDP-
+// запрет): реальный rule ID, причина, TTL, допустимые действия, ревизия
+// политики; дедупликация и инвалидация после смены профиля.
+func (a *AdaptiveSession) PublishActionRequired(target, reason, ruleID string, actions []string, ttlMS int64, revision string) bool {
+	if a == nil || a.owner == nil || a.owner.bus == nil || target == "" {
+		return false
+	}
+	now := a.now()
+	if revision == "" {
+		revision = a.PolicyRevision()
+	}
+	key := "flowproxy|" + a.networkID() + "|" + target + "|" + reason + "|" + ruleID + "|" + revision
+	a.actionMu.Lock()
+	if a.actionEvents == nil {
+		a.actionEvents = make(map[string]time.Time)
+	}
+	if prev, ok := a.actionEvents[key]; ok && now.Sub(prev) < actionEventDedup {
+		a.actionMu.Unlock()
+		return false
+	}
+	a.actionEvents[key] = now
+	a.actionMu.Unlock()
+	if len(actions) == 0 {
+		actions = []string{actionChangeProfile, actionIgnore}
+	}
+	if ttlMS <= 0 {
+		ttlMS = qualityActionTTL.Milliseconds()
+	}
+	a.owner.bus.Publish("routing.action_required", map[string]any{
+		"target": target, "reason": reason, "rule_id": ruleID, "blocked_by": ruleID,
+		"actions": actions, "allowed_actions": actions, "ttl_ms": ttlMS,
+		"policy_revision": revision, "generation": a.Epoch(),
+		"network_id": a.networkID(), "source": "flowproxy",
+	})
+	return true
 }
 
 // actionSoftAllowed — почему одноразовое разрешение недопустимо (пустая

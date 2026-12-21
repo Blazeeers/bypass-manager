@@ -8,6 +8,8 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -23,6 +25,7 @@ const (
 	udpMinWindow       = 2 * time.Second
 	udpMaxWindow       = 10 * time.Second
 	udpRetryCooldown   = time.Second
+	udpAvoidTTL        = 60 * time.Second
 	udpActionTTL       = 30 * time.Second
 )
 
@@ -70,7 +73,7 @@ func (s *Server) handleUDPAssociate(conn net.Conn, req Request) {
 	target := reqAddr(req)
 	rec := s.addFlow(flowID, epoch, true, target, time.Now(), nil, "", "", "")
 	s.emit(Event{FlowID: flowID, Epoch: epoch, UDP: true, Type: EventFlowOpen, Target: target})
-	endReason := s.udpAssociateLoop(conn, udpConn, rec, req.Addr.Port(), time.Duration(idle)*time.Second)
+	endReason, bindings := s.udpAssociateLoop(conn, udpConn, rec, req.Addr.Port(), time.Duration(idle)*time.Second)
 	_ = udpConn.Close()
 	s.removeFlow(flowID)
 
@@ -93,18 +96,42 @@ func (s *Server) handleUDPAssociate(conn net.Conn, req Request) {
 		Allowed: allowed, DecisionReason: decisionReason,
 		Scope: scope, PolicyRevision: policyRevision,
 	})
+	// Lease-потоки привязок закрываются после события ассоциации: старые
+	// наблюдатели видят первым тот же FlowClose, что и раньше.
+	for _, b := range bindings {
+		s.emit(Event{FlowID: b.FlowID, Epoch: epoch, UDP: true, Type: EventFlowClose, Target: b.Target, Upstream: b.Upstream})
+	}
+}
+
+// udpDest — нормализованное назначение UDP-привязки: домен или IP плюс порт.
+type udpDest struct {
+	host string
+	port uint16
+}
+
+func (d udpDest) String() string { return net.JoinHostPort(d.host, strconv.Itoa(int(d.port))) }
+
+type udpAvoid struct {
+	tag   string
+	until time.Time
 }
 
 // udpAssociateLoop — цикл ассоциации: читает датграммы от клиента (loopback),
 // валидирует источник и FRAG, пересылает на цель, возвращает ответ клиенту.
-// Завершается при закрытии control-соединения, смене поколения или простое
-// idle; возвращает причину завершения.
-func (s *Server) udpAssociateLoop(conn net.Conn, udpConn net.PacketConn, rec *flowRecord, requestedPort uint16, idle time.Duration) string {
+// Оценка окон вынесена в общий периодический проход: чтение идёт отдельной
+// горутиной в канал, поэтому непрерывный трафик соседней цели не подавляет
+// оценку молчания. Таблица привязок принадлежит только этому циклу.
+type udpBindingRef struct {
+	FlowID   uint64
+	Target   string
+	Upstream string
+}
+
+func (s *Server) udpAssociateLoop(conn net.Conn, udpConn net.PacketConn, rec *flowRecord, requestedPort uint16, idle time.Duration) (string, []udpBindingRef) {
 	epoch := rec.Epoch
-	// Control-watcher: закрытие TCP control очищает ассоциацию. Закрытие
-	// UDP-сокета разблокирует ReadFrom главного цикла (иначе он висит до
-	// истечения idle-deadline).
 	var ctrlClosed atomic.Bool
+	done := make(chan struct{})
+	defer close(done)
 	go func() {
 		buf := make([]byte, 1)
 		for {
@@ -116,257 +143,385 @@ func (s *Server) udpAssociateLoop(conn net.Conn, udpConn net.PacketConn, rec *fl
 		}
 	}()
 
+	type inbound struct {
+		pkt []byte
+		src net.Addr
+	}
+	packets := make(chan inbound, 64)
+	go func() {
+		b := make([]byte, udpMaxDatagram)
+		for {
+			n, src, err := udpConn.ReadFrom(b)
+			if err != nil {
+				return
+			}
+			p := append([]byte(nil), b[:n]...)
+			select {
+			case packets <- inbound{pkt: p, src: src}:
+			case <-done:
+				return
+			}
+		}
+	}()
+
 	var alive atomic.Bool
 	alive.Store(true)
-
 	var client netip.AddrPort
-	links := map[Request]*udpLink{}
-	gens := map[Request]*atomic.Uint64{}
-	lastAttempt := map[Request]time.Time{}
-	actionSent := map[Request]time.Time{}
+	links := map[udpDest]*udpLink{}
+	lastAttempt := map[udpDest]time.Time{}
+	actionSent := map[udpDest]time.Time{}
+	avoid := map[udpDest]udpAvoid{}
 	var linkGen uint64
+	firstBinding := true
 	var wg sync.WaitGroup
+	var refs []udpBindingRef
 	defer func() {
 		alive.Store(false)
 		for _, l := range links {
+			if l.req.FlowID != 0 && s.opts.Decide != nil {
+				refs = append(refs, udpBindingRef{FlowID: l.req.FlowID, Target: l.dest.String(), Upstream: l.upstream})
+			}
 			l.close()
 		}
 		wg.Wait()
 	}()
-	buf := make([]byte, udpMaxDatagram)
+
 	deadline := time.Now().Add(idle)
 	sweep := deadline
-	for {
-		now := time.Now()
-		readDeadline := deadline
-		if poll := now.Add(udpEpochPollPeriod); poll.Before(readDeadline) {
-			readDeadline = poll
+	timer := time.NewTimer(time.Until(deadline))
+	defer timer.Stop()
+	nextTick := func(now time.Time) time.Time {
+		next := now.Add(udpEpochPollPeriod)
+		if deadline.Before(next) {
+			next = deadline
 		}
-		_ = udpConn.SetReadDeadline(readDeadline)
-		n, src, err := udpConn.ReadFrom(buf)
-		if err != nil {
-			if ne, ok := err.(net.Error); ok && ne.Timeout() {
-				now = time.Now()
-				if s.epoch() != epoch {
-					return "epoch_changed"
+		for _, l := range links {
+			if we := l.windowEnd.Load(); we > 0 && time.Unix(0, we).After(now) && time.Unix(0, we).Before(next) {
+				next = time.Unix(0, we)
+			}
+		}
+		return next
+	}
+	reset := func(now time.Time) { timer.Reset(time.Until(nextTick(now))) }
+
+	// evaluate runs one periodic pass over every binding, independent of reads.
+	evaluate := func(now time.Time) {
+		for dest, l := range links {
+			if l.closed.Load() {
+				delete(links, dest)
+				continue
+			}
+			if l.state.Load() != udpHealthy {
+				// One-way / unknown protocols: silence never confirms failure.
+				l.sentWin.Store(0)
+				l.replyWin.Store(0)
+				l.windowEnd.Store(now.Add(l.windowDuration()).UnixNano())
+				continue
+			}
+			end := time.Unix(0, l.windowEnd.Load())
+			if now.Before(end) {
+				continue
+			}
+			sent := l.sentWin.Swap(0)
+			replied := l.replyWin.Swap(0)
+			empty := l.emptyWindows.Load()
+			switch {
+			case sent == 0:
+				empty = 0 // пауза сбрасывает серию
+			case replied == 0:
+				empty++
+			default:
+				empty = 0
+			}
+			l.emptyWindows.Store(empty)
+			l.window.Store(int64(l.windowDuration()))
+			l.windowEnd.Store(now.Add(l.windowDuration()).UnixNano())
+			if empty >= udpSuspectWindows {
+				l.state.Store(udpSuspect)
+				// Привязка остаётся рабочей до новой попытки приложения:
+				// suspect не закрывает её и не отправляет данные по другом
+				// выходу.
+			}
+		}
+	}
+
+	for {
+		select {
+		case <-timer.C:
+			now := time.Now()
+			if s.epoch() != epoch {
+				return "epoch_changed", nil
+			}
+			if s.ctx.Err() != nil {
+				return "server_closed", nil
+			}
+			if ctrlClosed.Load() {
+				return "control_closed", nil
+			}
+			evaluate(now)
+			for _, l := range links {
+				if until := time.Unix(0, l.last.Load()).Add(idle); until.After(deadline) {
+					deadline = until
 				}
-				if s.ctx.Err() != nil {
-					return "server_closed"
-				}
-				if ctrlClosed.Load() {
-					return "control_closed"
-				}
-				for k, link := range links {
-					if until := time.Unix(0, link.last.Load()).Add(idle); until.After(deadline) {
-						deadline = until
+			}
+			if !now.Before(deadline) {
+				return "idle", refs
+			}
+			reset(now)
+			continue
+		case in := <-packets:
+			now := time.Now()
+			if s.epoch() != epoch {
+				return "epoch_changed", nil
+			}
+			buf := in.pkt
+			n := len(buf)
+			peer := in.src.(*net.UDPAddr).AddrPort()
+			// Посторонний источник (не loopback, не control-порт или не
+			// зарегистрированный клиент) отбрасывается.
+			if !isLoopbackAddr(in.src) || requestedPort != 0 && peer.Port() != requestedPort || client.IsValid() && peer != client {
+				reset(now)
+				continue
+			}
+			packet := buf
+			if n < 4 || packet[0] != 0 || packet[1] != 0 {
+				reset(now)
+				continue
+			}
+			if packet[2] != 0 {
+				udpFragDropped.Add(1)
+				reset(now)
+				continue
+			}
+			rd := bytes.NewReader(packet[4:])
+			target, domain, err := readAddr(rd, packet[3])
+			if err != nil || target.Port() == 0 {
+				reset(now)
+				continue
+			}
+			if domain != "" && (len(domain) > 253 || strings.ContainsAny(domain, "\x00 \t\r\n")) {
+				reset(now)
+				continue
+			}
+			host := domain
+			if host == "" {
+				host = target.Addr().String()
+			}
+			dest := udpDest{host: host, port: target.Port()}
+			payloadLen := rd.Len()
+			client = peer
+			rec.setTarget(dest.String())
+			if !now.Before(sweep) {
+				sweep = now.Add(min(idle, time.Second))
+				for k, l := range links {
+					if l.closed.Load() || now.Sub(time.Unix(0, l.last.Load())) >= idle {
+						l.close()
+						delete(links, k)
 					}
-					// Одиночное молчание не считается отказом: после
-					// продолжающегося спроса (исходящие есть, ответов нет)
-					// три пустых окна max(2с, 4×RTT) → suspect, и только
-					// новая попытка приложения пробует альтернативу.
-					if link.state.Load() == udpHealthy && link.sent.Load() > link.replies.Load() {
-						lastIn := link.lastReply.Load()
-						if lastIn == 0 {
-							lastIn = link.lastOut.Load()
+				}
+			}
+			l := links[dest]
+			if l != nil && (l.closed.Load() || now.Sub(time.Unix(0, l.last.Load())) >= idle) {
+				l.close()
+				delete(links, dest)
+				l = nil
+			}
+			if l != nil && l.state.Load() == udpSuspect {
+				// Подтверждённая тишина: при новой попытке приложения
+				// отказавший выход исключается на cooldown, решение
+				// запрашивается у политики заново.
+				avoid[dest] = udpAvoid{tag: l.upstream, until: now.Add(udpAvoidTTL)}
+				if l.req.FlowID != 0 && s.opts.Decide != nil {
+					s.emit(Event{FlowID: l.req.FlowID, Epoch: epoch, UDP: true, Type: EventFlowClose,
+						Target: dest.String(), Upstream: l.upstream, EndReason: "udp_suspect"})
+				}
+				l.close()
+				delete(links, dest)
+				l = nil
+			}
+			if l == nil {
+				if len(links) >= 128 {
+					reset(now)
+					continue
+				}
+				// Ограничение частоты новых попыток на назначение: пакеты
+				// пользователя не повторяются и не дублируются по выходам.
+				if prev, ok := lastAttempt[dest]; ok && now.Sub(prev) < udpRetryCooldown {
+					reset(now)
+					continue
+				}
+				lastAttempt[dest] = now
+				av := ""
+				if a, ok := avoid[dest]; ok {
+					if now.Before(a.until) {
+						av = a.tag
+					} else {
+						delete(avoid, dest)
+					}
+				}
+				linkGen++
+				bindingID := rec.FlowID
+				if !firstBinding {
+					bindingID = s.flowSeq.Add(1)
+				}
+				firstBinding = false
+				req := Request{CMD: cmdUDPAssociate, Addr: target, Domain: domain, FlowID: bindingID, Avoid: av}
+				opened, tag := s.openUDPForRequest(req, rec, epoch, actionSent, now)
+				if opened == nil {
+					reset(now)
+					continue
+				}
+				opened.gen = linkGen
+				opened.epoch = epoch
+				opened.dest = dest
+				opened.upstream = tag
+				opened.req = req
+				opened.state.Store(udpRecovering)
+				opened.window.Store(int64(udpMinWindow))
+				opened.windowEnd.Store(now.Add(udpMinWindow).UnixNano())
+				opened.last.Store(now.UnixNano())
+				l = opened
+				links[dest] = l
+				rec.setUpstream(tag)
+				tagCopy := tag
+				wg.Go(func() { defer l.close(); _, _ = io.Copy(io.Discard, l.control) })
+				wg.Go(func() {
+					defer l.close()
+					b := make([]byte, udpMaxDatagram)
+					for {
+						count, err := l.data.Read(b)
+						if err != nil {
+							return
 						}
-						win := link.window
-						if win <= 0 {
-							win = udpMinWindow
+						if !alive.Load() || l.closed.Load() {
+							return
 						}
-						if lastIn != 0 && now.Sub(time.Unix(0, lastIn)) >= win*time.Duration(link.emptyWindows.Load()+1) {
-							if link.emptyWindows.Add(1) >= udpSuspectWindows {
-								link.state.Store(udpSuspect)
-								link.close()
-								delete(links, k)
-								s.emit(Event{FlowID: rec.FlowID, Epoch: epoch, UDP: true, Type: EventConnectError, Target: reqAddr(k), Reason: "udp_suspect", DecisionReason: "udp_suspect", Err: "no replies after repeated demand"})
-								lastAttempt[k] = now
-								continue
+						if count < 4 || b[0] != 0 || b[1] != 0 || b[2] != 0 {
+							continue
+						}
+						cr := bytes.NewReader(b[4:count])
+						from, name, err := readAddr(cr, b[3])
+						if err != nil || from.Port() != target.Port() ||
+							(domain == "" && from != target) ||
+							(name != "" && !strings.EqualFold(name, domain)) ||
+							(name == "" && domain != "" && from.Addr().IsUnspecified()) {
+							continue
+						}
+						// Поздний ответ старой привязки отсекается её closed.
+						if !alive.Load() || l.closed.Load() {
+							return
+						}
+						if _, err := udpConn.WriteTo(b[:count], in.src); err != nil {
+							return
+						}
+						nowNs := time.Now().UnixNano()
+						rec.stats.TX.Add(int64(cr.Len()))
+						rec.stats.LastTX.Store(nowNs)
+						rec.udpTX.Add(1)
+						rec.firstReply.CompareAndSwap(0, nowNs)
+						l.last.Store(nowNs)
+						l.replies.Add(1)
+						l.replyWin.Add(1)
+						l.lastReply.Store(nowNs)
+						l.emptyWindows.Store(0)
+						if prev := l.lastOut.Load(); prev > 0 && nowNs > prev {
+							d := nowNs - prev
+							old := l.srttNs.Load()
+							if old == 0 {
+								l.srttNs.Store(d)
+							} else {
+								l.srttNs.Store((7*old + d) / 8)
 							}
 						}
+						if l.state.Swap(udpHealthy) != udpHealthy {
+							l.windowEnd.Store(nowNs + l.windowDuration().Nanoseconds())
+						}
+						if l.first.CompareAndSwap(false, true) {
+							rec.txMu.Lock()
+							rec.mu.Lock()
+							allowed := cloneStrings(rec.allowed)
+							decisionReason, scope, policyRevision := rec.decisionReason, rec.scope, rec.policyRevision
+							rec.mu.Unlock()
+							s.emit(Event{
+								FlowID: req.FlowID, Epoch: epoch, UDP: true, Type: EventFirstReply,
+								Target: dest.String(), Upstream: tagCopy,
+								RX: rec.stats.RX.Load(), TX: rec.stats.TX.Load(),
+								UDPRX: rec.udpRX.Load(), UDPTX: rec.udpTX.Load(),
+								FirstReplyAt: nowNs, LastActivity: nowNs,
+								Allowed: allowed, DecisionReason: decisionReason,
+								Scope: scope, PolicyRevision: policyRevision,
+							})
+							rec.txMu.Unlock()
+						}
 					}
+				})
+			}
+			rec.txMu.Lock()
+			if _, err = l.data.Write(packet); err != nil {
+				rec.txMu.Unlock()
+				// Транспортный отказ подтверждает недоступность выхода: пакет
+				// не переигрывается, следующая новая попытка приложения
+				// откроет привязку заново и получит цепочку заново.
+				l.state.Store(udpFailed)
+				avoid[dest] = udpAvoid{tag: l.upstream, until: now.Add(udpAvoidTTL)}
+				if l.req.FlowID != 0 && s.opts.Decide != nil {
+					s.emit(Event{FlowID: l.req.FlowID, Epoch: epoch, UDP: true, Type: EventFlowClose,
+						Target: dest.String(), Upstream: l.upstream, EndReason: "transport_error"})
 				}
-				if !now.Before(deadline) {
-					return "idle"
-				}
+				l.close()
+				delete(links, dest)
+				lastAttempt[dest] = now
+				s.emit(Event{FlowID: l.req.FlowID, Epoch: epoch, UDP: true, Type: EventConnectError,
+					Target: dest.String(), Upstream: l.upstream, Reason: "transport_error", Err: "udp write failed"})
+				reset(now)
 				continue
 			}
-			switch {
-			case s.ctx.Err() != nil:
-				return "server_closed"
-			case ctrlClosed.Load():
-				return "control_closed"
-			case s.epoch() != epoch:
-				return "epoch_changed"
-			default:
-				return "closed"
-			}
-		}
-		now = time.Now()
-		if s.epoch() != epoch {
-			return "epoch_changed"
-		}
-		peer := src.(*net.UDPAddr).AddrPort()
-		// Посторонний источник (не loopback, не control-порт или не
-		// зарегистрированный клиент) отбрасывается.
-		if !isLoopbackAddr(src) || requestedPort != 0 && peer.Port() != requestedPort || client.IsValid() && peer != client {
-			continue
-		}
-		packet := buf[:n]
-		if n < 4 || packet[0] != 0 || packet[1] != 0 {
-			continue
-		}
-		if packet[2] != 0 {
-			udpFragDropped.Add(1)
-			continue
-		}
-		rd := bytes.NewReader(packet[4:])
-		target, domain, err := readAddr(rd, packet[3])
-		if err != nil || target.Port() == 0 {
-			continue
-		}
-		payloadLen := rd.Len()
-		client = peer
-		req := Request{CMD: cmdUDPAssociate, Addr: target, Domain: domain}
-		rec.setTarget(reqAddr(req))
-		if !now.Before(sweep) {
-			sweep = now.Add(min(idle, time.Second))
-			for k, l := range links {
-				if l.closed.Load() || now.Sub(time.Unix(0, l.last.Load())) >= idle {
-					l.close()
-					delete(links, k)
-				}
-			}
-		}
-		l := links[req]
-		if l != nil && (l.closed.Load() || now.Sub(time.Unix(0, l.last.Load())) >= idle) {
-			l.close()
-			delete(links, req)
-			l = nil
-		}
-		if l == nil {
-			if len(links) >= 128 {
-				continue
-			}
-			// Ограничение частоты новых попыток на назначение: пакеты
-			// пользователя не повторяются и не дублируются по выходам.
-			if !lastAttempt[req].IsZero() && now.Sub(lastAttempt[req]) < udpRetryCooldown {
-				continue
-			}
-			lastAttempt[req] = now
-			linkGen++
-			opened, tag := s.openUDPForRequest(req, rec, epoch, actionSent, now)
-			if opened == nil {
-				continue
-			}
-			opened.gen = linkGen
-			opened.state.Store(udpRecovering)
-			opened.window = udpMinWindow
-			genPtr := gens[req]
-			if genPtr == nil {
-				genPtr = &atomic.Uint64{}
-				gens[req] = genPtr
-			}
-			genPtr.Store(linkGen)
-			l = opened
-			links[req] = l
-			rec.setUpstream(tag)
-			tagCopy := tag
-			reqCopy := req
-			targetCopy, domainCopy := target, domain
-			wg.Go(func() { defer l.close(); _, _ = io.Copy(io.Discard, l.control) })
-			wg.Go(func() {
-				defer l.close()
-				b := make([]byte, udpMaxDatagram)
-				first := true
-				for {
-					count, err := l.data.Read(b)
-					if err != nil {
-						return
-					}
-					if !alive.Load() || l.closed.Load() || genPtr.Load() != l.gen {
-						return
-					}
-					if count < 4 || b[0] != 0 || b[1] != 0 || b[2] != 0 {
-						continue
-					}
-					cr := bytes.NewReader(b[4:count])
-					from, name, err := readAddr(cr, b[3])
-					if err != nil || from.Port() != targetCopy.Port() || domainCopy == "" && from != targetCopy || name != "" && name != domainCopy {
-						continue
-					}
-					// Без действующей ассоциации внешние датаграммы не
-					// пересылаются клиенту. Поздний ответ старого выхода
-					// отсекается по поколению привязки.
-					if !alive.Load() || l.closed.Load() || genPtr.Load() != l.gen {
-						return
-					}
-					if _, err := udpConn.WriteTo(b[:count], src); err != nil {
-						return
-					}
-					nowNs := time.Now().UnixNano()
-					rec.stats.TX.Add(int64(cr.Len()))
-					rec.stats.LastTX.Store(nowNs)
-					rec.udpTX.Add(1)
-					rec.firstReply.CompareAndSwap(0, nowNs)
-					l.last.Store(nowNs)
-					// Первый корректный ответ подтверждает двустороннюю
-					// связь; успешный WriteTo — только отправку.
-					l.replies.Add(1)
-					l.lastReply.Store(nowNs)
-					l.emptyWindows.Store(0)
-					l.state.Store(udpHealthy)
-					if first {
-						first = false
-						rec.txMu.Lock()
-						rec.mu.Lock()
-						allowed := cloneStrings(rec.allowed)
-						decisionReason, scope, policyRevision := rec.decisionReason, rec.scope, rec.policyRevision
-						rec.mu.Unlock()
-						s.emit(Event{
-							FlowID: rec.FlowID, Epoch: epoch, UDP: true, Type: EventFirstReply,
-							Target: reqAddr(reqCopy), Upstream: tagCopy,
-							RX: rec.stats.RX.Load(), TX: rec.stats.TX.Load(),
-							UDPRX: rec.udpRX.Load(), UDPTX: rec.udpTX.Load(),
-							FirstReplyAt: nowNs, LastActivity: nowNs,
-							Allowed: allowed, DecisionReason: decisionReason,
-							Scope: scope, PolicyRevision: policyRevision,
-						})
-						rec.txMu.Unlock()
-					}
-				}
-			})
-		}
-		rec.txMu.Lock()
-		if _, err = l.data.Write(packet); err != nil {
+			nowNs := now.UnixNano()
+			rec.stats.RX.Add(int64(payloadLen))
+			rec.stats.LastRX.Store(nowNs)
+			rec.udpRX.Add(1)
+			l.last.Store(nowNs)
+			l.sent.Add(1)
+			l.sentWin.Add(1)
+			l.lastOut.Store(nowNs)
 			rec.txMu.Unlock()
-			// Транспортный отказ подтверждает недоступность выхода: пакет
-			// не переигрывается, следующая новая попытка приложения откроет
-			// привязку заново (и получит разрешённую цепочку заново).
-			l.state.Store(udpFailed)
-			l.close()
-			delete(links, req)
-			lastAttempt[req] = now
-			continue
+			deadline = now.Add(idle)
+			reset(now)
 		}
-		nowNs := now.UnixNano()
-		rec.stats.RX.Add(int64(payloadLen))
-		rec.stats.LastRX.Store(nowNs)
-		rec.udpRX.Add(1)
-		l.last.Store(nowNs)
-		l.sent.Add(1)
-		l.lastOut.Store(nowNs)
-		rec.txMu.Unlock()
-		deadline = now.Add(idle)
 	}
+}
+
+func (l *udpLink) windowDuration() time.Duration {
+	if w := time.Duration(l.window.Load()); w >= udpMinWindow && w <= udpMaxWindow {
+		return w
+	}
+	srtt := time.Duration(l.srttNs.Load())
+	if srtt <= 0 {
+		return udpMinWindow
+	}
+	w := 4 * srtt
+	if w < udpMinWindow {
+		w = udpMinWindow
+	}
+	if w > udpMaxWindow {
+		w = udpMaxWindow
+	}
+	l.window.Store(int64(w))
+	return w
 }
 
 // openUDPForRequest выбирает вход для UDP-назначения: при Decide — только
 // разрешённые пути (Primary затем Allowed), без безусловного резерва; при
-// старом Route — один тег. Отказы Decide сопровождаются EventConnectError.
-func (s *Server) openUDPForRequest(req Request, rec *flowRecord, epoch uint64, actionSent map[Request]time.Time, now time.Time) (*udpLink, string) {
+// старом Route — один тег. Отказы Decide сопровождаются EventConnectError и
+// routing.action_required (для жёсткого запрета — без allow_once).
+func (s *Server) openUDPForRequest(req Request, rec *flowRecord, epoch uint64, actionSent map[udpDest]time.Time, now time.Time) (*udpLink, string) {
 	target := reqAddr(req)
+	host, _, _ := net.SplitHostPort(target)
+	dest := udpDest{host: host, port: req.Addr.Port()}
+	if req.Domain != "" {
+		dest.port = req.Addr.Port()
+	}
 	if s.opts.Decide != nil {
-		req.FlowID = rec.FlowID
 		decision := s.opts.Decide(req)
 		allowed := decisionAllowed(decision)
 		attempts := decisionAttempts(decision)
@@ -377,19 +532,21 @@ func (s *Server) openUDPForRequest(req Request, rec *flowRecord, epoch uint64, a
 				reason = "no allowed paths"
 			}
 			s.emit(Event{
-				FlowID: rec.FlowID, Epoch: epoch, UDP: true, Type: EventConnectError, Target: target,
+				FlowID: req.FlowID, Epoch: epoch, UDP: true, Type: EventConnectError, Target: target,
 				Allowed: allowed, Reason: reason, DecisionReason: decision.Reason,
 				Scope: decision.Scope, PolicyRevision: decision.PolicyRevision, Err: reason,
 			})
 			// Запрещённый переход: одно уведомление на назначение за TTL.
-			if prev, ok := actionSent[req]; !ok || now.Sub(prev) >= udpActionTTL {
-				if actionSent != nil {
-					actionSent[req] = now
+			if prev, ok := actionSent[dest]; !ok || now.Sub(prev) >= udpActionTTL {
+				actionSent[dest] = now
+				actions := []string{"allow_once", "keep_blocked"}
+				if decision.Strict || decision.Reason == "blocked" || decision.Reason == "strict_block" {
+					actions = []string{"keep_blocked"}
 				}
 				s.emit(Event{
-					FlowID: rec.FlowID, Epoch: epoch, UDP: true, Type: EventActionRequired, Target: target,
+					FlowID: req.FlowID, Epoch: epoch, UDP: true, Type: EventActionRequired, Target: target,
 					Allowed: allowed, Reason: reason, DecisionReason: decision.Reason, RuleID: decision.Scope,
-					Actions: []string{"allow_once", "keep_blocked"}, TTLMS: udpActionTTL.Milliseconds(),
+					Actions: actions, TTLMS: udpActionTTL.Milliseconds(),
 					Scope: decision.Scope, PolicyRevision: decision.PolicyRevision, Err: reason,
 				})
 			}
@@ -412,7 +569,7 @@ func (s *Server) openUDPForRequest(req Request, rec *flowRecord, epoch uint64, a
 				reason = "connect_failed"
 			}
 			s.emit(Event{
-				FlowID: rec.FlowID, Epoch: epoch, UDP: true, Type: EventConnectError, Target: target, Upstream: cand,
+				FlowID: req.FlowID, Epoch: epoch, UDP: true, Type: EventConnectError, Target: target, Upstream: cand,
 				Allowed: allowed, Reason: reason, DecisionReason: decision.Reason,
 				Scope: decision.Scope, PolicyRevision: decision.PolicyRevision, Err: lastErr.Error(),
 			})
@@ -442,15 +599,27 @@ type udpLink struct {
 	closed  atomic.Bool
 	owner   *Server
 	// Состояние достижимости назначения: unknown → healthy по первому
-	// корректному ответу; suspect/failed после подтверждённого отказа.
+	// корректному ответу; suspect после трёх пустых окон с новым спросом;
+	// failed только при транспортной ошибке. suspect не закрывает привязку.
 	state        atomic.Int32
 	sent         atomic.Int64
 	replies      atomic.Int64
 	lastReply    atomic.Int64
 	lastOut      atomic.Int64
 	emptyWindows atomic.Int32
-	window       time.Duration
-	gen          uint64
+	// window/windowEnd/sentWin/replyWin/srttNs — окно измерения; пишет
+	// только владелец таблицы (кроме replyWin/srttNs из горутины ответов).
+	window    atomic.Int64
+	windowEnd atomic.Int64
+	sentWin   atomic.Int64
+	replyWin  atomic.Int64
+	srttNs    atomic.Int64
+	gen       uint64
+	epoch     uint64
+	dest      udpDest
+	upstream  string
+	req       Request
+	first     atomic.Bool
 }
 
 func (l *udpLink) close() {

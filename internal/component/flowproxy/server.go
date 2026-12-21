@@ -74,6 +74,9 @@ type RouteDecision struct {
 	PolicyRevision string
 	Generation     uint64
 	Scope          string
+	// Strict — жёсткий запрет (blocked / VPN-only без исключений): одноразовое
+	// разрешение allow_once такому правилу не предлагается.
+	Strict bool
 }
 
 // DecideFunc — политика маршрута нового вида. Если ServerOptions.Decide

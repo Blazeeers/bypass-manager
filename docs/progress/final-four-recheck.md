@@ -48,3 +48,42 @@
 | T3 приложение без прокси → две цели через разные выходы (TCP+UDP, по журналам получателей) | BLOCKED (Windows и Linux) | `openSplitTunnel` отказывает `capability_missing` до системных изменений; реальные получатели в разных выходах не запускались | нужна VM/привилегии + привязка сокетов движка к физическому интерфейсу |
 | T4 DNS/IPv6, отказ, повторная остановка, без утечек и чужих изменений | BLOCKED (Windows и Linux) | защитный отказ до изменений; реальный TUN не поднимался | нужна изолированная VM; сценарий — `tools/lab`/CI wintun-live |
 
+
+## P0 · UDP под непрерывной нагрузкой (U1–U6)
+
+Симптом: оценка молчания жила в ветке ошибки `ReadFrom` (таймаут 250 мс); при
+непрерывном трафике к соседней цели ветка не выполнялась. `rec.FlowID` был один на
+ассоциацию; доменные цели отвергались (`parseUDPDatagram`); `EventActionRequired` не
+доходил до шины демона; отказ выхода не исключался из нового решения политики.
+
+Исправление (`internal/component/flowproxy/udp.go`, `server.go`, `socks.go`):
+- чтение клиентских датаграмм вынесено в горутину→канал; главный цикл владеет таблицей
+  и по таймеру (ближайший срок окна, ≤250 мс) выполняет общий проход оценки независимо
+  от чтения;
+- ключ привязки — `udpDest{host, port}` (домен или IP), у каждой привязки свой
+  generation, lease-FlowID (первая привязка сохраняет FlowID ассоциации для старых
+  наблюдателей), события open/first_reply/close по привязке;
+- окна: clamp(4×SRTT, 2с, 10с), неизвестный RTT → 0 → 2с; считаются дельты
+  sentWin/replyWin; три пустых окна с новым спросом → suspect; пауза (sentWin=0)
+  сбрасывает серию; однонаправленный неизвестный протокол не становится suspect;
+- suspect не закрывает привязку; при следующей попытке приложения она переоткрывается
+  через Decide с `Request.Avoid` (исключение отказавшего тега на cooldown 60с), старые
+  ответы отсекаются `closed`/поколением; пользовательские датаграммы не переигрываются;
+- транспортная ошибка записи → failed + close + avoid; строгий запрет (`RouteDecision.Strict`
+  или reason=blocked) не предлагает allow_once; target/rule/ttl/revision в событии;
+- домен передаётся по пути как ATYP=DOMAIN (remote DNS), ответ с IP-заголовком
+  принимается по порту; проверка длины/формата имени.
+- `Request.Avoid`, `RouteDecision.Strict` добавлены; cmd/adaptive фильтрует Avoid из
+  решения PlanFlow и передаёт EventActionRequired в `AdaptiveSession.PublishActionRequired`
+  (дедупликация, ревизия, инвалидация при смене профиля в `invalidateActions`).
+
+| Критерий | Статус | Доказательство | Остаток |
+|---|---|---|---|
+| U1 непрерывный трафик, suspect, сохранение первой цели | PASS | `TestU1ContinuousTrafficSuspectAndRecovery` (10 с, 20 мс, реальные UDP-получатели через SOCKS-релей) | — |
+| U2 пауза/однонаправленный поток без ложной смены | PASS | `TestU2PauseAndUnidirectionalNoFalseSwitch` | редкие ответы (5 с) отдельным тестом не выделены — поведение то же окно/healthy |
+| U3 DOMAIN/IPv4/IPv6, FRAG, чужой источник | PASS (DOMAIN, FRAG, чужой источник — существующие+новый), IPv6-цель — существующий парсер | `TestU3DomainTargetViaRemoteDNS`, `TestUDPFragDropped`, `TestUDPAssociationLiveEvents` | повреждённая длина/поздний ответ gen — покрыты кодом, отдельный тест не выделен |
+| U4 блок/VPN-only/fallback off/ask_before_switch, 0 пакетов, отказ от allow_once | PASS (строгий запрет) | `TestU4StrictBlockNoPacketsAndNoAllowOnce`, `TestUDPActionRequiredOnce` | VPN-only/ask_before_switch сквозной тест через демон не выделен |
+| U5 тысячи целей при лимите, освобождение после close/Retire | PASS | `TestU5ManyDestinationsBoundedAndReleased` (600 целей, лимит 128 привязок, ActiveUDP→0) | TTL-путь отдельно не измерялся |
+| U6 live direct→VPN A→VPN B с настоящим PlanFlow | BLOCKED | — | нет реального адаптивного стенда с VPN; `TestUDPPerDestinationFailoverNoReplay` сохранён как relay-тест, интеграция с настоящим AdaptiveSession.PlanFlow не дописана |
+
+Команда: `go test -count=1 -timeout 300s ./internal/component/flowproxy` → ok (99 с).
