@@ -140,16 +140,25 @@ func (a *AdaptiveSession) compareExits(ctx context.Context, k quality.Key) {
 		return ctx.Err() == nil && a.owner.liveReach.Load() == a && a.Epoch() == uint64(k.StrategyGeneration) && a.networkID() == k.NetworkID && a.mayCompare() && (!effectiveBool(a.switches(), automation.SwitchRespectMetered) || !s.qualityTestMeteredNow())
 	}
 	const limit int64 = 128 << 10
-	probe := func(tag string) float64 {
+	// altSample — измерение выхода: полезные байты приёмника за активное
+	// время (goodput), время до первого байта (RTT-прокси) и сам факт
+	// подтверждённой приёмником передачи (bytesRead >= 4096).
+	type altSample struct {
+		ok     bool
+		bps    float64
+		ttfbMS float64
+		bytes  int64
+	}
+	probe := func(tag string) altSample {
 		if !valid() {
-			return 0
+			return altSample{}
 		}
 		m := s.qualityTestManager()
 		m.mu.Lock()
 		m.budget.SetLimit(automation.BudgetBytes(a.nodeAutomation().Budget))
 		if m.current != nil && m.current.state == "running" || m.comparing || !m.budget.Reserve(2*limit) {
 			m.mu.Unlock()
-			return 0
+			return altSample{}
 		}
 		m.comparing = true
 		m.mu.Unlock()
@@ -165,15 +174,31 @@ func (a *AdaptiveSession) compareExits(ctx context.Context, k quality.Key) {
 		m.mu.Unlock()
 		m.persistBudget()
 		if res.failed || res.bytesRead < 4096 || elapsed <= 0 || (tag != "proxy" && res.partial) {
+			return altSample{}
+		}
+		ttfb := float64(res.ttfbMS)
+		if ttfb <= 0 {
+			ttfb = float64(elapsed) / float64(time.Millisecond)
+		}
+		return altSample{ok: true, bps: float64(res.bytesRead) / elapsed.Seconds(), ttfbMS: ttfb, bytes: res.bytesRead}
+	}
+	score := func(x altSample, required float64) float64 {
+		v, ok := quality.Score(quality.Metrics{
+			RTTMS:   quality.Measured(x.ttfbMS),
+			Goodput: quality.Measured(x.bps),
+		}, required, true, quality.ClassGeneral)
+		if !ok {
 			return 0
 		}
-		return float64(res.bytesRead) / elapsed.Seconds()
+		return v
 	}
 	base := probe("proxy")
-	if base <= 0 {
+	if !base.ok {
 		return
 	}
+	baseScore := score(base, base.bps)
 	best := base
+	bestScore := baseScore
 	var winner AlternateExit
 	for i, x := range a.alt.candidates {
 		if i >= a.nodeAutomation().Pool.MaxReady-1 {
@@ -182,9 +207,20 @@ func (a *AdaptiveSession) compareExits(ctx context.Context, k quality.Key) {
 		if !a.permitsExit(x, a.now()) {
 			continue
 		}
-		if speed := probe(x.Tag); speed > best && quality.AlternativeSufficient(base, speed, quality.ClassGeneral) {
+		sample := probe(x.Tag)
+		if !sample.ok {
+			continue
+		}
+		sc := score(sample, base.bps)
+		// Новый выход должен дать выигрыш не меньше 5 баллов и 20% по
+		// goodput (скорость подтверждена приёмником) либо по RTT при
+		// сохранённой пропускной способности.
+		goodputGain := quality.AlternativeSufficient(base.bps, sample.bps, quality.ClassGeneral)
+		rttGain := base.ttfbMS > 0 && sample.ttfbMS <= base.ttfbMS*0.8 && sample.bps >= base.bps*0.9
+		if sc >= bestScore+5 && sc >= baseScore+5 && (goodputGain || rttGain) {
 			winner = x
-			best = speed
+			best = sample
+			bestScore = sc
 		}
 	}
 	if winner.Tag == "" || !valid() {
@@ -207,7 +243,7 @@ func (a *AdaptiveSession) compareExits(ctx context.Context, k quality.Key) {
 	}
 	b.choices[k] = alternateChoice{winner, now.Add(10 * time.Minute)}
 	a.switchBud.RecordNodeRotation(now)
-	s.bus.Publish("node.changed", map[string]any{"scope": "endpoint", "old": a.nr.engine, "new": winner.ID, "reason": "confirmed_goodput", "current_bps": base, "alternative_bps": best})
+	s.bus.Publish("node.changed", map[string]any{"scope": "endpoint", "old": a.nr.engine, "new": winner.ID, "reason": "confirmed_goodput", "current_bps": base.bps, "alternative_bps": best.bps, "current_ttfb_ms": base.ttfbMS, "alternative_ttfb_ms": best.ttfbMS, "receiver_bytes": best.bytes})
 }
 
 // TCP only. The original proxy stays available as a fallback. Explicit routes bypass ranking.

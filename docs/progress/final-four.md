@@ -24,7 +24,16 @@
 Изменения фазы 4: `policy_fallback.go` (обобщённый обход ordered_paths, pathAvailable), `catalog.go` (снят запрет переопределять цепочку legacy-групп), `config.go` (ServiceRoute.xrayDomains без geosite; legacy-списки только без решений каталога), `health.go` (решение по group path, адаптер legacy полей HealthEnv), golden `testdata/domain/expected/xray/*`.
 
 ## Фаза 2 — выбор VPN
-TODO.
+| Критерий | Статус | Тест | Результат | SHA | Следующий шаг |
+|---|---|---|---|---|---|
+| Выбор по RTT/TTFB + goodput (quality.Score, class general), порог ≥5 баллов и ≥20% выигрыша | PASS (локальный HTTPS-приёмник) | TestPhase2SelectsFasterReceiver | PASS | текущий | — |
+| Победитель подтверждается фактическими байтами приёмника (≥4096 Б через выход) | PASS (httptest TLS) | TestAlternateMeasuredVPN, TestPhase2SelectsFasterReceiver | PASS | текущий | — |
+| Недоступный альтернативный выход не выбирается; PlanFlow не ставит его primary | PASS | TestPhase2UnavailableAlternative | PASS | текущий | — |
+| Бюджет (Reserve 2×limit, Commit), metered, отмена/поколение/сеть | PASS | TestAlternateMeasuredVPN (metered) | PASS | текущий | — |
+| Закрепление потоков и переход к следующему разрешённому кандидату | PASS (существующий механизм flowproxy Allowed) | TestFlowproxyPinsExistingTCPAfterSwitch, TestDecideFailedAllowedNoDirectFallback | PASS | текущий | — |
+| Реальный второй VPN/два хоста-приёмника | BLOCKED (нет второй реальной VPN/VM на машине) | сценарий — tools/lab + локальный httptest-эквивалент | локально PASS | текущий | вынести в отдельный полевой прогон |
+
+Изменения: `internal/daemon/alternate.go` (проба возвращает байты/ttfb/goodput, оценка quality.Score, порог 5 баллов + 20%, событие node.changed с ttfb и receiver_bytes), тест `internal/daemon/phase2_test.go`.
 
 ## Фаза 1 — UDP
 TODO.
