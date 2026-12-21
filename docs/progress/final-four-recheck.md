@@ -225,3 +225,19 @@ UDP-ключа; выбора по классам/окнам и UDP-измере�
   Windows Wintun live success (50867252594).
 - Промежуточный fac7c2e: Go CI failure на ubuntu — U1 не успел за 10 с под нагрузкой (решения [direct]);
   исправлено увеличением окна отправки в тесте до 15 с, код не менялся.
+
+### P1 (V2–V5, C1–C4) и фикс ревизий
+
+- 1401598 — routing+quality: P1 — per-group state model, measured TCP/UDP exit selection, naming gate.
+  - Приёмка: build/vet 0; `go test -count=1 ./...` — единственный FAIL известный флейк supervisor (изолированно PASS);
+    адресные V1–V5, C1–C4, `TestReview*` PASS; `devcheck arch` 234 ребра / 0; `devcheck naming` 0 совпадений;
+    code-reviewer: 8 🟡 закрыты и подтверждены, approve.
+  - CI на 1401598: Process tests success; Go CI (ubuntu + race) FAIL — `TestExecutorChainQR07`:
+    `connection.stop: ревизия настроек: ожидается 6, фактическая 8` (Linux, integration); Windows Wintun live FAIL.
+- 363e98f — routing: desire change inside grace must not trigger reconfigure.
+  - Причина: триггер `catalog` в `routingTickPlanner` сравнивал `prev.Groups` с желаемым путём `d.Groups`;
+    отчёт здоровья менял желание группы в гистерезисе → reconfigure в обход grace → рост config_rev (6→8).
+  - Фикс: `reconfigureGroups` считается до триггера, `catalog` сравнивает `prev.Groups` с применяемым кандидатом.
+    Регрессия: `TestReviewDesireChangeInGraceDoesNotReconfigure` (на старом условии падал).
+  - Локально: `TestExecutorChainQR07` ok 13.7 с; весь `tests/integration` ok 46.6 с; daemon 54 с ok; routing ok.
+  - CI на 363e98f: Go CI push/PR success, Process tests push/PR success, Windows Wintun live success.
