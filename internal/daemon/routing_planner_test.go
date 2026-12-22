@@ -455,3 +455,22 @@ func TestPlannerRetainsTunnelDuringOutage(t *testing.T) {
 		t.Fatal("explicit policy change ignored")
 	}
 }
+
+func TestPlannerIgnoresStaleAdviceAfterStart(t *testing.T) {
+	s, _, calls := plannerServer(t)
+	s.SetDPIController(&fakeDPI{observed: "running"})
+	st, err := s.store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	eff := s.executorRouting(st)
+	s.recordRouting(eff, s.routingSettingsKey(st))
+	// An old tick wanted VPN. A new session already uses the correct exits.
+	old := krouting.Plan(s.buildKernelInput(st))
+	old.Groups["youtube"] = "vpn"
+	s.setRoutingAdvisor(old)
+	s.routingTickPlanner(st)
+	if *calls != 0 {
+		t.Fatalf("unexpected rebuild of live session: %d", *calls)
+	}
+}

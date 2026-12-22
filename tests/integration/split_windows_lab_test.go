@@ -2148,10 +2148,19 @@ func labEngineScenario(t *testing.T, manager, ctl, components, engine, hostIP st
 		var res map[string]any
 		rev, res = labStartSession(t, ctl, dataDir, labStateRev(t, ctl, dataDir), nextOp("start-"+label))
 		_ = res
-		labWaitTun(t, true, 15*time.Second)
-		ex := labExecutor(ctl, dataDir)
-		if ex == nil || ex["tun"] != true || ex["engine"] != engine {
-			t.Fatalf("%s: executor not confirmed: %v", label, ex)
+		// The status RPC can straddle the handoff from the prior generation.
+		// Require both a live TUN and a verified executor before probing.
+		var ex map[string]any
+		deadline := time.Now().Add(15 * time.Second)
+		for {
+			ex = labExecutor(ctl, dataDir)
+			if ex["tun"] == true && ex["engine"] == engine && ex["ready"] == true && ex["path"] == "verified" && len(labTunInterfaces()) == 1 {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("%s: executor not confirmed: %v %s", label, ex, labStartDiagnostics(ctl, dataDir, ""))
+			}
+			time.Sleep(200 * time.Millisecond)
 		}
 		listen, _ = ex["listen"].(string)
 		labCheckLoopbackRelay(t, ex, label)

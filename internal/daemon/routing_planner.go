@@ -144,8 +144,14 @@ func (s *Server) routingTickPlanner(st *storage.State) {
 	// здоровья) не должна пересобирать движок в обход grace. Pending — не
 	// смена: группа уже ждёт применения. До первого такта сравнения нет.
 	if !in.Trial.Active && hadPrev && !hasReconfigure(d.Actions) {
+		// A prior decision may describe a stopped generation, or a desired
+		// fallback still in hysteresis. Avoid replacing an already correct run.
+		confirmed, _, haveConfirmed := s.confirmedRouting()
 		for _, g := range settings.ServiceCatalog.PlannedGroups() {
 			prevPath := prev.Groups[g.ID]
+			if path := confirmed.Groups[g.ID]; haveConfirmed && path != "" && path != "pending" && path == candidateGroups[g.ID] {
+				continue
+			}
 			if prevPath == "pending" || prevPath == candidateGroups[g.ID] {
 				continue
 			}
