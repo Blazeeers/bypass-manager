@@ -267,6 +267,9 @@ func (e *processExecutor) Stop(ctx context.Context) (daemon.ExecutorStatus, erro
 	if ext := e.external; ext != nil {
 		e.mu.Unlock()
 		err := ext.stop(ctx)
+		if err != nil {
+			log.Printf("external stop failed: %v", err)
+		}
 		e.mu.Lock()
 		if err == nil && e.external == ext {
 			e.external = nil

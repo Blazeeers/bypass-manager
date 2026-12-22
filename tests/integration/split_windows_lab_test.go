@@ -1858,7 +1858,10 @@ func labStartSession(t *testing.T, ctl, dataDir string, rev int, op string) (int
 
 func labStopSession(t *testing.T, ctl, dataDir string, rev int, op string) int {
 	t.Helper()
-	res := ctlRun(t, ctl, "stop", "-data-dir", dataDir, "-expected-rev", strconv.Itoa(rev), "-operation-id", op)
+	res, raw, err := labCtlTry(ctl, "stop", "-data-dir", dataDir, "-expected-rev", strconv.Itoa(rev), "-operation-id", op, "-timeout", "45s")
+	if err != nil {
+		t.Fatalf("%s: stop: %v %s %s", op, err, raw, labStartDiagnostics(ctl, dataDir, op))
+	}
 	if res["status"] != "stopped" {
 		t.Fatalf("%s: stop status=%v result=%v", op, res["status"], res)
 	}

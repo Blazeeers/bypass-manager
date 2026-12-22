@@ -82,12 +82,16 @@ func (r *externalRun) stopResources() error {
 	}
 	var errs []error
 	if r.child != nil {
-		errs = append(errs, r.child.Stop())
+		if err := r.child.Stop(); err != nil {
+			errs = append(errs, fmt.Errorf("stop engine: %w", err))
+		}
 	}
 	if r.release != nil {
 		release := r.release
 		r.release = nil
-		errs = append(errs, release())
+		if err := release(); err != nil {
+			errs = append(errs, fmt.Errorf("release bridge: %w", err))
+		}
 	}
 	if r.cleanup != nil {
 		cleanup := r.cleanup
@@ -778,7 +782,7 @@ func (s *externalSession) reviewNetwork(ctx context.Context) {
 		return
 	}
 	key := s.sampleNetKey(ctx)
-	if key == "" {
+	if ctx.Err() != nil || key == "" {
 		return
 	}
 	s.mu.Lock()

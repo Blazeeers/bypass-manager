@@ -676,7 +676,7 @@ func (s *Server) handlePanicDisableAll(params map[string]any) (map[string]any, *
 		}
 		msg := "итог аварийной остановки требует сверки"
 		if len(uncertain) > 0 {
-			msg = "остановка worker не подтверждена"
+			msg = "не подтверждена остановка компонентов: " + strings.Join(uncertain, ", ")
 		}
 		if !flagPersisted {
 			msg = "аварийная остановка не сохранена; после перезапуска гарантия отсутствует"

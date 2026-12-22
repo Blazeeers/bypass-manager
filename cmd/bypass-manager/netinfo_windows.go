@@ -80,19 +80,39 @@ func (w *windowsNetInfo) Snapshot(ctx context.Context) routing.NetworkSnapshot {
 	psCtx, psCancel := context.WithTimeout(ctx, 5*time.Second)
 	out, err := w.psOutput(psCtx)
 	psCancel()
-	ssidCtx, ssidCancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	if ctx.Err() != nil {
+		return w.previousSnapshot()
+	}
+	ssidCtx, ssidCancel := context.WithTimeout(ctx, 2*time.Second)
 	ssid := w.ssid(ssidCtx)
 	ssidCancel()
+	if ctx.Err() != nil {
+		return w.previousSnapshot()
+	}
 	if err == nil {
 		if snap, perr := parsePowerShellNetInfo(out); perr == nil && (len(snap.DefaultRoutes) > 0 || len(snap.Addresses) > 0 || snap.Gateway != "" || snap.MAC != "") {
 			snap.SSID = ssid
 			return w.accept(snap, true)
 		}
 	}
-	fbCtx, fbCancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	fbCtx, fbCancel := context.WithTimeout(ctx, 3*time.Second)
 	defer fbCancel()
 	fb := w.fallbackSnapshot(fbCtx, ssid)
+	if ctx.Err() != nil {
+		return w.previousSnapshot()
+	}
 	return w.accept(fb, false)
+}
+
+// Never publish a cancellation as a lost network or spawn fallback
+// processes after a stop request.
+func (w *windowsNetInfo) previousSnapshot() routing.NetworkSnapshot {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.lastSnap != nil {
+		return *w.lastSnap
+	}
+	return routing.NetworkSnapshot{}
 }
 
 // accept — единая точка принятия снимка: инвариантность ключа к смене

@@ -311,3 +311,20 @@ func TestWindowsNetworkWatchCancel(t *testing.T) {
 		}
 	}
 }
+
+func TestSnapshotStopDoesNotSpawnFallback(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	w := &windowsNetInfo{
+		runPS:  func(context.Context) ([]byte, error) { cancel(); return nil, context.Canceled },
+		ssidFn: func(context.Context) string { t.Fatal("started netsh after cancellation"); return "" },
+		fallback: func(context.Context, string) routing.NetworkSnapshot {
+			t.Fatal("started fallback after cancellation")
+			return routing.NetworkSnapshot{}
+		},
+	}
+	prev := w.accept(routing.NetworkSnapshot{Gateway: "192.0.2.1"}, true)
+	if got := w.Snapshot(ctx); got.Key() != prev.Key() {
+		t.Fatalf("lost snapshot: %+v", got)
+	}
+}

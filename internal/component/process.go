@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"time"
 )
 
@@ -24,8 +25,9 @@ var digests = map[string]string{
 }
 
 type Child struct {
-	cmd  *exec.Cmd
-	Done chan struct{}
+	stopMu sync.Mutex
+	cmd    *exec.Cmd
+	Done   chan struct{}
 }
 
 func Start(dir, engine string, config any) (*Child, error) {
@@ -104,11 +106,22 @@ func (c *Child) Alive() bool {
 	}
 }
 func (c *Child) Stop() error {
+	// The session owner and watcher may race to terminate the same child.
+	// Serialize Kill + Wait, retaining the ability to retry a failed stop.
+	c.stopMu.Lock()
+	defer c.stopMu.Unlock()
 	if !c.Alive() {
 		return nil
 	}
 	if err := c.cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
-		return err
+		// Windows may report access denied during asynchronous exit.
+		// Only the Wait completion below proves that the child is gone.
+		select {
+		case <-c.Done:
+			return nil
+		case <-time.After(3 * time.Second):
+			return err
+		}
 	}
 	select {
 	case <-c.Done:
