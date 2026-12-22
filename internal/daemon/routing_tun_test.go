@@ -67,3 +67,16 @@ func TestTunDisabledRestore(t *testing.T) {
 		t.Errorf("Restore = %d, хотим 1 (TUN снимает прокси)", restores)
 	}
 }
+
+func TestPlannerDoesNotRecreateDeadTunnel(t *testing.T) {
+	s, _, calls := plannerServer(t)
+	patchSetting(t, s, "dead-tunnel", map[string]any{"capture_mode": "tun_split"})
+	ex := s.currentExecutor().(*fakeExecutor)
+	ex.mu.Lock()
+	ex.status = ExecutorStatus{Engine: "xray", Path: "unavailable"}
+	ex.mu.Unlock()
+	s.routingTick()
+	if *calls != 0 {
+		t.Fatal("routing planner restarted a failed executor")
+	}
+}

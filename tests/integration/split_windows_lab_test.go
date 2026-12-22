@@ -1884,10 +1884,19 @@ func labExecutor(ctl, dataDir string) map[string]any {
 
 func labCheckSessionProcesses(t *testing.T, engine string, daemonPID int, label string) (helperPID, enginePID int) {
 	t.Helper()
-	procs := labProcs(t)
-	helpers := labHelperPIDs(procs)
-	engines := labEnginePIDs(procs, daemonPID, engine)
-	bridges := labBridgePIDs(procs, helpers)
+	var helpers, engines, bridges []int
+	for deadline := time.Now().Add(6 * time.Second); ; {
+		procs := labProcs(t)
+		helpers = labHelperPIDs(procs)
+		engines = labEnginePIDs(procs, daemonPID, engine)
+		bridges = labBridgePIDs(procs, helpers)
+		// CIM may be between process snapshots. Never tolerate duplicates.
+		if len(helpers) > 1 || len(engines) > 1 || len(bridges) > 1 ||
+			(len(helpers) == 1 && len(engines) == 1 && len(bridges) == 1) || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
 	if len(helpers) != 1 {
 		t.Fatalf("%s: expected one helper process, got %v", label, helpers)
 	}
@@ -2165,6 +2174,14 @@ func labEngineScenario(t *testing.T, manager, ctl, components, engine, hostIP st
 		listen, _ = ex["listen"].(string)
 		labCheckLoopbackRelay(t, ex, label)
 		helperPID, enginePID := labCheckSessionProcesses(t, engine, d.cmd.Process.Pid, label)
+		latest := labExecutor(ctl, dataDir)
+		if latest["engine"] != engine || latest["tun"] != true || latest["ready"] != true {
+			t.Fatalf("%s: lost session: %v", label, latest)
+		}
+		if latest["listen"] != listen {
+			labCheckLoopbackRelay(t, latest, label)
+			listen = latest["listen"].(string)
+		}
 		t.Logf("%s: adapter=%s listen=%v helperPID=%d enginePID=%d", label, labWaitTun(t, true, 5*time.Second), listen, helperPID, enginePID)
 	}
 	stop := func(label string) {

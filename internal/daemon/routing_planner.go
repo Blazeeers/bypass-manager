@@ -535,7 +535,13 @@ func (s *Server) applyRoutingDecision(st *storage.State, d *krouting.Decision, c
 	if reconfigure && b.AppliedSettings != "" && b.AppliedSettings == s.routingSettingsKey(st) {
 		if ex := s.currentExecutor(); ex != nil {
 			x := ex.Status()
-			if x.Running && x.TUN && x.Path != "verified" && routing.SettingsFrom(st.Data).TunEnabled {
+			settings := routing.SettingsFrom(st.Data)
+			if x.Running && x.TUN && settings.TunEnabled && (settings.Mode == "all" || settings.TunFull()) {
+				// Group fallback cannot alter the all-proxy data path.
+				// Capture and explicit settings changes use a new fingerprint.
+				reconfigure = false
+			}
+			if reconfigure && x.Running && x.TUN && x.Path != "verified" && settings.TunEnabled {
 				b.LastReason = "waiting_for_tunnel_health"
 				s.savePlanBudget(b)
 				return
@@ -573,6 +579,14 @@ func appendUnique(list []string, value string) []string {
 func (s *Server) routingReconfigure(st *storage.State, candidate EffectiveRouting, b *routingPlanBudget, now int64) bool {
 	if normalizeSessionState(connStatus(st)) != SessionRunning || now < b.NextAllowedMS {
 		return false
+	}
+	// A missing TUN after a child crash is not a user request to enable
+	// capture. Only explicit recovery may start a dead session.
+	if ex := s.currentExecutor(); ex != nil {
+		if x := ex.Status(); !x.Running && x.Engine != "" {
+			b.LastReason = "executor_unavailable"
+			return false
+		}
 	}
 	id := fmt.Sprintf("routing-%d-%d-%d", st.Revision, connGeneration(st), now)
 	rev := json.Number(strconv.Itoa(st.Revision))
