@@ -146,10 +146,57 @@ func labTunInterfaces() []string {
 	return names
 }
 
-// labWaitTun waits for no adapter (present=false) or exactly one adapter of
-// this session with both documented split addresses.
-func labWaitTun(t *testing.T, present bool, timeout time.Duration) string {
+var (
+	labSplitTunNameRe = regexp.MustCompile(`^bypass-tun-[0-9a-f]{4}$`)
+	labFullTunNameRe  = regexp.MustCompile(`^bypass-tun-[0-9a-f]+$`)
+)
+
+// labTunNameMatches — имя TUN по режиму захвата. split создаёт
+// bypass-tun-<4hex> (splitPlan в external.go); full на Windows —
+// bypass-tun-<12 hex> (fmt.Sprintf("bypass-tun-%x", [6]byte) в
+// tunnel_windows.go, имя проходит FullBridgeConfig), поэтому для full
+// допускается любая hex-суффиксация префикса.
+func labTunNameMatches(mode, name string) bool {
+	switch mode {
+	case "split":
+		return labSplitTunNameRe.MatchString(name)
+	case "full":
+		return labFullTunNameRe.MatchString(name)
+	}
+	return false
+}
+
+// labTunAddrsMatches — адреса TUN по режиму: split — оба документированных
+// (IPv4 198.18.0.1 + IPv6 fdfe:dcba:9876::1, SplitBridgeConfig); full —
+// только IPv4 198.18.0.1/30 (FullBridgeConfig: адрес TunnelIP+"/30"),
+// IPv6-адреса split на full-адаптере быть не должно.
+func labTunAddrsMatches(mode string, ips []string) bool {
+	var v4, v6 bool
+	for _, s := range ips {
+		if s == "198.18.0.1" {
+			v4 = true
+		}
+		if s == "fdfe:dcba:9876::1" {
+			v6 = true
+		}
+	}
+	switch mode {
+	case "split":
+		return v4 && v6
+	case "full":
+		return v4 && !v6
+	}
+	return false
+}
+
+// labWaitTunForMode ждёт отсутствия адаптеров (present=false, проверка общая
+// для split/full) или ровно один адаптер этого сеанса с именем и адресами,
+// соответствующими режиму захвата (split/full).
+func labWaitTunForMode(t *testing.T, mode string, present bool, timeout time.Duration) string {
 	t.Helper()
+	if mode != "split" && mode != "full" {
+		t.Fatalf("unknown capture mode %q", mode)
+	}
 	deadline := time.Now().Add(timeout)
 	saw := labTunInterfaces()
 	for {
@@ -161,31 +208,35 @@ func labWaitTun(t *testing.T, present bool, timeout time.Duration) string {
 			}
 		} else if len(names) == 1 {
 			name := names[0]
-			if ok, _ := regexp.MatchString(`^bypass-tun-[0-9a-f]{4}$`, name); ok {
+			if labTunNameMatches(mode, name) {
 				if i, err := net.InterfaceByName(name); err == nil {
-					var v4, v6 bool
+					var ips []string
 					if addrs, err := i.Addrs(); err == nil {
 						for _, a := range addrs {
 							ip, _, _ := net.ParseCIDR(a.String())
-							if ip != nil && ip.String() == "198.18.0.1" {
-								v4 = true
-							}
-							if ip != nil && ip.String() == "fdfe:dcba:9876::1" {
-								v6 = true
+							if ip != nil {
+								ips = append(ips, ip.String())
 							}
 						}
 					}
-					if v4 && v6 {
+					if labTunAddrsMatches(mode, ips) {
 						return name
 					}
 				}
 			}
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("TUN adapter present=%v not confirmed; observed=%v", present, saw)
+			t.Fatalf("TUN adapter (%s) present=%v not confirmed; observed=%v", mode, present, saw)
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
+}
+
+// labWaitTun — прежняя проверка split-адаптера (TestWindowsSplitLab).
+// Отсутствие адаптеров (present=false) проверяется одинаково для обоих режимов.
+func labWaitTun(t *testing.T, present bool, timeout time.Duration) string {
+	t.Helper()
+	return labWaitTunForMode(t, "split", present, timeout)
 }
 
 type labVRExit struct {
@@ -1650,10 +1701,20 @@ func labStateRev(t *testing.T, ctl, dataDir string) int {
 
 func labConfigure(t *testing.T, ctl, dataDir string) int {
 	t.Helper()
+	return labConfigureCapture(t, ctl, dataDir, "tun_split")
+}
+
+// labConfigureCapture — конфигурация сеанса стенда с заданным режимом
+// захвата (tun_split для split lab; tun_full — для §6-full сценария).
+func labConfigureCapture(t *testing.T, ctl, dataDir, capture string) int {
+	t.Helper()
+	if capture == "" {
+		capture = "tun_split"
+	}
 	patchFile := filepath.Join(t.TempDir(), "patch.json")
 	writeJSON(t, patchFile, map[string]any{
 		"mode":         "all",
-		"capture_mode": "tun_split",
+		"capture_mode": capture,
 		"profiles": []any{
 			map[string]any{"id": "default", "name": "Default"},
 			map[string]any{"id": "swap", "name": "Swap"},

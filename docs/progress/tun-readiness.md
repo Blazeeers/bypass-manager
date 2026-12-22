@@ -28,7 +28,7 @@
 | §3 | Прозрачный UDP и регрессии игровых соединений: flowproxy (независимая оценка/ID целей/события привязок), Linux netns (full IPv4-серия UDP и split IPv4/IPv6 UDP), Windows tun_split (реальные sing-box/xray, обычный UDP-сокет через TUN, два управляемых UDP-ответчика direct/VPN, запрет) | unit: `TestUDPBindingEventsCarryPerTargetDecision`, `TestUDPBindingIdleCloseOnceWhileOtherTargetActive`, `TestUDPBindingCloseOnceOnErrorEpochAndStop`, `TestUDPDegradedTargetSwitchesOnlyOnNewAttemptNoReplay`, `TestUDPDegradedSwitchBlockedNoTransmission`, `TestUDPIPv6TargetsDirectVPNAndBlocked`, `TestUDPAssociationQuotaReleasedAcrossTargets`; live: `TestFullTunnelIsolated` (UDP series 2×8 + blocked series), `TestSplitIsolated` (UDP v4/v6 direct/VPN/block через реальный sing-box TUN), `TestWindowsSplitLab` (UDP SOCKS+TUN, IPv4/IPv6 VPN/block, IPv4 direct через SOCKS-вход политики) | flowproxy: per-binding снимок решения в FirstReply/FlowClose (ID привязки, цель, поколение Epoch, Allowed/DecisionReason/Scope/PolicyRevision), ровно одно закрытие привязки на idle/ошибке/смене эпохи/Stop с причиной, итоги ассоциации отдельным ID; смена выхода B только новой попыткой (Avoid=direct), без дублей/повтора, запрет — событие и ноль пакетов на выходах; IPv6 ATYP4 direct/VPN/block; аренды/Flows освобождены. Live: серии нумерованных пакетов, payload=точно, без дублей, выход по маркеру/журналу, запрет без передачи | локально PASS: `go test -count=3 -timeout 300s ./internal/component/flowproxy` → `ok ... 192.398s` (Windows, Go 1.27.4); `go build ./...`, `GOOS=windows go build ./...`, `go vet -tags 'integration components' ./...`, `go test -count=1 ./cmd/bypass-manager` (0.921s), `GOOS=linux go test -c -tags components ./cmd/bypass-manager`, `go test -c -tags 'integration components' ./tests/integration` — exit 0; devcheck arch 236/0, naming pass. Live-стенды локально не запускались (нет Linux/TUN и прав администратора) | Windows локально (unit/compile) / ubuntu CI `linux` (`TestFullTunnelIsolated`, `TestSplitIsolated`) / windows `split` job (opt-in `run_split_lab=true`) | PASS (unit/compile), WILL RUN CI (live), BLOCKED локально | live требует Linux netns+TUN либо elevated одноразовой Windows VM; CI после пуша прогонит flowproxy с `-race` |
 | §4 | Низкая скорость при хорошем ping и подбор узла (quality_degrade/quality_sample/quality_udp/node_router/pathquality/nodepool) | unit: `TestQualitySmallStreamNotDegradedByBytes`, `TestQualityBulkDemandDegradesAndEventsCarryMetrics`, `TestQualityPinnedKeepsRouteWithDiagnostics`, `TestQualityNoAlternativeNoCycles`, `TestQualityUDPSilenceNoLoss`, `TestQualityStarterConfigApplied`, `TestQualityBulkClosedThenSmallSameKeyNotDegraded`, `TestQualityBulkTTLExpiresForThrottledFlow`, `TestRankEventsCarryCandidates`, `TestRankCandidatesViewFieldsOnlyWhenMeasured`, `TestQualitySetConfigWithLoopRunningRefused` + существующие Quality/Rank/V3-V5/NodeRouter; стенд: `go run -tags lab ./tools/lab/bench -variants E -scenarios lowrate -scale 1 -repeats 1 -warmup 0s -out <json> -md <md>` | §4: единая конфигурация StarterClassifierConfig (окна 5 с, 3 плохих окна, min 30 с между переключениями, 3 хороших окна); события несут Б/с, RTT/jitter мс, потери с sample, кандидатов/причины/timeline; авто → следующая попытка через B; ручной/закреплённый A сохраняет маршрут + диагностика; простой/малый поток не degraded; нет циклов без альтернативы; потери UDP только активной нумерованной пробой; активные проверки в бюджете, в простое 0 | локально PASS: daemon Quality/Rank/V3-V5/NodeRouter ok, стенд E/lowrate 20/20 «да», 321.438 с (Windows loopback); `-race` локально BLOCKED (gcc/cgo нет) | Windows локально (loopback-стенд, реальный AdaptiveSession+flowproxy) / CI Linux для `-race` | PASS (unit + loopback-стенд), BLOCKED (реальные движки/сеть РФ/реальный сон), `-race` BLOCKED локально | реальные Xray/sing-box, полевая сеть РФ/сон и `-race` локально не проверяются; подробности — раздел «§4» ниже |
 | §5 | Смена сети и сон: ключ сети только SSID/шлюз/MAC, опрос в `routingTick`, `externalSession.watch` не следит за исходной сетью; смена сети не сбрасывала оценки quality.Tracker/nodeRouter; внешний сеанс не пересобирал привязки движка и не подтверждал путь до Running | unit: `internal/domain/routing/network_snapshot_test.go` (Wi-Fi→Ethernet при обоих активных, адрес при том же имени, DNS, игнор bypass-tun-*, offline); `internal/daemon/network_p1_test.go` + `network_legacy_test.go` (смена ключа/поколения, отмена устаревшей пробы, сброс трекера/классификатора/ранжирования, старый выбор выхода не возвращается, фильтр чужой сети, debounce событий, редкий опрос); `cmd/bypass-manager/netinfo_parse_test.go` (фикстуры PowerShell JSON/ip route/addr/resolv.conf/route print); `cmd/bypass-manager/netrecover_test.go` (пересборка/подтверждение до Running, серия уведомлений → один пересмотр, ограниченный backoff, Stop во время backoff/пересборки, fallback poll, симуляция сна/пробуждения); live-детектор: `TestWindowsSnapshotLive`, `TestWindowsNetworkWatchCancel` | ключ = маршрут по умолчанию (v4/v6, индекс/имя/метрика) + адреса + DNS без собственного TUN; события ОС (Windows iphlpapi NotifyAddrChange/NotifyRouteChange, Linux netlink) + резервный опрос 30 с; один пересмотр на серию; смена сети: epoch++, остановка старого run, сброс оценок, устаревший ответ отброшен; внешний сеанс: Running=false до подтверждения пути/данных, backoff 1/2/4/8/16/30 с (7 попыток) и ожидание следующей смены сети, Stop прерывает восстановление, одно активное поколение | локально PASS: дата/домены/quality ok; daemon Network\|Quality\|Rank\|V3-V5\|NodeRouter\|Adaptive `-count=3` 36.365s; полный daemon 49.568s; cmd 3.578s; build windows/linux/darwin ok; vet integration/components ok; devcheck arch 238/0, naming pass. Реальный снимок этой машины и отмена подписки iphlpapi — PASS. Реальный Wi-Fi→Ethernet/сон — тест `TestNetChangeLab*` (`windows && integration`, `BM_NETCHANGE_LAB=1`) и `tools/lab/netchange-windows.ps1` скомпилированы, не запускались | Windows локально (без админа, один активный Ethernet) / одноразовая Windows VM с админом для live | PASS (unit/симуляция/live-снимок), WILL RUN CI/вручную (реальная смена сети), BLOCKED (реальный сон/смена Wi-Fi и `-race` локально) | локально нет прав администратора и второго физического адаптера, реальный сон недопустим на рабочей машине; `-race` — нет gcc/cgo; подробности — раздел «§5» ниже |
-| §6 | Остальные пункты §6 плана | — | — | не выполнялись | — | BLOCKED | нет Linux/TUN локально и Windows VM |
+| §6 | Нагрузка и длительная работа: existing_proxy/split/full в ручном и авто режимах; 10 мин простоя, 15 мин смешанных TCP/UDP, ≥60 мин длительной работы; сэмплинг раз в 5 с (CPU/RSS/heap/goroutines/handles/threads/таблицы/пробы/служебные байты отдельно ядро/helper/движок); p50/p95/p99 задержки решения; окна покоя начало/конец; бюджеты | `tools/lab/bench`: варианты F (авто) и G (ручной) с реальным движком xray/sing-box на loopback (только сценарии idle/mixed/long), сценарий `mixed`, пресет `-steady` (idle 600 с, mixed 900 с, long 3600 с), `f_test.go` (12 тестов); `internal/labstat`; WILL RUN `TestSection6TunSteady` (`windows && integration && components`, mode-aware проверка TUN split/full) | 10 мин простоя; 15 мин смешанных TCP/UDP; ≥60 мин тяжёлого режима; одинаковые seed/нагрузка/стенд/версии; рост RSS/handles/goroutines/таблиц и зависшие аренды — проверки с абсолютными значениями и % | локально (22.12.2026, xray 26.11.9, seed 20261221): idle F/G 600 с — **22/22 PASS** (CPU 0,0026/0,0000 п.п., RSS медиана 12,47/9,02 МиБ ≤15 МиБ, пробы 0); mixed F/G 900 с — 9001/9001 решений proxy, 9000 TCP+54000 UDP, 0 ошибок, **16/19 и 17/19** (F: ядро RSS +18,1%, handles +19,7%, threads +26,3%; G: ядро RSS +11,9%, движок RSS +11,5%); повтор mixed/F — **14/19** (ядро handles +19,2%, threads +26,3%, helper handles/threads +14,4%/+23,1%, движок handles +12,1%; RSS ядра −7,0% — не воспроизвёлся); long F: окно 3600 с (активная нагрузка 3325 с — 56 порций: 55×60 с + 25 с; 55 пауз ×5 с = 275 с) — 33 306 решений proxy, 33 250 TCP+199 500 UDP, 0 ошибок, **16/19** (FAIL роста ядра RSS +21,8%, handles +16,1%, threads +20,0%); **формальный FAIL роста**; зависшей аренды/потоков нет (flows/active 0, Released да); для xray F/G handles/threads — ограниченный выход в плато (307–308/24 под нагрузкой, 279–281/24 в покое), end-state 60 мин ≈ 15 мин; **RSS/heap не доказаны** (один 60-мин прогон, медиана HeapAlloc в покое long ≈10,8 МиБ против 4,94/5,30 у mixed, live-heap после GC не снимался, RSS конца 23,06 против 22,09 МиБ — нужен повтор ≥60 мин и live-heap/профиль); sing-box 1.14.9 — короткий mixed smoke: механика/трафик PASS (181 решение, 0 ошибок), growth **14/19 FAIL** на коротком scale (5 «нет»), длинных прогонов нет; подробно — [section6-load-long.md](section6-load-long.md) | Windows локально (без админа) / одноразовая Windows VM с админом для TUN | PASS (idle, механика/трафик/сэмплинг, бюджеты проб); FAIL (повторяемая регрессия >10% handles/threads ядра/helper/движка в mixed/long; RSS нестабилен; RSS/heap не доказаны — нужен повтор ≥60 мин и live-heap/профиль); BLOCKED локально + WILL RUN (реальные split/full) | реальные split/full требуют админа/Wintun/TUN и смены маршрутов — на основной машине недопустимо; симуляция за реальные режимы не выдаётся; подробности — раздел «§6» ниже |
 | §7 | Остальные пункты §7 плана | — | — | не выполнялись | — | BLOCKED | нет доступа из РФ и Windows VM |
 
 ## Факт CI §1 на 2b2a7ca
@@ -1028,3 +1028,152 @@ HEAD `8e0ac90` запушен; push/PR-джобы зелёные, кроме д�
    **Не проверено локально:** повторный живой прогон opt-in split lab и Go CI
    на GitHub (нужен пуш/одноразовая Windows VM с админом); `-race` локально
    недоступен (нет gcc/cgo) — только Linux CI.
+
+## §6. Нагрузка и длительная работа — 22.12.2026
+
+Подробный отчёт: [section6-load-long.md](section6-load-long.md). Артефакты прогонов —
+в `%TEMP%\opencode` (`bm-load-s6-{idle,mixed,long}[-repeat].json/.md`, логи, `bm-s6-steady-summary.txt`),
+в репозиторий JSON не кладётся.
+
+### Что сделано
+
+- `tools/lab/bench`: новые варианты **F** (existing_proxy, автоматический режим: flowproxy +
+  реальная `AdaptiveSession.PlanFlow`, automation automatic, `default_path=proxy`) и **G**
+  (тот же путь, ручной режим: automation manual, активные пробы запрещены). Выход proxy —
+  **отдельный процесс реального движка** xray/sing-box на свободном loopback-порту (SOCKS5 с
+  логином/паролем), с проверкой реального обмена до замера. Клиент-генератор запускается без
+  proxy-переменных окружения и ходит только на явный локальный SOCKS.
+- Сценарий **`mixed`** (§6): смешанный TCP (10 соединений/с × 16 КиБ) + UDP (60 датаграмм/с ×
+  256 Б) одновременно.
+- Флаги: `-steady` (idle 600 с, mixed 900 с, long 3600 с), `-long-dur`, `-rest` (60 с),
+  `-sample` (5 с), `-engine xray|sing-box|auto`, `-engine-bin`. Значения по умолчанию и
+  сценарии/тракты A/B/C/D/E не изменены (`mixed` только с F/G; `long` с `-long`/`-steady`);
+  единственная общая правка в их пути — очистка proxy-переменных окружения генератора в
+  `runGenProc` (`filterProxyEnv`), на поведение A/B/C/D/E не влияет (A ходит напрямую,
+  B/C/D/E — на явный SOCKS-адрес; proxy-переменные не использовались).
+- Сэмплинг раз в 5 с через `internal/labstat` (PID-независимо): ядро (process CPU в долях
+  ядра, RSS, heap HeapAlloc/HeapSys/Sys, goroutines, handles, OS threads, flows/active/keys,
+  пробы/служебные байты), helper (echo-приёмник стенда), движок (xray/sing-box). Потоки —
+  `NtGetNextThread` (~0,01 мс/процесс) вместо Toolhelp-снимка всех потоков (~40 мс, который
+  сам давал ~20 п.п. CPU в «простое»; заменено до длинных замеров).
+- Задержка решения: `DCollector.Decide` измеряет длительность `PlanFlow`+фильтра → p50/p95/p99
+  (мс); задержки генератора — TCP-соединение/UDP RTT.
+- Окна покоя одинаковой длины (60 с) до и после нагрузки; рост >10% при значимой абсолютной
+  дельте (полы: RSS 1 МиБ, handles 8, threads/goroutines 2) → «нет»; зависшие потоки/аренда в
+  покое или после Close → FAIL. Бюджеты: ориентиры GO-PLAN (CPU простоя ≤0,1 п.п., RSS ≤15 МиБ
+  — гипотезы для daemon, применены к процессу стенда с подписью), лимит проб
+  `automation.Budget` (balanced 10 МиБ/час), manual — 0 проб/0 байт.
+- Unit-тесты F (`tools/lab/bench/f_test.go`, 12 тестов: включая ограничение F/G только
+  idle/mixed/long, genErrors, пустые/перекрывающиеся окна покоя, output движка после done) +
+  `internal/labstat` (TestReadSelf, TestReadMany, TestCountThreadHandlesClosesOnce,
+  TestCountThreadHandlesEmptyAndFailure); A/B/C/D/E-тесты не менялись и проходят.
+- Ограничения запуска: F/G допустимы только со сценариями idle/mixed/long (browser/game/video/
+  bulk/massConnect/throttle и `all` с ними отклоняются валидацией; `all` с F/G = idle,mixed
+  (+long с `-long`/`-steady`)); смешивание F/G с D или E запрещено. Ошибка запуска генератора
+  (`genErrors`) входит в суммарные ошибки обмена и в отдельную проверку «генератор без ошибок
+  запуска». D использует `rc.duration` (учитывает `-long-dur`/`-steady`, как EffectiveSec).
+  `runGenProc` очищает proxy-переменные окружения генератора и для A/B/C/D/E (на поведение не
+  влияет).
+- **WILL RUN для реальных split/full**: `tests/integration/section6_tun_steady_windows_test.go`,
+  `TestSection6TunSteady` (тег `windows && integration && components`, `BM_SECTION6_TUN=1`,
+  `BM_SECTION6_PRESET=steady`, `BM_COMPONENTS`, modes split/full, engines xray/sing-box) — те же
+  сценарии idle/mixed/long, seed 20261221, сэмплинг 5 с по PID daemon/helper/движок/TUN-мост,
+  окна и пороги >10%. **Нагрузка §6-TUN не идентична стендовой `mixed`**: TCP — те же 10/с, но
+  короткие HTTP GET к цели стенда `203.0.113.20` (ответ-маркер `BM-LAB-VPN`, без 16 КиБ тела);
+  UDP — 50/с (интервал 20 мс) короткими нумерованными пакетами `BM-S6-<n>` вместо 60/с × 256 Б;
+  совпадают seed, сэмплинг, окна покоя, роли и пороги. Локально скомпилирован, **не запускался**
+  (BLOCKED: нет прав администратора, Wintun/TUN и смена маршрутов основной машины недопустимы).
+  Готовность TUN mode-aware (`labWaitTunForMode`): split — `bypass-tun-<4hex>` + IPv4 198.18.0.1
+  и IPv6 fdfe:dcba:9876::1; full — `bypass-tun-<hex>` (Windows: 12 hex) + только IPv4
+  198.18.0.1/30 (FullBridgeConfig), без split-IPv6; после остановки — общая проверка отсутствия
+  адаптеров. Pure-тест `TestLabTunModeMatch` (без админа/TUN) проверяет соответствие имён и
+  адресов режимам.
+
+### Прогоны и факты (Windows 11 10.0.26300 amd64, 16 лог. ядер, Go 1.27.4, без админа, seed 20261221, xray 26.11.9)
+
+| Прогон | Команда (флаги) | Факт. длительность | EXIT | Итог проверок |
+|---|---|---:|---:|---|
+| idle F+G | `-variants F,G -scenarios idle -steady -warmup 10s -rest 60s -sample 5s -engine xray -repeats 1` | F 600,000 с; G 600,000 с (процесс 1220,3 с) | 0 | **22/22 PASS** у F и у G |
+| mixed F+G | `-variants F,G -scenarios mixed -steady -warmup 60s -rest 60s -sample 5s -engine xray -repeats 1` | нагрузка 900,000 с ×2; замер 1020,9 с ×2 (процесс 2164,0 с) | 0 | F **16 да / 3 нет**; G **17 да / 2 нет** |
+| long F | `-variants F -scenarios long -long -long-dur 3600s -warmup 60s -rest 60s -sample 5s -engine xray -repeats 1` | окно 3600,0 с: 56 порций (55×60 с + 25 с) = активная нагрузка 3325,0 с + 55 пауз ×5 с = 275 с; замер 3749,0 с (процесс 3810,2 с) | 0 | **16 да / 3 нет** |
+| mixed/F повтор | те же флаги, что mixed F | нагрузка 900,0 с; замер 1020,9 с (процесс 1082,1 с) | 0 | **14 да / 5 нет** (handles/threads ядра, helper, handles движка) |
+
+Ключевые числа:
+
+- **idle** (10 мин): CPU ядра F 0,0026 п.п. / G 0,0000 (бюджет 0,1 — PASS); RSS медиана окна
+  «конец» F 12,47 / G 9,02 МиБ (≤15 — PASS; пик 15,41/14,16); goroutines 8/6; handles 178/190;
+  threads 13/14; helper (echo) и движок xray в простое — CPU 0, RSS движка ~22,6 МиБ;
+  пробы/служебные байты 0; tracker keys 0; flows/active 0; Released да. Рост начала→конца
+  отрицательный/нулевой (RSS −16%..−52%).
+- **mixed** (15 мин, 9000 TCP + 54000 UDP, 0 ошибок, 161,28 МБ, 179 200 Б/с): решения PlanFlow
+  F 9001 (9000 TCP/1 UDP), G 9001 — все primary=proxy, reason=default_path; задержка решения
+  p50/p95/p99 F 0,0196/0,0269/0,0347 мс, G 0,0193/0,0240/0,0279 мс; задержка генератора
+  F 0,260/1,595/1,788, G 0,252/1,612/1,784 мс; пробы 0/0 байт (бюджет 10 485 760); tracker keys 5;
+  Released да. **FAIL роста**: F — ядро RSS 18,70→22,09 МиБ (+18,1%), handles 234→280 (+19,7%),
+  threads 19→24 (+26,3%); G — ядро RSS 18,40→20,59 (+11,9%), движок RSS 27,62→30,79 (+11,5%).
+- **long** (окно 60 мин = активная нагрузка 3325 с: 56 порций mixed — 55×60 с + 25 с, 55 пауз
+  ×5 с = 275 с; 33 250 TCP = 10/с × 3325 с + 199 500 UDP = 60/с × 3325 с, 0 ошибок, 595,84 МБ,
+  165 511 Б/с): решения 33 306
+  (33 250 TCP/56 UDP), все proxy/default_path; задержка решения p50/p95/p99 0,0221/0,0327/0,0475 мс;
+  генератор 0,370/1,911/2,405 мс; пробы 0; keys 5; flows/active 0; Released да. **FAIL роста**:
+  ядро RSS 18,94→23,06 МиБ (+21,8%), handles 242→281 (+16,1%), threads 20→24 (+20,0%); helper и
+  движок — RSS/прочие проверки «да».
+- **Повтор mixed/F** (20:46:15→21:04:17, 1082,1 с, EXIT 0, `bm-load-s6-mixed-F-repeat.json/.md`):
+  9000 TCP+54000 UDP, 0 ошибок, решения 9001 (все proxy), p50/p95/p99 решения
+  0,0229/0,0325/0,0417 мс, генератора 0,397/1,941/2,414 мс, CPU ядра 2,9156 п.п., пробы 0,
+  Released да; **14 «да» / 5 «нет»**: ядро handles 234→279 (+19,2%), threads 19→24 (+26,3%),
+  helper handles 181→207 (+14,4%), helper threads 13→16 (+23,1%), движок handles 214→240
+  (+12,1%); RSS ядра в повторе 18,53→17,23 МиБ (−7,0%) — порог не сработал.
+- **Анализ повтора >10%**: **формальный FAIL роста** между окнами покоя; **зависшей
+  аренды/потоков нет** (flows/active=0 в покое и после Close, Released да). Для xray (F/G)
+  handles ядра выходят на плато 307 за 4–10 мин (mixed) и остаются 307–308 до 60-й минуты;
+  threads 24, после Close горутины 1; end-state окна покоя за 15 мин (оба прогона) и 60 мин:
+  handles 280/279/281, threads 24/24/24, RSS 22,09 (первый mixed) vs 23,06 (long) МиБ, в
+  повторе RSS 17,23 МиБ. Повтор подтвердил воспроизводимость регрессии handles/threads (+45
+  handles/+5 threads ядра, +26/+3 helper, +26 handles движка) и нестабильность RSS-порога
+  (GC-пила: +18,1%, +11,9%, +21,8%, −7,0%). **RSS/heap не доказаны**: один 60-минутный прогон,
+  медиана HeapAlloc в окне покоя long ≈10,8 МиБ против 4,94/5,30 у mixed/F,G, live-heap после
+  GC не снимался, RSS конца 23,06 против 22,09 МиБ — нужны повтор ≥60 мин и live-heap/профиль.
+  На sing-box и ручной G-движок вывод о плато не обобщается. Подгонки/оптимизации под порог
+  не было.
+- Второй движок: sing-box 1.14.9 — короткий mixed smoke (`bm-s6-quick-singbox.json`, 18 с):
+  механика/трафик PASS — 181 решение (180 TCP/1 UDP), 0 ошибок, задержка решения p50/p95/p99
+  0,0203/0,0295/0,0409 мс, генератор 0,298/1,790/2,136 мс; но **growth 14/19 FAIL на коротком
+  scale** (5 «нет»: ядро handles 203→243 +19,7%, threads 17→21 +23,5%, helper RSS 11,38→15,58
+  МиБ +36,9%, helper handles 127→165 +29,9%, helper threads 7→12 +71,4%). Длинных прогонов с
+  sing-box не было; на sing-box выводы о плато xray не обобщаются.
+- Проверки стенда: `gofmt` чисто, `go build ./...` ok, `go vet -tags lab ./tools/lab/bench` ok,
+  `go test -tags lab ./tools/lab/bench -count=1` ok (A/B/C/D/E + новые F-тесты),
+  `go test ./internal/labstat` ok, `go vet -tags 'integration components' ./...` ok,
+  `GOOS=windows go test -c -tags 'integration components' ./tests/integration` ok,
+  `git diff --check` exit 0. Во время длинных прогонов сборки/тесты/`-race` не запускались.
+
+### Статусы §6
+
+- **PASS (локально, loopback, реальный движок xray):** 10-минутный простой F и G (22/22),
+  механика existing_proxy в ручном и автоматическом режимах (9001/9001 решений proxy, 0 ошибок,
+  клиент без proxy-переменных), сэмплинг раз в 5 с по ядру/helper/движку, p50/p95/p99 задержки
+  решения, отсутствие зависшей аренды/потоков в покое и после Close, освобождение ресурсов,
+  бюджеты простоя (CPU ≤0,1 п.п., RSS ≤15 МиБ) и проб (0 байт ≤ 10 МиБ), `long` с окном
+  сессии 3600 с (активная нагрузка 3325 с: 56 порций) по длительности и трафику.
+- **Механика/трафик sing-box (короткий mixed 18 с): PASS; growth 14/19 FAIL на коротком
+  scale** (5 «нет» — см. выше); длинных прогонов с sing-box нет, в PASS-блок он не входит.
+- **FAIL (повторяемая регрессия >10% между окнами покоя):** handles/threads — повторяются
+  в mixed/F (оба прогона), mixed/G (частично), long/F (ядро) и в повторе mixed/F
+  (ядро/helper/движок); RSS ядра — в 3 из 4 длинных замеров (mixed/F, mixed/G, long/F) и НЕ
+  воспроизвёлся в повторе mixed/F (−7%), т.е. RSS-порог ловит GC-пилу; движок RSS в mixed/F
+  при повторе −42% (для mixed/G повтор не делался, +11,5% не перепроверялся). Формальный FAIL
+  роста; зависшей аренды/потоков нет; для xray F/G handles/threads — ограниченный выход в
+  плато (307–308/24 под нагрузкой, 279–281/24 в покое), end-state 15 мин ≈ 60 мин; **RSS/heap
+  не доказаны**: один 60-мин прогон, медиана HeapAlloc в покое long ≈10,8 МиБ против 4,94/5,30
+  у mixed/F,G, live-heap после GC не снимался, RSS конца 23,06 против 22,09 МиБ — нужен повтор
+  ≥60 мин и live-heap/профиль. Абсолютные значения и ряды — выше и в section6-load-long.md.
+- **BLOCKED локально + WILL RUN (реальные split/full с Wintun/TUN):**
+  `TestSection6TunSteady` написан и компилируется; локально не запускался — нет прав
+  администратора (`IsInRole(Administrator)=False`), TUN/Wintun и изменение маршрутов основной
+  машины недопустимы. Запуск — на одноразовой Windows VM с админом
+  (`BM_SECTION6_TUN=1 BM_COMPONENTS=... BM_SECTION6_PRESET=steady`). Реальные split/full не
+  заявляются как PASS; симуляция за них не выдавалась.
+- **SKIP/не проверено:** длинные прогоны с sing-box; long 60 мин в ручном G; реальные внешние
+  цели/поле РФ; Linux-ветки §6; `-race` локально (нет gcc/cgo); `gcCount` в F-замерах не
+  заполнялся (heap оценивался по HeapAlloc сэмплов).

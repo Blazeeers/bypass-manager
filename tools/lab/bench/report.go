@@ -227,6 +227,131 @@ func renderMarkdown(rep *BenchReport) string {
 		w("\n")
 	}
 
+	// --- варианты F/G (§6) ---
+	anyF := false
+	for _, r := range rep.Results {
+		if (r.Variant == "F" || r.Variant == "G") && r.F != nil {
+			anyF = true
+			break
+		}
+	}
+	if anyF {
+		w("## Варианты F/G: existing_proxy с реальным движком (§6)\n\n")
+		w("%s\n\n", "F — автоматический режим (automation automatic, PlanFlow на каждый поток, unknown_destinations=default_path, default_path=proxy); G — ручной режим (automation manual, default_path=proxy, активные пробы запрещены). Выход proxy — отдельный процесс реального движка xray/sing-box (SOCKS5 127.0.0.1 с логином/паролем), поднятый стендом; клиент-генератор запускается без proxy-переменных окружения. Ядро (процесс стенда: flowproxy + AdaptiveSession), helper (echo-приёмник стенда) и движок измеряются отдельно. Сравнение начала и конца — медианы первого и последнего окна покоя одинаковой длины; рост >10% при значимой абсолютной дельте — FAIL; зависшие потоки/аренда в покое — FAIL.")
+
+		w("### F/G — сводка по замерам\n\n")
+		w("| Сценарий | Вар. | Режим | Движок | PID движка | Helper PID | Сэмпл/окно/нагрузка/стена, мс | Решения (TCP/UDP) | p50/p95/p99 решения, мс | p50/p95/p99 генератора, мс | Пробы: sched/attempts/QR | Байты проб TCP/UDP | Бюджет, Б | Released | Проверок да/нет |\n|---|---|---|---|---:|---:|---|---|---|---|---|---|---:|---|---|\n")
+		for _, r := range rep.Results {
+			if (r.Variant != "F" && r.Variant != "G") || r.F == nil {
+				continue
+			}
+			f := r.F
+			yes, no := 0, 0
+			for _, c := range f.Checks {
+				if c.Pass == "да" {
+					yes++
+				} else if c.Pass == "нет" {
+					no++
+				}
+			}
+			rel := "да"
+			if !f.Released {
+				rel = "нет"
+				if f.ReleaseNote != "" {
+					rel += " (" + f.ReleaseNote + ")"
+				}
+			}
+			w("| %s | %s | %s | %s %s | %d | %d | %d / %d / %d / %d | %d (%d/%d) | %.4f / %.4f / %.4f (N=%d) | %.3f / %.3f / %.3f (N=%d) | %d/%d/%d | %d / %d | %d | %s | %d/%d |\n",
+				r.Scenario, r.Variant, f.Mode, f.Engine, f.EngineVersion, f.EnginePID, f.HelperPID,
+				f.SampleMs, f.WindowMs, f.LoadMs, f.TotalMs,
+				f.Decisions, f.DecisionsTCP, f.DecisionsUDP,
+				f.DecisionLatency.P50Ms, f.DecisionLatency.P95Ms, f.DecisionLatency.P99Ms, f.DecisionLatency.N,
+				r.P50Ms, r.P95Ms, r.P99Ms, r.LatencyN,
+				f.Counters.ScheduledProbes, f.Counters.Attempts, f.Counters.QualityRequests,
+				f.Counters.TCPBytes, f.Counters.UDPBytes, f.BudgetLimit, rel, yes, no)
+		}
+		w("\n")
+
+		w("### F/G — сравнение начала и конца (окна покоя равной длины)\n\n")
+		w("| Сценарий | Вар. | Роль | Метрика | Начало | Конец | Δ | Δ %% | Пол (абс.) | Итог |\n|---|---|---|---|---:|---:|---:|---:|---:|---|\n")
+		for _, r := range rep.Results {
+			if (r.Variant != "F" && r.Variant != "G") || r.F == nil {
+				continue
+			}
+			f := r.F
+			for _, g := range f.Growth {
+				w("| %s | %s | %s | %s | %.2f | %.2f | %+.2f | %+.1f%% | %.0f | %s |\n",
+					r.Scenario, r.Variant, g.Role, g.Metric, g.First, g.Last, g.AbsDelta, g.Pct, g.AbsFloor, g.Pass)
+			}
+		}
+		w("\n")
+
+		w("### F/G — ресурсы по сэмплам (интервал из колонки «Сэмпл», мс)\n\n")
+		for _, r := range rep.Results {
+			if (r.Variant != "F" && r.Variant != "G") || r.F == nil {
+				continue
+			}
+			f := r.F
+			w("#### %s / %s (%s, движок %s, pid %d)\n\n", r.Scenario, r.Variant, f.Mode, f.Engine, f.EnginePID)
+			w("- окна покоя: начало [%d..%d] мс, конец [%d..%d] мс, длина %d мс; сэмплов ядра: %d, helper: %d, движка: %d\n",
+				f.WindowBeforeStartMs, f.WindowBeforeEndMs, f.WindowAfterStartMs, f.WindowAfterEndMs, f.WindowMs, len(f.Samples), len(f.Helper), len(f.EngineSamples))
+			w("- ядро (процесс стенда): %s\n", mdCoreSummary(f.Samples))
+			w("- helper (echo стенда, pid %d): %s%s\n", f.HelperPID, mdRoleSummary(f.Helper), mdErrSuffix(f.HelperError))
+			w("- движок (%s, pid %d): %s%s\n", f.Engine, f.EnginePID, mdRoleSummary(f.EngineSamples), mdErrSuffix(f.EngineError))
+			w("- proxy-переменных убрано из окружения генератора: %d, осталось: %d; движок: %q; путь: %s\n", f.GenProxyEnvStripped, f.GenProxyEnvLeft, f.EngineBin, f.EngineSocksAddr)
+			w("- решения PlanFlow по primary: %s; причины: %s; после Close: flows=%d, goroutines %d→%d, handles %d→%d (пик %d)\n\n",
+				mdMapInt(f.ByPrimary), mdMapInt(f.ByReason), f.FlowsAfterClose, f.GoroutinesBase, f.GoroutinesAfterClose, f.FDsBase, f.FDsAfterClose, f.FDsPeak)
+
+			samples := f.Samples
+			limit := 30
+			step := 1
+			note := ""
+			if len(samples) > limit {
+				step = (len(samples) + limit - 1) / limit
+				note = fmt.Sprintf(" (ряд сокращён до каждого %d-го сэмпла; полный ряд — в JSON, поле f.samples)", step)
+			}
+			w("| t, мс | ядро CPU, п.п. | ядро RSS, МБ | heap, МБ | гор. | handles | threads | flows (TCP/UDP) | keys | sched/att/b | helper CPU | helper RSS, МБ | helper handles/threads | движок CPU | движок RSS, МБ | движок handles/threads |\n|---:|---:|---:|---:|---:|---:|---:|---|---:|---|---:|---:|---|---:|---:|---|\n")
+			_ = note
+			for i, s := range samples {
+				if step > 1 && i%step != 0 && i != len(samples)-1 {
+					continue
+				}
+				hc, hr, hht := "—", "—", "—"
+				if rs := roleAt(f.Helper, s.AtMs); rs != nil {
+					hc = fmt.Sprintf("%.3f", rs.CPUPct)
+					hr = fmt.Sprintf("%.2f", mb(rs.RSSBytes))
+					hht = fmt.Sprintf("%d/%d", rs.Handles, rs.Threads)
+				}
+				ec, er, eht := "—", "—", "—"
+				if rs := roleAt(f.EngineSamples, s.AtMs); rs != nil {
+					ec = fmt.Sprintf("%.3f", rs.CPUPct)
+					er = fmt.Sprintf("%.2f", mb(rs.RSSBytes))
+					eht = fmt.Sprintf("%d/%d", rs.Handles, rs.Threads)
+				}
+				w("| %d | %.3f | %.2f | %.2f | %d | %d | %d | %d (%d/%d) | %d | %d/%d/%d | %s | %s | %s | %s | %s | %s |\n",
+					s.AtMs, s.CPUPct, mb(s.RSSBytes), mb(s.HeapAllocBytes), s.Goroutines, s.Handles, s.Threads,
+					s.Flows, s.ActiveTCP, s.ActiveUDP, s.TrackerKeys,
+					s.ScheduledProbes, s.Attempts, s.ProbeBytes, hc, hr, hht, ec, er, eht)
+			}
+			if step > 1 {
+				w("\n%s\n", note)
+			}
+			w("\n")
+		}
+
+		w("### Проверки вариантов F/G\n\n")
+		w("| Сценарий | Вар. | Проверка | Ориентир | Измерено | Итог |\n|---|---|---|---|---|---|\n")
+		for _, r := range rep.Results {
+			if (r.Variant != "F" && r.Variant != "G") || r.F == nil {
+				continue
+			}
+			for _, c := range r.F.Checks {
+				w("| %s | %s | %s | %s | %s | %s |\n", r.Scenario, r.Variant, c.Check, c.Target, c.Measured, c.Pass)
+			}
+		}
+		w("\n")
+	}
+
 	// --- сырые повторы ---
 	w("## Сырые повторы\n\n")
 	for _, sc := range rep.Scenarios {
@@ -337,6 +462,79 @@ func renderMarkdown(rep *BenchReport) string {
 	w("- CPU/RSS — показатели процесса стенда: на Windows CPU через GetProcessTimes, RSS через GetProcessMemoryInfo (psapi); на Linux — getrusage и /proc/self/statm; на прочих ОС CPU = 0 (заглушка), RSS = MemStats.Sys.\n")
 	w("- Публичные сервисы не используются: только loopback 127.0.0.1.\n")
 	return b.String()
+}
+
+// roleAt — ближайший по времени сэмпл роли (helper/движка) к сэмплу ядра.
+func roleAt(samples []RoleSample, atMs int64) *RoleSample {
+	var best *RoleSample
+	dmin := int64(1 << 62)
+	for i := range samples {
+		d := samples[i].AtMs - atMs
+		if d < 0 {
+			d = -d
+		}
+		if d < dmin {
+			dmin = d
+			best = &samples[i]
+		}
+	}
+	if best != nil && dmin > 1000 {
+		return nil
+	}
+	return best
+}
+
+func mdErrSuffix(err string) string {
+	if err == "" {
+		return ""
+	}
+	return " (ошибка чтения: " + err + ")"
+}
+
+func mdCoreSummary(samples []CoreSample) string {
+	if len(samples) == 0 {
+		return "нет сэмплов"
+	}
+	var cpu, rss, heap, gor, hand, thr, flows, keys []float64
+	for _, s := range samples {
+		cpu = append(cpu, s.CPUPct)
+		rss = append(rss, mb(s.RSSBytes))
+		heap = append(heap, mb(s.HeapAllocBytes))
+		gor = append(gor, float64(s.Goroutines))
+		hand = append(hand, float64(s.Handles))
+		thr = append(thr, float64(s.Threads))
+		flows = append(flows, float64(s.Flows))
+		keys = append(keys, float64(s.TrackerKeys))
+	}
+	return fmt.Sprintf("CPU %s п.п.; RSS %s МБ (конец %.2f, пик %.2f); heap %s МБ (пик %.2f); goroutines %s (конец %.0f, пик %.0f); handles %s (пик %.0f, конец %.0f); threads %s (пик %.0f); flows max %.0f; tracker keys max %.0f",
+		statRange(statOf(cpu), 3), statRange(statOf(rss), 2), mb(samples[len(samples)-1].RSSBytes), maxAll(rss), statRange(statOf(heap), 2), maxAll(heap),
+		statRange(statOf(gor), 0), float64(samples[len(samples)-1].Goroutines), maxAll(gor), statRange(statOf(hand), 0), maxAll(hand), float64(samples[len(samples)-1].Handles),
+		statRange(statOf(thr), 0), maxAll(thr), maxAll(flows), maxAll(keys))
+}
+
+func mdRoleSummary(samples []RoleSample) string {
+	if len(samples) == 0 {
+		return "нет сэмплов"
+	}
+	var cpu, rss, hand, thr []float64
+	for _, s := range samples {
+		cpu = append(cpu, s.CPUPct)
+		rss = append(rss, mb(s.RSSBytes))
+		hand = append(hand, float64(s.Handles))
+		thr = append(thr, float64(s.Threads))
+	}
+	return fmt.Sprintf("CPU %s п.п.; RSS %s МБ (конец %.2f, пик %.2f); handles макс %.0f; threads макс %.0f",
+		statRange(statOf(cpu), 3), statRange(statOf(rss), 2), mb(samples[len(samples)-1].RSSBytes), maxAll(rss), maxAll(hand), maxAll(thr))
+}
+
+func maxAll(v []float64) float64 {
+	m := 0.0
+	for i, x := range v {
+		if i == 0 || x > m {
+			m = x
+		}
+	}
+	return m
 }
 
 func mdMap(m map[string]string, _ string) string {

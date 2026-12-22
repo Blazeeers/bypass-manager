@@ -41,6 +41,8 @@ type DStats struct {
 	ReserveFlows int            `json:"reserveFlows"`
 	ReserveTTFB  latencySummary `json:"reserveTtfb"`
 	ProxyTTFB    latencySummary `json:"proxyTtfb"`
+	// DecisionLatency — длительность вызова Decide (PlanFlow + фильтр), мс.
+	DecisionLatency latencySummary `json:"decisionLatency"`
 
 	Counters daemon.LabCounters `json:"counters"`
 
@@ -90,6 +92,7 @@ type DCollector struct {
 	reserveFlows int
 	reserveTTFB  *reservoir
 	proxyTTFB    *reservoir
+	decLat       *reservoir
 	byPrimary    map[string]int
 	byReason     map[string]int
 }
@@ -110,6 +113,7 @@ func (c *DCollector) reset(start time.Time) {
 	c.switches, c.switchAtMs, c.reserveFlows = 0, 0, 0
 	c.reserveTTFB = newReservoir(200000, c.seed^0x51)
 	c.proxyTTFB = newReservoir(200000, c.seed^0x52)
+	c.decLat = newReservoir(200000, c.seed^0x53)
 	c.byPrimary = map[string]int{}
 	c.byReason = map[string]int{}
 }
@@ -146,6 +150,7 @@ func (c *DCollector) epoch() uint64 {
 // Decide — копия production-фильтра (cmd/bypass-manager/adaptive.go:134-160)
 // поверх реального PlanFlow.
 func (c *DCollector) Decide(req flowproxy.Request) flowproxy.RouteDecision {
+	t0 := nowNanos()
 	primary, allowed, reason := c.a.PlanFlow(req.FlowID, req.Target(), req.IsUDP())
 	if req.Avoid != "" {
 		filtered := make([]string, 0, len(allowed))
@@ -169,6 +174,12 @@ func (c *DCollector) Decide(req flowproxy.Request) flowproxy.RouteDecision {
 	}
 	strict := reason == "blocked" || reason == "direct_forbidden" || reason == "proxy_forbidden"
 	c.recordDecision(req.FlowID, req.IsUDP(), primary, allowed, reason)
+	latMs := float64(nowNanos()-t0) / 1e6
+	c.mu.Lock()
+	if c.decLat != nil {
+		c.decLat.add(latMs)
+	}
+	c.mu.Unlock()
 	return flowproxy.RouteDecision{
 		Primary: primary, Allowed: allowed, Reason: reason, Strict: strict,
 		PolicyRevision: c.policyRevision(), Generation: c.epoch(), Scope: "adaptive",
@@ -261,6 +272,16 @@ func (c *DCollector) snapshot() (decisions, decTCP, decUDP, switches, reserveFlo
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.decCount, c.decTCP, c.decUDP, c.switches, c.reserveFlows, c.switchAtMs, c.reserveTTFB.summary(), c.proxyTTFB.summary()
+}
+
+// decisionLatency — p50/p95/p99 задержки решения Decide (PlanFlow), мс.
+func (c *DCollector) decisionLatency() latencySummary {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.decLat == nil {
+		return latencySummary{}
+	}
+	return c.decLat.summary()
 }
 
 // snapshotRaw — снимок плюс сырые значения резервуаров TTFB (под тем же
@@ -562,7 +583,8 @@ func measureD(rc runConfig, spec scenarioSpec, repeat, order int, logf func(stri
 	if sc == "long" {
 		return measureDLong(rc, spec, repeat, order, logf)
 	}
-	dur := scenarioDuration(spec, rc.Scale)
+	// rc.duration учитывает -long-dur/-steady так же, как EffectiveSec отчёта.
+	dur := rc.duration(spec)
 	warmup := rc.Warmup
 	res := Result{Scenario: sc, Variant: "D", Repeat: repeat, Order: order, DurationMs: dur.Milliseconds(), WarmupMs: warmup.Milliseconds()}
 
@@ -819,8 +841,9 @@ func measureD(rc runConfig, spec scenarioSpec, repeat, order int, logf func(stri
 		Decisions: decisions, DecisionsTCP: decTCP, DecisionsUDP: decUDP,
 		Switches: switches, SwitchAtMs: switchAt, ReserveFlows: reserveFlows,
 		ReserveTTFB: rTTFB, ProxyTTFB: pTTFB,
-		Counters:       counters,
-		GoroutinesBase: baseG, GoroutinesAfterClose: gAfter,
+		DecisionLatency: col.decisionLatency(),
+		Counters:        counters,
+		GoroutinesBase:  baseG, GoroutinesAfterClose: gAfter,
 		FDsBase: baseFD, FDsAfterClose: fdAfter, FDsPeak: snap.peakFDs,
 		ActiveBefore: activeBefore, ActiveAfter: activeAfter,
 		UDPBefore: udpBefore, UDPAfter: udpAfter,
@@ -918,7 +941,8 @@ func (g *longDStatsAgg) summaries() (reserve, proxy latencySummary) {
 }
 
 func measureDLong(rc runConfig, spec scenarioSpec, repeat, order int, logf func(string)) (Result, error) {
-	dur := scenarioDuration(spec, rc.Scale)
+	// rc.duration учитывает -long-dur/-steady так же, как EffectiveSec отчёта.
+	dur := rc.duration(spec)
 	activeMs := int64(float64(longActiveMs) * rc.Scale)
 	if activeMs < 200 {
 		activeMs = 200

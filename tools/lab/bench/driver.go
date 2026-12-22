@@ -72,6 +72,7 @@ type Result struct {
 	Analytics          *AnalyticsStats `json:"analytics,omitempty"`
 	D                  *DStats         `json:"d,omitempty"`
 	E                  *EStats         `json:"e,omitempty"`
+	F                  *FStats         `json:"f,omitempty"`
 	Restarts           int             `json:"restarts,omitempty"`
 	RSSSeriesMB        []float64       `json:"rssSeriesMB,omitempty"`
 	ErrorsSample       []string        `json:"errorsSample,omitempty"`
@@ -176,6 +177,13 @@ type runConfig struct {
 	OS        string
 	NumCPU    int
 	StartedAt time.Time
+	// §6: длительности/окна и реальный движок для вариантов F/G.
+	Steady    bool
+	LongDur   time.Duration
+	Rest      time.Duration
+	Sample    time.Duration
+	Engine    string
+	EngineBin string
 }
 
 // ---------- helper-процессы ----------
@@ -350,6 +358,8 @@ func runGenProc(cfg genConfig, hardTimeout time.Duration) (genResult, error) {
 		return genResult{}, err
 	}
 	cmd := exec.Command(exe, "gen", encodeCfg(cfg))
+	// Клиент без proxy-переменных: генератор ходит только на явный SOCKS-адрес.
+	cmd.Env = filterProxyEnv(os.Environ())
 	var out, ebuf bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &ebuf
@@ -577,8 +587,11 @@ func measure(rc runConfig, spec scenarioSpec, variant string, repeat, order int,
 	if variant == "E" {
 		return measureE(rc, spec, repeat, order, logf)
 	}
+	if variant == "F" || variant == "G" {
+		return measureF(rc, spec, variant, repeat, order, logf)
+	}
 	sc := spec.Name
-	dur := scenarioDuration(spec, rc.Scale)
+	dur := rc.duration(spec)
 	warmup := rc.Warmup
 	res := Result{Scenario: sc, Variant: variant, Repeat: repeat, Order: order, DurationMs: dur.Milliseconds(), WarmupMs: warmup.Milliseconds()}
 
@@ -784,7 +797,7 @@ func appendNote(note, s string) string {
 // measureLong — циклы Start/Stop: сервер B/C создаётся и закрывается в каждом
 // цикле, наблюдения C очищаются; RSS после каждого Stop пишется в ряд.
 func measureLong(rc runConfig, spec scenarioSpec, variant string, repeat, order int, echo *echoProc, up *upstreamProc, res Result) (Result, error) {
-	dur := scenarioDuration(spec, rc.Scale)
+	dur := rc.duration(spec)
 	activeMs := int64(float64(longActiveMs) * rc.Scale)
 	if activeMs < 200 {
 		activeMs = 200
@@ -932,6 +945,8 @@ func runAll(rc runConfig, logf func(string)) (*BenchReport, error) {
 			"C": "B + пассивная аналитика: OnEvent, снимки Flows() по таймеру, quality.Tracker.OnBytesOnce/OnDemand/Tick, Classifier.Evaluate; активных проб нет",
 			"D": "реальная AdaptiveSession (PlanFlow) + flowproxy, два независимых приёмника echoA/echoB, замедление выхода A и резерв alt-b, активные HTTPS-пробы, счётчики проб/пропусков и освобождение ресурсов",
 			"E": "§4 lowrate: реальная AdaptiveSession (PlanFlow, StarterClassifierConfig) + flowproxy, выход A (малый RTT, серверный лимитер 1МиБ/с→1024 Б/с→восстановление), выход B (RTT +60 мс, нормальная скорость), ручной режим, простой/малый поток и управляемые UDP-последовательности нумерованных пакетов",
+			"F": "§6 existing_proxy, автоматический режим: flowproxy + реальная AdaptiveSession (PlanFlow, automation automatic) + реальный движок xray/sing-box как локальный SOCKS-выход на 127.0.0.1; клиенты без proxy-переменных; сэмплинг каждые 5 с (ядро/helper/движок), сравнение начала и конца после равных периодов покоя",
+			"G": "§6 existing_proxy, ручной режим: то же, что F, но automation manual (маршрут proxy зафиксирован, активные пробы запрещены); сравнение с F при одинаковых seed/нагрузке/движке",
 		},
 		VariantsRun: rc.Variants,
 	}
@@ -943,7 +958,7 @@ func runAll(rc runConfig, logf func(string)) (*BenchReport, error) {
 		rep.Scenarios = append(rep.Scenarios, name)
 		rep.Plan[name] = spec.Load
 		rep.PlannedSec[name] = spec.PlanSec
-		rep.EffectiveSec[name] = scenarioDuration(spec, rc.Scale).Seconds()
+		rep.EffectiveSec[name] = rc.duration(spec).Seconds()
 	}
 	base := rep.VariantsRun
 	var cooldownNotes []string
@@ -971,12 +986,12 @@ func runAll(rc runConfig, logf func(string)) (*BenchReport, error) {
 						cooldownNotes = append(cooldownNotes, line)
 					})
 				}
-				logf(fmt.Sprintf("измерение scenario=%s variant=%s repeat=%d/%d порядок=%d длительность=%s", name, v, repIdx+1, rc.Repeats, oi+1, scenarioDuration(spec, rc.Scale)))
+				logf(fmt.Sprintf("измерение scenario=%s variant=%s repeat=%d/%d порядок=%d длительность=%s", name, v, repIdx+1, rc.Repeats, oi+1, rc.duration(spec)))
 				res, err := measure(rc, spec, v, repIdx+1, oi+1, logf)
 				if err != nil {
 					logf(fmt.Sprintf("  ОШИБКА %s/%s: %v", name, v, err))
 					res.Scenario, res.Variant, res.Repeat, res.Order = name, v, repIdx+1, oi+1
-					res.DurationMs = scenarioDuration(spec, rc.Scale).Milliseconds()
+					res.DurationMs = rc.duration(spec).Milliseconds()
 					res.Note = appendNote(res.Note, "ошибка измерения: "+err.Error())
 				}
 				rep.Results = append(rep.Results, res)
@@ -999,16 +1014,23 @@ func defaultNotes(rc runConfig) []string {
 		"p50/p95/p99 — линейная интерполяция по резервуарной выборке (до 200 000 значений на поток; для throttle — отдельные выборки на фазу).",
 	}
 	dRun := false
+	fRun := false
 	for _, v := range rc.Variants {
 		if v == "D" {
 			dRun = true
-			break
+		}
+		if v == "F" || v == "G" {
+			fRun = true
 		}
 	}
 	if len(rc.Variants) == 1 && rc.Variants[0] == "E" {
 		notes = append(notes, "Вариант E (сценарий lowrate, §4): loopback-стенд с двумя выходами. Выход A (прямой путь) — малый RTT и серверный лимитер echo на 1 МиБ/с, затем 1024 Б/с (фаза восстановления возвращает 1 МиБ/с); выход B (proxy) — задержка CONNECT +60 мс и нормальная скорость. Классификатор — реальный quality.Classifier с единой конфигурацией StarterClassifierConfig (окна 5 с, 3 плохих окна, min 30 с между переключениями, 3 хороших окна восстановления), PlanFlow — реальный AdaptiveSession. Проверяются авто-режим, ручной режим, простой/малый поток, восстановление и управляемые UDP-последовательности (udpresponder с известными номерами).")
 		notes = append(notes, "Вариант E: это не реальные VPN-движки и не полевая сеть РФ; RTT выхода B и ограничение скорости выхода A эмулируются на серверных заглушках loopback.")
-	} else if !dRun {
+	} else if fRun && !dRun {
+		notes = append(notes, "Варианты F/G (§6, existing_proxy): measured process = стенд (flowproxy + реальная AdaptiveSession.PlanFlow); выход proxy — отдельный процесс реального движка xray или sing-box, запущенный стендом на свободном loopback-порту (SOCKS5 с логином/паролем). Генератор, echo-приёмник и движок — отдельные процессы: в CPU/RSS ядра они не входят и измеряются отдельно (helper = echo-приёмник стенда; произвольного product-helper в existing_proxy нет; продукт-helper и TUN относятся к split/full — BLOCKED локально, WILL RUN на одноразовой VM).")
+		notes = append(notes, "Варианты F/G: F — автоматический режим (automation automatic, unknown_destinations=default_path, default_path=proxy; PlanFlow вызывается на каждый поток), G — ручной (automation manual, default_path=proxy, активные пробы запрещены). Клиент-генератор запускается без proxy-переменных окружения и подключается только к явному локальному SOCKS-адресу. Сэмплинг ресурсов — раз в Sample (по умолчанию 5 с): core (процесс стенда: CPU в долях ядра по дельтам процессного времени, RSS, heap runtime.MemStats, goroutines, handles, threads, таблицы flowproxy/tracker, пробы и служебные байты), helper (echo) и engine (движок) по PID. Сравнение — медианы первого и последнего окна покоя одинаковой длины Rest (по умолчанию 60 с); рост >10% при значимой абсолютной дельте — FAIL (повод для анализа и повтора), зависшие потоки/аренда в покое — FAIL.")
+		notes = append(notes, "Варианты F/G: движки loopback-only (локальный SOCKS-выход на 127.0.0.1, цели — echo-приёмники на 127.0.0.1); внешние сайты и полевая сеть не проверяются. Бюджеты: CPU ядра в простое ≤0,1 п.п. и RSS в простое ≤15 МиБ — ориентиры GO-PLAN.md (гипотезы, для daemon; здесь применены к процессу стенда и подписаны), лимит диагностических загрузок — automation.Budget (balanced = 10 МиБ за скользящий час); для manual-режима активные пробы и служебные байты = 0.")
+	} else if !dRun && !fRun {
 		notes = append(notes, "Переключений пути (switches) в стенде нет: Decide фиксирован и возвращает один разрешённый выход. Для C счётчики probes=0 и cacheWrites=0 — активных проб и кеша в стенде нет по построению.")
 	} else {
 		notes = append(notes, "A/B/C: Decide фиксирован, переключений пути нет (для C probes=0 и cacheWrites=0 — активных проб и кеша нет по построению).")
@@ -1017,6 +1039,12 @@ func defaultNotes(rc runConfig) []string {
 	}
 	if rc.Scale != 1 {
 		notes = append(notes, fmt.Sprintf("Прогон выполнен в масштабе scale=%g: длительности сценариев и прогрев сокращены относительно плана, окна классификатора (5 с) и 60 с фаз throttle в таком прогоне могут не успевать сформироваться — это отражено в вердиктах (н/п).", rc.Scale))
+	}
+	if rc.Steady {
+		notes = append(notes, "Включён пресет -steady (§6): idle 600 с, mixed 900 с (смешанный TCP/UDP), long 3600 с для вариантов F/G; фактические длительности — в колонке «Факт. длительность замера».")
+	}
+	if rc.LongDur > 0 {
+		notes = append(notes, fmt.Sprintf("Длительность сценария long переопределена флагом -long-dur: %s.", rc.LongDur))
 	}
 	if rc.Warmup != 10*time.Second {
 		notes = append(notes, fmt.Sprintf("Прогрев в этом прогоне %s (по умолчанию 10 с).", rc.Warmup))
@@ -1028,7 +1056,7 @@ func defaultNotes(rc runConfig) []string {
 			if sc == "idle" || sc == "long" {
 				continue
 			}
-			d := scenarioDuration(spec, rc.Scale).Seconds()
+			d := rc.duration(spec).Seconds()
 			if minSec == 0 || d < minSec {
 				minSec = d
 			}
@@ -1085,6 +1113,11 @@ func aggregateResults(rep *BenchReport) []ScenarioAgg {
 					probes = append(probes, float64(r.D.Counters.Attempts))
 					probeBytes = append(probeBytes, float64(r.D.Counters.TCPBytes+r.D.Counters.UDPBytes))
 				}
+				if r.F != nil {
+					fds = append(fds, float64(r.F.FDsPeak))
+					probes = append(probes, float64(r.F.Counters.Attempts))
+					probeBytes = append(probeBytes, float64(r.F.Counters.TCPBytes+r.F.Counters.UDPBytes))
+				}
 			}
 			sa.Variants[v] = VariantAgg{
 				CPUPct: statOf(cpu), RSSPeakMB: statOf(rss), GoroutinesPeak: statOf(gor),
@@ -1137,7 +1170,7 @@ func reportVariants(rep *BenchReport) []string {
 }
 
 func buildVerdicts(sc string, rep *BenchReport, sa *ScenarioAgg) []Verdict {
-	var abcResults, cResults, dResults, eResults []Result
+	var abcResults, cResults, dResults, eResults, fResults []Result
 	for _, r := range rep.Results {
 		if r.Scenario != sc {
 			continue
@@ -1148,6 +1181,10 @@ func buildVerdicts(sc string, rep *BenchReport, sa *ScenarioAgg) []Verdict {
 		}
 		if r.Variant == "E" {
 			eResults = append(eResults, r)
+			continue
+		}
+		if r.Variant == "F" || r.Variant == "G" {
+			fResults = append(fResults, r)
 			continue
 		}
 		abcResults = append(abcResults, r)
@@ -1164,6 +1201,9 @@ func buildVerdicts(sc string, rep *BenchReport, sa *ScenarioAgg) []Verdict {
 	}
 	if len(eResults) > 0 {
 		v = append(v, buildEVerdicts(sc, eResults)...)
+	}
+	if len(fResults) > 0 {
+		v = append(v, buildFVerdicts(fResults)...)
 	}
 	return v
 }

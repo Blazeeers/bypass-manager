@@ -97,6 +97,9 @@ func executeGen(cfg genConfig) (res genResult) {
 	case "throttle":
 		res.LatencyUnit = "chunk-rtt"
 		err = genThrottle(&cfg, d, &res)
+	case "mixed":
+		res.LatencyUnit = "connection+datagram-rtt"
+		err = genMixed(&cfg, d, &res)
 	default:
 		err = fmt.Errorf("неизвестный сценарий %q", cfg.Scenario)
 	}
@@ -295,7 +298,10 @@ func genConnBurst(cfg *genConfig, d *genDialer, res *genResult) error {
 	interval := time.Second / time.Duration(cfg.Rate)
 	sem := make(chan struct{}, cfg.MaxInFlight)
 	var wg sync.WaitGroup
-	lat := newLatRec(200000, uint64(cfg.Seed)^0x1234)
+	lat := cfg.lat
+	if lat == nil {
+		lat = newLatRec(200000, uint64(cfg.Seed)^0x1234)
+	}
 	pattern := make([]byte, cfg.Size)
 	fillPattern(pattern[8:], cfg.Seed)
 	var okCount, bytesSent, bytesRecv, errCount, verifyErr atomic.Int64
@@ -385,7 +391,10 @@ func genGame(cfg *genConfig, d *genDialer, res *genResult) error {
 	times := make([]atomic.Int64, n)
 	got := make([]atomic.Bool, n)
 	var recv, sent, errs atomic.Int64
-	lat := newLatRec(200000, uint64(cfg.Seed)^0x55)
+	lat := cfg.lat
+	if lat == nil {
+		lat = newLatRec(200000, uint64(cfg.Seed)^0x55)
+	}
 	stopRead := make(chan struct{})
 	var readerWG sync.WaitGroup
 	readerWG.Add(1)
@@ -473,6 +482,56 @@ func genGame(cfg *genConfig, d *genDialer, res *genResult) error {
 	res.Errors = errs.Load()
 	res.Latency = lat.summary()
 	res.WallMs = time.Since(start).Milliseconds()
+	return nil
+}
+
+// ---------- mixed (§6): смешанный TCP/UDP поток одновременно ----------
+
+// genMixed запускает два потока одного генератора: TCP-соединения с bursts
+// (как browser) и UDP-датаграммы (как game) через тот же путь (SOCKS или
+// напрямую для A). Задержки обоих потоков собираются в общий резервуар.
+func genMixed(cfg *genConfig, _ *genDialer, res *genResult) error {
+	shared := cfg.lat
+	if shared == nil {
+		shared = newLatRec(200000, uint64(cfg.Seed)^0x99)
+	}
+	tcpCfg := *cfg
+	tcpCfg.Scenario = "browser"
+	tcpCfg.Rate, tcpCfg.Size, tcpCfg.MaxInFlight = mixedTCPRate, mixedTCPSize, mixedTCPMaxInFlight
+	tcpCfg.lat = shared
+	udpCfg := *cfg
+	udpCfg.Scenario = "game"
+	udpCfg.Rate, udpCfg.Size = mixedUDPRate, mixedUDPSize
+	udpCfg.lat = shared
+
+	var wg sync.WaitGroup
+	var tcpRes, udpRes genResult
+	wg.Add(2)
+	go func() { defer wg.Done(); tcpRes = executeGen(tcpCfg) }()
+	go func() { defer wg.Done(); udpRes = executeGen(udpCfg) }()
+	wg.Wait()
+	if tcpRes.Fatal != "" {
+		return fmt.Errorf("tcp: %s", tcpRes.Fatal)
+	}
+	if udpRes.Fatal != "" {
+		return fmt.Errorf("udp: %s", udpRes.Fatal)
+	}
+	res.Conns = tcpRes.Conns
+	res.ConnsOK = tcpRes.ConnsOK
+	res.Errors = tcpRes.Errors + udpRes.Errors
+	res.VerifyErrors = tcpRes.VerifyErrors + udpRes.VerifyErrors
+	res.BytesSent = tcpRes.BytesSent + udpRes.BytesSent
+	res.BytesRecv = tcpRes.BytesRecv + udpRes.BytesRecv
+	res.PacketsSent = udpRes.PacketsSent
+	res.PacketsRecv = udpRes.PacketsRecv
+	res.PacketsLost = udpRes.PacketsLost
+	res.ErrorsSample = append(tcpRes.ErrorsSample, udpRes.ErrorsSample...)
+	res.MaxInFlight = tcpRes.MaxInFlight
+	res.Latency = shared.summary()
+	res.WallMs = tcpRes.WallMs
+	if udpRes.WallMs > res.WallMs {
+		res.WallMs = udpRes.WallMs
+	}
 	return nil
 }
 

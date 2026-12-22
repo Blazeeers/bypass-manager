@@ -55,6 +55,19 @@ const (
 	longPauseMs  = 2_000
 	longRate     = 5
 	longSize     = 16 * 1024
+
+	// §6: смешанный TCP/UDP поток (варианты F/G, сценарий mixed) и пресет
+	// длительностей §6. Пресет не меняет значения по умолчанию: без -steady
+	// действуют плановые длительности §11 (idle 120 с, long 900 с).
+	steadyIdleSec  = 600
+	steadyMixedSec = 900
+	steadyLongSec  = 3600
+
+	mixedTCPRate        = 10
+	mixedTCPSize        = 16 * 1024
+	mixedTCPMaxInFlight = 32
+	mixedUDPRate        = 60
+	mixedUDPSize        = 256
 )
 
 // scenarioSpec — описание сценария для плана и отчёта.
@@ -64,6 +77,7 @@ type scenarioSpec struct {
 	Optional bool
 	DOnly    bool
 	EOnly    bool
+	FOnly    bool
 	Load     string
 }
 
@@ -76,8 +90,9 @@ var scenarioSpecs = []scenarioSpec{
 	{Name: "massConnect", PlanSec: 30, Load: "200 новых TCP-соединений/с"},
 	{Name: "throttle", PlanSec: 100, Load: "40 с × 8 МиБ/с, затем 60 с × 1024 байт/с (лимитер на приёмнике)"},
 	{Name: "failover", PlanSec: 120, DOnly: true, Load: "16 TCP/с × 2 КиБ; выход A замедляется до 8 КиБ/с (фаза 2), переход на резерв B"},
-	{Name: "long", PlanSec: 900, Optional: true, Load: "циклы Start/Stop: 30 с лёгкой нагрузки (5 TCP/с × 16 КиБ), Stop и очистка, 2 с паузы"},
+	{Name: "long", PlanSec: 900, Optional: true, Load: "циклы Start/Stop: 30 с лёгкой нагрузки (5 TCP/с × 16 КиБ), Stop и очистка, 2 с паузы; F/G — непрерывная работа порциями mixed (60 с) с паузами 5 с (при -steady 3600 с)"},
 	{Name: "lowrate", PlanSec: 330, EOnly: true, Load: "§4: выход A — малый RTT, 1 МиБ/с → 1024 Б/с (лимитер на сервере echo), выход B — RTT +60 мс, нормальная скорость; авто (следующая попытка через B), ручной A (маршрут сохранён + диагностика), простой/малый поток, восстановление, управляемые UDP-последовательности"},
+	{Name: "mixed", PlanSec: 900, FOnly: true, Load: "§6: смешанный TCP/UDP через existing_proxy и реальный движок: 10 TCP/с × 16 КиБ + 60 UDP/с × 256 Б"},
 }
 
 func specByName(name string) (scenarioSpec, bool) {
@@ -92,6 +107,31 @@ func specByName(name string) (scenarioSpec, bool) {
 // scenarioDuration — длительность сценария при данном масштабе (не меньше 100 мс).
 func scenarioDuration(spec scenarioSpec, scale float64) time.Duration {
 	d := time.Duration(spec.PlanSec * scale * float64(time.Second))
+	if d < 100*time.Millisecond {
+		d = 100 * time.Millisecond
+	}
+	return d
+}
+
+// duration — фактическая длительность замера для этого запуска: плановая
+// длительность × scale; пресет -steady подставляет длительности §6
+// (idle 600 с, mixed 900 с, long 3600 с); -long-dur явно переопределяет long.
+func (rc runConfig) duration(spec scenarioSpec) time.Duration {
+	base := spec.PlanSec
+	if rc.Steady {
+		switch spec.Name {
+		case "idle":
+			base = steadyIdleSec
+		case "mixed":
+			base = steadyMixedSec
+		case "long":
+			base = steadyLongSec
+		}
+	}
+	d := time.Duration(base * rc.Scale * float64(time.Second))
+	if spec.Name == "long" && rc.LongDur > 0 {
+		d = rc.LongDur
+	}
 	if d < 100*time.Millisecond {
 		d = 100 * time.Millisecond
 	}
@@ -190,4 +230,7 @@ type genConfig struct {
 
 	// MaxChunks — верхняя граница числа порций в потоковых сценариях.
 	MaxChunks int `json:"maxChunks"`
+
+	// lat — общий резервуар задержек для mixed (не сериализуется).
+	lat *latRec
 }
