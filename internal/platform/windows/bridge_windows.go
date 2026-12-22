@@ -70,7 +70,10 @@ func (b helperBackend) startBridgeChild(name string, cfg any) error {
 		if !child.Alive() {
 			break
 		}
-		if ok, err := hasTunnelIP(name); err == nil && ok {
+		// The adapter must belong to this child: if sing-box exited (name or
+		// address conflict), a concurrent foreign adapter with the same name
+		// must not be mistaken for ours.
+		if ok, err := hasTunnelIP(name); err == nil && ok && child.Alive() {
 			return nil
 		}
 		time.Sleep(100 * time.Millisecond)

@@ -11,8 +11,11 @@ package helper
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
+	"strings"
 )
 
 // ProtocolVersion — версия внутреннего протокола хэлпера.
@@ -58,18 +61,100 @@ type Result struct {
 	Message string `json:"message,omitempty"`
 }
 
+// ValidTUNName — имя TUN-адаптера продукта (маркер bypass-tun, ≤40 символов).
+func ValidTUNName(name string) bool {
+	if name == "" || len(name) > 40 || !strings.HasPrefix(name, "bypass-tun") {
+		return false
+	}
+	return strings.Trim(name, "abcdefghijklmnopqrstuvwxyz0123456789-") == ""
+}
+
+// ServiceBypassManager — единственная служба Windows, которой управляет
+// elevated-хелпер (продуктовая служба демона). Прочие службы ОС (mpssvc,
+// Dnscache и т.п.) через system.elevated недоступны.
+const ServiceBypassManager = "bypass-manager"
+
+// AllowedService — фиксированный белый список имён служб продукта.
+func AllowedService(name string) bool {
+	return name == ServiceBypassManager
+}
+
+// validateRequest — схема запроса хэлпера: только фиксированные поля и
+// сочетания. Лишние поля для операции — отказ до любого вызова бэкенда.
+func validateRequest(req Request) error {
+	switch req.Type {
+	case OpTUNCreate:
+		if !ValidTUNName(req.Name) {
+			return errors.New("invalid TUN adapter name")
+		}
+		if req.Split {
+			if req.Full || req.Target != "" || len(req.Routes) != 0 || len(req.Exclude) != 0 {
+				return errors.New("split accepts only name and port")
+			}
+			if req.Port < 1 || req.Port > 65535 {
+				return errors.New("invalid split bridge port")
+			}
+			return nil
+		}
+		if req.Full {
+			if req.Target != "" || len(req.Routes) != 0 {
+				return errors.New("full accepts only name, port and exclude")
+			}
+			if req.Port < 1 || req.Port > 65535 {
+				return errors.New("invalid full bridge port")
+			}
+			return nil
+		}
+		if len(req.Exclude) != 0 {
+			return errors.New("exclude requires full tunnel")
+		}
+		if req.Target != "" || req.Port != 0 || len(req.Routes) != 0 {
+			if req.Target == "" || req.Port < 1024 || req.Port > 65535 {
+				return errors.New("invalid bridge target or port")
+			}
+			if len(req.Routes) > 63 {
+				return errors.New("too many routes")
+			}
+		}
+		return nil
+	case OpTUNRemove:
+		if !ValidTUNName(req.Name) {
+			return errors.New("invalid TUN adapter name")
+		}
+		if req.Port != 0 || req.Split || req.Full || req.Target != "" || len(req.Routes) != 0 || len(req.Exclude) != 0 {
+			return errors.New("tun_remove accepts only name")
+		}
+		return nil
+	case OpServiceStart, OpServiceStop:
+		if !AllowedService(req.Name) {
+			return errors.New("service is not in the product allowlist")
+		}
+		if req.Port != 0 || req.Split || req.Full || req.Target != "" || len(req.Routes) != 0 || len(req.Exclude) != 0 {
+			return errors.New("service operation accepts only name")
+		}
+		return nil
+	default:
+		return errors.New("неизвестная операция: " + req.Type)
+	}
+}
+
 // Execute — диспетч фиксированных операций. Неизвестный тип — отказ
 // (произвольные команды не выполняются).
 func Execute(b Backend, req Request) Result {
 	res := Result{Type: req.Type, V: ProtocolVersion}
+	if err := validateRequest(req); err != nil {
+		res.Error = err.Error()
+		return res
+	}
 	switch req.Type {
 	case OpTUNCreate:
 		res.OK = true
 		var err error
 		if req.Split {
 			split, ok := b.(interface{ StartSplitBridge(string, int) error })
-			if !ok || req.Full || req.Target != "" || len(req.Routes)+len(req.Exclude) != 0 {
-				return Result{Error: "invalid or unsupported split bridge"}
+			if !ok {
+				res.OK, res.Error = false, "invalid or unsupported split bridge"
+				return res
 			}
 			err = split.StartSplitBridge(req.Name, req.Port)
 		} else if req.Full {
@@ -119,6 +204,19 @@ func Execute(b Backend, req Request) Result {
 	return res
 }
 
+// decodeRequest разбирает кадр строго: неизвестные поля и хвост — отказ.
+func decodeRequest(line []byte, req *Request) error {
+	dec := json.NewDecoder(bytes.NewReader(line))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(req); err != nil {
+		return err
+	}
+	if err := dec.Decode(new(any)); err != io.EOF {
+		return errors.New("лишние данные в кадре")
+	}
+	return nil
+}
+
 // Serve читает кадры-запросы из reader и пишет результаты в writer до EOF/ошибки.
 // Возвращает число обработанных кадров.
 func Serve(b Backend, r io.Reader, w io.Writer) (int, error) {
@@ -133,8 +231,8 @@ func Serve(b Backend, r io.Reader, w io.Writer) (int, error) {
 		}
 		n++ // каждый непустой кадр обработан (валидный или отказ)
 		var req Request
-		if err := json.Unmarshal(line, &req); err != nil {
-			res := Result{OK: false, Error: "битый кадр запроса", V: ProtocolVersion}
+		if err := decodeRequest(line, &req); err != nil {
+			res := Result{OK: false, Error: "битый кадр запроса: " + err.Error(), V: ProtocolVersion}
 			if eerr := enc.Encode(res); eerr != nil {
 				return n, eerr
 			}

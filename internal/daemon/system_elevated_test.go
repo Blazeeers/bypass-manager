@@ -47,4 +47,32 @@ func TestSystemElevatedTrigger(t *testing.T) {
 	if _, e := s.dispatch("system.elevated", map[string]any{"operation": "tun_create"}); e == nil || e.Kind != protocol.KindInvalidParams {
 		t.Errorf("без name — INVALID_PARAMS, получено %v", e)
 	}
+	// Службы вне белого списка продукта и чужое имя TUN отклоняются до
+	// исполнителя (зеркально helper.validateRequest).
+	calls := 0
+	s.SetElevatedOpExecutor(func(operation, name string) error {
+		calls++
+		return nil
+	})
+	for _, tc := range []struct {
+		operation, name string
+	}{
+		{"service_start", "mpssvc"},
+		{"service_stop", "Dnscache"},
+		{"service_start", "svc"},
+		{"service_start", "bypass-manager-extra"},
+		{"tun_create", "Ethernet"},
+		{"tun_remove", "Tailscale Tunnel"},
+	} {
+		_, e := s.dispatch("system.elevated", map[string]any{"operation": tc.operation, "name": tc.name})
+		if e == nil || e.Kind != protocol.KindInvalidParams {
+			t.Errorf("%s %q: ожидался INVALID_PARAMS, получено %v", tc.operation, tc.name, e)
+		}
+	}
+	if calls != 0 {
+		t.Errorf("elevated executor вызван для отклонённых запросов: %d", calls)
+	}
+	if out, e := s.dispatch("system.elevated", map[string]any{"operation": "service_stop", "name": "bypass-manager"}); e != nil || out["ok"] != true || calls != 1 {
+		t.Errorf("разрешённая служба продукта: out=%v err=%v calls=%d", out, e, calls)
+	}
 }

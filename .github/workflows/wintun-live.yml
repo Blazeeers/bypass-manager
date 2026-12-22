@@ -3,6 +3,11 @@ on:
   push:
     branches: [feature/wintun-external, Go-migration]
   workflow_dispatch:
+    inputs:
+      run_split_lab:
+        description: 'Run destructive Windows tun_split lab (global auto_route capture)'
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -35,6 +40,41 @@ jobs:
           if (Compare-Object $before $after) { throw 'Default routes changed' }
           foreach ($route in @('192.0.2.1/32','192.0.2.2/32')) { if (Get-NetRoute -DestinationPrefix $route -ErrorAction SilentlyContinue) { throw 'Test route still present' } }
           Write-Host 'PASS default routes preserved; test routes removed'
+  split:
+    # Separate opt-in job: tun_split installs a global auto_route on the
+    # disposable runner, so it never runs in the default two-route driver job.
+    if: github.event_name == 'workflow_dispatch' && inputs.run_split_lab == true
+    runs-on: windows-2022
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Windows unit tests
+        run: go test -count=1 ./cmd/bypass-manager ./internal/helper ./internal/platform/windows
+      - name: Get pinned components
+        shell: pwsh
+        run: |
+          $env:BM_COMPONENTS = Join-Path $env:RUNNER_TEMP 'components'
+          ./tools/lab/get-components.ps1 -Destination $env:BM_COMPONENTS
+          "BM_COMPONENTS=$env:BM_COMPONENTS" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Windows tun_split lab with snapshot, independent watcher and restore
+        shell: pwsh
+        timeout-minutes: 28
+        run: |
+          $results = Join-Path $env:RUNNER_TEMP 'split-lab-results'
+          ./tools/lab/live-wintun-split.ps1 -AllowGlobalCapture -OneShotVM -ResultsDir $results -DeadlineSeconds 1500
+      - name: Upload split lab results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wintun-split-lab
+          path: ${{ runner.temp }}/split-lab-results
+          if-no-files-found: warn
   linux:
     runs-on: ubuntu-latest
     timeout-minutes: 20

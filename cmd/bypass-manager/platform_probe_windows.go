@@ -87,6 +87,20 @@ func outcomeOf(out windows.SystemProxyResult) daemon.SystemProxyOutcome {
 func elevatedOpExecutor() (daemon.ElevatedOpExecutor, func() error) {
 	var owner helper.TUNOwner
 	return func(operation, name string) error {
+		// Защита в глубину: даже прямой вызов исполнителя не пропускает
+		// произвольную операцию, чужое имя TUN или службу вне белого списка.
+		switch operation {
+		case helper.OpTUNCreate, helper.OpTUNRemove:
+			if !helper.ValidTUNName(name) {
+				return errors.New("invalid TUN adapter name")
+			}
+		case helper.OpServiceStart, helper.OpServiceStop:
+			if !helper.AllowedService(name) {
+				return errors.New("service is not in the product allowlist")
+			}
+		default:
+			return errors.New("unsupported elevated operation")
+		}
 		exe, err := os.Executable()
 		if err != nil {
 			return err

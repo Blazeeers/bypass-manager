@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Blazeeers/bypass-manager/internal/helper"
 	"github.com/Blazeeers/bypass-manager/internal/kernel"
 	"github.com/Blazeeers/bypass-manager/internal/kernel/failover"
 	"github.com/Blazeeers/bypass-manager/internal/kernel/jobs"
@@ -651,6 +652,20 @@ func (s *Server) handleSystemElevated(params map[string]any) (map[string]any, *p
 	name, _ := params["name"].(string)
 	if s.elevatedOpExecutor == nil {
 		return nil, protocol.NewError(protocol.KindFeatureUnavailable, "elevated-операции не поддерживаются на этой платформе")
+	}
+	// Повторная (зеркальная контракту и хелперу) проверка: произвольная служба
+	// ОС или чужое имя TUN не доходят до elevated-исполнителя.
+	switch op {
+	case helper.OpTUNCreate, helper.OpTUNRemove:
+		if !helper.ValidTUNName(name) {
+			return nil, protocol.NewError(protocol.KindInvalidParams, "недопустимое имя TUN-адаптера")
+		}
+	case helper.OpServiceStart, helper.OpServiceStop:
+		if !helper.AllowedService(name) {
+			return nil, protocol.NewError(protocol.KindInvalidParams, "служба не входит в белый список продукта")
+		}
+	default:
+		return nil, protocol.NewError(protocol.KindInvalidParams, "неизвестная elevated-операция")
 	}
 	if err := s.elevatedOpExecutor(op, name); err != nil {
 		// R07.4: фазы различимы — отказ запуска (в т.ч. UAC) совместимо
