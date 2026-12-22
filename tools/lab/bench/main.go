@@ -8,7 +8,9 @@
 //	A — нативный прямой путь (TCP/UDP эхо), без relay;
 //	B — flowproxy.Server с фиксированным Decide (один разрешённый выход);
 //	C — то же, что B, плюс пассивная аналитика quality.Tracker/Classifier
-//	    (OnEvent + снимки Flows() по таймеру; активных проб нет).
+//	    (OnEvent + снимки Flows() по таймеру; активных проб нет);
+//	D — реальная AdaptiveSession.PlanFlow с двумя независимыми приёмниками,
+//	    управляемым замедлением выхода A и резервом alt-b (флаг -variants).
 //
 // Генератор, echo-приёмник и локальная заглушка служебного SOCKS5-входа
 // работают в отдельных процессах (перезапуск самого бинарника с ролью
@@ -53,12 +55,46 @@ func decodeCfg(s string, v any) error {
 	return json.Unmarshal(b, v)
 }
 
-func selectScenarios(arg string, withLong bool) ([]string, error) {
+// parseVariants разбирает список трактов A,B,C,D без дублей и возвращает
+// их в каноническом порядке.
+func parseVariants(arg string) ([]string, error) {
+	want := map[string]bool{}
+	for _, name := range strings.Split(arg, ",") {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			continue
+		}
+		switch name {
+		case "A", "B", "C", "D":
+		default:
+			return nil, fmt.Errorf("неизвестный вариант %q (допустимы A,B,C,D)", name)
+		}
+		if want[name] {
+			return nil, fmt.Errorf("вариант %q указан дважды", name)
+		}
+		want[name] = true
+	}
+	if len(want) == 0 {
+		return nil, fmt.Errorf("не выбрано ни одного варианта")
+	}
+	var out []string
+	for _, v := range []string{"A", "B", "C", "D"} {
+		if want[v] {
+			out = append(out, v)
+		}
+	}
+	return out, nil
+}
+
+func selectScenarios(arg string, withLong, withD bool) ([]string, error) {
 	want := map[string]bool{}
 	all := arg == "" || arg == "all"
 	if all {
 		for _, s := range scenarioSpecs {
 			if s.Optional && !withLong {
+				continue
+			}
+			if s.DOnly && !withD {
 				continue
 			}
 			want[s.Name] = true
@@ -76,6 +112,9 @@ func selectScenarios(arg string, withLong bool) ([]string, error) {
 			}
 			if spec.Optional && !withLong {
 				return nil, fmt.Errorf("сценарий %q включается флагом -long", name)
+			}
+			if spec.DOnly && !withD {
+				return nil, fmt.Errorf("сценарий %q доступен только с вариантом D (-variants ...D...)", name)
 			}
 			want[name] = true
 		}
@@ -99,13 +138,25 @@ func runBench() int {
 	warmup := fs.Duration("warmup", 10*time.Second, "прогрев перед каждым замером (результаты прогрева отбрасываются)")
 	seed := fs.Int64("seed", 20261221, "seed генератора и резервуарной выборки")
 	long := fs.Bool("long", false, "включить сценарий long (15 мин при scale=1, по умолчанию выключен)")
-	scenarios := fs.String("scenarios", "all", "сценарии через запятую (idle,browser,game,video,bulk,massConnect,throttle,long) или all")
+	scenarios := fs.String("scenarios", "all", "сценарии через запятую (idle,browser,game,video,bulk,massConnect,throttle,failover,long) или all")
+	variants := fs.String("variants", "A,B,C", "тракты через запятую (A,B,C,D); сценарий failover доступен только с D")
 	outPath := fs.String("out", "./load-lab-results.json", "куда писать JSON (сырые повторы + агрегат)")
 	mdPath := fs.String("md", "docs/progress/automation-lab-results.md", "куда писать Markdown-отчёт")
 	if err := fs.Parse(os.Args[1:]); err != nil {
 		return 2
 	}
-	names, err := selectScenarios(*scenarios, *long)
+	vars, err := parseVariants(*variants)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "bench:", err)
+		return 2
+	}
+	withD := false
+	for _, v := range vars {
+		if v == "D" {
+			withD = true
+		}
+	}
+	names, err := selectScenarios(*scenarios, *long, withD)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "bench:", err)
 		return 2
@@ -124,12 +175,12 @@ func runBench() int {
 	}
 	cmdline := "go run -tags lab ./tools/lab/bench " + strings.Join(os.Args[1:], " ")
 	rc := runConfig{
-		Scale: *scale, Repeats: *repeats, Warmup: *warmup, Seed: *seed, Long: *long,
+		Scale: *scale, Repeats: *repeats, Warmup: *warmup, Seed: *seed, Long: *long, Variants: vars,
 		Scenarios: names, Out: *outPath, MD: *mdPath, Command: strings.TrimSpace(cmdline),
 		GoVersion: runtime.Version(), OS: runtime.GOOS + "/" + runtime.GOARCH, NumCPU: runtime.NumCPU(),
 		StartedAt: time.Now(),
 	}
-	fmt.Printf("bench: go=%s os=%s cpu=%d scale=%g repeats=%d warmup=%s seed=%d scenarios=%v\n", rc.GoVersion, rc.OS, rc.NumCPU, rc.Scale, rc.Repeats, rc.Warmup, rc.Seed, names)
+	fmt.Printf("bench: go=%s os=%s cpu=%d scale=%g repeats=%d warmup=%s seed=%d variants=%v scenarios=%v\n", rc.GoVersion, rc.OS, rc.NumCPU, rc.Scale, rc.Repeats, rc.Warmup, rc.Seed, vars, names)
 	report, err := runAll(rc, func(msg string) {
 		fmt.Printf("[%s] %s\n", time.Now().Format("15:04:05"), msg)
 	})

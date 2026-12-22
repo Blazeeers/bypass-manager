@@ -48,6 +48,7 @@ type AdaptiveSession struct {
 	sched     *kr.Scheduler
 	probes    atomic.Int64
 	dropped   atomic.Int64
+	qstats    qualityProbeStats
 	lastEvent atomic.Int64
 	mu        sync.Mutex
 	targets   map[string]time.Time

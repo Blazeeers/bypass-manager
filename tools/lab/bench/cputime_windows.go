@@ -12,6 +12,7 @@ var (
 	kernel32                 = syscall.NewLazyDLL("kernel32.dll")
 	procGetCurrentProcess    = kernel32.NewProc("GetCurrentProcess")
 	procGetProcessTimes      = kernel32.NewProc("GetProcessTimes")
+	procGetProcessHandleCnt  = kernel32.NewProc("GetProcessHandleCount")
 	psapi                    = syscall.NewLazyDLL("psapi.dll")
 	procGetProcessMemoryInfo = psapi.NewProc("GetProcessMemoryInfo")
 	procQueryPerformanceCnt  = kernel32.NewProc("QueryPerformanceCounter")
@@ -73,6 +74,19 @@ func processCPU() time.Duration {
 		return 0
 	}
 	return time.Duration(kernel.nanosec() + user.nanosec())
+}
+
+// processFDs — число открытых handles процесса (GetProcessHandleCount).
+// На Windows сюда входят и handles потоков runtime, поэтому в проверке
+// освобождения ресурсов допускается небольшой допуск.
+func processFDs() int {
+	var count uint32
+	h, _, _ := procGetCurrentProcess.Call()
+	r, _, _ := procGetProcessHandleCnt.Call(h, uintptr(unsafe.Pointer(&count)))
+	if r == 0 {
+		return -1
+	}
+	return int(count)
 }
 
 // processRSS — рабочий набор процесса (WorkingSetSize) через psapi.

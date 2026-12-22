@@ -64,6 +64,10 @@ func (r *reservoir) add(v float64) {
 	}
 }
 
+func (r *reservoir) raw() []float64 {
+	return append([]float64(nil), r.vals...)
+}
+
 func (r *reservoir) summary() latencySummary {
 	n := len(r.vals)
 	if n == 0 {

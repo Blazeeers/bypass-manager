@@ -25,6 +25,15 @@ var monoBase = time.Now()
 // nowNanos — монотонное время в наносекундах для измерения RTT.
 func nowNanos() int64 { return int64(time.Since(monoBase)) }
 
+// processFDs — число открытых файловых дескрипторов процесса.
+func processFDs() int {
+	entries, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		return -1
+	}
+	return len(entries)
+}
+
 // processRSS — резидентная память процесса из /proc/self/statm (второе поле — страницы).
 func processRSS() uint64 {
 	b, err := os.ReadFile("/proc/self/statm")

@@ -158,11 +158,13 @@ func (a *AdaptiveSession) udpDial() probeDial {
 func (a *AdaptiveSession) probeUDPExit(ctx context.Context, tag, addr, targetHost string) (udpresponder.Observation, string) {
 	dial := a.udpDial()
 	if dial == nil {
+		a.qstats.skip(reasonUDPUnsupported)
 		return udpresponder.Observation{}, reasonUDPUnsupported
 	}
 	// Проба идёт только на доверенный quality_udp_target; адрес назначения
 	// потока (targetHost) в пробу не подставляется никогда.
 	if addr == "" || addr != strings.TrimSpace(addr) {
+		a.qstats.skip(reasonNoUDPTarget)
 		return udpresponder.Observation{}, reasonNoUDPTarget
 	}
 	cfg := udpresponder.DefaultClientConfig()
@@ -176,8 +178,10 @@ func (a *AdaptiveSession) probeUDPExit(ctx context.Context, tag, addr, targetHos
 	if m.current != nil && m.current.state == "running" || m.comparing || !m.budget.Reserve(int64(cfg.MaxBytes)) {
 		m.mu.Unlock()
 		if m.comparing || (m.current != nil && m.current.state == "running") {
+			a.qstats.skip(reasonUDPBudgetBusy)
 			return udpresponder.Observation{}, reasonUDPBudgetBusy
 		}
+		a.qstats.skip(reasonUDPBudgetDenied)
 		return udpresponder.Observation{}, reasonUDPBudgetDenied
 	}
 	m.comparing = true
@@ -196,16 +200,20 @@ func (a *AdaptiveSession) probeUDPExit(ctx context.Context, tag, addr, targetHos
 	}
 	timed, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
+	a.qstats.attempt()
 	obs := udpresponder.Probe(timed, func(c context.Context, network, addr string) (net.Conn, error) {
 		return dial(c, tag, addr)
 	}, addr, cfg)
 	commit(obs)
 	if obs.Err != "" {
+		a.qstats.udpResult(true, int64(obs.BytesTx+obs.BytesRx), int64(obs.Sent+obs.Received))
 		return obs, reasonUDPProbeFailed
 	}
 	if obs.Pairs <= 0 && obs.Received <= 0 {
+		a.qstats.udpResult(true, int64(obs.BytesTx+obs.BytesRx), int64(obs.Sent+obs.Received))
 		return obs, reasonUDPProbeFailed
 	}
+	a.qstats.udpResult(false, int64(obs.BytesTx+obs.BytesRx), int64(obs.Sent+obs.Received))
 	return obs, ""
 }
 
@@ -243,21 +251,25 @@ func (a *AdaptiveSession) compareUDPExits(ctx context.Context, k quality.Key, de
 		b.mu.Unlock()
 	}
 	if a.udpDial() == nil {
+		a.qstats.skip(reasonUDPUnsupported)
 		unknown(reasonUDPUnsupported)
 		return
 	}
 	target, ok := a.qualityUDPTarget()
 	if !ok {
+		a.qstats.skip(reasonNoUDPTarget)
 		unknown(reasonNoUDPTarget)
 		return
 	}
 	if k.Protocol != "udp" {
+		a.qstats.skip("not_udp")
 		return
 	}
 	// Без валидного профиля UDP-сравнение не проводим: пробы и бюджет не
 	// тратятся, причина неизвестности фиксируется сразу.
 	profile, profileReason := a.qualityProfileStatus()
 	if profile == nil {
+		a.qstats.skip(profileReason)
 		unknown(profileReason)
 		return
 	}
@@ -330,6 +342,7 @@ func (a *AdaptiveSession) compareUDPExits(ctx context.Context, k quality.Key, de
 		}
 	}
 	if len(alts) == 0 {
+		a.qstats.skip("no_candidates")
 		return
 	}
 

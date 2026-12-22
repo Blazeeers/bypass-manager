@@ -258,36 +258,52 @@ func (a *AdaptiveSession) compareVPNMode(k quality.Key, degraded bool) {
 }
 
 func (a *AdaptiveSession) scheduleCompare(k quality.Key, degraded, udp bool) {
+	a.qstats.request()
 	b := &a.alt
 	snap := a.altSnapshot()
 	if udp {
 		if snap.dialUDP == nil {
 			a.setUnknown(k, reasonUDPUnsupported)
+			a.qstats.skip(reasonUDPUnsupported)
 			return
 		}
 		if _, ok := a.qualityUDPTarget(); !ok {
 			a.setUnknown(k, reasonNoUDPTarget)
+			a.qstats.skip(reasonNoUDPTarget)
 			return
 		}
 		if p, reason := a.qualityProfileStatus(); p == nil {
 			// Без валидного профиля UDP-проба бесполезна: не планируем
 			// (бюджет не тратится), фиксируем причину неизвестности.
 			a.setUnknown(k, reason)
+			a.qstats.skip(reason)
 			return
 		}
 	} else if snap.dial == nil {
+		a.qstats.skip("no_dial")
 		return
 	}
-	if len(snap.candidates) == 0 || !a.comparePossible() || a.owner.liveReach.Load() != a {
+	if len(snap.candidates) == 0 {
+		a.qstats.skip("no_candidates")
+		return
+	}
+	if !a.comparePossible() {
+		a.qstats.skip("not_compare_possible")
+		return
+	}
+	if a.owner.liveReach.Load() != a {
+		a.qstats.skip("not_live")
 		return
 	}
 	if match := a.match(k.Host, "", 0); match != "" && match != "adaptive" {
+		a.qstats.skip("not_adaptive_match")
 		return
 	}
 	now := a.now()
 	b.mu.Lock()
 	if b.cancel != nil || now.Before(b.next) {
 		b.mu.Unlock()
+		a.qstats.skip("cooldown")
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -296,6 +312,7 @@ func (a *AdaptiveSession) scheduleCompare(k quality.Key, degraded, udp bool) {
 	b.done = done
 	b.next = now.Add(30 * time.Second)
 	b.mu.Unlock()
+	a.qstats.run()
 	go func() {
 		defer func() {
 			cancel()
@@ -376,6 +393,7 @@ func (a *AdaptiveSession) compareExitsMode(ctx context.Context, k quality.Key, d
 		m.budget.SetLimit(automation.BudgetBytes(a.nodeAutomation().Budget))
 		if m.current != nil && m.current.state == "running" || m.comparing || !m.budget.Reserve(2*limit) {
 			m.mu.Unlock()
+			a.qstats.skip("tcp_budget_busy")
 			return altSample{}
 		}
 		m.comparing = true
@@ -384,7 +402,9 @@ func (a *AdaptiveSession) compareExitsMode(ctx context.Context, k quality.Key, d
 		defer cancel()
 		adapter.dial = func(c context.Context, addr string) (net.Conn, error) { return snap.dial(c, tag, addr) }
 		start := time.Now()
+		a.qstats.attempt()
 		res := fetchQualityProbe(timed, adapter, u, limit)
+		a.qstats.tcpResult(res.failed, res.bytesRead)
 		elapsed := time.Since(start)
 		m.mu.Lock()
 		m.budget.Commit(2 * res.bytesRead)

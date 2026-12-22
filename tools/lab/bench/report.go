@@ -10,6 +10,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/Blazeeers/bypass-manager/internal/daemon"
 )
 
 func writeOutputs(rc runConfig, rep *BenchReport) error {
@@ -51,7 +53,7 @@ func renderMarkdown(rep *BenchReport) string {
 	w("Сгенерировано: %s · Go: `%s` · ОС: `%s` · логических ядер: %d\n\n", rep.GeneratedAt, rep.GoVersion, rep.OS, rep.NumCPU)
 	w("Команда запуска (файл перезаписывается каждым прогоном):\n\n```\n%s\n```\n\n", rep.Command)
 	w("**Тракты (один и тот же генератор и приёмник, отдельные процессы):**\n\n")
-	for _, v := range []string{"A", "B", "C"} {
+	for _, v := range reportVariants(rep) {
 		w("- **%s** — %s\n", v, rep.Variants[v])
 	}
 	w("\n")
@@ -72,7 +74,7 @@ func renderMarkdown(rep *BenchReport) string {
 	for _, sa := range rep.Aggregate {
 		w("### %s\n\n", sa.Scenario)
 		w("| Путь | CPU, п.п. | RSS пик, МБ | Горутин пик | Байт/с | p50, мс | p95, мс | p99, мс | Ошибки |\n|---|---|---|---|---|---|---|---|---|\n")
-		for _, v := range []string{"A", "B", "C"} {
+		for _, v := range reportVariants(rep) {
 			va, ok := sa.Variants[v]
 			if !ok {
 				continue
@@ -102,7 +104,7 @@ func renderMarkdown(rep *BenchReport) string {
 		w("### throttle — фазы (медиана по повторам)\n\n")
 		w("Эхо-байты/с — сколько байт прошло через лимитер приёмника за фазу, делённое на длительность фазы (главный показатель темпа). recv Б/с — сколько байт генератор получил эхом обратно за фазу. goodput — оценка quality.Tracker.Goodput(окно 30 с) в C на конец измерения.\n\n")
 		w("| Путь | Фаза 1 длит., мс | Ф1 эхо Б/с | Ф1 recv Б/с | Ф1 p50/p95/p99, мс | Фаза 2 длит., мс | Ф2 эхо Б/с | Ф2 recv Б/с | Ф2 p50/p95/p99, мс |\n|---|---|---|---|---|---|---|---|---|\n")
-		for _, v := range []string{"A", "B", "C"} {
+		for _, v := range reportVariants(rep) {
 			var e1, e2, r1, r2, p50a, p95a, p99a, p50b, p95b, p99b, d1, d2 []float64
 			for _, r := range rep.Results {
 				if r.Scenario != "throttle" || r.Variant != v || len(r.Phases) < 2 {
@@ -130,6 +132,43 @@ func renderMarkdown(rep *BenchReport) string {
 		}
 		w("\n")
 	}
+
+	// --- вариант D ---
+	w("## Вариант D: PlanFlow, пробы, TTFB резерва и освобождение ресурсов\n\n")
+	anyD := false
+	for _, r := range rep.Results {
+		if r.Variant != "D" || r.D == nil {
+			continue
+		}
+		if !anyD {
+			w("| Сценарий | Повтор | Решения (TCP/UDP) | Switches | switchAt, мс | ReserveFlows | TTFB резерва: N / p50 / p95 / p99, мс | Пробы: запросы/запуски/попытки/ok/fail/skip | Причины пропусков | Байты проб: TCP/UDP; UDP-пакеты | Гор. base/after | FD base/peak/after | Active до/после | UDP до/после | Flows после | Stop, мс | Released |\n|---|---:|---|---:|---:|---:|---|---|---|---|---|---|---|---|---:|---|\n")
+			anyD = true
+		}
+		d := r.D
+		ttfb := "—"
+		if d.ReserveTTFB.N > 0 {
+			ttfb = fmt.Sprintf("%d / %.2f / %.2f / %.2f", d.ReserveTTFB.N, d.ReserveTTFB.P50Ms, d.ReserveTTFB.P95Ms, d.ReserveTTFB.P99Ms)
+		}
+		rel := "да"
+		if !d.Released {
+			rel = "нет"
+			if d.ReleaseNote != "" {
+				rel += " (" + d.ReleaseNote + ")"
+			}
+		}
+		w("| %s | %d | %d (%d/%d) | %d | %d | %d | %s | %d/%d/%d/%d/%d/%d | %s | %d/%d; %d | %d/%d | %d/%d/%d | %d/%d | %d/%d | %d | %d | %s |\n",
+			r.Scenario, r.Repeat, d.Decisions, d.DecisionsTCP, d.DecisionsUDP, d.Switches, d.SwitchAtMs, d.ReserveFlows, ttfb,
+			d.Counters.QualityRequests, d.Counters.QualityRuns, d.Counters.Attempts, d.Counters.OK, d.Counters.Failed, d.Counters.Skipped,
+			mdCounters(d.Counters), d.Counters.TCPBytes, d.Counters.UDPBytes, d.Counters.UDPPackets,
+			d.GoroutinesBase, d.GoroutinesAfterClose, d.FDsBase, d.FDsPeak, d.FDsAfterClose,
+			d.ActiveBefore, d.ActiveAfter, d.UDPBefore, d.UDPAfter, d.FlowsAfterClose, d.StopMs, rel)
+	}
+	if !anyD {
+		w("_Нет данных: вариант D не запускался._\n")
+	} else {
+		w("Для сценария long: Decisions/Switches/ReserveFlows, счётчики проб, ReserveTTFB/ProxyTTFB — суммы и объединённая выборка по всем циклам; Active/UDP/Flows/ReleaseNote — худшее по циклам (max / первая причина); SwitchAtMs = 0 (у каждого цикла своя сессия); GoroutinesBase/FDsBase — первый цикл, GoroutinesAfterClose/FDsAfterClose/FDsPeak — последний цикл и пик серии.\n")
+	}
+	w("\n")
 
 	// --- сырые повторы ---
 	w("## Сырые повторы\n\n")
@@ -223,7 +262,8 @@ func renderMarkdown(rep *BenchReport) string {
 		w("- %s\n", n)
 	}
 	w("- Генератор эха использует полезную нагрузку с номером порции/датаграммы в первых 8 байтах и сверяет номера при приёме; для game измеряется RTT по номеру датаграммы и потери = отправлено − получено после паузы %.0f мс.\n", float64(gameGrace/time.Millisecond))
-	w("- Сценарий throttle: лимитер стоит на приёмнике (эхо-процесс, глобальный token bucket: сначала 8 МиБ/с, затем 1024 байт/с). В стенде Decide фиксирован (один разрешённый выход), поэтому «B держит стабильный путь» как смена пути не моделируется: измеряется падение пропускной способности на всех трактах и фиксация degraded классификатором C (когда длительности хватает на 3 окна по 5 с после базы).\n")
+	w("- Сценарий throttle: лимитер стоит на приёмнике (эхо-процесс, глобальный token bucket: сначала 8 МиБ/с, затем 1024 байт/с). В A/B/C Decide фиксирован (один разрешённый выход), поэтому «B держит стабильный путь» как смена пути не моделируется: измеряется падение пропускной способности на всех трактах и фиксация degraded классификатором C (когда длительности хватает на 3 окна по 5 с после базы). В D лимитер включён на обоих приёмниках сценария, а Decide — реальный PlanFlow.\n")
+	w("- Сценарий failover (только D): выход A (proxy) с фазовым лимитером target→client 1 МиБ/с → 8 КиБ/с; пассивный классификатор фиксирует деградацию, активные HTTPS-пробы сравнивают proxy и alt-b (независимый echoB), новые потоки переключаются на alt-b; TTFB резерва считается от решения PlanFlow до первого ответа через alt-b.\n")
 	w("- Сценарий video: порции по 8 с с темпом 512 КиБ/с и паузы 2,5 с без записи; пауза распознаётся пассивно (тишина потока > 0,75 с снимает OnDemand). Полноценная проверка «пауза не деградация» требует длительности ≥ 10,5 с; при меньшем масштабе она помечена «н/п», а семантика классификатора дополнительно покрыта тестом с fake clock (`go test -tags lab ./tools/lab/bench`).\n")
 	w("- Сценарий long включается флагом `-long` (по умолчанию выключен); при scale=1 это около 15 минут.\n")
 	w("- Внешние процессы (echo, upstream-заглушка, генератор) не входят в CPU/RSS измеряемого процесса; их собственные накладные расходы не измеряются.\n")
@@ -260,6 +300,22 @@ func mdMapFloat(m map[string]float64) string {
 	parts := make([]string, 0, len(keys))
 	for _, k := range keys {
 		parts = append(parts, fmt.Sprintf("%s=%.0f", k, m[k]))
+	}
+	return strings.Join(parts, "; ")
+}
+
+func mdCounters(c daemon.LabCounters) string {
+	if len(c.SkipReasons) == 0 {
+		return "—"
+	}
+	keys := make([]string, 0, len(c.SkipReasons))
+	for k := range c.SkipReasons {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		parts = append(parts, fmt.Sprintf("%s=%d", k, c.SkipReasons[k]))
 	}
 	return strings.Join(parts, "; ")
 }

@@ -43,6 +43,14 @@ const (
 	throttleChunk    = 1024
 	throttleWindow   = 16
 
+	failoverRate        = 16
+	failoverSize        = 2048
+	failoverMaxInFlight = 512
+	failoverPhase1Ms    = 30_000
+	failoverPhase2Ms    = 90_000
+	failoverRate1Bps    = 1 << 20 // 1 МиБ/с — фаза 1 выхода A
+	failoverRate2Bps    = 8 << 10 // 8 КиБ/с — фаза 2 выхода A (замедление)
+
 	longActiveMs = 30_000
 	longPauseMs  = 2_000
 	longRate     = 5
@@ -54,6 +62,7 @@ type scenarioSpec struct {
 	Name     string
 	PlanSec  float64
 	Optional bool
+	DOnly    bool
 	Load     string
 }
 
@@ -65,6 +74,7 @@ var scenarioSpecs = []scenarioSpec{
 	{Name: "bulk", PlanSec: 60, Load: "100 Мбит/с"},
 	{Name: "massConnect", PlanSec: 30, Load: "200 новых TCP-соединений/с"},
 	{Name: "throttle", PlanSec: 100, Load: "40 с × 8 МиБ/с, затем 60 с × 1024 байт/с (лимитер на приёмнике)"},
+	{Name: "failover", PlanSec: 120, DOnly: true, Load: "16 TCP/с × 2 КиБ; выход A замедляется до 8 КиБ/с (фаза 2), переход на резерв B"},
 	{Name: "long", PlanSec: 900, Optional: true, Load: "циклы Start/Stop: 30 с лёгкой нагрузки (5 TCP/с × 16 КиБ), Stop и очистка, 2 с паузы"},
 }
 
@@ -127,8 +137,16 @@ type echoStats struct {
 }
 
 type upstreamConfig struct {
-	User string `json:"user"`
-	Pass string `json:"pass"`
+	User       string            `json:"user"`
+	Pass       string            `json:"pass"`
+	RewriteTCP map[string]string `json:"rewriteTcp,omitempty"`
+	RewriteUDP map[string]string `json:"rewriteUdp,omitempty"`
+	ProbeTCP   []string          `json:"probeTcp,omitempty"`
+	Throttle   bool              `json:"throttle,omitempty"`
+	Phase1Ms   int64             `json:"phase1Ms,omitempty"`
+	Phase2Ms   int64             `json:"phase2Ms,omitempty"`
+	Rate1Bps   float64           `json:"rate1Bps,omitempty"`
+	Rate2Bps   float64           `json:"rate2Bps,omitempty"`
 }
 
 type upstreamReady struct {

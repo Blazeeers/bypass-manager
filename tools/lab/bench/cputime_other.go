@@ -14,6 +14,8 @@ var monoBase = time.Now()
 
 func nowNanos() int64 { return int64(time.Since(monoBase)) }
 
+func processFDs() int { return -1 }
+
 func processRSS() uint64 {
 	var ms runtime.MemStats
 	runtime.ReadMemStats(&ms)

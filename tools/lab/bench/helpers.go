@@ -129,6 +129,21 @@ func (l *echoLimiter) stats() (int64, [2]int64) {
 	return l.total, l.phaseBytes
 }
 
+// cloneForProbe — отдельная корзина для пробы на том же расписании фаз, что
+// и общий лимитер выхода: общий лимитер занят сотнями потоков нагрузки, и
+// новая проба иначе не получила бы ни одного токена до таймаута.
+func (l *echoLimiter) cloneForProbe() *echoLimiter {
+	l.mu.Lock()
+	cfg := l.cfg
+	st := l.start
+	l.mu.Unlock()
+	now := time.Now()
+	if st.IsZero() {
+		st = now
+	}
+	return &echoLimiter{cfg: cfg, start: st, last: now}
+}
+
 type echoServer struct {
 	lim          *echoLimiter
 	mu           sync.Mutex
@@ -352,16 +367,26 @@ func runUpstreamHelper(b64 string) int {
 		_, _ = io.Copy(io.Discard, os.Stdin)
 		_ = ln.Close()
 	}()
+	var lim *echoLimiter
+	if cfg.Throttle {
+		// Лимитер выхода: замедляет только поток target→client; upload идёт
+		// без ограничения, как и в сценарии throttle приёмника.
+		lim = &echoLimiter{cfg: echoConfig{
+			Throttle: true,
+			Phase1Ms: cfg.Phase1Ms, Phase2Ms: cfg.Phase2Ms,
+			Rate1Bps: cfg.Rate1Bps, Rate2Bps: cfg.Rate2Bps,
+		}}
+	}
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
 			return 0
 		}
-		go handleUpstreamConn(conn, cfg)
+		go handleUpstreamConn(conn, cfg, lim)
 	}
 }
 
-func handleUpstreamConn(conn net.Conn, cfg upstreamConfig) {
+func handleUpstreamConn(conn net.Conn, cfg upstreamConfig, lim *echoLimiter) {
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
 	method, err := flowproxy.ReadGreeting(conn, true)
@@ -379,7 +404,12 @@ func handleUpstreamConn(conn net.Conn, cfg upstreamConfig) {
 	zero := netip.AddrPortFrom(netip.IPv4Unspecified(), 0)
 	switch req.CMD {
 	case 1: // CONNECT
-		target, err := net.DialTimeout("tcp", req.Addr.String(), 5*time.Second)
+		original := req.Addr.String()
+		addr := original
+		if rw := cfg.RewriteTCP[addr]; rw != "" {
+			addr = rw
+		}
+		target, err := net.DialTimeout("tcp", addr, 5*time.Second)
 		if err != nil {
 			_ = flowproxy.WriteResponse(conn, 0x01, zero)
 			return
@@ -388,15 +418,76 @@ func handleUpstreamConn(conn net.Conn, cfg upstreamConfig) {
 			target.Close()
 			return
 		}
-		_, _ = flowproxy.Relay(context.Background(), conn, target)
+		if lim != nil {
+			useLim := lim
+			for _, p := range cfg.ProbeTCP {
+				if p == original {
+					useLim = lim.cloneForProbe()
+					break
+				}
+			}
+			relayUpstreamThrottled(conn, target, useLim)
+		} else {
+			_, _ = flowproxy.Relay(context.Background(), conn, target)
+		}
 	case 3: // UDP ASSOCIATE
-		serveUpstreamUDPAssociate(conn)
+		serveUpstreamUDPAssociate(conn, cfg)
 	default:
 		_ = flowproxy.WriteResponse(conn, 0x07, zero)
 	}
 }
 
-func serveUpstreamUDPAssociate(conn net.Conn) {
+// relayUpstreamThrottled — двусторонняя пересылка выхода с лимитером на
+// ответах цели (target→client); запросы клиента (client→target) без лимита.
+func relayUpstreamThrottled(client, target net.Conn, lim *echoLimiter) {
+	done := make(chan struct{}, 2)
+	go func() {
+		_, _ = io.Copy(target, client)
+		if cw, ok := target.(interface{ CloseWrite() error }); ok {
+			_ = cw.CloseWrite()
+		}
+		done <- struct{}{}
+	}()
+	go func() {
+		copyUpstreamLimited(client, target, lim)
+		if cw, ok := client.(interface{ CloseWrite() error }); ok {
+			_ = cw.CloseWrite()
+		}
+		done <- struct{}{}
+	}()
+	<-done
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+	}
+	_ = client.Close()
+	_ = target.Close()
+}
+
+func copyUpstreamLimited(dst, src net.Conn, lim *echoLimiter) {
+	buf := make([]byte, 64*1024)
+	for {
+		n, ph := lim.acquire()
+		if n > len(buf) {
+			n = len(buf)
+		}
+		k, err := src.Read(buf[:n])
+		if k > 0 {
+			werr := writeAll(dst, buf[:k])
+			lim.account(k, n, ph)
+			if werr != nil {
+				return
+			}
+		} else {
+			lim.account(0, n, ph)
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+func serveUpstreamUDPAssociate(conn net.Conn, cfg upstreamConfig) {
 	udpConn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
 	if err != nil {
 		_ = flowproxy.WriteResponse(conn, 0x01, netip.AddrPortFrom(netip.IPv4Unspecified(), 0))
@@ -443,7 +534,15 @@ func serveUpstreamUDPAssociate(conn net.Conn) {
 		tmu.Lock()
 		ts := targets[target]
 		if ts == nil && len(targets) < 128 {
-			tc, derr := net.DialUDP("udp", nil, net.UDPAddrFromAddrPort(target))
+			// Переписывание меняет только фактический адрес цели; заголовок
+			// ответа клиенту строится по исходному target.
+			actual := target
+			if rw := cfg.RewriteUDP[target.String()]; rw != "" {
+				if ap, perr := netip.ParseAddrPort(rw); perr == nil {
+					actual = ap
+				}
+			}
+			tc, derr := net.DialUDP("udp", nil, net.UDPAddrFromAddrPort(actual))
 			if derr != nil {
 				tmu.Unlock()
 				continue

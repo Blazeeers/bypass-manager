@@ -70,6 +70,7 @@ type Result struct {
 	LatencyUnit        string          `json:"latencyUnit"`
 	Phases             []PhaseStats    `json:"phases,omitempty"`
 	Analytics          *AnalyticsStats `json:"analytics,omitempty"`
+	D                  *DStats         `json:"d,omitempty"`
 	Restarts           int             `json:"restarts,omitempty"`
 	RSSSeriesMB        []float64       `json:"rssSeriesMB,omitempty"`
 	ErrorsSample       []string        `json:"errorsSample,omitempty"`
@@ -111,6 +112,9 @@ type VariantAgg struct {
 	P99Ms          Stat `json:"p99Ms"`
 	Errors         Stat `json:"errors"`
 	LatencyN       Stat `json:"latencyN"`
+	FDsPeak        Stat `json:"fdsPeak"`
+	Probes         Stat `json:"probes"`
+	ProbeBytes     Stat `json:"probeBytes"`
 }
 
 type Verdict struct {
@@ -153,6 +157,7 @@ type BenchReport struct {
 	Results      []Result           `json:"results"`
 	Aggregate    []ScenarioAgg      `json:"aggregate"`
 	Variants     map[string]string  `json:"variants"`
+	VariantsRun  []string           `json:"variantsRun"`
 	Notes        []string           `json:"notes"`
 }
 
@@ -162,6 +167,7 @@ type runConfig struct {
 	Warmup    time.Duration
 	Seed      int64
 	Long      bool
+	Variants  []string
 	Scenarios []string
 	Out, MD   string
 	Command   string
@@ -420,6 +426,7 @@ type samplerSnap struct {
 	peakGoroutines, endGor int
 	gcStart, gcEnd         uint32
 	maxActiveFlows         int64
+	peakFDs, endFDs        int
 }
 
 type sampler struct {
@@ -437,6 +444,8 @@ type sampler struct {
 	gcStart        uint32
 	gcEnd          uint32
 	maxActiveFlows int64
+	peakFDs        int
+	endFDs         int
 }
 
 func (s *sampler) begin(srv *flowproxy.Server) {
@@ -444,6 +453,7 @@ func (s *sampler) begin(srv *flowproxy.Server) {
 	runtime.ReadMemStats(&ms)
 	rss := processRSS()
 	g := runtime.NumGoroutine()
+	fd := processFDs()
 	s.mu.Lock()
 	s.server = srv
 	s.stop = make(chan struct{})
@@ -454,6 +464,7 @@ func (s *sampler) begin(srv *flowproxy.Server) {
 	s.peakGoroutines, s.endGoroutines = g, g
 	s.gcStart, s.gcEnd = ms.NumGC, ms.NumGC
 	s.maxActiveFlows = 0
+	s.peakFDs, s.endFDs = fd, fd
 	s.mu.Unlock()
 	go s.loop()
 }
@@ -469,13 +480,18 @@ func (s *sampler) loop() {
 			runtime.ReadMemStats(&ms)
 			rss := processRSS()
 			g := runtime.NumGoroutine()
+			fd := processFDs()
 			s.mu.Lock()
 			s.endRSS, s.endHeapAlloc, s.endGoroutines, s.gcEnd = rss, ms.HeapAlloc, g, ms.NumGC
+			s.endFDs = fd
 			if rss > s.peakRSS {
 				s.peakRSS = rss
 			}
 			if ms.HeapAlloc > s.peakHeapAlloc {
 				s.peakHeapAlloc = ms.HeapAlloc
+			}
+			if fd >= 0 && (s.peakFDs < 0 || fd > s.peakFDs) {
+				s.peakFDs = fd
 			}
 			s.mu.Unlock()
 			return
@@ -483,6 +499,7 @@ func (s *sampler) loop() {
 			runtime.ReadMemStats(&ms)
 			rss := processRSS()
 			g := runtime.NumGoroutine()
+			fd := processFDs()
 			s.mu.Lock()
 			srv := s.server
 			s.mu.Unlock()
@@ -509,6 +526,9 @@ func (s *sampler) loop() {
 			if act > s.maxActiveFlows {
 				s.maxActiveFlows = act
 			}
+			if fd >= 0 && (s.peakFDs < 0 || fd > s.peakFDs) {
+				s.peakFDs = fd
+			}
 			s.mu.Unlock()
 		}
 	}
@@ -524,6 +544,7 @@ func (s *sampler) end() samplerSnap {
 		peakHeapAlloc: s.peakHeapAlloc, heapSys: s.heapSys, sys: s.sys,
 		peakGoroutines: s.peakGoroutines, endGor: s.endGoroutines,
 		gcStart: s.gcStart, gcEnd: s.gcEnd, maxActiveFlows: s.maxActiveFlows,
+		peakFDs: s.peakFDs, endFDs: s.endFDs,
 	}
 }
 
@@ -549,6 +570,9 @@ func throttlePhaseMs(scale float64) (int64, int64) {
 }
 
 func measure(rc runConfig, spec scenarioSpec, variant string, repeat, order int, logf func(string)) (Result, error) {
+	if variant == "D" {
+		return measureD(rc, spec, repeat, order, logf)
+	}
 	sc := spec.Name
 	dur := scenarioDuration(spec, rc.Scale)
 	warmup := rc.Warmup
@@ -902,7 +926,12 @@ func runAll(rc runConfig, logf func(string)) (*BenchReport, error) {
 			"A": "нативный прямой путь (TCP/UDP эхо), измеряемый процесс простаивает",
 			"B": "flowproxy.Server с фиксированным Decide (один разрешённый выход), без аналитики и проб",
 			"C": "B + пассивная аналитика: OnEvent, снимки Flows() по таймеру, quality.Tracker.OnBytesOnce/OnDemand/Tick, Classifier.Evaluate; активных проб нет",
+			"D": "реальная AdaptiveSession (PlanFlow) + flowproxy, два независимых приёмника echoA/echoB, замедление выхода A и резерв alt-b, активные HTTPS-пробы, счётчики проб/пропусков и освобождение ресурсов",
 		},
+		VariantsRun: rc.Variants,
+	}
+	if len(rep.VariantsRun) == 0 {
+		rep.VariantsRun = []string{"A", "B", "C"}
 	}
 	for _, name := range rc.Scenarios {
 		spec, _ := specByName(name)
@@ -911,11 +940,15 @@ func runAll(rc runConfig, logf func(string)) (*BenchReport, error) {
 		rep.PlannedSec[name] = spec.PlanSec
 		rep.EffectiveSec[name] = scenarioDuration(spec, rc.Scale).Seconds()
 	}
-	base := []string{"A", "B", "C"}
+	base := rep.VariantsRun
 	for _, name := range rc.Scenarios {
 		spec, _ := specByName(name)
+		scBase := base
+		if spec.DOnly {
+			scBase = []string{"D"}
+		}
 		for repIdx := 0; repIdx < rc.Repeats; repIdx++ {
-			order := rotate(base, repIdx)
+			order := rotate(scBase, repIdx)
 			for oi, v := range order {
 				logf(fmt.Sprintf("измерение scenario=%s variant=%s repeat=%d/%d порядок=%d длительность=%s", name, v, repIdx+1, rc.Repeats, oi+1, scenarioDuration(spec, rc.Scale)))
 				res, err := measure(rc, spec, v, repIdx+1, oi+1, logf)
@@ -943,7 +976,20 @@ func defaultNotes(rc runConfig) []string {
 		"Генератор, echo-приёмник и локальная заглушка служебного SOCKS5-входа работают в отдельных процессах и в CPU/RSS измеряемого процесса не входят.",
 		"RSS — рабочий набор процесса (GetProcessMemoryInfo на Windows, /proc/self/statm на Linux); heap — runtime.MemStats (HeapAlloc пик, HeapSys, Sys), goroutines — runtime.NumGoroutine (пик по выборке 100 мс).",
 		"p50/p95/p99 — линейная интерполяция по резервуарной выборке (до 200 000 значений на поток; для throttle — отдельные выборки на фазу).",
-		"Переключений пути (switches) в стенде нет: Decide фиксирован и возвращает один разрешённый выход. Для C счётчики probes=0 и cacheWrites=0 — активных проб и кеша в стенде нет по построению.",
+	}
+	dRun := false
+	for _, v := range rc.Variants {
+		if v == "D" {
+			dRun = true
+			break
+		}
+	}
+	if !dRun {
+		notes = append(notes, "Переключений пути (switches) в стенде нет: Decide фиксирован и возвращает один разрешённый выход. Для C счётчики probes=0 и cacheWrites=0 — активных проб и кеша в стенде нет по построению.")
+	} else {
+		notes = append(notes, "A/B/C: Decide фиксирован, переключений пути нет (для C probes=0 и cacheWrites=0 — активных проб и кеша нет по построению).")
+		notes = append(notes, "Вариант D: Decide — обёртка production-фильтра Avoid/Strict вокруг реального AdaptiveSession.PlanFlow; выход A (proxy) ведёт на echoA, кандидат alt-b — на независимый echoB (переписывание адресов в заглушке входа). В сценарии failover у выхода A фазовый лимитер target→client (1 МиБ/с, затем 8 КиБ/с); пассивный классификатор фиксирует деградацию, legacy-сравнение HTTPS-проб переключает новые потоки на alt-b. В простое (idle) автоматика manual с passive=false: планировщик проб не создаётся, пробы и пропуски не начисляются.")
+		notes = append(notes, "Вариант D: Released = ActiveAfter==0 && UDPAfter==0 && FlowsAfterClose==0 && GoroutinesAfterClose<=GoroutinesBase+2 && FDsAfterClose<=FDsBase+допуск (Windows: GetProcessHandleCount включает handles потоков runtime, допуск 128; Linux: +2). Goroutines/FD снимаются после runtime.GC() с ожиданием до 10 с (Retire ждёт завершения compare-пробы до 6 с).")
 	}
 	if rc.Scale != 1 {
 		notes = append(notes, fmt.Sprintf("Прогон выполнен в масштабе scale=%g: длительности сценариев и прогрев сокращены относительно плана, окна классификатора (5 с) и 60 с фаз throttle в таком прогоне могут не успевать сформироваться — это отражено в вердиктах (н/п).", rc.Scale))
@@ -994,12 +1040,12 @@ func aggregateResults(rep *BenchReport) []ScenarioAgg {
 				}
 			}
 		}
-		for _, v := range []string{"A", "B", "C"} {
+		for _, v := range reportVariants(rep) {
 			rs := byVar[v]
 			if len(rs) == 0 {
 				continue
 			}
-			var cpu, rss, gor, bps, p50, p95, p99, errs, latN []float64
+			var cpu, rss, gor, bps, p50, p95, p99, errs, latN, fds, probes, probeBytes []float64
 			for _, r := range rs {
 				cpu = append(cpu, r.CPUPct)
 				rss = append(rss, float64(r.RSSPeakBytes)/1048576)
@@ -1010,11 +1056,17 @@ func aggregateResults(rep *BenchReport) []ScenarioAgg {
 				p99 = append(p99, r.P99Ms)
 				errs = append(errs, float64(r.ConnErrors+r.PacketsLost))
 				latN = append(latN, float64(r.LatencyN))
+				if r.D != nil {
+					fds = append(fds, float64(r.D.FDsPeak))
+					probes = append(probes, float64(r.D.Counters.Attempts))
+					probeBytes = append(probeBytes, float64(r.D.Counters.TCPBytes+r.D.Counters.UDPBytes))
+				}
 			}
 			sa.Variants[v] = VariantAgg{
 				CPUPct: statOf(cpu), RSSPeakMB: statOf(rss), GoroutinesPeak: statOf(gor),
 				BytesPerSec: statOf(bps), P50Ms: statOf(p50), P95Ms: statOf(p95), P99Ms: statOf(p99),
 				Errors: statOf(errs), LatencyN: statOf(latN),
+				FDsPeak: statOf(fds), Probes: statOf(probes), ProbeBytes: statOf(probeBytes),
 			}
 		}
 		var dCB, dCA, dp50, dp95, dp99, drss []float64
@@ -1053,23 +1105,46 @@ func passIf(ok bool) string {
 	return "нет"
 }
 
+func reportVariants(rep *BenchReport) []string {
+	if len(rep.VariantsRun) > 0 {
+		return rep.VariantsRun
+	}
+	return []string{"A", "B", "C"}
+}
+
 func buildVerdicts(sc string, rep *BenchReport, sa *ScenarioAgg) []Verdict {
+	var abcResults, cResults, dResults []Result
+	for _, r := range rep.Results {
+		if r.Scenario != sc {
+			continue
+		}
+		if r.Variant == "D" {
+			dResults = append(dResults, r)
+			continue
+		}
+		abcResults = append(abcResults, r)
+		if r.Variant == "C" {
+			cResults = append(cResults, r)
+		}
+	}
+	var v []Verdict
+	if len(abcResults) > 0 {
+		v = append(v, buildABCVerdicts(sc, rep, sa, abcResults, cResults)...)
+	}
+	if len(dResults) > 0 {
+		v = append(v, buildDVerdicts(sc, rep, sa, dResults)...)
+	}
+	return v
+}
+
+func buildABCVerdicts(sc string, rep *BenchReport, sa *ScenarioAgg, allResults, cResults []Result) []Verdict {
 	var v []Verdict
 	va := sa.Variants
 	cpuC := va["C"].CPUPct
 	cpuB := va["B"].CPUPct
 	dCB := sa.DeltaCPU_CminusB
-
-	var cResults, allResults []Result
-	for _, r := range rep.Results {
-		if r.Scenario != sc {
-			continue
-		}
-		allResults = append(allResults, r)
-		if r.Variant == "C" {
-			cResults = append(cResults, r)
-		}
-	}
+	_, hasB := va["B"]
+	_, hasC := va["C"]
 	if len(allResults) == 0 {
 		return v
 	}
@@ -1094,21 +1169,25 @@ func buildVerdicts(sc string, rep *BenchReport, sa *ScenarioAgg) []Verdict {
 
 	switch sc {
 	case "idle":
-		probes := analyticsSum(func(a *AnalyticsStats) int64 { return a.Probes })
-		keys := analyticsSum(func(a *AnalyticsStats) int64 { return int64(a.Keys) })
-		cacheW := analyticsSum(func(a *AnalyticsStats) int64 { return a.CacheWrites })
-		v = append(v, Verdict{"0 проверок скорости (активных проб)", "0", fmt.Sprintf("probes=%d (C)", probes), passIf(probes == 0)})
-		v = append(v, Verdict{"0 записей состояния трекера/чистого кеша за простой", "0", fmt.Sprintf("tracker keys=%d, cacheWrites=%d (C)", keys, cacheW), passIf(keys == 0 && cacheW == 0)})
-		note := ""
-		if cpuC.N > 0 && cpuC.Max > 0.1 && effSec < 120 {
-			note = fmt.Sprintf("; один квант учёта CPU Windows 15,6 мс на замере %.1f с = %.2f п.п.", effSec, 15.625/(effSec*1000)*100)
+		if hasC {
+			probes := analyticsSum(func(a *AnalyticsStats) int64 { return a.Probes })
+			keys := analyticsSum(func(a *AnalyticsStats) int64 { return int64(a.Keys) })
+			cacheW := analyticsSum(func(a *AnalyticsStats) int64 { return a.CacheWrites })
+			v = append(v, Verdict{"0 проверок скорости (активных проб)", "0", fmt.Sprintf("probes=%d (C)", probes), passIf(probes == 0)})
+			v = append(v, Verdict{"0 записей состояния трекера/чистого кеша за простой", "0", fmt.Sprintf("tracker keys=%d, cacheWrites=%d (C)", keys, cacheW), passIf(keys == 0 && cacheW == 0)})
+			note := ""
+			if cpuC.N > 0 && cpuC.Max > 0.1 && effSec < 120 {
+				note = fmt.Sprintf("; один квант учёта CPU Windows 15,6 мс на замере %.1f с = %.2f п.п.", effSec, 15.625/(effSec*1000)*100)
+			}
+			v = append(v, Verdict{"CPU C ≤ 0,1 п.п. (медиана повторов; max указан)", "≤ 0,1", fmt.Sprintf("медиана %.4f [%.4f..%.4f] п.п.%s", cpuC.Median, cpuC.Min, cpuC.Max, note), passIf(cpuC.N > 0 && cpuC.Median <= 0.1)})
 		}
-		v = append(v, Verdict{"CPU C ≤ 0,1 п.п. (медиана повторов; max указан)", "≤ 0,1", fmt.Sprintf("медиана %.4f [%.4f..%.4f] п.п.%s", cpuC.Median, cpuC.Min, cpuC.Max, note), passIf(cpuC.N > 0 && cpuC.Median <= 0.1)})
-		if cpuB.N > 0 {
+		if hasB && cpuB.N > 0 {
 			v = append(v, Verdict{"CPU B ≤ 0,1 п.п. (медиана повторов)", "≤ 0,1", fmt.Sprintf("медиана %.4f [%.4f..%.4f] п.п.", cpuB.Median, cpuB.Min, cpuB.Max), passIf(cpuB.Median <= 0.1)})
 		}
 	case "browser":
-		v = append(v, Verdict{"Аналитика C−B ≤ 0,5 п.п.", "≤ 0,5", fmt.Sprintf("медиана %.4f [%.4f..%.4f] п.п.", dCB.Median, dCB.Min, dCB.Max), passIf(dCB.N > 0 && dCB.Median <= 0.5)})
+		if hasB && hasC {
+			v = append(v, Verdict{"Аналитика C−B ≤ 0,5 п.п.", "≤ 0,5", fmt.Sprintf("медиана %.4f [%.4f..%.4f] п.п.", dCB.Median, dCB.Min, dCB.Max), passIf(dCB.N > 0 && dCB.Median <= 0.5)})
+		}
 		e := totalErrors(allResults)
 		v = append(v, Verdict{"Ошибок нет", "0", fmt.Sprintf("%d", e), passIf(e == 0)})
 		sw := 0
@@ -1130,19 +1209,27 @@ func buildVerdicts(sc string, rep *BenchReport, sa *ScenarioAgg) []Verdict {
 			lost += r.PacketsLost
 		}
 		v = append(v, Verdict{"Задержка и потери измерены", "N>0", fmt.Sprintf("датаграмм отправлено ≥%d за замер, потерь всего %d", minSent, lost), passIf(measured)})
-		v = append(v, Verdict{"Аналитика C−B ≤ 0,5 п.п.", "≤ 0,5", fmt.Sprintf("медиана %.4f [%.4f..%.4f] п.п.", dCB.Median, dCB.Min, dCB.Max), passIf(dCB.N > 0 && dCB.Median <= 0.5)})
+		if hasB && hasC {
+			v = append(v, Verdict{"Аналитика C−B ≤ 0,5 п.п.", "≤ 0,5", fmt.Sprintf("медиана %.4f [%.4f..%.4f] п.п.", dCB.Median, dCB.Min, dCB.Max), passIf(dCB.N > 0 && dCB.Median <= 0.5)})
+		}
 		v = append(v, Verdict{"Потерь датаграмм нет", "0", fmt.Sprintf("%d", lost), passIf(lost == 0)})
 	case "video":
 		deg := sa.ClassifierEvents["degraded"]
-		v = append(v, Verdict{"Пауза не даёт degraded (событий degraded в C)", "0", fmt.Sprintf("%d", deg), passIf(deg == 0)})
-		v = append(v, Verdict{"Аналитика C−B ≤ 0,5 п.п.", "≤ 0,5", fmt.Sprintf("медиана %.4f [%.4f..%.4f] п.п.", dCB.Median, dCB.Min, dCB.Max), passIf(dCB.N > 0 && dCB.Median <= 0.5)})
+		if hasC {
+			v = append(v, Verdict{"Пауза не даёт degraded (событий degraded в C)", "0", fmt.Sprintf("%d", deg), passIf(deg == 0)})
+		}
+		if hasB && hasC {
+			v = append(v, Verdict{"Аналитика C−B ≤ 0,5 п.п.", "≤ 0,5", fmt.Sprintf("медиана %.4f [%.4f..%.4f] п.п.", dCB.Median, dCB.Min, dCB.Max), passIf(dCB.N > 0 && dCB.Median <= 0.5)})
+		}
 		if effSec < 10.5 {
 			v = append(v, Verdict{"Пауза реально присутствовала в замере", "длительность ≥ 10,5 с", fmt.Sprintf("длительность %.2f с — пауза 2,5 с не попала в окно", effSec), "н/п"})
 		}
 	case "bulk":
 		v = append(v, Verdict{"Числовой ориентир не задан — сравнение goodput/CPU/хвостов A/B/C", "—", fmt.Sprintf("медиана goodput A=%.0f B=%.0f C=%.0f Б/с; C−B=%.4f п.п.", va["A"].BytesPerSec.Median, va["B"].BytesPerSec.Median, va["C"].BytesPerSec.Median, dCB.Median), "н/п"})
 	case "massConnect":
-		v = append(v, Verdict{"Диагностика C−B ≤ 2 п.п.", "≤ 2", fmt.Sprintf("медиана %.4f [%.4f..%.4f] п.п.", dCB.Median, dCB.Min, dCB.Max), passIf(dCB.N > 0 && dCB.Median <= 2.0)})
+		if hasB && hasC {
+			v = append(v, Verdict{"Диагностика C−B ≤ 2 п.п.", "≤ 2", fmt.Sprintf("медиана %.4f [%.4f..%.4f] п.п.", dCB.Median, dCB.Min, dCB.Max), passIf(dCB.N > 0 && dCB.Median <= 2.0)})
+		}
 		e := totalErrors(allResults)
 		v = append(v, Verdict{"Ошибок соединений нет", "0", fmt.Sprintf("%d", e), passIf(e == 0)})
 		var maxFlows int64
@@ -1189,6 +1276,173 @@ func buildVerdicts(sc string, rep *BenchReport, sa *ScenarioAgg) []Verdict {
 		if len(first) > 0 {
 			fm, lm := statOf(first).Median, statOf(last).Median
 			v = append(v, Verdict{"RSS после Stop/очистки не растёт (C): последняя четверть циклов", "≤ +30% к первой", fmt.Sprintf("первая %.2f МБ, последняя %.2f МБ (+%.1f%%)", fm, lm, (lm-fm)/fm*100), passIf(lm <= fm*1.3)})
+		}
+	}
+	return v
+}
+
+func intSeriesToFloat(in []int) []float64 {
+	out := make([]float64, len(in))
+	for i, v := range in {
+		out[i] = float64(v)
+	}
+	return out
+}
+
+// buildDVerdicts — вердикты варианта D: освобождение ресурсов, счётчики
+// ActiveSession.PlanFlow/проб, TTFB через резерв и отсутствие трафика/проб в
+// простое.
+func buildDVerdicts(sc string, rep *BenchReport, _ *ScenarioAgg, dResults []Result) []Verdict {
+	var v []Verdict
+	var decisions, decTCP, decUDP, switches, reserveFlows int
+	var qualityReqs, qualityRuns, schedProbes, attempts, okN, failedN, skipped int64
+	var packetsSent, packetsLost, probeBytes int64
+	var switchAt, maxStop int64
+	var ttfbN int
+	var ttfbP50, ttfbP95, ttfbP99 []float64
+	var maxGBase, maxGAfter, maxFDBase, maxFDAfter, maxFDPeak int
+	var maxActiveBefore, activeAfter, maxUDPBefore, udpAfter int64
+	var maxFlowsAfter int
+	var phaseEcho [2][]float64
+	allReleased := true
+	haveD := false
+	for _, r := range dResults {
+		if r.D == nil {
+			allReleased = false
+			continue
+		}
+		haveD = true
+		d := r.D
+		decisions += d.Decisions
+		decTCP += d.DecisionsTCP
+		decUDP += d.DecisionsUDP
+		switches += d.Switches
+		if d.SwitchAtMs > 0 && (switchAt == 0 || d.SwitchAtMs < switchAt) {
+			switchAt = d.SwitchAtMs
+		}
+		reserveFlows += d.ReserveFlows
+		ttfbN += d.ReserveTTFB.N
+		if d.ReserveTTFB.N > 0 {
+			ttfbP50 = append(ttfbP50, d.ReserveTTFB.P50Ms)
+			ttfbP95 = append(ttfbP95, d.ReserveTTFB.P95Ms)
+			ttfbP99 = append(ttfbP99, d.ReserveTTFB.P99Ms)
+		}
+		qualityReqs += d.Counters.QualityRequests
+		qualityRuns += d.Counters.QualityRuns
+		schedProbes += d.Counters.ScheduledProbes
+		attempts += d.Counters.Attempts
+		okN += d.Counters.OK
+		failedN += d.Counters.Failed
+		skipped += d.Counters.Skipped
+		probeBytes += d.Counters.TCPBytes + d.Counters.UDPBytes
+		packetsSent += r.PacketsSent
+		packetsLost += r.PacketsLost
+		if !d.Released || d.ActiveAfter != 0 || d.UDPAfter != 0 || d.FlowsAfterClose != 0 {
+			allReleased = false
+		}
+		if d.GoroutinesBase > maxGBase {
+			maxGBase = d.GoroutinesBase
+		}
+		if d.GoroutinesAfterClose > maxGAfter {
+			maxGAfter = d.GoroutinesAfterClose
+		}
+		if d.FDsBase > maxFDBase {
+			maxFDBase = d.FDsBase
+		}
+		if d.FDsAfterClose > maxFDAfter {
+			maxFDAfter = d.FDsAfterClose
+		}
+		if d.FDsPeak > maxFDPeak {
+			maxFDPeak = d.FDsPeak
+		}
+		if d.ActiveBefore > maxActiveBefore {
+			maxActiveBefore = d.ActiveBefore
+		}
+		if d.ActiveAfter > activeAfter {
+			activeAfter = d.ActiveAfter
+		}
+		if d.UDPBefore > maxUDPBefore {
+			maxUDPBefore = d.UDPBefore
+		}
+		if d.UDPAfter > udpAfter {
+			udpAfter = d.UDPAfter
+		}
+		if d.FlowsAfterClose > maxFlowsAfter {
+			maxFlowsAfter = d.FlowsAfterClose
+		}
+		if d.StopMs > maxStop {
+			maxStop = d.StopMs
+		}
+		if len(r.Phases) >= 2 {
+			phaseEcho[0] = append(phaseEcho[0], r.Phases[0].EchoRateBps)
+			phaseEcho[1] = append(phaseEcho[1], r.Phases[1].EchoRateBps)
+		}
+	}
+	if !haveD {
+		return v
+	}
+	v = append(v, Verdict{
+		"Освобождение ресурсов после Stop (D)",
+		"Released=true; Active/UDP/Flows=0; горутины ≤ base+2; FD ≤ base+допуск",
+		fmt.Sprintf("released=%v; active %d→%d, udp %d→%d, flowsAfterClose=%d; goroutines %d→%d; FD %d→peak %d→after %d; stop %d мс",
+			allReleased, maxActiveBefore, activeAfter, maxUDPBefore, udpAfter, maxFlowsAfter, maxGBase, maxGAfter, maxFDBase, maxFDPeak, maxFDAfter, maxStop),
+		passIf(allReleased),
+	})
+	if sc != "idle" {
+		v = append(v, Verdict{
+			"PlanFlow вызывался (D)", "Decisions>0",
+			fmt.Sprintf("решений=%d (TCP=%d, UDP=%d); qualityRequests=%d, qualityRuns=%d", decisions, decTCP, decUDP, qualityReqs, qualityRuns),
+			passIf(decisions > 0),
+		})
+	}
+	switch sc {
+	case "idle":
+		zero := len(dResults) > 0 && schedProbes == 0 && attempts == 0 && qualityReqs == 0 && skipped == 0
+		v = append(v, Verdict{
+			"0 служебных проб за простой (D)",
+			"ScheduledProbes=0, Attempts=0, QualityRequests=0",
+			fmt.Sprintf("scheduled=%d, attempts=%d, qualityRequests=%d, skipped=%d", schedProbes, attempts, qualityReqs, skipped),
+			passIf(zero),
+		})
+	case "game":
+		v = append(v, Verdict{"PlanFlow для UDP вызывался (D)", "DecisionsUDP>0", fmt.Sprintf("решений UDP=%d (всего %d)", decUDP, decisions), passIf(decUDP > 0)})
+		v = append(v, Verdict{"Потерь датаграмм нет (D)", "0", fmt.Sprintf("отправлено %d, потерь %d", packetsSent, packetsLost), passIf(packetsSent > 0 && packetsLost == 0)})
+	case "failover":
+		med := func(xs []float64) float64 { return statOf(xs).Median }
+		if rep.Scale < 1 {
+			v = append(v, Verdict{"Смена пути на резерв (D)", "Switches≥1, reserveFlows>0", fmt.Sprintf("scale=%g: switches=%d, switchAtMs=%d, reserveFlows=%d, TTFB N=%d", rep.Scale, switches, switchAt, reserveFlows, ttfbN), "н/п"})
+			v = append(v, Verdict{"TTFB через резерв измерен (D)", "N>0", fmt.Sprintf("scale=%g: N=%d", rep.Scale, ttfbN), "н/п"})
+		} else {
+			v = append(v, Verdict{"Смена пути на резерв (D)", "Switches≥1, reserveFlows>0", fmt.Sprintf("switches=%d, switchAtMs=%d, reserveFlows=%d", switches, switchAt, reserveFlows), passIf(switches >= 1 && reserveFlows > 0)})
+			v = append(v, Verdict{"TTFB через резерв измерен (D)", "N>0", fmt.Sprintf("N=%d, p50=%.2f, p95=%.2f, p99=%.2f мс", ttfbN, med(ttfbP50), med(ttfbP95), med(ttfbP99)), passIf(ttfbN > 0)})
+		}
+	case "throttle":
+		if len(phaseEcho[0]) > 0 && len(phaseEcho[1]) > 0 {
+			e1, e2 := statOf(phaseEcho[0]).Median, statOf(phaseEcho[1]).Median
+			v = append(v, Verdict{"D: лимитер приёмника — фаза 2 медленнее фазы 1, эхо-байты/с", "падение > 10×", fmt.Sprintf("%.0f → %.0f Б/с", e1, e2), passIf(e1 > 0 && e2 > 0 && e1/e2 > 10)})
+		}
+	case "long":
+		var fg, lg, ffd, lfd []float64
+		for _, r := range dResults {
+			if r.D == nil {
+				continue
+			}
+			if n := len(r.D.GoroutinesSeries); n >= 4 {
+				q := n / 4
+				fg = append(fg, statOf(intSeriesToFloat(r.D.GoroutinesSeries[:q])).Max)
+				lg = append(lg, statOf(intSeriesToFloat(r.D.GoroutinesSeries[n-q:])).Max)
+			}
+			if n := len(r.D.FDSeries); n >= 4 {
+				q := n / 4
+				ffd = append(ffd, statOf(intSeriesToFloat(r.D.FDSeries[:q])).Max)
+				lfd = append(lfd, statOf(intSeriesToFloat(r.D.FDSeries[n-q:])).Max)
+			}
+		}
+		if len(fg) > 0 && len(ffd) > 0 {
+			fgm, lgm := statOf(fg).Median, statOf(lg).Median
+			ffdm, lfdm := statOf(ffd).Median, statOf(lfd).Median
+			ok := lgm <= fgm*1.2+4 && lfdm <= ffdm*1.2+16
+			v = append(v, Verdict{"D: горутины/FD после Close не растут (long)", "тренд: последняя четверть ≤ первой (допуск +20%/+4 горутины, +16 FD)", fmt.Sprintf("горутины %.0f→%.0f; FD %.0f→%.0f (медианы max по четвертям)", fgm, lgm, ffdm, lfdm), passIf(ok)})
 		}
 	}
 	return v

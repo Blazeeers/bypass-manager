@@ -82,7 +82,7 @@ func executeGen(cfg genConfig) (res genResult) {
 		time.Sleep(time.Duration(cfg.DurationMs) * time.Millisecond)
 		res.WallMs = cfg.DurationMs
 		return res
-	case "browser", "massConnect":
+	case "browser", "massConnect", "failover":
 		res.LatencyUnit = "connection"
 		err = genConnBurst(&cfg, d, &res)
 	case "game":
