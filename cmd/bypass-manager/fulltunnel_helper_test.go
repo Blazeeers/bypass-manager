@@ -471,6 +471,18 @@ func (h *labHelper) handleSOCKS(conn net.Conn) {
 	_ = conn.SetDeadline(time.Time{})
 	switch req[1] {
 	case 1:
+		// Documentation-only IPv6 endpoint terminates at the controlled VPN exit.
+		if host == "2001:db8:abcd::42" && port == 14443 {
+			conn.SetDeadline(time.Now().Add(5 * time.Second))
+			if _, err := conn.Write([]byte{5, 0, 0, 1, 0, 0, 0, 0, 0, 0}); err != nil {
+				return
+			}
+			msg := make([]byte, len("v6-tcp"))
+			if _, err := io.ReadFull(br, msg); err == nil {
+				conn.Write(append([]byte("EXIT:"), msg...))
+			}
+			return
+		}
 		target, err := net.DialTimeout("tcp4", net.JoinHostPort(host, strconv.Itoa(int(port))), 3*time.Second)
 		if err != nil {
 			_, _ = conn.Write([]byte{5, 5, 0, 1, 0, 0, 0, 0, 0, 0})
@@ -595,6 +607,12 @@ func (h *labHelper) forwardSocksUDP(relay *net.UDPConn, client *net.UDPAddr, dat
 	}
 	host, port, payload, err := parseSocksUDPAt(datagram, 3)
 	if err != nil {
+		return
+	}
+	if host == "2001:db8:abcd::42" && port == 14443 {
+		reply := append([]byte(nil), datagram[:len(datagram)-len(payload)]...)
+		reply = append(reply, "EXIT:"...)
+		relay.WriteToUDP(append(reply, payload...), client)
 		return
 	}
 	target, err := net.ResolveUDPAddr("udp4", net.JoinHostPort(host, strconv.Itoa(int(port))))

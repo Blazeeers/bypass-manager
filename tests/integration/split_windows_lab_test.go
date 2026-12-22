@@ -2169,9 +2169,22 @@ func labEngineScenario(t *testing.T, manager, ctl, components, engine, hostIP st
 		helpers := labHelperPIDs(procs)
 		engines := labEnginePIDs(procs, d.cmd.Process.Pid, engine)
 		bridges := labBridgePIDs(procs, helpers)
-		routeScript := fmt.Sprintf("Get-NetRoute -InterfaceAlias '%s' -ErrorAction SilentlyContinue | Where-Object { $_.DestinationPrefix -eq '0.0.0.0/0' -or $_.DestinationPrefix -eq '::/0' } | ForEach-Object { $_.AddressFamily.ToString() + '|' + $_.DestinationPrefix }", tunName)
-		routeOut, _ := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", routeScript).Output()
-		routes := strings.TrimSpace(strings.ReplaceAll(string(routeOut), "\r\n", ","))
+		routeScript := fmt.Sprintf("$ErrorActionPreference='Stop'; Get-NetRoute -InterfaceAlias '%s' -PolicyStore ActiveStore -ErrorAction Stop | ForEach-Object { $_.DestinationPrefix }", tunName)
+		var routes string
+		var routeErr error
+		deadline := time.Now().Add(8 * time.Second)
+		for {
+			out, err := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", routeScript).CombinedOutput()
+			routes = strings.TrimSpace(string(out))
+			routeErr = err
+			if err == nil {
+				routeErr = checkSplitRoutes(routes)
+			}
+			if routeErr == nil || time.Now().After(deadline) {
+				break
+			}
+			time.Sleep(250 * time.Millisecond)
+		}
 		state := fmt.Sprintf("tun=%s executor=%v engines=%v helpers=%v bridges=%v routes=%q", tunName, ex, engines, helpers, bridges, routes)
 		if ex == nil || ex["tun"] != true || ex["engine"] != engine {
 			t.Fatalf("%s: исполнитель не подтверждает TUN: %s", label, state)
@@ -2179,8 +2192,8 @@ func labEngineScenario(t *testing.T, manager, ctl, components, engine, hostIP st
 		if len(engines) != 1 || len(helpers) != 1 || len(bridges) != 1 {
 			t.Fatalf("%s: процессы сеанса не в норме: %s", label, state)
 		}
-		if !strings.Contains(routes, "IPv4|0.0.0.0/0") || !strings.Contains(routes, "IPv6|::/0") {
-			t.Fatalf("%s: у TUN %s нет default-маршрутов IPv4/IPv6: %s", label, tunName, state)
+		if routeErr != nil {
+			t.Fatalf("%s routing: %v: %s", label, routeErr, state)
 		}
 		t.Logf("PASS %s capture alive: %s", label, state)
 	}

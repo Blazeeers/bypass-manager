@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"runtime"
 	"strings"
 	"time"
 
@@ -224,6 +225,9 @@ func splitReady(name string) bool {
 }
 
 func fullTunnelReady(name string) bool {
+	if runtime.GOOS == "linux" {
+		return splitReady(name)
+	}
 	i, err := net.InterfaceByName(name)
 	if err != nil || i.Flags&net.FlagUp == 0 {
 		return false

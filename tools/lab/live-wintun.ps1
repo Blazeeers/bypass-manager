@@ -12,7 +12,17 @@ $daemon = $null
 $requested = $false
 function Wait-BMAdapter([bool]$Present) {
     for ($i=0; $i -lt 40; $i++) {
-        $matchesNow = @(Get-NetAdapter -IncludeHidden -ErrorAction Stop | Where-Object { $_.Name -eq $adapter })
+        try {
+            $matchesNow = @(Get-NetAdapter -IncludeHidden -ErrorAction Stop | Where-Object { $_.Name -eq $adapter })
+        } catch {
+            # ERROR_KEY_DELETED (1018) during Wintun teardown. An error is
+            # never evidence of removal. Demand a successful enumeration.
+            if ($i -eq 39 -or (($_.Exception.HResult -band 0xffff) -ne 1018 -and
+                $_.FullyQualifiedErrorId -notmatch '1018|800703FA' -and
+                $_.Exception.Message -notmatch 'registry key.*marked for deletion')) { throw }
+            Start-Sleep -Milliseconds 250
+            continue
+        }
         if ($Present -and $matchesNow.Count -eq 1) {
             $matchesNow | Select-Object Name, InterfaceDescription, InterfaceIndex, Status
             return

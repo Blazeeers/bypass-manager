@@ -14,19 +14,25 @@ import (
 // bridge subnet itself. Private networks and DNS are intentionally captured;
 // in particular the VPN server address is not exempted, so an application
 // cannot bypass policy through it. Coverage is all IPv4 outside these two
-// prefixes; IPv6 is refused before routes are installed.
+// IPv4 prefixes. IPv6 excludes only loopback.
 func linuxFullExclude() []string {
-	return []string{"127.0.0.0/8", "198.18.0.0/30"}
+	return []string{"127.0.0.0/8", "198.18.0.0/30", "::1/128"}
 }
 
 func linuxFullBridgeConfig(name string, port int) (map[string]any, error) {
-	return component.FullBridgeConfig(component.FullTunnel{Name: name, ProxyPort: port, Exclude: linuxFullExclude()})
+	cfg, err := component.FullBridgeConfig(component.FullTunnel{Name: name, ProxyPort: port, Exclude: linuxFullExclude()})
+	if err != nil {
+		return nil, err
+	}
+	in := cfg["inbounds"].([]any)[0].(map[string]any)
+	in["address"] = []string{component.TunnelIP + "/30", component.SplitIPv6 + "/126"}
+	in["strict_route"] = true
+	return cfg, nil
 }
 
 type linuxFullPreflight struct {
 	Euid              int
 	TunDevice         bool
-	IPv6Enabled       bool
 	OutboundInterface string
 	BridgeNameTaken   bool
 	TunnelIPInUse     bool
@@ -45,9 +51,6 @@ func checkFullTunnelAccess(euid int, tunDevice bool) error {
 func checkFullTunnelPreflight(p linuxFullPreflight) error {
 	if err := checkFullTunnelAccess(p.Euid, p.TunDevice); err != nil {
 		return err
-	}
-	if p.IPv6Enabled {
-		return &capabilityMissingError{Feature: "Linux full tunnel requires IPv4-only outbound (IPv6 is enabled)"}
 	}
 	if p.OutboundInterface == "" {
 		return &capabilityMissingError{Feature: "Linux full tunnel requires a usable outbound interface"}

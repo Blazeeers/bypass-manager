@@ -206,8 +206,7 @@ func openFullTunnel(port int, exclude []string) (func() error, error) {
 // Linux has no system-wide kill switch here: containment is only sing-box's
 // auto_route routes owned by the bridge. When the bridge exits the kernel
 // removes routes bound to its TUN; there is no firewall rule blocking later
-// traffic. IPv6 is refused before any route change because FullBridgeConfig
-// captures IPv4 only.
+// traffic. Both address families must be ready before publishing the bridge.
 func openFullTunnelWith(ctx context.Context, dir, registry string, managed, leased bool, iface string, port int, exclude []string) (func() error, string, error) {
 	name := "bypass-tun-" + relayPassword()[:4]
 	return openFullTunnelNamed(ctx, dir, registry, managed, leased, iface, name, port, exclude)
@@ -239,10 +238,6 @@ func openFullTunnelNamed(ctx context.Context, dir, registry string, managed, lea
 			return nil, "", err
 		}
 	}
-	v6, err := hostIPv6BeyondLoopback()
-	if err != nil {
-		return nil, "", &capabilityMissingError{Feature: "cannot verify IPv6 state: " + err.Error()}
-	}
 	if info, err := net.InterfaceByName(iface); err != nil || info.Flags&net.FlagUp == 0 || info.Flags&net.FlagLoopback != 0 || strings.HasPrefix(info.Name, "bypass-tun-") {
 		iface = ""
 	}
@@ -254,7 +249,6 @@ func openFullTunnelNamed(ctx context.Context, dir, registry string, managed, lea
 	pre := linuxFullPreflight{
 		Euid:              euid,
 		TunDevice:         tun,
-		IPv6Enabled:       v6,
 		OutboundInterface: iface,
 		BridgeNameTaken:   nameErr == nil,
 		TunnelIPInUse:     used,
@@ -307,7 +301,7 @@ func tunnelIPInUse() (bool, error) {
 		}
 		for _, a := range addrs {
 			ip, _, err := net.ParseCIDR(a.String())
-			if err == nil && ip.String() == component.TunnelIP {
+			if err == nil && (ip.String() == component.TunnelIP || ip.String() == component.SplitIPv6) {
 				return true, nil
 			}
 		}

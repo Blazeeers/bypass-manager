@@ -183,10 +183,18 @@ func TestFullTunnelIsolated(t *testing.T) {
 	if st.TCPProxied == 0 || st.UDPProxied == 0 || st.DNSProxied == 0 {
 		t.Fatalf("proxied traffic missing: %+v", st)
 	}
-	if c, err := net.DialTimeout("udp6", "[2001:db8::1]:53", time.Second); err == nil {
-		c.Close()
-		t.Fatal("IPv6 egress is unexpectedly available while the IPv4-only bridge is active")
+	checkV6 := func() {
+		t.Helper()
+		for _, entry := range []struct {
+			proto string
+			echo  func(string, string, time.Duration) (string, error)
+		}{{"tcp", labTCPEcho}, {"udp", labUDPEcho}} {
+			if got, e := entry.echo("[2001:db8:abcd::42]:14443", "v6-"+entry.proto, 6*time.Second); e != nil || got != "EXIT:v6-"+entry.proto {
+				t.Fatalf("IPv6 %s via VPN: %q %v", entry.proto, got, e)
+			}
+		}
 	}
+	checkV6()
 	t.Logf("PASS TCP/UDP/DNS and DNS re-resolution through real sing-box TUN; stats=%+v", st)
 
 	// --- §3: нумерованная серия UDP к двум управляемым ответчикам ---
@@ -384,20 +392,23 @@ func TestFullTunnelIsolated(t *testing.T) {
 	}
 	labAssertClean(t, env, workDir, registryDir, clientBase, resolvHash)
 
-	// --- IPv6 enabled in the namespace refuses before Running ---
-	labRun(t, "ip", "-n", env.clientNS, "-6", "addr", "add", env.v6Addr+"/64", "dev", env.iface, "nodad")
-	if v6, err := hostIPv6BeyondLoopback(); err != nil || !v6 {
-		labRun(t, "ip", "-n", env.clientNS, "-6", "addr", "del", env.v6Addr+"/64", "dev", env.iface)
-		t.Fatalf("IPv6 address not detected: v6=%v err=%v", v6, err)
-	}
-	_, _, err = openFullTunnelWith(context.Background(), workDir, registryDir, false, false, env.iface, 12345, nil)
-	labRun(t, "ip", "-n", env.clientNS, "-6", "addr", "del", env.v6Addr+"/64", "dev", env.iface)
-	if err == nil || !strings.Contains(err.Error(), "capability_missing") || !strings.Contains(err.Error(), "Linux full tunnel requires IPv4-only outbound (IPv6 is enabled)") {
-		t.Fatalf("IPv6-enabled refusal = %v", err)
-	}
+	// Confirm capture with an existing non-loopback IPv6 address.
+	func() {
+		labRun(t, "ip", "-n", env.clientNS, "-6", "addr", "add", env.v6Addr+"/64", "dev", env.iface, "nodad")
+		defer labRun(t, "ip", "-n", env.clientNS, "-6", "addr", "del", env.v6Addr+"/64", "dev", env.iface)
+		if v6, e := hostIPv6BeyondLoopback(); e != nil || !v6 {
+			t.Fatal("IPv6 unavailable", e)
+		}
+		dual := start(33)
+		defer func() {
+			if e := labStopSession(dual, 10*time.Second); e != nil {
+				t.Error(e)
+			}
+		}()
+		checkV6()
+	}()
 	labAssertClean(t, env, workDir, registryDir, clientBase, resolvHash)
-	t.Log("PASS busy address/name and IPv6 preflight refusals")
-
+	t.Log("PASS IPv6 TCP/UDP via proxy with dual-stack uplink")
 	// --- Repeated Stop is idempotent ---
 	s = start(4)
 	if err := labStopSession(s, 10*time.Second); err != nil {
@@ -848,7 +859,7 @@ func labAssertClean(t *testing.T, env labFullEnv, workDir, registryDir string, b
 // --- traffic and DNS helpers ---
 
 func labTCPEcho(addr, payload string, timeout time.Duration) (string, error) {
-	conn, err := net.DialTimeout("tcp4", addr, timeout)
+	conn, err := net.DialTimeout("tcp", addr, timeout)
 	if err != nil {
 		return "", err
 	}
@@ -865,7 +876,7 @@ func labTCPEcho(addr, payload string, timeout time.Duration) (string, error) {
 }
 
 func labUDPEcho(addr, payload string, timeout time.Duration) (string, error) {
-	conn, err := net.DialTimeout("udp4", addr, timeout)
+	conn, err := net.DialTimeout("udp", addr, timeout)
 	if err != nil {
 		return "", err
 	}
@@ -890,7 +901,7 @@ func labUDPEcho(addr, payload string, timeout time.Duration) (string, error) {
 // через TUN: проверяет точную полезную нагрузку, маркер выхода PROXIED,
 // отсутствие дублей и лишних ответов.
 func labUDPSeries(addr, prefix string, count int, timeout time.Duration) ([]string, error) {
-	conn, err := net.DialTimeout("udp4", addr, timeout)
+	conn, err := net.DialTimeout("udp", addr, timeout)
 	if err != nil {
 		return nil, err
 	}
@@ -927,7 +938,7 @@ func labUDPSeries(addr, prefix string, count int, timeout time.Duration) ([]stri
 
 func labDNSQueryA(addr, name string, timeout time.Duration) (net.IP, error) {
 	id := uint16(time.Now().UnixNano())
-	conn, err := net.DialTimeout("udp4", addr, timeout)
+	conn, err := net.DialTimeout("udp", addr, timeout)
 	if err != nil {
 		return nil, err
 	}

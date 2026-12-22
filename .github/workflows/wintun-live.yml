@@ -43,7 +43,11 @@ jobs:
   split:
     # Separate opt-in job: tun_split installs a global auto_route on the
     # disposable runner, so it never runs in the default two-route driver job.
-    if: github.event_name == 'workflow_dispatch' && inputs.run_split_lab == true
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.run_split_lab == true) ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/Go-migration' &&
+       github.repository == 'Blazeeers/bypass-manager' &&
+       contains(github.event.head_commit.message, '[run-split-lab]'))
     runs-on: windows-2022
     timeout-minutes: 35
     steps:
@@ -66,6 +70,7 @@ jobs:
         shell: pwsh
         timeout-minutes: 28
         run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Disposable hosted runner required' }
           $results = Join-Path $env:RUNNER_TEMP 'split-lab-results'
           ./tools/lab/live-wintun-split.ps1 -AllowGlobalCapture -OneShotVM -ResultsDir $results -DeadlineSeconds 1500
       - name: Upload split lab results

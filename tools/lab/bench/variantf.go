@@ -83,6 +83,9 @@ type Growth struct {
 }
 
 type FStats struct {
+	LiveBefore      uint64 `json:"liveHeapBeforeBytes"`
+	LiveAfter       uint64 `json:"liveHeapAfterBytes"`
+	GCCount         uint32 `json:"gcCount"`
 	Variant         string `json:"variant"`
 	Mode            string `json:"mode"`
 	Engine          string `json:"engine"`
@@ -932,6 +935,9 @@ func measureF(rc runConfig, spec scenarioSpec, variant string, repeat, order int
 	f.SampleMs = interval.Milliseconds()
 
 	runtime.GC()
+	var baseline runtime.MemStats
+	runtime.ReadMemStats(&baseline)
+	f.LiveBefore = baseline.HeapAlloc
 	baseG := runtime.NumGoroutine()
 	baseFD := processFDs()
 	cStart := sess.LabCounters()
@@ -950,7 +956,6 @@ func measureF(rc runConfig, spec scenarioSpec, variant string, repeat, order int
 	var genErrors int
 	var keys []string
 	latUnit := "connection+datagram-rtt"
-	var loadEnd time.Time
 
 	runMixed := func(d time.Duration, seed int64) genResult {
 		gc := buildGen(d, seed)
@@ -1020,13 +1025,15 @@ func measureF(rc runConfig, spec scenarioSpec, variant string, repeat, order int
 		} else {
 			return res, fmt.Errorf("вариант %s: сценарий %q не поддерживается (только idle, mixed, long)", variant, sc)
 		}
-		loadEnd = time.Now()
+
 		// Дождаться завершения потоков нагрузки до окна «конец».
 		dl := time.Now().Add(5 * time.Second)
 		for time.Now().Before(dl) && (srv.Active() > 0 || srv.ActiveUDP() > 0 || len(srv.Flows()) > 0) {
 			time.Sleep(10 * time.Millisecond)
 		}
-		loadEndMs := loadEnd.Sub(smp.t0).Milliseconds()
+		// Compare resting windows only after drain and identical GC.
+		runtime.GC()
+		loadEndMs := time.Since(smp.t0).Milliseconds()
 		f.WindowAfterStartMs = loadEndMs
 		f.WindowAfterEndMs = loadEndMs + restEff.Milliseconds()
 		time.Sleep(restEff)
@@ -1034,6 +1041,11 @@ func measureF(rc runConfig, spec scenarioSpec, variant string, repeat, order int
 	wall1 := time.Now()
 	cpu1 := processCPU()
 	coreSamples, helperSamples, engineSamples, helperErr, engineErr := smp.end()
+	var finalMem runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&finalMem)
+	f.LiveAfter = finalMem.HeapAlloc
+	f.GCCount = finalMem.NumGC - baseline.NumGC
 	cEnd := sess.LabCounters()
 	wall := wall1.Sub(wall0)
 	f.TotalMs = wall.Milliseconds()

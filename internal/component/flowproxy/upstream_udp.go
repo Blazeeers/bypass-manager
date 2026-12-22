@@ -113,7 +113,9 @@ func (c *upstreamUDPConn) Write(p []byte) (int, error) {
 // отбрасываются; дедлайн чтения при этом сохраняется. Если payload не
 // помещается в p — усечение, как у UDP.
 func (c *upstreamUDPConn) Read(p []byte) (int, error) {
-	buf := make([]byte, udpMaxDatagram)
+	storage := acquireDatagram()
+	defer releaseDatagram(storage)
+	buf := storage[:]
 	for {
 		if c.closed.Load() {
 			return 0, net.ErrClosed

@@ -160,7 +160,9 @@ func (s *Server) udpAssociateLoop(conn net.Conn, udpConn net.PacketConn, rec *fl
 	}
 	packets := make(chan inbound, 64)
 	go func() {
-		b := make([]byte, udpMaxDatagram)
+		storage := acquireDatagram()
+		defer releaseDatagram(storage)
+		b := storage[:]
 		for {
 			n, src, err := udpConn.ReadFrom(b)
 			if err != nil {
@@ -425,7 +427,9 @@ func (s *Server) udpAssociateLoop(conn net.Conn, udpConn net.PacketConn, rec *fl
 				})
 				wg.Go(func() {
 					defer l.close()
-					b := make([]byte, udpMaxDatagram)
+					storage := acquireDatagram()
+					defer releaseDatagram(storage)
+					b := storage[:]
 					for {
 						count, err := l.data.Read(b)
 						if err != nil {

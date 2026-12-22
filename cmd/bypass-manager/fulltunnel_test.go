@@ -14,7 +14,7 @@ import (
 )
 
 func TestLinuxFullBridgeConfig(t *testing.T) {
-	wantExclude := []string{"127.0.0.0/8", "198.18.0.0/30"}
+	wantExclude := []string{"127.0.0.0/8", "198.18.0.0/30", "::1/128"}
 	if got := linuxFullExclude(); !reflect.DeepEqual(got, wantExclude) {
 		t.Fatalf("linuxFullExclude = %v, want %v", got, wantExclude)
 	}
@@ -24,8 +24,8 @@ func TestLinuxFullBridgeConfig(t *testing.T) {
 	}
 	in := cfg["inbounds"].([]any)[0].(map[string]any)
 	addr, ok := in["address"].([]string)
-	if !ok || len(addr) != 1 || addr[0] != component.TunnelIP+"/30" {
-		t.Fatalf("address = %v, want IPv4-only bridge subnet", in["address"])
+	if !ok || len(addr) != 2 || addr[1] != component.SplitIPv6+"/126" || addr[0] != component.TunnelIP+"/30" {
+		t.Fatalf("address = %v, want dual stack bridge", in["address"])
 	}
 	ex, ok := in["route_exclude_address"].([]string)
 	if !ok || !reflect.DeepEqual(ex, wantExclude) {
@@ -47,8 +47,8 @@ func TestLinuxFullBridgeConfig(t *testing.T) {
 			t.Fatalf("unexpected exclusion %q in %s", forbidden, raw)
 		}
 	}
-	if strings.Contains(string(raw), `"::`) || strings.Contains(string(raw), "::1") {
-		t.Fatalf("IPv6 address in IPv4-only full bridge config: %s", raw)
+	if in["strict_route"] != true {
+		t.Fatalf("strict routing disabled: %s", raw)
 	}
 }
 
@@ -107,7 +107,6 @@ func TestLinuxFullPreflightRefusals(t *testing.T) {
 	}{
 		{"non-root", func(p *linuxFullPreflight) { p.Euid = 1000 }, "requires root"},
 		{"no tun device", func(p *linuxFullPreflight) { p.TunDevice = false }, "/dev/net/tun unavailable"},
-		{"IPv6 enabled", func(p *linuxFullPreflight) { p.IPv6Enabled = true }, "Linux full tunnel requires IPv4-only outbound (IPv6 is enabled)"},
 		{"no outbound interface", func(p *linuxFullPreflight) { p.OutboundInterface = "" }, "outbound interface"},
 		{"bridge name taken", func(p *linuxFullPreflight) { p.BridgeNameTaken = true }, "interface name is already in use"},
 		{"TunnelIP in use", func(p *linuxFullPreflight) { p.TunnelIPInUse = true }, "already in use"},
