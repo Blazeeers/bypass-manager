@@ -409,36 +409,86 @@ func updater(l lab) {
 	}
 }
 
+// settle ждёт выхода на плато: два замера observe подряд с паузой 300 мс
+// расходятся не больше чем на 2 хендла. HandleCount включает хендлы потоков
+// Go-рантайма, которые рантайм лениво добавляет под нагрузкой, поэтому после
+// нагрузки рост затухает не мгновенно. Попыток — до 12.
+func settle(t *testing.T, pid int) (rss, handles int) {
+	t.Helper()
+	_, rss, handles = observe(t, pid)
+	for attempt := 0; attempt < 12; attempt++ {
+		time.Sleep(300 * time.Millisecond)
+		_, r, again := observe(t, pid)
+		if again <= handles+2 {
+			if again > handles {
+				handles = again
+			}
+			return r, handles
+		}
+		rss, handles = r, again
+	}
+	return rss, handles
+}
+
+// healthBrief — минимальный срез ответа core.health для сообщения о сбое.
+func healthBrief(resp object) string {
+	return fmt.Sprintf("status=%v readiness=%v session=%v", resp["status"], resp["readiness"], resp["session"])
+}
+
 func load(l lab) {
 	t := l.t
 	cmd, c := l.launch("manager")
 	pid := cmd.Process.Pid
-	_, before, h := observe(t, pid)
-	t.Logf("baseline RSS_bytes=%d handles_or_fds=%d", before, h)
+	_, rss0, h0 := observe(t, pid)
+	t.Logf("before warmup RSS_bytes=%d handles_or_fds=%d", rss0, h0)
+	// Прогрев: набор потоков рантайма под нагрузкой растёт плавно (HandleCount
+	// включает хендлы потоков) и добавляется не мгновенно. Греем не меньше 10 с
+	// раундами по 500 вызовов, затем ждём схлопывания: baseline и warm
+	// снимаются после выхода на плато (два схлопнутых замера подряд в пределах
+	// 2 хендлов), всего до 20 раундов.
+	warmStart := time.Now()
+	warmRounds, prev := 0, 0
+	for round := 1; round <= 20; round++ {
+		for i := 0; i < 500; i++ {
+			if resp := l.call(c, "core.health", nil); resp["status"] != "ok" {
+				t.Fatalf("warmup degraded: %s", healthBrief(resp))
+			}
+		}
+		rss, k := settle(t, pid)
+		warmRounds = round
+		t.Logf("warmup round=%d n=500 RSS_bytes=%d handles_or_fds=%d elapsed=%v", round, rss, k, time.Since(warmStart))
+		if time.Since(warmStart) >= 10*time.Second && round >= 2 && k <= prev+2 {
+			break
+		}
+		prev = k
+	}
+	before, h := settle(t, pid)
+	t.Logf("baseline RSS_bytes=%d handles_or_fds=%d after warmup rounds=%d elapsed=%v", before, h, warmRounds, time.Since(warmStart))
 	var warm int
 	for batch := 1; batch <= 6; batch++ {
 		samples := make([]time.Duration, 500)
 		begin := time.Now()
 		for i := range samples {
 			start := time.Now()
-			if l.call(c, "core.health", nil)["status"] != "ok" {
-				t.Fatal("degraded")
+			if resp := l.call(c, "core.health", nil); resp["status"] != "ok" {
+				t.Fatalf("batch %d degraded: %s", batch, healthBrief(resp))
 			}
 			samples[i] = time.Since(start)
 		}
 		mean := time.Since(begin) / time.Duration(len(samples))
 		sort.Slice(samples, func(i, j int) bool { return samples[i] < samples[j] })
-		_, after, k := observe(t, pid)
+		_, rawRSS, rawK := observe(t, pid)
+		after, k := settle(t, pid)
 		median := samples[249].String()
 		if samples[249] == 0 {
 			median = "below-timer-resolution"
 		}
-		t.Logf("batch=%d n=500 mean=%v p50=%s p95=%v p99=%v RSS_bytes=%d handles_or_fds=%d", batch, mean, median, samples[474], samples[494], after, k)
+		t.Logf("batch=%d n=500 mean=%v p50=%s p95=%v p99=%v RSS_bytes=%d handles_or_fds=%d raw_after_batch=(rss=%d handles=%d)", batch, mean, median, samples[474], samples[494], after, k, rawRSS, rawK)
 		if batch == 1 {
 			warm = k
 		}
 		if k > h+32 || k > warm+16 {
-			t.Fatal("unexpected handle growth")
+			t.Fatalf("unexpected handle growth: baseline=%d warm=%d batch=%d handles=%d raw=%d", h, warm, batch, k, rawK)
 		}
 	}
 }
