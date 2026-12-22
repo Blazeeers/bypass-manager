@@ -221,19 +221,30 @@ func (s *Server) waitWorker(ctx context.Context, minGen int64, timeout time.Dura
 // recordSessionFailure — общий отказ операции сеанса: degraded, итог failed
 // с безопасной причиной. При сбое сохранения состояния или журнала возвращает
 // OUTCOME_UNKNOWN с обеими причинами (исходная и сбой записи).
-func (s *Server) recordSessionFailure(entry map[string]any, id, reasonCode, outcomeMsg string, finalKind protocol.ErrorKind) *protocol.Error {
+func (s *Server) recordSessionFailure(entry map[string]any, id, reasonCode, outcomeMsg string, finalKind protocol.ErrorKind, stage ...string) *protocol.Error {
 	reason := sessionFailureMessage(reasonCode)
 	data := map[string]any{"operation_id": id, "reason_code": reasonCode, "reason": reason}
+	// Безопасная стадия отказа (например, причина EXECUTOR_START_FAILED):
+	// код из фиксированного набора, не сырой текст ошибки.
+	detail := ""
+	if len(stage) > 0 && ValidExecutorStartStage(stage[0]) {
+		detail = stage[0]
+		data["stage"] = detail
+	}
 	degraded, derr := s.saveSessionTransition(SessionDegraded, ObsWorkerUnavailable)
 	if derr != nil {
 		data["state_error"] = "не удалось сохранить итог состояния"
 		return &protocol.Error{Kind: protocol.KindOutcomeUnknown, Message: outcomeMsg, Data: data}
 	}
 	entry["status"] = "failed"
-	entry["result"] = map[string]any{
+	result := map[string]any{
 		"operation_id": id, "status": SessionDegraded, "config_rev": degraded.Revision,
 		"generation": connGeneration(degraded), "reason_code": reasonCode, "reason": reason,
 	}
+	if detail != "" {
+		result["stage"] = detail
+	}
+	entry["result"] = result
 	if err := s.appendJournal(entry); err != nil {
 		data["journal_error"] = "не удалось записать итог операции"
 		data["status"] = "pending"
@@ -243,13 +254,13 @@ func (s *Server) recordSessionFailure(entry map[string]any, id, reasonCode, outc
 }
 
 // failSessionAttempt — общий отказ start/restart: BUSY с безопасной причиной.
-func (s *Server) failSessionAttempt(ctx context.Context, entry map[string]any, id, reasonCode, outcomeMsg string) *protocol.Error {
+func (s *Server) failSessionAttempt(ctx context.Context, entry map[string]any, id, reasonCode, outcomeMsg string, stage ...string) *protocol.Error {
 	// Остановка демона или отмена операции сильнее любой ошибки
 	// рестарта/ожидания: код нормализуется здесь, чтобы ответ и журнал совпадали.
 	if s.sessionCancelled(ctx) {
 		reasonCode = ReasonWorkerStartCancelled
 	}
-	return s.recordSessionFailure(entry, id, reasonCode, outcomeMsg, protocol.KindBusy)
+	return s.recordSessionFailure(entry, id, reasonCode, outcomeMsg, protocol.KindBusy, stage...)
 }
 
 // confirmSessionAttempt — единое подтверждение start/restart:
@@ -277,12 +288,18 @@ func (s *Server) confirmSessionAttempt(ctx context.Context, entry map[string]any
 			return perr
 		}
 		code := ReasonExecutorStartFailed
+		var stage string
 		if d, ok := perr.Data.(map[string]any); ok {
 			if c, _ := d["reason_code"].(string); c != "" {
 				code = c
 			}
+			// Безопасная стадия отказа запуска исполнителя (EXECUTOR_START_FAILED)
+			// сохраняется в ответе и журнале операции (только allowlist-код).
+			if st, _ := d["stage"].(string); ValidExecutorStartStage(st) && st != ExecutorStageCapabilityMissing {
+				stage = st
+			}
 		}
-		return s.failSessionAttempt(ctx, entry, id, code, outcomeMsg)
+		return s.failSessionAttempt(ctx, entry, id, code, outcomeMsg, stage)
 	}
 	if s.sessionCancelled(ctx) {
 		return s.failSessionAttempt(ctx, entry, id, ReasonWorkerStartCancelled, outcomeMsg)

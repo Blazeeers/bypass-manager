@@ -13,6 +13,7 @@ import (
 
 	"github.com/Blazeeers/bypass-manager/internal/domain/config"
 	"github.com/Blazeeers/bypass-manager/internal/guardipc"
+	"github.com/Blazeeers/bypass-manager/internal/observability"
 	"github.com/Blazeeers/bypass-manager/internal/protocol"
 )
 
@@ -248,11 +249,13 @@ func (s *Server) confirmSessionExecutor(ctx context.Context) *protocol.Error {
 			return s.newAdaptive(cur, applied, in)
 		}
 	}
+	startT0 := time.Now()
 	est, serr := ex.Start(runCtx, ExecutorCandidate{NodeID: applied, CatalogRevision: intFromValue(catalog["rev"]),
 		Generation: int64(gen), ListenAddr: "127.0.0.1:0", UpstreamAddr: upstream, Token: token,
 		OwnedFile: s.ownedMarkerFile(), Routing: routingInput, Adaptive: adaptive, AdaptiveFactory: adaptiveFactory, FullTunnel: fullTunnel,
 		CaptureMode: captureMode,
 	})
+	startMS := time.Since(startT0).Milliseconds()
 	if mustGuard && !s.sameGuard(proof) {
 		_ = s.stopSessionExecutor()
 		return protocol.NewError(protocol.KindBusy, "защита изменилась во время запуска")
@@ -271,26 +274,37 @@ func (s *Server) confirmSessionExecutor(ctx context.Context) *protocol.Error {
 		// system change; surface that as capability_missing, not a generic
 		// start failure.
 		if strings.Contains(serr.Error(), "capability_missing") {
+			s.emit(observability.Event{ModuleID: "executor", Generation: int64(gen), DurationMS: startMS, ResultCode: ExecutorStageCapabilityMissing}, "executor.start_failed")
 			return &protocol.Error{
 				Kind:    protocol.KindBusy,
 				Message: "сеанс не подтверждён: " + serr.Error(),
 				Data:    map[string]any{"reason_code": "capability_missing"},
 			}
 		}
+		// Безопасная стадия отказа — в событие журнала, Data ошибки и
+		// журнал операции; сырой текст ошибки в код/журнал не попадает
+		// (он логируется на стороне исполнителя в cmd/bypass-manager).
+		stage := executorStartStage(serr)
+		s.emit(observability.Event{ModuleID: "executor", Generation: int64(gen), DurationMS: startMS, ResultCode: stage}, "executor.start_failed")
 		return &protocol.Error{
 			Kind:    protocol.KindBusy,
 			Message: "сеанс не подтверждён: исполнитель не подтвердил запуск",
-			Data:    map[string]any{"reason_code": ReasonExecutorStartFailed},
+			Data:    map[string]any{"reason_code": ReasonExecutorStartFailed, "stage": stage},
 		}
 	}
 	if !est.Running || est.Generation != int64(gen) {
 		if adaptive != nil {
 			adaptive.engineStartFailed()
 		}
+		stage := ExecutorStageObserverStopped
+		if est.Generation != int64(gen) {
+			stage = ExecutorStageGenerationMismatch
+		}
+		s.emit(observability.Event{ModuleID: "executor", Generation: int64(gen), DurationMS: startMS, ResultCode: stage}, "executor.start_not_confirmed")
 		return &protocol.Error{
 			Kind:    protocol.KindBusy,
 			Message: "сеанс не подтверждён: исполнитель не подтвердил запуск",
-			Data:    map[string]any{"reason_code": ReasonExecutorStartFailed},
+			Data:    map[string]any{"reason_code": ReasonExecutorStartFailed, "stage": stage},
 		}
 	}
 	s.recordRouting(eff, s.routingSettingsKey(st))

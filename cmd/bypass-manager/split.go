@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Blazeeers/bypass-manager/internal/component"
+	"github.com/Blazeeers/bypass-manager/internal/daemon"
 )
 
 // splitPlan is created before any route change. Only the local relay and
@@ -244,14 +245,14 @@ func openSplitTunnel(ctx context.Context, port int, p *splitPlan) (func() error,
 		return nil, &capabilityMissingError{Feature: "split requires pinned engine exits"}
 	}
 	if _, err := net.InterfaceByName(p.iface); err != nil {
-		return nil, err
+		return nil, stageWrap(daemon.ExecutorStageSplitInterfaceMissing, err)
 	}
 	if _, err := net.InterfaceByName(p.name); err == nil {
-		return nil, errors.New("split interface already exists")
+		return nil, stageWrap(daemon.ExecutorStageSplitInterfaceExists, errors.New("split interface already exists"))
 	}
 	cfg, err := component.SplitBridgeConfig(p.name, port)
 	if err != nil {
-		return nil, err
+		return nil, stageWrap(daemon.ExecutorStageBridgeConfigInvalid, err)
 	}
 	release, alive, err := startSplitBridge(p, port, cfg)
 	if err != nil {
@@ -270,14 +271,18 @@ func waitBridge(ctx context.Context, ready func() bool, alive func() bool, relea
 	defer tick.Stop()
 	for {
 		if !alive() {
-			return errors.Join(errors.New(label+" bridge exited"), release())
+			return errors.Join(stageWrap(daemon.ExecutorStageBridgeExited, errors.New(label+" bridge exited")), release())
 		}
 		if ready() {
 			return nil
 		}
 		select {
 		case <-wait.Done():
-			return errors.Join(wait.Err(), release())
+			code := daemon.ExecutorStageBridgeNotReady
+			if errors.Is(wait.Err(), context.Canceled) {
+				code = daemon.ExecutorStageStartCancelled
+			}
+			return errors.Join(stageWrap(code, wait.Err()), release())
 		case <-tick.C:
 		}
 	}

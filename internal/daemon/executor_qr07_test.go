@@ -19,15 +19,22 @@ type fakeExecutor struct {
 	// (0 — подтверждает поколение кандидата; иначе чужое поколение).
 	confirmGeneration int64
 	failStart         bool
-	status            ExecutorStatus
+	// failErr — вернуть ошибку запуска (сценарная причина/стадия).
+	failErr error
+	status  ExecutorStatus
 }
 
 func (f *fakeExecutor) Start(ctx context.Context, cand ExecutorCandidate) (ExecutorStatus, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.starts = append(f.starts, cand.Generation)
+	if f.failErr != nil {
+		return ExecutorStatus{}, f.failErr
+	}
 	if f.failStart {
-		return ExecutorStatus{Reason: "отказ запуска"}, nil
+		// Generation совпадает с кандидатом: отказ именно по Running=false
+		// (стадия observer_stopped), а не по чужому поколению.
+		return ExecutorStatus{Reason: "отказ запуска", Generation: cand.Generation}, nil
 	}
 	gen := cand.Generation
 	if f.confirmGeneration > 0 {

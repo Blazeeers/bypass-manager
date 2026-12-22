@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -274,7 +276,7 @@ func (spec *externalLaunchSpec) launchRun(ctx context.Context, adaptive *daemon.
 	var cleanup func()
 	if adaptive != nil {
 		if fullTunnel || node.TUN {
-			return nil, errors.New("adaptive routing unavailable for TUN")
+			return nil, stageWrap(daemon.ExecutorStageNodeConfigInvalid, errors.New("adaptive routing unavailable for TUN"))
 		}
 		cleanup, err = installAdaptive(cfg.(map[string]any), node.Engine, port, adaptive, spec.dir, spec.alias)
 		if err != nil {
@@ -300,33 +302,36 @@ func (spec *externalLaunchSpec) launchRun(ctx context.Context, adaptive *daemon.
 		}
 		policy, ok := cfg.(map[string]any)
 		if !ok {
-			return nil, errors.New("invalid full tunnel policy")
+			return nil, stageWrap(daemon.ExecutorStageNodeConfigInvalid, errors.New("invalid full tunnel policy"))
 		}
 		if e := pinFullExits(policy, node.Engine, iface); e != nil {
-			return nil, e
+			return nil, stageWrap(daemon.ExecutorStageNodeConfigInvalid, e)
 		}
 		fullIface = iface
 	}
 	if split {
 		if spec.routing == nil || !spec.routing.TunSplit {
-			return nil, errors.New("missing tun_split routing policy")
+			return nil, stageWrap(daemon.ExecutorStageNodeConfigInvalid, errors.New("missing tun_split routing policy"))
 		}
 		iface, e := splitInterface(ctx)
 		if e != nil {
-			return nil, e
+			if strings.Contains(e.Error(), "capability_missing") {
+				return nil, e
+			}
+			return nil, stageWrap(daemon.ExecutorStageSplitInterfaceMissing, e)
 		}
 		policy, ok := cfg.(map[string]any)
 		if !ok {
-			return nil, errors.New("invalid split policy")
+			return nil, stageWrap(daemon.ExecutorStageNodeConfigInvalid, errors.New("invalid split policy"))
 		}
 		if e := pinSplitExits(policy, node.Engine, iface); e != nil {
-			return nil, e
+			return nil, stageWrap(daemon.ExecutorStageSplitConfigInvalid, e)
 		}
 		plan = &splitPlan{name: "bypass-tun-" + relayPassword()[:4], iface: iface, dir: spec.dir, registry: spec.registry, managed: spec.managed, leased: node.Engine == "sing-box"}
 	}
 	child, err := component.Start(spec.binDir, node.Engine, cfg)
 	if err != nil {
-		return nil, err
+		return nil, stageWrap(daemon.ExecutorStageEngineStartFailed, err)
 	}
 	run := &externalRun{split: plan, child: realChild{c: child}, cleanup: cleanup, addr: addr, engine: node.Engine}
 	cleanup = nil // теперь владеет run
@@ -425,16 +430,16 @@ func waitPathWith(ctx context.Context, child childProc, node component.Node, add
 	defer cancel()
 	for {
 		if child != nil && !child.Alive() {
-			return errors.New("внешний компонент завершился до проверки пути")
+			return stageWrap(daemon.ExecutorStageEngineExited, errors.New("внешний компонент завершился до проверки пути"))
 		}
 		if err := node.ProbePath(ctx, addr); err == nil && (child == nil || child.Alive()) {
 			return nil
 		}
 		select {
 		case <-childDone(child):
-			return errors.New("внешний компонент завершился")
+			return stageWrap(daemon.ExecutorStageEngineExited, errors.New("внешний компонент завершился"))
 		case <-ctx.Done():
-			return errors.New("проверка сетевого пути не прошла")
+			return stageWrap(daemon.ExecutorStageProbeFailed, errors.New("проверка сетевого пути не прошла"))
 		case <-time.After(150 * time.Millisecond):
 		}
 	}
@@ -461,7 +466,7 @@ func confirmDataPath(ctx context.Context, node component.Node, addr string) erro
 		}
 		select {
 		case <-ctx.Done():
-			return errors.New("передача данных после смены сети не подтверждена")
+			return stageWrap(daemon.ExecutorStageProbeFailed, errors.New("передача данных после смены сети не подтверждена"))
 		case <-time.After(150 * time.Millisecond):
 		}
 	}
@@ -481,21 +486,21 @@ func startExternal(ctx context.Context, dir, registry, alias string, gen int64, 
 	}
 	node, err := component.Load(dir, alias)
 	if err != nil {
-		return nil, err
+		return nil, stageWrap(daemon.ExecutorStageNodeConfigInvalid, err)
 	}
 	if capture == "tun_split" && node.TUN {
-		return nil, errors.New("tun_split incompatible: node brings its own TUN")
+		return nil, stageWrap(daemon.ExecutorStageNodeConfigInvalid, errors.New("tun_split incompatible: node brings its own TUN"))
 	}
 	var initialAdaptive *daemon.AdaptiveSession
 	if len(adaptive) > 0 {
 		initialAdaptive = adaptive[0]
 	}
 	if initialAdaptive != nil && (capture == "tun_full" || node.TUN) {
-		return nil, errors.New("adaptive routing unavailable for TUN")
+		return nil, stageWrap(daemon.ExecutorStageNodeConfigInvalid, errors.New("adaptive routing unavailable for TUN"))
 	}
 	binDir, err := engineDir(dir, registry, node.Engine, managed)
 	if err != nil {
-		return nil, err
+		return nil, stageWrap(daemon.ExecutorStageEngineStartFailed, err)
 	}
 	spec := &externalLaunchSpec{
 		dir: dir, registry: registry, alias: alias, gen: gen, managed: managed, noMonitor: noMonitor,
@@ -504,6 +509,9 @@ func startExternal(ctx context.Context, dir, registry, alias string, gen int64, 
 	}
 	run, err := spec.launchRun(ctx, initialAdaptive)
 	if err != nil {
+		// Причина отказа запуска — в daemon-лог (stderr); в ответ/журнал
+		// уходит только безопасный код стадии (ExecutorStartError).
+		log.Printf("external: launchRun failed: stage=%s err=%v", ExecutorStartStageCode(err), err)
 		return nil, err
 	}
 	s := &externalSession{
@@ -527,6 +535,7 @@ func startExternal(ctx context.Context, dir, registry, alias string, gen int64, 
 		}
 		fresh, lerr := spec.launchRun(rctx, next)
 		if lerr != nil {
+			log.Printf("external: rebuild launchRun failed: stage=%s err=%v", ExecutorStartStageCode(lerr), lerr)
 			return nil, lerr
 		}
 		if derr := confirmDataPath(rctx, node, fresh.addr); derr != nil {

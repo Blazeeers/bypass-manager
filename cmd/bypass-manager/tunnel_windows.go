@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"github.com/Blazeeers/bypass-manager/internal/daemon"
 	"github.com/Blazeeers/bypass-manager/internal/helper"
 	"github.com/Blazeeers/bypass-manager/internal/platform/windows"
 	"net"
@@ -41,15 +42,17 @@ func openTunnel(target string, port int, routes []string) (func() error, error) 
 func startSplitBridge(p *splitPlan, port int, _ map[string]any) (func() error, func() bool, error) {
 	exe, err := os.Executable()
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, stageWrap(daemon.ExecutorStageHelperUnavailable, err)
 	}
 	var owner helper.TUNOwner
 	result, err := owner.Request(helper.Request{Type: helper.OpTUNCreate, Name: p.name, Port: port, Split: true}, func() (*helper.ChannelServer, error) { return windows.OpenChannel(exe, windows.ElevatedLauncher(exe)) })
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, stageWrap(daemon.ExecutorStageHelperUnavailable, err)
 	}
 	if !result.OK {
-		return nil, nil, errors.New(result.Error)
+		// result.Error приходит строкой из helper'а: переводим известные
+		// сообщения в безопасные коды стадии, текст ошибки сохраняем.
+		return nil, nil, splitBridgeHelperError(result.Error)
 	}
 	return owner.ReleaseAll, func() bool { _, err := net.InterfaceByName(p.name); return err == nil }, nil
 }

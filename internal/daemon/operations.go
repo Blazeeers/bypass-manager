@@ -42,6 +42,11 @@ func (s *Server) checkPriorOperation(id, method, digest string) (map[string]any,
 					data["reason"] = reason
 					msg = reason
 				}
+				// Безопасная стадия отказа (например, EXECUTOR_START_FAILED)
+				// переживает идемпотентный повтор операции.
+				if stage, _ := result["stage"].(string); ValidExecutorStartStage(stage) && stage != ExecutorStageCapabilityMissing {
+					data["stage"] = stage
+				}
 				return nil, &protocol.Error{Kind: protocol.KindBusy, Message: msg, Data: data}
 			}
 		}

@@ -2,7 +2,12 @@
 
 package integration
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
 
 // TestLabTunModeMatch — mode-aware проверка готовности TUN без админа/TUN:
 // имена и адреса, которые реально создают продукт-мосты. split —
@@ -55,5 +60,47 @@ func TestLabTunModeMatch(t *testing.T) {
 		if got := labTunAddrsMatches(tc.mode, tc.ips); got != tc.want {
 			t.Errorf("labTunAddrsMatches(%q, %v) = %v, хотим %v", tc.mode, tc.ips, got, tc.want)
 		}
+	}
+}
+
+// TestLabTailLines — хвост daemon-лога для labStartDiagnostics: последние n
+// строк, отсутствующий/пустой файл — пусто, лишние строки не печатаются.
+func TestLabTailLines(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "daemon.log")
+	var b strings.Builder
+	for i := 1; i <= 60; i++ {
+		b.WriteString("line-")
+		b.WriteString(strings.Repeat("x", i%3))
+		b.WriteString("-")
+		b.WriteString(string(rune('0' + i/10)))
+		b.WriteString(string(rune('0' + i%10)))
+		b.WriteString("\r\n")
+	}
+	if err := os.WriteFile(path, []byte(b.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tail := labTailLines(path, 5)
+	lines := strings.Split(tail, "\n")
+	if len(lines) != 5 || !strings.Contains(lines[0], "-56") || !strings.Contains(lines[4], "-60") {
+		t.Fatalf("labTailLines(5) = %q", tail)
+	}
+	for _, l := range lines {
+		if strings.HasSuffix(l, "\r") {
+			t.Fatalf("CR не срезан: %q", l)
+		}
+	}
+	if got := labTailLines(path, 0); got != "" {
+		t.Fatalf("labTailLines(0) = %q", got)
+	}
+	if got := labTailLines(filepath.Join(dir, "missing.log"), 5); got != "" {
+		t.Fatalf("отсутствующий файл = %q", got)
+	}
+	empty := filepath.Join(dir, "empty.log")
+	if err := os.WriteFile(empty, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := labTailLines(empty, 5); got != "" {
+		t.Fatalf("пустой файл = %q", got)
 	}
 }

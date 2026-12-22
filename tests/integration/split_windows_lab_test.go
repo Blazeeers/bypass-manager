@@ -1627,6 +1627,7 @@ func labStartDaemon(t *testing.T, manager, components, dataDir string) *labDaemo
 		t.Fatalf("daemon start: %v", err)
 	}
 	d := &labDaemon{cmd: cmd, done: make(chan struct{}), log: logPath}
+	labDaemonLogs.Store(dataDir, logPath)
 	go func() {
 		_ = cmd.Wait()
 		_ = logFile.Close()
@@ -1654,6 +1655,11 @@ func labStartDaemon(t *testing.T, manager, components, dataDir string) *labDaemo
 // ctlPathForTests is assigned for the duration of TestWindowsSplitLab so
 // labStartDaemon can poll status without threading the path through cleanup.
 var ctlPathForTests string
+
+// labDaemonLogs — dataDir → путь daemon-лога (labStartDaemon): нужен
+// labStartDiagnostics, чтобы при отказе start показать хвост лога daemon
+// (раньше он оставался в os.TempDir() и в CI-артефакт не попадал).
+var labDaemonLogs sync.Map
 
 func labCtlStatus(ctl, dataDir string) bool {
 	out, err := exec.Command(ctl, "status", "-data-dir", dataDir, "-timeout", "2s").CombinedOutput()
@@ -1763,9 +1769,33 @@ func labNextRev(res map[string]any, old int, t *testing.T, ctl, dir string) int 
 	return labStateRev(t, ctl, dir)
 }
 
-// labStartDiagnostics — безопасная диагностика причины отказа start из
-// ответов daemon (status/state), без изменения production-контракта.
-func labStartDiagnostics(ctl, dataDir string) string {
+// labTailLines — последние n строк файла (хвост daemon-лога для
+// диагностики отказа); пустой результат, если файл недоступен/пуст.
+func labTailLines(path string, n int) string {
+	if path == "" || n <= 0 {
+		return ""
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil || len(raw) == 0 {
+		return ""
+	}
+	lines := strings.Split(strings.TrimRight(string(raw), "\r\n"), "\n")
+	if len(lines) > n {
+		lines = lines[len(lines)-n:]
+	}
+	for i := range lines {
+		lines[i] = strings.TrimRight(lines[i], "\r")
+	}
+	return strings.Join(lines, "\n")
+}
+
+// labStartDiagnostics — безопасная диагностика причины отказа start:
+// status/state daemon (включая health.executor), результат операции
+// operations.get (reason_code/reason/stage — безопасные поля) и хвост
+// daemon-лога этого стенда (последние 50 строк; лог labStartDaemon пишет
+// stdout/stderr daemon — событий observability и строк запуска исполнителя,
+// без секретов: секреты в коды/лог не попадают).
+func labStartDiagnostics(ctl, dataDir, op string) string {
 	var parts []string
 	add := func(prefix string, m map[string]any, keys ...string) {
 		for _, k := range keys {
@@ -1787,6 +1817,21 @@ func labStartDiagnostics(ctl, dataDir string) string {
 	if state, _, err := labCtlTry(ctl, "state", "-data-dir", dataDir); err == nil {
 		add("state", state, "executor", "connection", "session", "status")
 	}
+	if op != "" {
+		if rec, _, err := labCtlTry(ctl, "operation", "-data-dir", dataDir, "-operation-id", op); err == nil {
+			add("operation", rec, "operation_id", "method", "status", "result")
+			if result, ok := rec["result"].(map[string]any); ok {
+				add("operation.result", result, "reason_code", "reason", "stage", "status", "generation")
+			}
+		}
+	}
+	if v, ok := labDaemonLogs.Load(dataDir); ok {
+		if tail := labTailLines(v.(string), 50); tail != "" {
+			parts = append(parts, fmt.Sprintf("daemon_log_tail(50)=\n%s", tail))
+		} else {
+			parts = append(parts, fmt.Sprintf("daemon_log_tail=%s (пуст/недоступен)", v.(string)))
+		}
+	}
 	if len(parts) == 0 {
 		return "нет данных (daemon не отвечает на status/state)"
 	}
@@ -1797,10 +1842,10 @@ func labStartSession(t *testing.T, ctl, dataDir string, rev int, op string) (int
 	t.Helper()
 	res, raw, err := labCtlTry(ctl, "start", "-data-dir", dataDir, "-expected-rev", strconv.Itoa(rev), "-operation-id", op)
 	if err != nil {
-		t.Fatalf("%s: bypass-ctl start: %v\n%s\nдиагностика daemon: %s", op, err, strings.TrimSpace(raw), labStartDiagnostics(ctl, dataDir))
+		t.Fatalf("%s: bypass-ctl start: %v\n%s\nдиагностика daemon: %s", op, err, strings.TrimSpace(raw), labStartDiagnostics(ctl, dataDir, op))
 	}
 	if res["status"] != "running" {
-		t.Fatalf("%s: start status=%v result=%v\nдиагностика daemon: %s", op, res["status"], res, labStartDiagnostics(ctl, dataDir))
+		t.Fatalf("%s: start status=%v result=%v\nдиагностика daemon: %s", op, res["status"], res, labStartDiagnostics(ctl, dataDir, op))
 	}
 	return labNextRev(res, rev, t, ctl, dataDir), res
 }

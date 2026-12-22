@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"github.com/Blazeeers/bypass-manager/internal/kernel/stats"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"os/exec"
@@ -90,6 +91,13 @@ func (e *processExecutor) Start(ctx context.Context, cand daemon.ExecutorCandida
 	if alias, ok := strings.CutPrefix(cand.UpstreamAddr, "external:"); ok {
 		ext, err := startExternal(ctx, e.components, e.registry, alias, cand.Generation, e.managed, e.noMonitor, cand.Routing, capture, func(state string, cost time.Duration) { e.advisor.observe(sampleRef, state, cost, time.Now()) }, cand.AdaptiveFactory, cand.Adaptive)
 		if err != nil {
+			stage := ExecutorStartStageCode(err)
+			log.Printf("executor: startExternal failed: stage=%s err=%v", stage, err)
+			// Безопасный код стадии для daemon (Data ошибки/журнал/событие);
+			// capability_missing не подменяем и не оборачиваем.
+			if stage != daemon.ExecutorStageCapabilityMissing {
+				err = &daemon.ExecutorStartError{Code: stage, Err: err}
+			}
 			return daemon.ExecutorStatus{}, err
 		}
 		e.external = ext
