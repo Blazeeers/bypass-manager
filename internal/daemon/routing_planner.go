@@ -469,6 +469,7 @@ func (s *Server) applyRoutingDecision(st *storage.State, d *krouting.Decision, c
 	layers := s.loadLayers()
 	layersChanged := false
 	reconfigure, reconfigureReason := false, ""
+	groupChangesOnly := true
 	for _, a := range d.Actions {
 		ok := false
 		switch a.Kind {
@@ -508,10 +509,14 @@ func (s *Server) applyRoutingDecision(st *storage.State, d *krouting.Decision, c
 			}
 			ok = true
 		case krouting.ActReconfigureXray:
+			if a.Group == "" {
+				groupChangesOnly = false
+			}
 			if !reconfigure {
 				reconfigure, reconfigureReason = true, a.Reason
 			}
 		case krouting.ActTunStart, krouting.ActTunStop:
+			groupChangesOnly = false
 			// TUN применяется через reconfigure: исполнитель
 			// перезапускается с FullTunnel из настроек (P1.4).
 			if !reconfigure {
@@ -536,7 +541,7 @@ func (s *Server) applyRoutingDecision(st *storage.State, d *krouting.Decision, c
 		if ex := s.currentExecutor(); ex != nil {
 			x := ex.Status()
 			settings := routing.SettingsFrom(st.Data)
-			if x.Running && x.TUN && settings.TunEnabled && (settings.Mode == "all" || settings.TunFull()) {
+			if groupChangesOnly && x.Running && x.TUN && settings.TunEnabled && (settings.Mode == "all" || settings.TunFull()) {
 				// Group fallback cannot alter the all-proxy data path.
 				// Capture and explicit settings changes use a new fingerprint.
 				reconfigure = false

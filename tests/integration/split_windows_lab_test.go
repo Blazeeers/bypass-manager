@@ -1725,7 +1725,11 @@ func labConfigureCapture(t *testing.T, ctl, dataDir, capture string) int {
 	}
 	patchFile := filepath.Join(t.TempDir(), "patch.json")
 	writeJSON(t, patchFile, map[string]any{
+		// "mode" belongs to the UI profile. Set the engine default
+		// independently. The explicit direct/VPN/block rules in nodes.json
+		// still take precedence and are verified on both sides of the swap.
 		"mode":         "all",
+		"routing_mode": "all",
 		"capture_mode": capture,
 		"profiles": []any{
 			map[string]any{"id": "default", "name": "Default"},
@@ -2157,32 +2161,28 @@ func labEngineScenario(t *testing.T, manager, ctl, components, engine, hostIP st
 		var res map[string]any
 		rev, res = labStartSession(t, ctl, dataDir, labStateRev(t, ctl, dataDir), nextOp("start-"+label))
 		_ = res
-		// The status RPC can straddle the handoff from the prior generation.
-		// Require both a live TUN and a verified executor before probing.
-		var ex map[string]any
-		deadline := time.Now().Add(15 * time.Second)
-		for {
-			ex = labExecutor(ctl, dataDir)
-			if ex["tun"] == true && ex["engine"] == engine && ex["ready"] == true && ex["path"] == "verified" && len(labTunInterfaces()) == 1 {
-				break
+		// Cross-check a single generation. A routing restart between
+		// status and CIM enumeration invalidates BOTH observations.
+		deadline := time.Now().Add(20 * time.Second)
+		var before, after map[string]any
+		for time.Now().Before(deadline) {
+			before = labExecutor(ctl, dataDir)
+			if before["tun"] != true || before["engine"] != engine || before["ready"] != true || before["path"] != "verified" || len(labTunInterfaces()) != 1 {
+				time.Sleep(200 * time.Millisecond)
+				continue
 			}
-			if time.Now().After(deadline) {
-				t.Fatalf("%s: executor not confirmed: %v %s", label, ex, labStartDiagnostics(ctl, dataDir, ""))
+			helperPID, enginePID := labCheckSessionProcesses(t, engine, d.cmd.Process.Pid, label)
+			after = labExecutor(ctl, dataDir)
+			if after["ready"] != true || after["engine"] != engine || after["tun"] != true || before["generation"] != after["generation"] || before["listen"] != after["listen"] {
+				time.Sleep(200 * time.Millisecond)
+				continue
 			}
-			time.Sleep(200 * time.Millisecond)
+			labCheckLoopbackRelay(t, after, label)
+			listen, _ = after["listen"].(string)
+			t.Logf("%s: adapter=%s listen=%v helperPID=%d enginePID=%d generation=%v", label, labWaitTun(t, true, 5*time.Second), listen, helperPID, enginePID, after["generation"])
+			return
 		}
-		listen, _ = ex["listen"].(string)
-		labCheckLoopbackRelay(t, ex, label)
-		helperPID, enginePID := labCheckSessionProcesses(t, engine, d.cmd.Process.Pid, label)
-		latest := labExecutor(ctl, dataDir)
-		if latest["engine"] != engine || latest["tun"] != true || latest["ready"] != true {
-			t.Fatalf("%s: lost session: %v", label, latest)
-		}
-		if latest["listen"] != listen {
-			labCheckLoopbackRelay(t, latest, label)
-			listen = latest["listen"].(string)
-		}
-		t.Logf("%s: adapter=%s listen=%v helperPID=%d enginePID=%d", label, labWaitTun(t, true, 5*time.Second), listen, helperPID, enginePID)
+		t.Fatalf("%s: no stable verified session: %v -> %v %s", label, before, after, labStartDiagnostics(ctl, dataDir, ""))
 	}
 	stop := func(label string) {
 		t.Helper()
