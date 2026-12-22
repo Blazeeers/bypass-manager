@@ -8,7 +8,7 @@ import (
 )
 
 func TestReviewSplitPlatformRefusal(t *testing.T) {
-	release, err := openSplitTunnel(1080, nil)
+	release, err := openSplitTunnel(context.Background(), 1080, nil)
 	if err == nil || release != nil {
 		t.Fatal("split capture must refuse when the platform cannot guarantee loop-free exits")
 	}

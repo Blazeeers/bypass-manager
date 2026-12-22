@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"github.com/Blazeeers/bypass-manager/internal/helper"
 	"github.com/Blazeeers/bypass-manager/internal/platform/windows"
+	"net"
 	"os"
 )
 
@@ -34,13 +35,20 @@ func openTunnel(target string, port int, routes []string) (func() error, error) 
 	return owner.ReleaseAll, nil
 }
 
-// openSplitTunnel — захват с политикой (tun_split). Пока платформа не умеет
-// привязывать транспортные сокеты движка к физическому выходу (защита от
-// рекурсивного захвата direct-исходящих), адаптер отказывает до любых
-// изменений системы: capability_missing. Маршруты основной машины не
-// трогаются.
-func openSplitTunnel(port int, exclude []string) (func() error, error) {
-	return nil, &capabilityMissingError{Feature: "tun_split on windows: loop-free direct-exit binding is not implemented"}
+func startSplitBridge(p *splitPlan, port int, _ map[string]any) (func() error, func() bool, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return nil, nil, err
+	}
+	var owner helper.TUNOwner
+	result, err := owner.Request(helper.Request{Type: helper.OpTUNCreate, Name: p.name, Port: port, Split: true}, func() (*helper.ChannelServer, error) { return windows.OpenChannel(exe, windows.ElevatedLauncher(exe)) })
+	if err != nil {
+		return nil, nil, err
+	}
+	if !result.OK {
+		return nil, nil, errors.New(result.Error)
+	}
+	return owner.ReleaseAll, func() bool { _, err := net.InterfaceByName(p.name); return err == nil }, nil
 }
 
 // openFullTunnel — полный туннель (P1.4.2): TUN ловит весь трафик кроме

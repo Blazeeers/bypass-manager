@@ -18,3 +18,15 @@ sudo -n ip netns add "$ns"
 trap 'sudo -n ip netns del "$ns"' EXIT
 sudo -n install -D -m 0755 "$BM_COMPONENTS/sing-box" /usr/lib/bypass-manager/sing-box
 sudo -n ip netns exec "$ns" python3 -I tools/lab/linux_guard_test.py "$ns" "$RUNNER_TEMP/bypass-net"
+
+# Use a fresh namespace so the guard test cannot mask a routing loop.
+go test -c -tags components -o "$RUNNER_TEMP/split.test" ./cmd/bypass-manager
+sudo -n unshare --net -- bash -eu -c '
+  ip link set lo up
+  ip link add testwan type dummy
+  ip addr add 192.0.2.2/24 dev testwan
+  ip link set testwan up
+  ip route add default via 192.0.2.1 dev testwan
+  BM_SPLIT_NS=1 "$1" -test.v -test.run "^TestSplitIsolated$" -test.timeout 35s
+  if ip rule list | grep -q "lookup 2022"; then exit 1; fi
+' bash "$RUNNER_TEMP/split.test"

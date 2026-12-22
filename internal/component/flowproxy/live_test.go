@@ -744,7 +744,7 @@ func TestUDPAssociationLiveEvents(t *testing.T) {
 		t.Fatalf("Flows=%+v", fl)
 	}
 	fi := fl[0]
-	if fi.FlowID != fr.FlowID || fi.Epoch != 7 || fi.Target != echoAddr || fi.Upstream != "direct" {
+	if fi.FlowID == fr.FlowID || fi.FlowID == 0 || fr.FlowID == 0 || fi.Epoch != 7 || fi.Target != echoAddr || fi.Upstream != "direct" {
 		t.Errorf("FlowInfo: %+v", fi)
 	}
 	if fi.RX != 4 || fi.TX != 8 || fi.UDPRX != 1 || fi.UDPTX != 1 {
@@ -792,12 +792,12 @@ func TestUDPAssociationLiveEvents(t *testing.T) {
 
 	// Закрытие по idle: событие FlowClose с итогами и причиной.
 	closeEv := log.waitFor(t, 4*time.Second, "FlowClose UDP idle", func(e Event) bool {
-		return e.Type == EventFlowClose && e.UDP
+		return e.Type == EventFlowClose && e.UDP && e.FlowID == fi.FlowID
 	})
 	if closeEv.EndReason != "idle" {
 		t.Errorf("EndReason=%q, ожидалось idle", closeEv.EndReason)
 	}
-	if closeEv.FlowID != fr.FlowID || closeEv.Epoch != 7 || closeEv.Upstream != "direct" || closeEv.Target != echoAddr {
+	if closeEv.FlowID != fi.FlowID || closeEv.Epoch != 7 || closeEv.Upstream != "direct" || closeEv.Target != echoAddr {
 		t.Errorf("FlowClose: %+v", closeEv)
 	}
 	if closeEv.RX != 4 || closeEv.TX != 8 || closeEv.UDPRX != 1 || closeEv.UDPTX != 1 {

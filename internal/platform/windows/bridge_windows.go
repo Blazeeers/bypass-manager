@@ -128,3 +128,11 @@ func (b *bridge) close() error {
 	}
 	return errors.New("TUN interface cleanup not confirmed")
 }
+
+func (b helperBackend) StartSplitBridge(name string, port int) error {
+	cfg, err := component.SplitBridgeConfig(name, port)
+	if err != nil {
+		return err
+	}
+	return b.startBridgeChild(name, cfg)
+}

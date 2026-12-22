@@ -149,3 +149,30 @@ func TestServeProtocol(t *testing.T) {
 		t.Errorf("бэкенд: created=%v svc=%v", b.tunCreated, b.svcCmds)
 	}
 }
+
+type splitBackend struct {
+	fakeBackend
+	name string
+	port int
+}
+
+func (b *splitBackend) StartSplitBridge(name string, port int) error {
+	b.name, b.port = name, port
+	return nil
+}
+func TestSplitHelper(t *testing.T) {
+	b := &splitBackend{}
+	req := Request{Type: OpTUNCreate, Name: "bypass-tun-12ab", Port: 1080, Split: true}
+	if r := Execute(b, req); !r.OK || b.name != req.Name || b.port != req.Port {
+		t.Fatal(r)
+	}
+	req.Full = true
+	if Execute(b, req).OK {
+		t.Fatal("ambiguous request accepted")
+	}
+	req.Full = false
+	req.Exclude = []string{"0.0.0.0/0"}
+	if Execute(b, req).OK {
+		t.Fatal("global exclusion accepted")
+	}
+}

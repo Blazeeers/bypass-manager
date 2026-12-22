@@ -44,6 +44,7 @@ type Request struct {
 	Type    string   `json:"type"`
 	Name    string   `json:"name,omitempty"`
 	V       int      `json:"v,omitempty"`
+	Split   bool     `json:"split,omitempty"`
 	Full    bool     `json:"full,omitempty"`
 	Exclude []string `json:"exclude,omitempty"`
 }
@@ -65,7 +66,13 @@ func Execute(b Backend, req Request) Result {
 	case OpTUNCreate:
 		res.OK = true
 		var err error
-		if req.Full {
+		if req.Split {
+			split, ok := b.(interface{ StartSplitBridge(string, int) error })
+			if !ok || req.Full || req.Target != "" || len(req.Routes)+len(req.Exclude) != 0 {
+				return Result{Error: "invalid or unsupported split bridge"}
+			}
+			err = split.StartSplitBridge(req.Name, req.Port)
+		} else if req.Full {
 			full, ok := b.(interface {
 				StartFullBridge(string, int, []string) error
 			})

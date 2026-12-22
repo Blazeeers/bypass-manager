@@ -31,6 +31,7 @@ func tunExclude(node component.Node) []string {
 }
 
 type externalSession struct {
+	split      *splitPlan
 	child      *component.Child
 	node       component.Node
 	release    func() error
@@ -122,7 +123,6 @@ func startExternal(ctx context.Context, dir, registry, alias string, gen int64, 
 		if fullTunnel || node.TUN {
 			return nil, errors.New("adaptive routing unavailable for TUN")
 		}
-		_ = split // split keeps its policy entry in the common engine config
 		cleanup, err = installAdaptive(cfg.(map[string]any), node.Engine, port, adaptive[0], dir, alias)
 		if err != nil {
 			return nil, err
@@ -133,11 +133,29 @@ func startExternal(ctx context.Context, dir, registry, alias string, gen int64, 
 			}
 		}()
 	}
+	var plan *splitPlan
+	if split {
+		if routing == nil || !routing.TunSplit {
+			return nil, errors.New("missing tun_split routing policy")
+		}
+		iface, e := splitInterface(ctx)
+		if e != nil {
+			return nil, e
+		}
+		policy, ok := cfg.(map[string]any)
+		if !ok {
+			return nil, errors.New("invalid split policy")
+		}
+		if e := pinSplitExits(policy, node.Engine, iface); e != nil {
+			return nil, e
+		}
+		plan = &splitPlan{name: "bypass-tun-" + relayPassword()[:4], iface: iface, dir: dir, registry: registry, managed: managed, leased: node.Engine == "sing-box"}
+	}
 	child, err := component.Start(binDir, node.Engine, cfg)
 	if err != nil {
 		return nil, err
 	}
-	s := &externalSession{child: child, node: node, finished: make(chan struct{}), state: daemon.ExecutorStatus{Generation: gen, ListenAddr: addr, PID: child.PID(), Engine: node.Engine}}
+	s := &externalSession{split: plan, child: child, node: node, finished: make(chan struct{}), state: daemon.ExecutorStatus{Generation: gen, ListenAddr: addr, PID: child.PID(), Engine: node.Engine}}
 	// Wait for the process to accept SOCKS connections, then verify the route.
 	if err := s.waitPath(ctx, addr); err != nil {
 		_ = child.Stop()
@@ -162,7 +180,7 @@ func startExternal(ctx context.Context, dir, registry, alias string, gen int64, 
 		// only allows exits permitted by the rule. Opening it is delegated to
 		// the platform adapter, which refuses with capability_missing when it
 		// cannot guarantee a loop-free direct exit.
-		s.release, err = openSplitTunnel(port, tunExclude(node))
+		s.release, err = openSplitTunnel(ctx, port, plan)
 		if err == nil {
 			err = s.waitPath(ctx, "")
 		}
@@ -193,7 +211,7 @@ func startExternal(ctx context.Context, dir, registry, alias string, gen int64, 
 	var secondProbe pathProbe
 	if node.Probe2 != "" {
 		secondProbe = func(ctx context.Context) error { return node.Probe2Path(ctx, addr) }
-	} else if node.TUN || fullTunnel {
+	} else if node.TUN || fullTunnel || split {
 		secondProbe = func(ctx context.Context) error { return node.ProbePath(ctx, "") }
 	}
 	// Критерий данных: DataProbe — потоковая проба с детерминированным спросом
@@ -266,6 +284,12 @@ func (s *externalSession) watch(disabled bool, observe func(string, time.Duratio
 		ticks = t.C
 		defer t.Stop()
 	}
+	var check <-chan time.Time
+	if s.split != nil {
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		check = ticker.C
+	}
 	suspect := false
 	for {
 		select {
@@ -277,6 +301,12 @@ func (s *externalSession) watch(disabled bool, observe func(string, time.Duratio
 			s.state = daemon.ExecutorStatus{Reason: "внешний процесс завершился", Path: "unavailable", Engine: s.node.Engine}
 			s.mu.Unlock()
 			return
+		case <-check:
+			iface, err := net.InterfaceByName(s.split.iface)
+			if err != nil || iface.Flags&net.FlagUp == 0 || !splitReady(s.split.name) {
+				check = nil
+				_ = s.child.Stop()
+			}
 		case <-ticks:
 			started := time.Now()
 			// Контекст поколения с предельным временем на проверку (M01):
