@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"strings"
 	"time"
@@ -244,6 +245,8 @@ func openSplitTunnel(ctx context.Context, port int, p *splitPlan) (func() error,
 	if p == nil || p.iface == "" {
 		return nil, &capabilityMissingError{Feature: "split requires pinned engine exits"}
 	}
+	tOpen := time.Now()
+	log.Printf("split open: start name=%s port=%d iface=%s", p.name, port, p.iface)
 	if _, err := net.InterfaceByName(p.iface); err != nil {
 		return nil, stageWrap(daemon.ExecutorStageSplitInterfaceMissing, err)
 	}
@@ -254,27 +257,168 @@ func openSplitTunnel(ctx context.Context, port int, p *splitPlan) (func() error,
 	if err != nil {
 		return nil, stageWrap(daemon.ExecutorStageBridgeConfigInvalid, err)
 	}
+	tHelper := time.Now()
 	release, alive, err := startSplitBridge(p, port, cfg)
 	if err != nil {
+		log.Printf("split open: helper failed name=%s stage=%s elapsed=%dms err=%v",
+			p.name, ExecutorStartStageCode(err), time.Since(tOpen).Milliseconds(), err)
 		return nil, err
 	}
-	if err := waitBridge(ctx, func() bool { return splitReady(p.name) }, alive, release, "split"); err != nil {
+	log.Printf("split open: helper OK name=%s helper_ms=%d", p.name, time.Since(tHelper).Milliseconds())
+	opts := bridgeWaitOpts{
+		timeout: bridgeWaitTimeout, tick: bridgeWaitTick, grace: bridgeWaitGrace,
+		logf: log.Printf,
+		diag: func() string { return splitBridgeDiag(p.name) },
+	}
+	if err := waitBridgeWith(ctx, func() bool { return splitReady(p.name) }, alive, release, "split", opts); err != nil {
+		log.Printf("split open: failed name=%s stage=%s elapsed=%dms err=%v",
+			p.name, ExecutorStartStageCode(err), time.Since(tOpen).Milliseconds(), err)
 		return nil, err
 	}
+	log.Printf("split open: ready name=%s elapsed=%dms", p.name, time.Since(tOpen).Milliseconds())
 	return release, nil
 }
 
-func waitBridge(ctx context.Context, ready func() bool, alive func() bool, release func() error, label string) error {
-	wait, cancel := context.WithTimeout(ctx, 12*time.Second)
-	defer cancel()
-	tick := time.NewTicker(100 * time.Millisecond)
-	defer tick.Stop()
-	for {
-		if !alive() {
-			return errors.Join(stageWrap(daemon.ExecutorStageBridgeExited, errors.New(label+" bridge exited")), release())
+// Тайминги ожидания моста. Grace нужен, потому что helper уже подтвердил
+// готовность (startBridgeChild увидел TunnelIP и живой sing-box), а
+// перечисление адаптеров в процессе daemon может отставать на сотни мс
+// (Windows). Мгновенное отсутствие адаптера на первых тиках — ещё не смерть
+// моста; если адаптер так и не появился за grace — возвращаем прежний код
+// bridge_exited (классификатор/контракт не меняется). Если адаптер уже
+// появлялся (seenAlive) и исчез — это реальная смерть моста, ошибка сразу.
+// Если адаптер жив, но ready не наступает — по общему таймауту 12 с
+// возвращается bridge_not_ready (отмена ctx — start_cancelled).
+const (
+	bridgeWaitTimeout   = 12 * time.Second
+	bridgeWaitTick      = 100 * time.Millisecond
+	bridgeWaitGrace     = 2 * time.Second
+	bridgeWaitLogBudget = 15
+)
+
+// bridgeWaitOpts — параметры ожидания моста (тесты используют малые
+// тайминги; продакшн-вызов waitBridge оставляет значения по умолчанию).
+type bridgeWaitOpts struct {
+	timeout time.Duration
+	tick    time.Duration
+	grace   time.Duration
+	logf    func(format string, args ...any)
+	diag    func() string
+}
+
+// bridgeLog — короткий лог ожидания моста: не больше max строк на вызов,
+// по одной строке (без спама при 100-мс тиках).
+type bridgeLog struct {
+	f        func(format string, args ...any)
+	n, limit int
+}
+
+func (l *bridgeLog) printf(format string, args ...any) {
+	if l == nil || l.f == nil || l.n >= l.limit {
+		return
+	}
+	l.n++
+	l.f(format, args...)
+}
+
+// splitBridgeDiag — безопасное состояние TUN-адаптера для лога: ошибка
+// InterfaceByName (текст), флаг Up, адреса, имена bypass-tun-* (только
+// имена, не больше 4). Секретов нет.
+func splitBridgeDiag(name string) string {
+	iface, err := net.InterfaceByName(name)
+	if err != nil {
+		return fmt.Sprintf("diag=not_found iface_err=%q", err.Error())
+	}
+	var addrs []string
+	if list, aerr := iface.Addrs(); aerr == nil {
+		for _, a := range list {
+			if len(addrs) >= 4 {
+				break
+			}
+			addrs = append(addrs, a.String())
 		}
-		if ready() {
+	}
+	var tun []string
+	var ierr error
+	if ifs, err := net.Interfaces(); err == nil {
+		for _, i := range ifs {
+			if strings.HasPrefix(i.Name, "bypass-tun-") {
+				if len(tun) < 4 {
+					tun = append(tun, i.Name)
+				} else {
+					tun = append(tun, "…")
+					break
+				}
+			}
+		}
+	} else {
+		ierr = err
+	}
+	return fmt.Sprintf("diag=found up=%v addrs=[%s] bypass_tun=[%s] nets_err=%v",
+		iface.Flags&net.FlagUp != 0, strings.Join(addrs, ","), strings.Join(tun, ","), ierr)
+}
+
+func waitBridge(ctx context.Context, ready func() bool, alive func() bool, release func() error, label string) error {
+	return waitBridgeWith(ctx, ready, alive, release, label, bridgeWaitOpts{
+		timeout: bridgeWaitTimeout, tick: bridgeWaitTick, grace: bridgeWaitGrace, logf: log.Printf,
+	})
+}
+
+func waitBridgeWith(ctx context.Context, ready func() bool, alive func() bool, release func() error, label string, opts bridgeWaitOpts) error {
+	timeout, tickD, grace := opts.timeout, opts.tick, opts.grace
+	if timeout <= 0 {
+		timeout = bridgeWaitTimeout
+	}
+	if tickD <= 0 {
+		tickD = bridgeWaitTick
+	}
+	if grace <= 0 {
+		grace = bridgeWaitGrace
+	}
+	blog := &bridgeLog{f: opts.logf, limit: bridgeWaitLogBudget}
+	diag := ""
+	if opts.diag != nil {
+		diag = opts.diag()
+	}
+	t0 := time.Now()
+	wait, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	tick := time.NewTicker(tickD)
+	defer tick.Stop()
+	seenAlive := false
+	ticks := 0
+	blog.printf("bridge[%s]: wait start timeout=%s tick=%s grace=%s %s", label, timeout, tickD, grace, diag)
+	for {
+		ticks++
+		isReady := ready()
+		isAlive := alive()
+		diag = ""
+		if opts.diag != nil {
+			diag = opts.diag()
+		}
+		elapsed := time.Since(t0).Milliseconds()
+		// Периодические строки тиков не съедают резерв бюджета (4 строки)
+		// на переходы и итог: итог (успех/код ошибки) логируется всегда,
+		// всего строк на вызов — не больше bridgeWaitLogBudget.
+		if blog.n < blog.limit-4 {
+			blog.printf("bridge[%s]: tick=%d elapsed=%dms alive=%v ready=%v %s", label, ticks, elapsed, isAlive, isReady, diag)
+		}
+		// ready важнее alive: адаптер может отсутствовать в перечислении,
+		// но уже отвечать признаками готовности (флаг Up + адреса).
+		if isReady {
+			blog.printf("bridge[%s]: ready ok ticks=%d elapsed=%dms", label, ticks, elapsed)
 			return nil
+		}
+		if isAlive {
+			if !seenAlive {
+				seenAlive = true
+				blog.printf("bridge[%s]: adapter appeared tick=%d elapsed=%dms %s", label, ticks, elapsed, diag)
+			}
+		} else if seenAlive {
+			blog.printf("bridge[%s]: adapter disappeared after alive tick=%d elapsed=%dms %s", label, ticks, elapsed, diag)
+			return errors.Join(stageWrap(daemon.ExecutorStageBridgeExited, errors.New(label+" bridge exited")), release())
+		} else if elapsed >= grace.Milliseconds() {
+			blog.printf("bridge[%s]: adapter never appeared within grace=%s tick=%d elapsed=%dms %s", label, grace, ticks, elapsed, diag)
+			return errors.Join(stageWrap(daemon.ExecutorStageBridgeExited, errors.New(label+" bridge exited")), release())
 		}
 		select {
 		case <-wait.Done():
@@ -282,6 +426,7 @@ func waitBridge(ctx context.Context, ready func() bool, alive func() bool, relea
 			if errors.Is(wait.Err(), context.Canceled) {
 				code = daemon.ExecutorStageStartCancelled
 			}
+			blog.printf("bridge[%s]: wait done tick=%d elapsed=%dms seenAlive=%v err=%v", label, ticks, elapsed, seenAlive, wait.Err())
 			return errors.Join(stageWrap(code, wait.Err()), release())
 		case <-tick.C:
 		}

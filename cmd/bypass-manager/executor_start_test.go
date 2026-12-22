@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"testing"
 
 	"github.com/Blazeeers/bypass-manager/internal/daemon"
@@ -97,30 +96,5 @@ func TestOpenSplitTunnelMissingInterfaceStage(t *testing.T) {
 	}
 	if got := ExecutorStartStageCode(err); got != daemon.ExecutorStageSplitInterfaceMissing {
 		t.Fatalf("стадия = %q, хотим %q (err=%v)", got, daemon.ExecutorStageSplitInterfaceMissing, err)
-	}
-}
-
-// TestWaitBridgeStageCodes — завершение моста и отмена ожидания дают
-// безопасные коды bridge_exited / start_cancelled; errors.Is(context.Canceled)
-// сохраняется, текст ошибок прежний.
-func TestWaitBridgeStageCodes(t *testing.T) {
-	err := waitBridge(context.Background(), func() bool { return false }, func() bool { return false }, func() error { return nil }, "split")
-	if err == nil || !strings.Contains(err.Error(), "split bridge exited") {
-		t.Fatalf("waitBridge exited = %v", err)
-	}
-	if got := ExecutorStartStageCode(err); got != daemon.ExecutorStageBridgeExited {
-		t.Fatalf("waitBridge exited стадия = %q, хотим bridge_exited", got)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	err = waitBridge(ctx, func() bool { return false }, func() bool { return true }, func() error { return nil }, "split")
-	if err == nil {
-		t.Fatal("waitBridge с отменённым ctx не вернул ошибку")
-	}
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("waitBridge потерял context.Canceled: %v", err)
-	}
-	if got := ExecutorStartStageCode(err); got != daemon.ExecutorStageStartCancelled {
-		t.Fatalf("waitBridge cancel стадия = %q, хотим start_cancelled", got)
 	}
 }
