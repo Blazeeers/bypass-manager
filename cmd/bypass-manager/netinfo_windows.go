@@ -22,15 +22,20 @@ import (
 // route print + netsh. События ОС — NotifyAddrChange/NotifyRouteChange
 // (netinfo_events_windows.go); при их недоступности остаётся редкий опрос.
 //
-// Деградация источника не должна выглядеть сменой сети: если PowerShell
-// отказал (таймаут/сбой/процесс убит), а резервный снимок описывает то же
-// физическое подключение (IPv4-маршрут по умолчанию, индекс/имя интерфейса,
-// адреса v4, MAC), Snapshot возвращает последний удачный PowerShell-снимок
-// (с IPv6-маршрутами и DNS) — ключ сети остаётся прежним. Если резерв
-// показывает другое подключение — возвращается он (реальная смена сети).
+// Ключ сети инвариантен к смене источника снимка в ОБЕ стороны: хранится
+// последний принятый снимок любого источника (lastSnap) и признак источника
+// (lastFromPS). Снимок другого источника сравнивается через
+// samePhysicalConnection по доступным обоим источникам полям (IPv4-маршрут
+// по умолчанию, индекс/имя интерфейса, адреса v4, MAC): то же физическое
+// подключение — возвращается lastSnap (ключ/epoch/оценки/движок не
+// трогаются, даже если источник деградировал ИЛИ восстановился); другое
+// подключение — новый снимок становится последним и возвращается. Снимок
+// того же источника всегда обновляет lastSnap: смена DNS/IPv6 при рабочем
+// PowerShell — реальная смена сети.
 type windowsNetInfo struct {
-	mu     sync.Mutex
-	lastPS *routing.NetworkSnapshot
+	mu         sync.Mutex
+	lastSnap   *routing.NetworkSnapshot
+	lastFromPS bool
 
 	// Швы для тестов (nil — реальные источники).
 	runPS    func(ctx context.Context) ([]byte, error)
@@ -68,32 +73,41 @@ func (w *windowsNetInfo) fallbackSnapshot(ctx context.Context, ssid string) rout
 }
 
 func (w *windowsNetInfo) Snapshot(ctx context.Context) routing.NetworkSnapshot {
-	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
-	defer cancel()
-	out, err := w.psOutput(ctx)
-	ssid := w.ssid(ctx)
+	// Общий бюджет снимка — 8 с: PowerShell до 5 с, резерв до 3 с. Резерв
+	// получает собственный контекст: таймаут/сбой PowerShell не должен
+	// лишать резервный снимок маршрута и шлюза — иначе
+	// samePhysicalConnection не сможет сопоставить его с прежним снимком.
+	psCtx, psCancel := context.WithTimeout(ctx, 5*time.Second)
+	out, err := w.psOutput(psCtx)
+	psCancel()
+	ssidCtx, ssidCancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	ssid := w.ssid(ssidCtx)
+	ssidCancel()
 	if err == nil {
 		if snap, perr := parsePowerShellNetInfo(out); perr == nil && (len(snap.DefaultRoutes) > 0 || len(snap.Addresses) > 0 || snap.Gateway != "" || snap.MAC != "") {
 			snap.SSID = ssid
-			saved := snap
-			w.mu.Lock()
-			w.lastPS = &saved
-			w.mu.Unlock()
-			return snap
+			return w.accept(snap, true)
 		}
 	}
-	fb := w.fallbackSnapshot(ctx, ssid)
+	fbCtx, fbCancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer fbCancel()
+	fb := w.fallbackSnapshot(fbCtx, ssid)
+	return w.accept(fb, false)
+}
+
+// accept — единая точка принятия снимка: инвариантность ключа к смене
+// источника в обе стороны (PowerShell↔резерв). Вызывать без w.mu.
+func (w *windowsNetInfo) accept(snap routing.NetworkSnapshot, fromPS bool) routing.NetworkSnapshot {
 	w.mu.Lock()
-	last := w.lastPS
-	w.mu.Unlock()
-	if last != nil && samePhysicalConnection(*last, fb) {
-		// Источник деградировал (PowerShell недоступен), но подключение то
-		// же: возвращаем последний удачный PowerShell-снимок, иначе ключ
-		// сети изменился бы на ровном месте (epoch++, сброс оценок,
-		// пересборка движка/TUN).
-		return *last
+	defer w.mu.Unlock()
+	if w.lastSnap != nil && w.lastFromPS != fromPS && samePhysicalConnection(*w.lastSnap, snap) {
+		// Другой источник описывает то же физическое подключение: держим
+		// прежний снимок (ключ/epoch/оценки/движок не меняются).
+		return *w.lastSnap
 	}
-	return fb
+	saved := snap
+	w.lastSnap, w.lastFromPS = &saved, fromPS
+	return snap
 }
 
 func (w *windowsNetInfo) Current(ctx context.Context) (ssid, gateway, mac string) {

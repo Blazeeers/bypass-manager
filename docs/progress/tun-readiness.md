@@ -944,3 +944,87 @@ go run -tags lab ./tools/lab/bench -variants E -scenarios lowrate -scale 1 -repe
   интерфейса) — после пуша; проверить пересборку реального движка при смене сети под
   нагрузкой (сейчас покрыта логика пересборки/подтверждения пути и данных, но не живой
   Xray/sing-box с реальным Wi-Fi→Ethernet).
+
+### CI 8e0ac90: падения §5 и исправления (22.12.2026, рабочие правки без коммита)
+
+HEAD `8e0ac90` запушен; push/PR-джобы зелёные, кроме двух: Go CI push (run
+`51092665480`, ubuntu, job «Тесты ядра и интеграции») и opt-in split job
+(run `51092720525`, Windows Wintun live).
+
+1. **FAIL Go CI: `TestQualityTestRedirectAndStatuses`** (`internal/daemon`,
+   `TempDir RemoveAll cleanup: unlinkat ...: directory not empty`).
+   Причина: `runQualityTest` публиковал терминальное состояние задачи
+   (`done`/`failed`/`cancelled`) под `m.mu`, отпускал мьютекс и только потом
+   вызывал `m.persistBudget()` — запись `quality_budget.json` в data-dir шла
+   ПОСЛЕ того, как `status` уже отдавал завершение. Тест/вызывающий считал
+   задачу завершённой, `t.TempDir` удалял каталог, а фоновая горутина ещё
+   писала файл → гонка очистки. Это не §5-горутина, а латентная гонка
+   публикации статуса и записи бюджета, проявившаяся на CI.
+   Исправление (`internal/daemon/quality_test_rpc.go`): бюджет фиксируется
+   на диске (`persistBudgetFile` под `persistMu`) ДО публикации
+   терминального состояния, `m.mu` удерживается на время записи — статус и
+   файл становятся видимыми согласованно; ошибка записи по-прежнему не
+   отменяет измерение.
+   Детерминированный тест: `TestQualityTestTerminalStateAfterBudgetPersist`
+   (держит `persistMu`, проверяет, что `status` не отдаёт терминальное
+   состояние до записи файла, и что файл существует сразу после).
+   Локально: PASS, `-count=30` (и `TestQualityTestRedirectAndStatuses`
+   вместе с ним), полный `go test -count=1 ./internal/daemon` — ok (50 с).
+
+2. **FAIL opt-in split job `51092720525`: `TestWindowsSplitLab`** — оба
+   движка (sing-box, xray) упали на первом `start("original")`:
+   `bypass-ctl: connection.start: исполнитель не подтвердил запуск`
+   (exit 5). Журнал стенда: движок стартовал, VPN-выход `203.0.113.21:80`
+   запрашивался (`launchRun`/`waitPathWith` прошёл), но `health()` вернул
+   `Running=false` (watch → reviewNetwork → recoverNetwork → старый run
+   остановлен).
+   Причина: `windowsNetInfo` хранил только последний удачный PowerShell-снимок
+   (`lastPS`), а резервный снимок возвращался как есть. В цепочке
+   fallback→PowerShell (первый снимок при старте был резервным: PowerShell
+   не ответил/не разобрался, затем событие ОС `NotifyAddrChange` →
+   debounce → повторный снимок уже из PowerShell) ключ того же физического
+   подключения менялся, потому что источники описывают его разными полями
+   (fallback без IPv6/DNS/метрики). `reviewNetwork` видел смену ключа →
+   `recoverNetwork` останавливал только что запущенный run → `Running=false`
+   → `confirmSessionExecutor` отдавал «исполнитель не подтвердил запуск».
+   Прежний фикс закрывал только PS→fallback.
+   Исправление (`cmd/bypass-manager/netinfo_windows.go`): хранится последний
+   принятый снимок ЛЮБОГО источника (`lastSnap`) и признак источника
+   (`lastFromPS`); снимок другого источника сравнивается
+   `samePhysicalConnection` (IPv4 default route: шлюз, ifIndex/имя; адреса v4;
+   MAC) — то же физическое подключение → возвращается прежний снимок
+   (ключ/epoch/оценки/движок не трогаются), другое подключение → новый
+   снимок становится последним. Снимок того же источника (PowerShell→
+   PowerShell) всегда обновляет `lastSnap` — реальная смена (DNS/IPv6/шлюз)
+   обнаруживается. Резервный снимок и SSID получают собственный короткий
+   контекст (3 с/2 с), чтобы таймаут PowerShell не оставлял fallback без
+   маршрута/шлюза (иначе `samePhysicalConnection` не мог бы его сопоставить).
+   Ключ `StableKey` не зависит от собственного TUN: `buildNetworkSnapshot`
+   и `NetworkSnapshot.Key/bestRoute` отбрасывают `bypass-tun-*` (маршруты,
+   адреса, DNS, интерфейс), а снимок в `startExternal` берётся после
+   `launchRun`; резервный снимок также исключает `bypass-tun-*`.
+   Тесты (`cmd/bypass-manager/netinfo_windows_test.go`):
+   `TestWindowsNetInfoFallbackKeepsKey` расширен сценариями fallback→PS
+   (тот же ключ/снимок) и реальной смены при PS; новый
+   `TestWindowsNetInfoFallbackToPSExternalNoRebuild` — на уровне внешнего
+   наблюдателя: fallback→PS на том же подключении не даёт пересборки,
+   epoch/события не растут, реальная смена (другой шлюз) → пересборка.
+   Локально: PASS, `-count=5`.
+   Диагностика стенда (`tests/integration/split_windows_lab_test.go`):
+   `labStartSession` при отказе `start` печатает ответ bypass-ctl и
+   безопасный срез `status`/`health.executor`/`state` демона (без изменения
+   production-контракта).
+
+3. **Локальные проверки исправлений (22.12.2026, Windows amd64, Go 1.27.4):**
+   `gofmt` — чисто; `go build ./...`, `GOOS=windows|linux|darwin go build ./...` — ok;
+   `go vet -tags 'integration components' ./...` — exit 0;
+   `go test -count=1 ./internal/daemon` — ok (50.077 с);
+   `go test -count=3 -run 'Network|Quality|Rank|V[345]|NodeRouter|Adaptive' ./internal/daemon` — ok (38.710 с);
+   `go test -count=1 ./cmd/bypass-manager ./internal/domain/routing ./internal/domain/quality` — ok;
+   `GOOS=windows go test -c -tags 'integration components' ./tests/integration` — ok;
+   `GOOS=linux go test -c -tags components ./cmd/bypass-manager` — ok;
+   `go run ./cmd/devcheck arch` — pass (рёбер 238, нарушений 0); `naming` — pass;
+   `git diff --check` — exit 0.
+   **Не проверено локально:** повторный живой прогон opt-in split lab и Go CI
+   на GitHub (нужен пуш/одноразовая Windows VM с админом); `-race` локально
+   недоступен (нет gcc/cgo) — только Linux CI.

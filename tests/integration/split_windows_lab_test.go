@@ -1702,11 +1702,44 @@ func labNextRev(res map[string]any, old int, t *testing.T, ctl, dir string) int 
 	return labStateRev(t, ctl, dir)
 }
 
+// labStartDiagnostics — безопасная диагностика причины отказа start из
+// ответов daemon (status/state), без изменения production-контракта.
+func labStartDiagnostics(ctl, dataDir string) string {
+	var parts []string
+	add := func(prefix string, m map[string]any, keys ...string) {
+		for _, k := range keys {
+			if v, ok := m[k]; ok {
+				b, _ := json.Marshal(v)
+				if len(b) > 700 {
+					b = append(b[:700], "…"...)
+				}
+				parts = append(parts, fmt.Sprintf("%s.%s=%s", prefix, k, b))
+			}
+		}
+	}
+	if st, _, err := labCtlTry(ctl, "status", "-data-dir", dataDir, "-timeout", "2s"); err == nil {
+		add("status", st, "connection", "session", "state", "health")
+		if health, ok := st["health"].(map[string]any); ok {
+			add("health", health, "executor", "session", "reason")
+		}
+	}
+	if state, _, err := labCtlTry(ctl, "state", "-data-dir", dataDir); err == nil {
+		add("state", state, "executor", "connection", "session", "status")
+	}
+	if len(parts) == 0 {
+		return "нет данных (daemon не отвечает на status/state)"
+	}
+	return strings.Join(parts, "; ")
+}
+
 func labStartSession(t *testing.T, ctl, dataDir string, rev int, op string) (int, map[string]any) {
 	t.Helper()
-	res := ctlRun(t, ctl, "start", "-data-dir", dataDir, "-expected-rev", strconv.Itoa(rev), "-operation-id", op)
+	res, raw, err := labCtlTry(ctl, "start", "-data-dir", dataDir, "-expected-rev", strconv.Itoa(rev), "-operation-id", op)
+	if err != nil {
+		t.Fatalf("%s: bypass-ctl start: %v\n%s\nдиагностика daemon: %s", op, err, strings.TrimSpace(raw), labStartDiagnostics(ctl, dataDir))
+	}
 	if res["status"] != "running" {
-		t.Fatalf("%s: start status=%v result=%v", op, res["status"], res)
+		t.Fatalf("%s: start status=%v result=%v\nдиагностика daemon: %s", op, res["status"], res, labStartDiagnostics(ctl, dataDir))
 	}
 	return labNextRev(res, rev, t, ctl, dataDir), res
 }

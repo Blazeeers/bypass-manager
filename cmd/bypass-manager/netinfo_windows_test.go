@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -88,8 +89,8 @@ func TestWindowsNetInfoFallbackKeepsKey(t *testing.T) {
 	if primed.Key() == "" || primed.Gateway != "192.168.1.1" || len(primed.DNS) != 0 || len(primed.DefaultRoutes) != 1 {
 		t.Fatalf("резерв до PS-снимка: %+v", primed)
 	}
-	if fbOnly.lastPS != nil {
-		t.Fatal("неудачный PS-снимок не должен запоминаться")
+	if fbOnly.lastSnap == nil || fbOnly.lastFromPS {
+		t.Fatal("принятый резервный снимок должен стать последним снимком с признаком источника fallback")
 	}
 
 	// (a) PS OK → тот же ключ и полный PS-снимок при деградации источника.
@@ -122,6 +123,38 @@ func TestWindowsNetInfoFallbackKeepsKey(t *testing.T) {
 	changedIdx := w.Snapshot(context.Background())
 	if changedIdx.Key() == first.Key() || changedIdx.InterfaceIndex != 8 {
 		t.Fatalf("смена индекса в резерве: %+v (key %q vs %q)", changedIdx, changedIdx.Key(), first.Key())
+	}
+	// (d) Резерв → PowerShell на том же физическом подключении: ключ и
+	// снимок прежние (PowerShell восстановился, но это то же подключение).
+	// Сначала возвращаем исходное подключение в резерве и получаем его ключ.
+	src.mu.Lock()
+	src.fb = fixtureFallbackSnapshot("192.168.1.1", 7, "192.168.1.60/24")
+	src.mu.Unlock()
+	_ = w.Snapshot(context.Background())
+	fbKey := w.Snapshot(context.Background())
+	if fbKey.Key() == "" || fbKey.Interface != "Ethernet" || fbKey.InterfaceIndex != 7 {
+		t.Fatalf("резервный снимок: %+v", fbKey)
+	}
+	src.mu.Lock()
+	src.psOK = true
+	src.mu.Unlock()
+	recovered := w.Snapshot(context.Background())
+	if recovered.Key() != fbKey.Key() {
+		t.Fatalf("восстановление PowerShell сменило ключ: %q != %q", recovered.Key(), fbKey.Key())
+	}
+	if len(recovered.DNS) != 0 || len(recovered.DefaultRoutes) != 1 {
+		t.Fatalf("при восстановлении PowerShell на том же подключении вернулся не прежний fallback-снимок: %+v", recovered)
+	}
+	// (e) Реальная смена при восстановленном PowerShell (другой шлюз):
+	// lastFromPS=true (снимок того же источника) → новый снимок и ключ.
+	changedPS := strings.ReplaceAll(psNetInfoFixtureBoth, `"gw":"192.168.1.1"`, `"gw":"192.168.1.254"`)
+	src.mu.Lock()
+	src.fb = fixtureFallbackSnapshot("192.168.1.254", 7, "192.168.1.60/24")
+	src.mu.Unlock()
+	w.runPS = func(context.Context) ([]byte, error) { return []byte(changedPS), nil }
+	afterChange := w.Snapshot(context.Background())
+	if afterChange.Key() == fbKey.Key() || afterChange.Gateway != "192.168.1.254" || len(afterChange.DNS) != 2 {
+		t.Fatalf("реальная смена при PowerShell: %+v (key %q vs %q)", afterChange, afterChange.Key(), fbKey.Key())
 	}
 }
 
@@ -176,6 +209,77 @@ func TestWindowsNetInfoFallbackExternalNoRebuild(t *testing.T) {
 	mu.Unlock()
 	h.events <- struct{}{}
 	waitFor(t, "пересборка после реальной смены", 2*time.Second, func() bool {
+		st := h.s.health()
+		return h.s.netGen.Load() >= 1 && st.Running && st.PID == 200
+	})
+	if attempts.Load() != 1 {
+		t.Fatalf("пересборок = %d, хотим 1", attempts.Load())
+	}
+}
+
+// TestWindowsNetInfoFallbackToPSExternalNoRebuild — обратная сторона
+// инвариантности: сначала источник деградировал (принят резервный снимок),
+// затем PowerShell восстановился на ТОМ ЖЕ физическом подключении. Ключ не
+// меняется → epoch/события не растут, external не пересобирается. Реальная
+// смена (PowerShell показывает другой шлюз) → пересборка.
+func TestWindowsNetInfoFallbackToPSExternalNoRebuild(t *testing.T) {
+	var mu sync.Mutex
+	psOK := false
+	psOut := psNetInfoFixtureBoth
+	fb := fixtureFallbackSnapshot("192.168.1.1", 7, "192.168.1.60/24")
+	w := &windowsNetInfo{
+		runPS: func(context.Context) ([]byte, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			if !psOK {
+				return nil, context.DeadlineExceeded
+			}
+			return []byte(psOut), nil
+		},
+		ssidFn: func(context.Context) string { return "home" },
+		fallback: func(context.Context, string) routing.NetworkSnapshot {
+			mu.Lock()
+			defer mu.Unlock()
+			return fb
+		},
+	}
+	// Начальный ключ — от резервного снимка (PowerShell недоступен).
+	startSnap := w.Snapshot(context.Background())
+	if startSnap.Key() == "" || len(startSnap.DNS) != 0 || startSnap.InterfaceIndex != 7 {
+		t.Fatalf("начальный резервный снимок: %+v", startSnap)
+	}
+	if w.lastSnap == nil || w.lastFromPS {
+		t.Fatal("резервный снимок должен быть сохранён как последний (fallback)")
+	}
+	var attempts atomic.Int32
+	h := newRecoveryHarnessWithKey(t, time.Hour, func(ctx context.Context) string { return w.Snapshot(ctx).StableKey() }, func(ctx context.Context, h *recoveryHarness) (*externalRun, error) {
+		attempts.Add(1)
+		run, _ := newFakeExternalRun(200, false)
+		return run, nil
+	})
+	// PowerShell восстановился: тот же физический кабель/шлюз/индекс/адрес/MAC.
+	mu.Lock()
+	psOK = true
+	mu.Unlock()
+	h.events <- struct{}{}
+	waitFor(t, "пересмотр после восстановления PowerShell", 2*time.Second, func() bool { return h.keyReads.Load() >= 2 })
+	time.Sleep(150 * time.Millisecond)
+	if attempts.Load() != 0 || h.s.netGen.Load() != 0 {
+		t.Fatalf("восстановление PowerShell на том же подключении запустило пересборку: attempts=%d gen=%d", attempts.Load(), h.s.netGen.Load())
+	}
+	if st := h.s.health(); !st.Running || st.Path != "verified" || st.PID != 100 {
+		t.Fatalf("состояние после восстановления PowerShell: %+v", st)
+	}
+	if got := w.Snapshot(context.Background()); got.Key() != startSnap.Key() {
+		t.Fatalf("ключ изменился fallback→PS: %q != %q", got.Key(), startSnap.Key())
+	}
+	// Реальная смена: PowerShell показывает другой шлюз (новый кабель/сеть).
+	mu.Lock()
+	psOut = strings.ReplaceAll(psNetInfoFixtureBoth, `"gw":"192.168.1.1"`, `"gw":"192.168.1.254"`)
+	fb = fixtureFallbackSnapshot("192.168.1.254", 7, "192.168.1.60/24")
+	mu.Unlock()
+	h.events <- struct{}{}
+	waitFor(t, "пересборка после реальной смены (PS)", 2*time.Second, func() bool {
 		st := h.s.health()
 		return h.s.netGen.Load() >= 1 && st.Running && st.PID == 200
 	})

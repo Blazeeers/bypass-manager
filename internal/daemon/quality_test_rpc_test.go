@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -486,6 +488,80 @@ func TestQualityTestRedirectAndStatuses(t *testing.T) {
 		if qInt(t, out, "budget_used_bytes") != 0 {
 			t.Fatalf("%s: бюджет %v, хотим 0", tc.op, out["budget_used_bytes"])
 		}
+	}
+}
+
+// TestQualityTestTerminalStateAfterBudgetPersist — терминальное состояние
+// задачи (done/failed/cancelled) не должно становиться видимым в status до
+// записи файла бюджета на диск. Иначе вызывающий видит завершение, удаляет
+// data-dir (t.TempDir в тестах, остановка демона), а фоновая горутина ещё
+// пишет quality_budget.json → «directory not empty».
+//
+// Детерминированно: тест держит persistMu (файловая запись бюджета), задача
+// уже получила ответ сервера и дошла до сохранения; если status возвращает
+// терминальное состояние, пока persistMu удерживается, порядок нарушен.
+func TestQualityTestTerminalStateAfterBudgetPersist(t *testing.T) {
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	ts, cfg := qFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		once.Do(func() { close(entered) })
+		<-release
+		w.WriteHeader(451)
+	})
+	s := qServer(t, "", ts, cfg, automation.Defaults(), nil)
+	m := s.qualityTestManager()
+	m.persistMu.Lock()
+	persistHeld := true
+	defer func() {
+		if persistHeld {
+			m.persistMu.Unlock()
+		}
+	}()
+	if _, perr := qStart(s, "op-persist-order", nil); perr != nil {
+		t.Fatalf("start: %v", perr)
+	}
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("проба не дошла до сервера")
+	}
+	close(release)
+	// Дать runQualityTest дойти до сохранения бюджета (оно блокируется на
+	// persistMu, который держит тест).
+	time.Sleep(150 * time.Millisecond)
+
+	type statusRes struct {
+		out map[string]any
+		err *protocol.Error
+	}
+	statusCh := make(chan statusRes, 1)
+	go func() {
+		out, perr := s.dispatch("quality.test", map[string]any{"operation_id": "op-persist-order", "action": "status"})
+		statusCh <- statusRes{out, perr}
+	}()
+	select {
+	case res := <-statusCh:
+		st, _ := res.out["state"].(string)
+		t.Fatalf("status вернул %q до записи бюджета на диск (порядок «сначала состояние, потом persist» нарушен): %#v %v", st, res.out, res.err)
+	case <-time.After(250 * time.Millisecond):
+		// Ожидаемо: status ждёт m.mu, пока идёт запись бюджета.
+	}
+	m.persistMu.Unlock()
+	persistHeld = false
+
+	var final statusRes
+	select {
+	case final = <-statusCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("status не вернулся после освобождения persistMu")
+	}
+	if final.err != nil || final.out["state"] != "failed" {
+		t.Fatalf("итог задачи: %#v %v", final.out, final.err)
+	}
+	raw, err := os.ReadFile(filepath.Join(s.dataDir, qualityBudgetFile))
+	if err != nil || len(raw) == 0 {
+		t.Fatalf("файл бюджета не записан к моменту терминального статуса: err=%v len=%d", err, len(raw))
 	}
 }
 

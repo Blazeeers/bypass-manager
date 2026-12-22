@@ -284,6 +284,11 @@ func (m *qualityTestManager) cancel(opID string) (map[string]any, *protocol.Erro
 func (m *qualityTestManager) persistBudget() {
 	m.persistMu.Lock()
 	defer m.persistMu.Unlock()
+	m.persistBudgetFile()
+}
+
+// persistBudgetFile пишет файл бюджета; вызывающий держит persistMu.
+func (m *qualityTestManager) persistBudgetFile() {
 	data, err := m.budget.Persist()
 	if err != nil {
 		return
@@ -526,6 +531,14 @@ func (s *Server) runQualityTest(m *qualityTestManager, t *qualityTestTask, ctx c
 		partial = false
 		confidence = ""
 	}
+	// Бюджет на диске фиксируется ДО публикации терминального состояния:
+	// иначе status уже отдаёт done/failed (и тест/вызывающий считает задачу
+	// завершённой, а TempDir/остановка демона удаляют каталог), пока запись
+	// файла бюджета ещё идёт. m.mu держится на время записи, поэтому
+	// состояние задачи и файл бюджета становятся видимыми согласованно.
+	m.persistMu.Lock()
+	m.persistBudgetFile()
+	m.persistMu.Unlock()
 	t.state = state
 	t.bytesRead = res.bytesRead
 	t.bytesCharged = charged
@@ -542,7 +555,6 @@ func (s *Server) runQualityTest(m *qualityTestManager, t *qualityTestTask, ctx c
 		m.current = nil
 	}
 	m.mu.Unlock()
-	m.persistBudget()
 }
 
 // qualityTestByteLimit — предел тела по режиму. full допустим только с
