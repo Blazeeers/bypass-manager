@@ -403,7 +403,28 @@ func (l *eEventLog) first(typ string) map[string]any {
 
 // ---------- сессия E ----------
 
+// Optional real transport between the adaptive relay and the controlled
+// bottlenecks. Both engines must complete an authenticated echo before use.
+func (env *eEnv) attachEngines(e *EStats, exits map[string]flowproxy.UpstreamConfig) error {
+	if os.Getenv("BM_LOW_RATE_ENGINES") != "1" {
+		return nil
+	}
+	for _, pair := range []struct{ tag, name string }{{"direct", "xray"}, {"proxy", "sing-box"}} {
+		up := exits[pair.tag]
+		proc, err := startEngineVia(pair.name, "", env.echoA.ready.TCP[1], up.Addr)
+		if err != nil {
+			return fmt.Errorf("start %s: %w", pair.name, err)
+		}
+		env.engines = append(env.engines, proc)
+		up.Addr = proc.socksAddr
+		exits[pair.tag] = up
+		e.Settings["engine_"+pair.tag] = pair.name
+	}
+	return nil
+}
+
 type eEnv struct {
+	engines        []*engineProc
 	echoA, echoB   *echoProc
 	exitA, exitB   *upstreamProc
 	srv            *flowproxy.Server
@@ -437,6 +458,9 @@ func (e *eEnv) close() (released bool, note string) {
 	if e.sess != nil && e.sub != nil {
 		e.sess.LabUnsubscribe(e.sub)
 		e.sub = nil
+	}
+	for _, proc := range e.engines {
+		proc.stop()
 	}
 	if e.echoA != nil {
 		e.echoA.stop()
@@ -582,6 +606,9 @@ func eRunAuto(rc runConfig, logf func(string), e *EStats) error {
 	upstreams := map[string]flowproxy.UpstreamConfig{
 		"direct": {Tag: "direct", Addr: exitA.addr, Username: upUser, Password: upPass},
 		"proxy":  {Tag: "proxy", Addr: exitB.addr, Username: upUser, Password: upPass},
+	}
+	if err := env.attachEngines(e, upstreams); err != nil {
+		return err
 	}
 	cfg := quality.StarterClassifierConfig()
 	sess, cleanup, err := daemon.NewLabSession(daemon.LabOptions{
@@ -894,6 +921,9 @@ func eRunManual(rc runConfig, logf func(string), e *EStats) error {
 	upstreams := map[string]flowproxy.UpstreamConfig{
 		"direct": {Tag: "direct", Addr: exitA.addr, Username: upUser, Password: upPass},
 		"proxy":  {Tag: "proxy", Addr: exitB.addr, Username: upUser, Password: upPass},
+	}
+	if err := env.attachEngines(e, upstreams); err != nil {
+		return err
 	}
 	cfg := quality.StarterClassifierConfig()
 	sess, cleanup, err := daemon.NewLabSession(daemon.LabOptions{

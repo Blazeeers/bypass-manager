@@ -265,7 +265,8 @@ func engineVersion(bin string) string {
 // логином/паролем (lab-up/lab-up-pass) и прямым outbound на loopback.
 // Только loopback: движок не слушает внешние адреса и никуда не ходит,
 // кроме целей echo-приёмника стенда.
-func buildEngineConfig(name string, port int) ([]byte, error) {
+func buildEngineConfig(name string, port int) ([]byte, error) { return engineWithExit(name, port, "") }
+func engineWithExit(name string, port int, exit string) ([]byte, error) {
 	var cfg map[string]any
 	switch name {
 	case "xray":
@@ -293,6 +294,19 @@ func buildEngineConfig(name string, port int) ([]byte, error) {
 	default:
 		return nil, fmt.Errorf("неизвестный движок %q", name)
 	}
+	if exit != "" {
+		ap, err := netip.ParseAddrPort(exit)
+		if err != nil || !ap.Addr().IsLoopback() || ap.Port() == 0 {
+			return nil, errors.New("bench exit must be loopback")
+		}
+		host := ap.Addr().String()
+		if name == "xray" {
+			server := map[string]any{"address": host, "port": ap.Port(), "users": []any{map[string]any{"user": upUser, "pass": upPass}}}
+			cfg["outbounds"] = []any{map[string]any{"protocol": "socks", "settings": map[string]any{"servers": []any{server}}}}
+		} else {
+			cfg["outbounds"] = []any{map[string]any{"type": "socks", "server": host, "server_port": ap.Port(), "version": "5", "username": upUser, "password": upPass}}
+		}
+	}
 	return json.MarshalIndent(cfg, "", "  ")
 }
 
@@ -307,10 +321,13 @@ func freeLoopbackPort() (int, error) {
 }
 
 func startEngineProc(name, explicitBin, probeTarget string) (*engineProc, error) {
+	return startEngineVia(name, explicitBin, probeTarget, "")
+}
+func startEngineVia(name, explicitBin, probeTarget, exit string) (*engineProc, error) {
 	if name == "auto" {
 		var lastErr error
 		for _, cand := range []string{"xray", "sing-box"} {
-			p, err := startEngineProc(cand, explicitBin, probeTarget)
+			p, err := startEngineVia(cand, explicitBin, probeTarget, exit)
 			if err == nil {
 				return p, nil
 			}
@@ -330,7 +347,7 @@ func startEngineProc(name, explicitBin, probeTarget string) (*engineProc, error)
 	if err != nil {
 		return nil, err
 	}
-	raw, err := buildEngineConfig(name, port)
+	raw, err := engineWithExit(name, port, exit)
 	if err != nil {
 		_ = os.RemoveAll(dir)
 		return nil, err

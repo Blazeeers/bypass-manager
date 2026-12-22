@@ -109,3 +109,30 @@ jobs:
           go test -v -count=1 -tags "integration components" -run '^TestExternalComponents$' ./tests/integration
           bash tools/lab/linux-guard.sh
           go test -race -count=1 -tags integration -timeout 180s ./...
+  lowrate:
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[run-lowrate]')
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Verify throttling through Xray and sing-box
+        shell: pwsh
+        run: |
+          $env:BM_COMPONENTS = Join-Path $env:RUNNER_TEMP 'components'
+          ./tools/lab/get-components.ps1 -Destination $env:BM_COMPONENTS
+          $env:BM_LOW_RATE_ENGINES = '1'
+          go run -tags lab ./tools/lab/bench -variants E -scenarios lowrate -scale 1 -repeats 1 -warmup 0s -out lowrate.json -md lowrate.md
+          if ($LASTEXITCODE) { throw 'Low-rate bench failed' }
+          $e = (Get-Content lowrate.json -Raw | ConvertFrom-Json).results[0].e
+          $e.checks | Format-Table -Wrap
+          if ($e.settings.engine_direct -ne 'xray' -or $e.settings.engine_proxy -ne 'sing-box' -or !$e.checks -or ($e.checks | Where-Object pass -eq 'нет')) { throw 'Low-rate assertions failed' }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lowrate
+          path: lowrate.*

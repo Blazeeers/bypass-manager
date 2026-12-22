@@ -1186,6 +1186,12 @@ func labCheckUDPTunIPv6(t *testing.T, engine string, vpn *labVRExit, direct *lab
 		return net.DialTimeout("udp6", target, 3*time.Second)
 	}
 	conn, err := dial()
+	// Windows can briefly withdraw the route when an address finishes DAD.
+	// Only retry socket creation, never replay any payload.
+	for limit := time.Now().Add(10 * time.Second); err != nil && time.Now().Before(limit); {
+		time.Sleep(200 * time.Millisecond)
+		conn, err = dial()
+	}
 	if err != nil {
 		t.Fatalf("%s UDP TUN IPv6 dial %s: %v", engine, target, err)
 	}
@@ -2195,12 +2201,22 @@ func labEngineScenario(t *testing.T, manager, ctl, components, engine, hostIP st
 		if routeErr != nil {
 			t.Fatalf("%s routing: %v: %s", label, routeErr, state)
 		}
+		// Network recovery can legitimately rotate the SOCKS listener.
+		// Validate the current endpoint before every local-path assertion.
+		if current, _ := ex["listen"].(string); current != listen {
+			labCheckLoopbackRelay(t, ex, label)
+			t.Logf("%s updated relay %s -> %s", label, listen, current)
+			listen = current
+		}
 		t.Logf("PASS %s capture alive: %s", label, state)
 	}
 
 	// 1. Normal rules: A direct, B VPN. Local target hostIP mirrors B's rule
 	// and is reachable only through the engine's direct outbound.
 	start("original")
+	// Allow initial interface/DNS notifications and their debounced rebuild
+	// to settle before starting the numbered UDP series.
+	time.Sleep(6 * time.Second)
 	captureAlive(engine + " original")
 	labWaitDirectA(t, vpn)
 	labWaitVPNTarget(t, vpn, labTargetB, engine+" original")
@@ -2227,6 +2243,8 @@ func labEngineScenario(t *testing.T, manager, ctl, components, engine, hostIP st
 	// 3. Swap rules in nodes.json (no code change): A VPN, B direct.
 	labWriteNode(t, components, engine, hostIP, vpn.port(), true)
 	start("swapped")
+	time.Sleep(6 * time.Second)
+	captureAlive(engine + " swapped")
 	// A now goes to the VPN exit and gets the stand marker.
 	labWaitVPNTarget(t, vpn, labTargetA, engine+" swapped-A")
 	// B is direct now: must not reach the VPN marker / journal.

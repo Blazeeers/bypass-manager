@@ -40,7 +40,7 @@ sudo -n unshare --net -- bash -eu -c '
   # §3: IPv6-сторона split-стенда (SplitBridgeConfig несёт fdfe:dcba:9876::1).
   ip -6 addr add 2001:db8::2/64 dev testwan nodad
   ip -6 route add default via 2001:db8::1 dev testwan
-  BM_SPLIT_NS=1 "$1" -test.v -test.run "^TestSplitIsolated$" -test.timeout 60s
+  BM_SPLIT_NS=1 "$1" -test.v -test.run "^Test(Split|Uplink)Isolated$" -test.timeout 60s
   if ip rule list | grep -q "lookup 2022"; then exit 1; fi
   if ip -6 rule list | grep -q "lookup 2022"; then exit 1; fi
   if ip -6 route show table all | grep -q "bypass-tun"; then exit 1; fi

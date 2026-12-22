@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"os/exec"
 	"strings"
 	"sync"
 	"testing"
@@ -482,5 +483,60 @@ func TestSplitIsolated(t *testing.T) {
 	}
 	if _, e := net.InterfaceByName(p.name); e == nil {
 		t.Fatal("TUN still present")
+	}
+}
+
+// Exercise real route notifications while both uplinks remain up.
+func TestUplinkIsolated(t *testing.T) {
+	if os.Getenv("BM_SPLIT_NS") != "1" {
+		t.Skip("requires disposable network")
+	}
+	self, e := os.Stat("/proc/self/ns/net")
+	if e != nil {
+		t.Fatal(e)
+	}
+	host, e := os.Stat("/proc/1/ns/net")
+	if e != nil || os.SameFile(self, host) {
+		t.Fatal("host network")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	ip := func(args string) {
+		t.Helper()
+		if out, e := exec.CommandContext(ctx, "ip", strings.Fields(args)...).CombinedOutput(); e != nil {
+			t.Fatal(args, string(out), e)
+		}
+	}
+	ip("link add testwan2 type dummy")
+	defer ip("link del testwan2")
+	ip("addr add 198.51.100.2/24 dev testwan2")
+	ip("link set testwan2 up")
+	ip("-6 addr add 2001:db8:2::2/64 dev testwan2 nodad")
+	info := linuxNetInfo{}
+	before := info.Snapshot(ctx)
+	events := info.Watch(ctx)
+	time.Sleep(150 * time.Millisecond)
+	change := func(v4, v6, dev string) string {
+		ip("route replace default via " + v4 + " dev " + dev)
+		ip("-6 route replace default via " + v6 + " dev " + dev)
+		select {
+		case _, ok := <-events:
+			if !ok {
+				t.Fatal("watcher stopped")
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("no route event")
+		}
+		iface, err := splitInterface(ctx)
+		if err != nil || iface != dev {
+			t.Fatal(iface, err)
+		}
+		return info.Snapshot(ctx).StableKey()
+	}
+	if change("198.51.100.1", "2001:db8:2::1", "testwan2") == before.StableKey() {
+		t.Fatal("network change missed")
+	}
+	if change("192.0.2.1", "2001:db8::1", "testwan") != before.StableKey() {
+		t.Fatal("network did not recover")
 	}
 }
