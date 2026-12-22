@@ -941,6 +941,7 @@ func runAll(rc runConfig, logf func(string)) (*BenchReport, error) {
 		rep.EffectiveSec[name] = scenarioDuration(spec, rc.Scale).Seconds()
 	}
 	base := rep.VariantsRun
+	var cooldownNotes []string
 	for _, name := range rc.Scenarios {
 		spec, _ := specByName(name)
 		scBase := base
@@ -950,6 +951,18 @@ func runAll(rc runConfig, logf func(string)) (*BenchReport, error) {
 		for repIdx := 0; repIdx < rc.Repeats; repIdx++ {
 			order := rotate(scBase, repIdx)
 			for oi, v := range order {
+				if name == "massConnect" {
+					// Остывание перед КАЖДЫМ замером (включая первый повтор
+					// и каждый вариант): за один замер копится до ~24 тыс.
+					// портов TIME_WAIT, и многовариантный повтор иначе
+					// исчерпывает эфемерные порты Windows (WSAEADDRINUSE).
+					// Ожидание идёт вне замера.
+					waitTimeWaitBelow(massConnectTimeWaitLimit, 3*time.Minute, 0, func(msg string) {
+						line := fmt.Sprintf("massConnect: остывание перед замером (вариант %s, повтор %d): %s", v, repIdx+1, msg)
+						logf(line)
+						cooldownNotes = append(cooldownNotes, line)
+					})
+				}
 				logf(fmt.Sprintf("измерение scenario=%s variant=%s repeat=%d/%d порядок=%d длительность=%s", name, v, repIdx+1, rc.Repeats, oi+1, scenarioDuration(spec, rc.Scale)))
 				res, err := measure(rc, spec, v, repIdx+1, oi+1, logf)
 				if err != nil {
@@ -965,7 +978,7 @@ func runAll(rc runConfig, logf func(string)) (*BenchReport, error) {
 		}
 	}
 	rep.Aggregate = aggregateResults(rep)
-	rep.Notes = defaultNotes(rc)
+	rep.Notes = append(defaultNotes(rc), cooldownNotes...)
 	return rep, nil
 }
 
