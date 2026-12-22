@@ -73,12 +73,16 @@ func copyHalf(ctx context.Context, dst net.Conn, src net.Conn, stats *LiveStats,
 				now := time.Now().UnixNano()
 				if stats != nil {
 					if rx {
-						stats.RX.Add(int64(written))
+						// Метка раньше счётчика: увидевший новый счётчик
+						// гарантированно видит и время.
 						stats.LastRX.Store(now)
+						stats.RX.Add(int64(written))
 					} else {
-						stats.TX.Add(int64(written))
+						// Сначала метки, счётчик последним: к моменту
+						// первого успешного байта TX уже видны и время, и счётчик.
 						stats.LastTX.Store(now)
 						stats.FirstByte.CompareAndSwap(0, now)
+						stats.TX.Add(int64(written))
 					}
 				}
 				if !firstDone {

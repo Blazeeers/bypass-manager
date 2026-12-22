@@ -415,8 +415,10 @@ func (s *Server) udpAssociateLoop(conn net.Conn, udpConn net.PacketConn, rec *fl
 							return
 						}
 						nowNs := time.Now().UnixNano()
-						rec.stats.TX.Add(int64(cr.Len()))
+						// Метка раньше счётчика: увидевший новый счётчик
+						// гарантированно видит и время.
 						rec.stats.LastTX.Store(nowNs)
+						rec.stats.TX.Add(int64(cr.Len()))
 						rec.udpTX.Add(1)
 						rec.firstReply.CompareAndSwap(0, nowNs)
 						l.last.Store(nowNs)
@@ -477,8 +479,10 @@ func (s *Server) udpAssociateLoop(conn net.Conn, udpConn net.PacketConn, rec *fl
 				continue
 			}
 			nowNs := now.UnixNano()
-			rec.stats.RX.Add(int64(payloadLen))
+			// Метка раньше счётчика: увидевший новый счётчик
+			// гарантированно видит и время.
 			rec.stats.LastRX.Store(nowNs)
+			rec.stats.RX.Add(int64(payloadLen))
 			rec.udpRX.Add(1)
 			l.last.Store(nowNs)
 			l.sent.Add(1)
