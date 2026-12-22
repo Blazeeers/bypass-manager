@@ -67,7 +67,7 @@
 - `GOOS=linux GOARCH=amd64 go build ./...` → PASS; `GOOS=windows go build ./...` → PASS.
 - `go run ./cmd/devcheck arch|parity` → pass.
 - `go test -race ...` → BLOCKED локально (нет gcc/cgo; в CI ubuntu race-job).
-- Полный lab / long-стенд / реальные Xray/sing-box → BLOCKED на этой машине (нет движков/VM/второй VPN); не выдаётся за выполненное.
+- Полный lab / long-стенд → выполнен 22.12.2026 на `ccbb615` (`EXIT=0` — штатное завершение, не оценка успеха; ABC — 15 «да»/3 «нет»/2 «н/п», не PASS; D — 21/21; long — 4/4): см. [section5-bench-full-run.md](section5-bench-full-run.md). Реальные Xray/sing-box → BLOCKED на этой машине (нет движков/VM/второй VPN); не выдаётся за выполненное.
 
 ## Финальные команды / CI
 - Коммиты: f8a0cd1 (фаза 4), e833099 (фаза 2), a1272bc (фаза 1), 19a2cf2 (фаза 3 + совместимость), eff8099 (gofmt).

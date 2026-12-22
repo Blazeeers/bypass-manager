@@ -162,7 +162,9 @@ source/reason`) и не применялись к пробам, резервам
   `go build ./...`, `go vet -tags "integration components" ./...`, полный
   `go test -count=1 -timeout 400s ./...`, интеграционные, `flowproxy -count=8`,
   `lab`-тесты стенда, три цели сборки — зелёные; `-race` по-прежнему BLOCKED,
-  полный прогон стенда A/B/C не запускался, полевой прогон из РФ — `FIELD_NOT_RUN`.
+  полный прогон стенда A/B/C на момент записи не запускался (выполнен 22.12.2026 на `ccbb615`;
+  `EXIT=0` — штатное завершение, не оценка успеха: ABC — 15 «да»/3 «нет»/2 «н/п» (не PASS), D — 21/21,
+  long — 4/4 — см. `docs/progress/section5-bench-full-run.md`), полевой прогон из РФ — `FIELD_NOT_RUN`.
 - **Каталог сервисов v1 (раздел 5 плана, срез 21.12.2026; обновлено 21.12.2026 — не-доменные matchers).**
   `internal/domain/servicecatalog`: встроенный каталог (группы `proxy`,
   `youtube`, `discord`, `telegram`, `audit` и демо-группа `demo_media` с

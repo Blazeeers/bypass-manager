@@ -210,7 +210,9 @@ UDP-ключа; выбора по классам/окнам и UDP-измере�
   (gcc отсутствует); проверяется job'ом Go CI (ubuntu, race).
 - Нагрузочный сценарий D (bench с настоящим PlanFlow, двумя приёмниками, задержкой,
   метриками CPU/RSS/goroutines/p95/p99) — NOT_RUN: в этой сессии не реализован; A/B/C в
-  `tools/lab/bench` не изменялись.
+  `tools/lab/bench` не изменялись. (Позже D реализован в `2740dfa`, остывание massConnect — в
+  `ccbb615`; полные прогоны ABC/D/long выполнены 22.12.2026 на `ccbb615` — см.
+  [section5-bench-full-run.md](section5-bench-full-run.md).)
 - `gofmt` измененных файлов чист; `os.Stat`/секреты не затронуты; привилегированных
   операций и изменений маршрутов основной машины не было.
 
@@ -284,9 +286,9 @@ HEAD `8552e47b1f26ec75ef405066aec6544417c3c8b7`, дерево до и после
 | `go test -tags live_udp -count=1 -run TestLiveUDPSelectionThroughRealXray ./internal/daemon/` | 0 | PASS 4.61 с; `selected="alt-b"`, `lossA=0.3333`, `lossB=0.0000`, `lossy 90→60`, `clean 90→90`, `budgetUsed=16500`, `dialCalls=6`; новых процессов Xray нет |
 | `go test -count=1 -run TestResolveUDPTarget ./cmd/bypass-manager/` | 0 | `ok` 0.13 с |
 
-Не запускалось осознанно: `-race` (нет gcc/cgo — BLOCKED, делается job'ом Go CI на ubuntu), bench C/D (`tools/lab/bench -scale 1 …` и `-long` — тяжёлые профили, D документирован как NOT_RUN).
+Не запускалось осознанно: `-race` (нет gcc/cgo — BLOCKED, делается job'ом Go CI на ubuntu). Тяжёлые профили bench (полный ABC, D и long, `tools/lab/bench -scale 1 …`) в этой сессии не гонялись, но выполнены позже, 22.12.2026, на `ccbb615` (`EXIT=0` — штатное завершение; итог ABC — 15/3/2, не PASS) — см. [section5-bench-full-run.md](section5-bench-full-run.md).
 
-### Статус пунктов плана (итог после 8552e47)
+### Статус пунктов плана (итог после 8552e47; строки bench ABC/D/long добавлены 22.12.2026 по `ccbb615`)
 
 | Пункт | Статус | Чем подтверждён |
 | --- | --- | --- |
@@ -299,6 +301,13 @@ HEAD `8552e47b1f26ec75ef405066aec6544417c3c8b7`, дерево до и после
 | V1–V5 | PASS | `TestV1…`, `TestV2…`, `TestV3…`, `TestV4…`, `TestV5…` |
 | C1–C4 | PASS | `TestC1…`, `TestC2…`, `TestC3…`, `TestC4…`; `devcheck naming` 0 |
 | -race | BLOCKED локально | нет cgo/gcc; Go CI job (ubuntu, race) |
-| bench D | NOT_RUN | тяжёлый профиль производительности, не в этой сессии |
+| bench D | PASS | полный прогон 22.12.2026 на `ccbb615` (scale 1, 3 повтора, 8 сценариев, `EXIT=0`): 21/21 «да» — [section5-bench-full-run.md](section5-bench-full-run.md) |
+| bench ABC | FAIL (ориентиры не достигнуты: 15 «да», 3 «нет», 2 «н/п» из 20) | полный прогон 22.12.2026 на `ccbb615` (scale 1, 3 повтора, 7 сценариев, `EXIT=0`): «нет» — idle CPU C 0.1172 п.п. при ≤ 0,1; browser C−B 2.3972 п.п. при ≤ 0,5; video C−B 0.6509 п.п. при ≤ 0,5; «н/п» — bulk (числовой ориентир не задан) и throttle «B держит стабильный путь при падении A» (Decide фиксирован). Не PASS — [section5-bench-full-run.md](section5-bench-full-run.md) |
+| bench long | PASS (4/4) | прогон `-long` A/B/C/D 22.12.2026 на `ccbb615` (scale 1, 1 повтор, `EXIT=0`): 4/4 «да» — [section5-bench-full-run.md](section5-bench-full-run.md) |
+
+Примечание к bench ABC: три ориентира не достигнуты (медианы по 3 повторам, [min..max] — в файле
+[automation-lab-full-abc.md](automation-lab-full-abc.md)): idle CPU C 0.1172 [0.0260..0.7031] п.п. при пороге ≤ 0,1;
+browser C−B 2.3972 [1.3549..4.5078] п.п. и video C−B 0.6509 [-0.0781..3.5927] п.п. при пороге ≤ 0,5.
+За PASS это не выдаётся.
 
 Живые блокированные пункты требуют внешнего ресурса: VM с TUN-стендом (T3/T4), реального VPN-выхода (U6). Всё, закрываемое кодом, закрыто и запушено.
