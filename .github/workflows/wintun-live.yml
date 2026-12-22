@@ -136,3 +136,29 @@ jobs:
         with:
           name: lowrate
           path: lowrate.*
+  resource-sample:
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[run-resource-sample]')
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Measure mixed load on a separate host
+        shell: pwsh
+        run: |
+          $env:BM_COMPONENTS = Join-Path $env:RUNNER_TEMP 'components'
+          ./tools/lab/get-components.ps1 -Destination $env:BM_COMPONENTS
+          go run -tags lab ./tools/lab/bench -variants F -scenarios mixed -scale 0.15 -rest 30s -sample 2s -warmup 30s -repeats 1 -engine xray -out resource.json -md resource.md
+          if ($LASTEXITCODE) { throw 'Benchmark failed' }
+          Get-Content resource.md | Select-String 'mixed'
+          $f = (Get-Content resource.json -Raw | ConvertFrom-Json).results[0].f
+          if (!$f.released -or ($f.checks | Where-Object pass -eq 'нет')) { throw 'Resource checks failed' }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: resource-sample
+          path: resource.*

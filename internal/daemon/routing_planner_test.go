@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	krouting "github.com/Blazeeers/bypass-manager/internal/kernel/routing"
 	"github.com/Blazeeers/bypass-manager/internal/protocol"
 	"github.com/Blazeeers/bypass-manager/internal/storage"
 )
@@ -428,5 +429,29 @@ func TestPlannerRecoveryRespectsForcedVPN(t *testing.T) {
 		if len(evidence) != 2 || evidence[1].Path != "direct" || !evidence[1].Fresh {
 			t.Fatal(evidence)
 		}
+	}
+}
+
+func TestPlannerRetainsTunnelDuringOutage(t *testing.T) {
+	s, _, calls := plannerServer(t)
+	st, err := s.store.Save(func(st *storage.State) { st.Data["capture_mode"] = "tun_split" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	ex := s.currentExecutor().(*fakeExecutor)
+	ex.mu.Lock()
+	ex.status.TUN = true
+	ex.status.Path = "suspect"
+	ex.mu.Unlock()
+	s.recordRouting(EffectiveRouting{}, s.routingSettingsKey(st))
+	d := krouting.Decision{Actions: []krouting.Action{{Kind: krouting.ActReconfigureXray, Reason: "catalog"}}}
+	s.applyRoutingDecision(st, &d, nil)
+	if *calls != 0 {
+		t.Fatal("teardown during outage")
+	}
+	st.Data["capture_mode"] = "tun_full"
+	s.applyRoutingDecision(st, &d, nil)
+	if *calls != 1 {
+		t.Fatal("explicit policy change ignored")
 	}
 }

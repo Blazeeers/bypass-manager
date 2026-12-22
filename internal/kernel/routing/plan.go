@@ -60,6 +60,7 @@ type Settings struct {
 	TelegramMode      string // "xray"|"tgws"
 	ZapretUserOff     bool
 	TunEnabled        bool
+	TunSplit          bool // split captures traffic without forcing all groups through VPN
 	RouteAuditMinutes int  // route_audit_minutes: период аудита (0 — дефолт 60)
 	TgwsManualOff     bool // tgws_manual_off: ручной выключ tg-ws-proxy
 }
@@ -166,3 +167,5 @@ func Plan(in Input) Decision {
 	d.Actions = append(d.Actions, policyEscalation(in)...)
 	return d
 }
+
+func (s Settings) forceVPN() bool { return s.Mode == "all" || s.TunEnabled && !s.TunSplit }

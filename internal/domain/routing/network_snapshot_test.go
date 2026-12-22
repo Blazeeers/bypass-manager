@@ -117,3 +117,22 @@ func TestNetworkSnapshotOffline(t *testing.T) {
 		t.Fatal("порядок адресов/DNS влияет на ключ")
 	}
 }
+
+func TestCommonUplink(t *testing.T) {
+	n := NetworkSnapshot{DefaultRoutes: []DefaultRoute{
+		{Interface: "wan1", Family: "4", Metric: 20},
+		{Interface: "wan2", Family: "4", Metric: 5},
+		{Interface: "wan2", Family: "6", Metric: 5},
+		{Interface: "bypass-tun-1234", Family: "4"},
+	}}
+	if name, ok := n.CommonUplink(); !ok || name != "wan2" {
+		t.Fatal(name, ok)
+	}
+	n.DefaultRoutes[2].Interface = "wan1"
+	if _, ok := n.CommonUplink(); ok {
+		t.Fatal("mixed egress accepted")
+	}
+	if _, ok := (NetworkSnapshot{}).CommonUplink(); ok {
+		t.Fatal("no default accepted")
+	}
+}

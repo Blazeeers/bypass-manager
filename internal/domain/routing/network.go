@@ -180,3 +180,20 @@ func NetworkKey(ssid, gateway, mac string) string {
 	sum := sha256.Sum256([]byte(source))
 	return "net-" + hex.EncodeToString(sum[:8])
 }
+
+// CommonUplink returns a single physical interface only when all available
+// default routes select it. More specific on-link routes are not defaults.
+func (n NetworkSnapshot) CommonUplink() (string, bool) {
+	var name string
+	for _, family := range []string{"4", "6"} {
+		r, ok := n.bestRoute(family)
+		if !ok {
+			continue
+		}
+		if r.Interface == "" || name != "" && name != r.Interface {
+			return "", false
+		}
+		name = r.Interface
+	}
+	return name, name != ""
+}

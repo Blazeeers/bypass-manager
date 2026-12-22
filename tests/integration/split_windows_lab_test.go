@@ -2143,7 +2143,7 @@ func labEngineScenario(t *testing.T, manager, ctl, components, engine, hostIP st
 	start := func(label string) {
 		t.Helper()
 		var res map[string]any
-		rev, res = labStartSession(t, ctl, dataDir, rev, nextOp("start-"+label))
+		rev, res = labStartSession(t, ctl, dataDir, labStateRev(t, ctl, dataDir), nextOp("start-"+label))
 		_ = res
 		labWaitTun(t, true, 15*time.Second)
 		ex := labExecutor(ctl, dataDir)
@@ -2157,7 +2157,7 @@ func labEngineScenario(t *testing.T, manager, ctl, components, engine, hostIP st
 	}
 	stop := func(label string) {
 		t.Helper()
-		rev = labStopSession(t, ctl, dataDir, rev, nextOp("stop-"+label))
+		rev = labStopSession(t, ctl, dataDir, labStateRev(t, ctl, dataDir), nextOp("stop-"+label))
 		labWaitTun(t, false, 15*time.Second)
 		// The daemon process is not matched by the snapshot's process filter
 		// (only engines and helper); helper/engines are gone after stop.
@@ -2266,13 +2266,13 @@ func labEngineScenario(t *testing.T, manager, ctl, components, engine, hostIP st
 
 	// 4. Profile change through the normal contract, then back to original rules.
 	// (Profiles change only active_profile; the swapped rules stay from nodes.json.)
-	applyRes := ctlRun(t, ctl, "apply", "-data-dir", dataDir, "-profile-id", "swap", "-expected-rev", strconv.Itoa(rev), "-operation-id", nextOp("profile-swap"))
+	applyRes := ctlRun(t, ctl, "apply", "-data-dir", dataDir, "-profile-id", "swap", "-expected-rev", strconv.Itoa(labStateRev(t, ctl, dataDir)), "-operation-id", nextOp("profile-swap"))
 	rev = labNextRev(applyRes, rev, t, ctl, dataDir)
 	start("profile-swap")
 	labWaitVPNTarget(t, vpn, labTargetA, engine+" profile-swap-A")
 	labWaitDirectLocal(t, direct, listen, engine+" profile-swap-L")
 	stop("profile-swap")
-	applyBack := ctlRun(t, ctl, "apply", "-data-dir", dataDir, "-profile-id", "default", "-expected-rev", strconv.Itoa(rev), "-operation-id", nextOp("profile-default"))
+	applyBack := ctlRun(t, ctl, "apply", "-data-dir", dataDir, "-profile-id", "default", "-expected-rev", strconv.Itoa(labStateRev(t, ctl, dataDir)), "-operation-id", nextOp("profile-default"))
 	rev = labNextRev(applyBack, rev, t, ctl, dataDir)
 	labWriteNode(t, components, engine, hostIP, vpn.port(), false)
 
@@ -2288,7 +2288,7 @@ func labEngineScenario(t *testing.T, manager, ctl, components, engine, hostIP st
 	}
 	labWaitTun(t, false, 25*time.Second)
 	labAssertBaseline(t, base, engine+" after engine stop", 20*time.Second)
-	res := ctlRun(t, ctl, "stop", "-data-dir", dataDir, "-expected-rev", strconv.Itoa(rev), "-operation-id", nextOp("stop-kill-engine"))
+	res := ctlRun(t, ctl, "stop", "-data-dir", dataDir, "-expected-rev", strconv.Itoa(labStateRev(t, ctl, dataDir)), "-operation-id", nextOp("stop-kill-engine"))
 	if res["status"] != "stopped" {
 		t.Fatalf("stop after engine kill: %v", res)
 	}
@@ -2330,7 +2330,7 @@ func labEngineScenario(t *testing.T, manager, ctl, components, engine, hostIP st
 			t.Fatalf("executor path still verified after helper stop: %v", ex)
 		}
 	}
-	if _, rawStop, stopErr := labCtlTry(ctl, "stop", "-data-dir", dataDir, "-expected-rev", strconv.Itoa(rev), "-operation-id", nextOp("stop-kill-helper")); stopErr != nil {
+	if _, rawStop, stopErr := labCtlTry(ctl, "stop", "-data-dir", dataDir, "-expected-rev", strconv.Itoa(labStateRev(t, ctl, dataDir)), "-operation-id", nextOp("stop-kill-helper")); stopErr != nil {
 		t.Logf("%s stop after helper kill reported cleanup error (dead helper channel): %s", engine, strings.TrimSpace(rawStop))
 	}
 	t.Logf("PASS %s helper stop released bridge and restored host state", engine)

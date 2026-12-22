@@ -50,7 +50,7 @@ func MigrateLegacyGroups(in Input) GroupStates {
 		return out
 	}
 	cat := catalogOf(in)
-	modeAll := in.Settings.Mode == "all" || in.Settings.TunEnabled
+	modeAll := in.Settings.forceVPN()
 	zapretOK := in.Services.Zapret && !in.Settings.ZapretUserOff
 	out := make(GroupStates)
 	for _, g := range cat.PlannedGroups() {
@@ -150,7 +150,7 @@ func legacyForced(in Input, g servicecatalog.Group) (forced, applicable bool) {
 // на этом такте; "" — явного намерения нет. Для legacy-групп — из
 // настроек, для пользовательских — сохранённое в состоянии намерение.
 func deriveUserIntent(in Input, g servicecatalog.Group, st GroupState) string {
-	modeAll := in.Settings.Mode == "all" || in.Settings.TunEnabled
+	modeAll := in.Settings.forceVPN()
 	switch g.Legacy {
 	case servicecatalog.LegacyStreamA:
 		if in.Settings.YouTubeViaVPN || modeAll {

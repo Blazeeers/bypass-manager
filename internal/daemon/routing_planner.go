@@ -102,7 +102,7 @@ func (s *Server) recordRouting(eff EffectiveRouting, key string) {
 
 func (s *Server) routingSettingsKey(st *storage.State) string {
 	settings := routing.SettingsFrom(st.Data)
-	keys := map[string]any{"reach_mode": settings.Reachability.Mode, "udp_idle": settings.Reachability.UDPIdleSeconds, "checks": settings.Reachability.ActiveChecks, "workers": settings.Reachability.ProbeWorkers, "budget": settings.Reachability.ProbesPerMinute}
+	keys := map[string]any{"capture_mode": settings.Capture(), "reach_mode": settings.Reachability.Mode, "udp_idle": settings.Reachability.UDPIdleSeconds, "checks": settings.Reachability.ActiveChecks, "workers": settings.Reachability.ProbeWorkers, "budget": settings.Reachability.ProbesPerMinute}
 	for _, key := range []string{"xray_routes", "routing_mode", "xray_stats_port", "routing_catalog", "routing_active", "routing_profiles", "service_catalog", "droute_socks_port", "droute_game_enabled"} {
 		keys[key] = st.Data[key]
 	}
@@ -328,7 +328,7 @@ func (s *Server) buildKernelInput(st *storage.State) krouting.Input {
 			TelegramMode:      settings.TelegramMode,
 			RouteAuditMinutes: settings.RouteAuditMinutes,
 			TgwsManualOff:     settings.TgwsManualOff,
-			TunEnabled:        settings.TunEnabled,
+			TunEnabled:        settings.TunEnabled, TunSplit: settings.TunSplit(),
 		},
 		Services:  s.servicesForPlan(),
 		Health:    s.healthEvidence(now),
@@ -522,6 +522,19 @@ func (s *Server) applyRoutingDecision(st *storage.State, d *krouting.Decision, c
 	}
 	if layersChanged {
 		s.saveLayers(layers)
+	}
+	// Never tear down a live TUN just because a failed health probe changed
+	// the service catalogue. A replacement cannot pass its startup probe
+	// during this outage. A settings change still takes precedence.
+	if reconfigure && b.AppliedSettings != "" && b.AppliedSettings == s.routingSettingsKey(st) {
+		if ex := s.currentExecutor(); ex != nil {
+			x := ex.Status()
+			if x.Running && x.TUN && x.Path != "verified" && routing.SettingsFrom(st.Data).TunEnabled {
+				b.LastReason = "waiting_for_tunnel_health"
+				s.savePlanBudget(b)
+				return
+			}
+		}
 	}
 	if reconfigure {
 		cat := routing.SettingsFrom(st.Data).ServiceCatalog

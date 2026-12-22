@@ -13,6 +13,7 @@ import (
 
 	"github.com/Blazeeers/bypass-manager/internal/component"
 	"github.com/Blazeeers/bypass-manager/internal/daemon"
+	"github.com/Blazeeers/bypass-manager/internal/domain/routing"
 )
 
 // splitPlan is created before any route change. Only the local relay and
@@ -23,44 +24,26 @@ type splitPlan struct {
 }
 
 func splitInterface(ctx context.Context) (string, error) {
-	var selected string
-	for _, dst := range []string{"192.0.2.1:9", "[2001:db8::1]:9"} {
-		// UDP connect selects a source without transmitting a packet.
-		c, err := (&net.Dialer{}).DialContext(ctx, "udp", dst)
-		if err != nil {
-			continue
-		}
-		src := c.LocalAddr().(*net.UDPAddr).IP
-		c.Close()
-		ifs, err := net.Interfaces()
-		if err != nil {
-			return "", err
-		}
-		var found string
-		for _, i := range ifs {
-			if i.Flags&net.FlagUp == 0 || i.Flags&net.FlagLoopback != 0 || strings.HasPrefix(i.Name, "bypass-tun-") {
-				continue
-			}
-			addrs, err := i.Addrs()
-			if err != nil {
-				continue
-			}
-			for _, a := range addrs {
-				ip, _, _ := net.ParseCIDR(a.String())
-				if ip.Equal(src) {
-					found = i.Name
-				}
-			}
-		}
-		if found == "" || selected != "" && found != selected {
-			return "", &capabilityMissingError{Feature: "split requires a common outbound interface"}
-		}
-		selected = found
+	// A UDP connect to a fixed address can follow a connected prefix on
+	// the old interface after the actual default route has moved.
+	det, ok := netInfoPort().(interface {
+		Snapshot(context.Context) routing.NetworkSnapshot
+	})
+	if !ok {
+		return "", &capabilityMissingError{Feature: "no default route detector"}
 	}
-	if selected == "" {
-		return "", &capabilityMissingError{Feature: "no usable default interface"}
+	name, ok := det.Snapshot(ctx).CommonUplink()
+	if err := ctx.Err(); err != nil {
+		return "", err
 	}
-	return selected, nil
+	if !ok {
+		return "", &capabilityMissingError{Feature: "TUN requires a common default interface"}
+	}
+	iface, err := net.InterfaceByName(name)
+	if err != nil || iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+		return "", &capabilityMissingError{Feature: "default interface unavailable"}
+	}
+	return iface.Name, nil
 }
 
 func pinSplitExits(cfg map[string]any, engine, iface string) error {

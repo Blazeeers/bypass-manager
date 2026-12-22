@@ -1063,6 +1063,7 @@ func measureF(rc runConfig, spec scenarioSpec, variant string, repeat, order int
 	runtime.ReadMemStats(&finalMem)
 	f.LiveAfter = finalMem.HeapAlloc
 	f.GCCount = finalMem.NumGC - baseline.NumGC
+	res.GCCount = f.GCCount
 	cEnd := sess.LabCounters()
 	wall := wall1.Sub(wall0)
 	f.TotalMs = wall.Milliseconds()

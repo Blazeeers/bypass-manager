@@ -13,7 +13,7 @@ func policyTun(in Input) []Action {
 	}
 	if desired {
 		var actions []Action
-		if in.Services.Zapret {
+		if in.Services.Zapret && !in.Settings.TunSplit {
 			actions = append(actions, Action{Kind: ActServiceStop, Target: "zapret", Reason: "tun_on"})
 		}
 		actions = append(actions, Action{Kind: ActTunStart, Reason: "tun_on"})

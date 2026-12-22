@@ -272,6 +272,14 @@ func renderMarkdown(rep *BenchReport) string {
 		}
 		w("\n")
 
+		w("### F/G — живая память Go после GC\n\n")
+		w("| Сценарий | Вариант | До, байт | После, байт | Разница, байт | Циклы GC |\n|---|---|---:|---:|---:|---:|\n")
+		for _, r := range rep.Results {
+			if f := r.F; f != nil {
+				w("| %s | %s | %d | %d | %+d | %d |\n", r.Scenario, r.Variant, f.LiveBefore, f.LiveAfter, int64(f.LiveAfter)-int64(f.LiveBefore), f.GCCount)
+			}
+		}
+		w("\n")
 		w("### F/G — сравнение начала и конца (окна покоя равной длины)\n\n")
 		w("| Сценарий | Вар. | Роль | Метрика | Начало | Конец | Δ | Δ %% | Пол (абс.) | Итог |\n|---|---|---|---|---:|---:|---:|---:|---:|---|\n")
 		for _, r := range rep.Results {

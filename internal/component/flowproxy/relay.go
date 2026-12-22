@@ -148,13 +148,17 @@ func RelayWithStats(ctx context.Context, client, upstream net.Conn, stats *LiveS
 		return res, ctx.Err()
 	}
 	// Небольшой бюджет на хвост второго направления.
-	deadline := time.After(2 * time.Second)
+	deadline := time.NewTimer(2 * time.Second)
+	defer deadline.Stop()
+	var stopErr error
 	select {
 	case <-errc:
-	case <-deadline:
+	case <-deadline.C:
+	case <-ctx.Done():
+		stopErr = ctx.Err()
 	}
 	finish()
 
 	res.RX, res.TX = atomic.LoadInt64(&rx), atomic.LoadInt64(&tx)
-	return res, nil
+	return res, stopErr
 }

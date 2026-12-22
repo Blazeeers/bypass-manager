@@ -314,3 +314,15 @@ func TestFallbackNeedsPrimaryConfirmation(t *testing.T) {
 		}
 	}
 }
+
+func TestSplitRetainsProfileExits(t *testing.T) {
+	in := Input{Settings: Settings{Mode: "blocked", TunEnabled: true, TunSplit: true, StreamFallback: true}, Services: Services{Zapret: true, VPN: true}, Budgets: baseBudgets()}
+	d := Plan(in)
+	if d.Groups["youtube"] != "zapret" || d.Groups["discord"] != "zapret" || !hasAction(d.Actions, ActTunStart, "tun_on") || hasAction(d.Actions, ActServiceStop, "tun_on") {
+		t.Fatal(d)
+	}
+	in.Settings.TunSplit = false
+	if full := Plan(in); full.Groups["youtube"] != "vpn" || full.Groups["discord"] != "vpn" {
+		t.Fatal(full)
+	}
+}

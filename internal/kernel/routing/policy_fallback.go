@@ -27,7 +27,7 @@ func catalogOf(in Input) servicecatalog.Catalog {
 
 func policyStreamFallback(in Input) Decision {
 	cat := catalogOf(in)
-	modeAll := in.Settings.Mode == "all" || in.Settings.TunEnabled
+	modeAll := in.Settings.forceVPN()
 	zapretOK := in.Services.Zapret && !in.Settings.ZapretUserOff
 	now := in.Budgets.NowMS
 	grace := in.Budgets.GraceMS
