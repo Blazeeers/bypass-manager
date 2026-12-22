@@ -1,6 +1,9 @@
+//go:build windows
+
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"errors"
 	"fmt"
@@ -74,4 +77,12 @@ func openFullTunnel(port int, exclude []string) (func() error, error) {
 		return nil, errors.New(result.Error)
 	}
 	return owner.ReleaseAll, nil
+}
+
+// openFullTunnelWith adapts the common full-tunnel call to the Windows helper,
+// which resolves its own component directory.
+func openFullTunnelWith(ctx context.Context, dir, registry string, managed, leased bool, iface string, port int, exclude []string) (func() error, string, error) {
+	_ = ctx
+	release, err := openFullTunnel(port, exclude)
+	return release, "", err
 }

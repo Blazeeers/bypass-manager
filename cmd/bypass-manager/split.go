@@ -61,8 +61,24 @@ func splitInterface(ctx context.Context) (string, error) {
 }
 
 func pinSplitExits(cfg map[string]any, engine, iface string) error {
+	return pinExits(cfg, engine, iface, false)
+}
+
+// pinFullExits pins the Linux full-tunnel engine's external outbounds to the
+// physical uplink before routes change. Local loopback outbounds (a local
+// relay/SOCKS server) stay unbound: binding them to the uplink would break
+// the relay path.
+func pinFullExits(cfg map[string]any, engine, iface string) error {
+	return pinExits(cfg, engine, iface, true)
+}
+
+func pinExits(cfg map[string]any, engine, iface string, skipLocal bool) error {
+	label := "split"
+	if skipLocal {
+		label = "full tunnel"
+	}
 	if iface == "" {
-		return errors.New("missing split egress")
+		return errors.New("missing " + label + " egress")
 	}
 	var exits []map[string]any
 	switch items := cfg["outbounds"].(type) {
@@ -73,20 +89,20 @@ func pinSplitExits(cfg map[string]any, engine, iface string) error {
 			if raw, ok := item.(json.RawMessage); ok {
 				var v map[string]any
 				if err := json.Unmarshal(raw, &v); err != nil || v == nil {
-					return errors.New("invalid split outbound")
+					return errors.New("invalid " + label + " outbound")
 				}
 				items[i] = v
 				item = v
 			}
 			m, ok := item.(map[string]any)
 			if !ok {
-				return errors.New("unsupported split outbound format")
+				return errors.New("unsupported " + label + " outbound format")
 			}
 			exits = append(exits, m)
 		}
 	}
 	if len(exits) == 0 {
-		return errors.New("split requires policy outbounds")
+		return errors.New(label + " requires policy outbounds")
 	}
 	for _, out := range exits {
 		if out["tag"] == "adaptive" {
@@ -97,15 +113,24 @@ func pinSplitExits(cfg map[string]any, engine, iface string) error {
 			if out["type"] == "block" || out["type"] == "dns" {
 				continue
 			}
+			if skipLocal && loopbackSingBoxOutbound(out) {
+				continue
+			}
 			if out["detour"] != nil {
-				return errors.New("cannot bind detoured split outbound")
+				return errors.New("cannot bind detoured " + label + " outbound")
 			}
 			if old := out["bind_interface"]; old != nil && old != iface {
 				return errors.New("conflicting outbound interface")
 			}
 			out["bind_interface"] = iface
 		case "xray":
+			// Xray's dns section has no per-interface binding; its internal
+			// resolver is not pinned here. Full-tunnel DNS pinning is a
+			// sing-box guarantee only (docs/progress/tun-readiness.md).
 			if out["protocol"] == "blackhole" || out["protocol"] == "dns" {
+				continue
+			}
+			if skipLocal && containsLoopbackAddress(out["settings"]) {
 				continue
 			}
 			settings := out
@@ -127,7 +152,55 @@ func pinSplitExits(cfg map[string]any, engine, iface string) error {
 			return errors.New("unsupported split engine")
 		}
 	}
+	if engine == "sing-box" {
+		if err := pinSingBoxDNS(cfg, iface); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+func loopbackSingBoxOutbound(out map[string]any) bool {
+	server, ok := out["server"].(string)
+	return ok && loopbackHost(server)
+}
+
+func containsLoopbackAddress(value any) bool {
+	switch v := value.(type) {
+	case map[string]any:
+		for key, item := range v {
+			if key == "address" || key == "server" {
+				if s, ok := item.(string); ok && loopbackHost(s) {
+					return true
+				}
+			}
+			if containsLoopbackAddress(item) {
+				return true
+			}
+		}
+	case []any:
+		for _, item := range v {
+			if containsLoopbackAddress(item) {
+				return true
+			}
+		}
+	case []map[string]any:
+		for _, item := range v {
+			if containsLoopbackAddress(item) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func loopbackHost(host string) bool {
+	host = strings.TrimSpace(strings.Trim(host, "[]"))
+	if strings.EqualFold(host, "localhost") || strings.EqualFold(host, "localhost.") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 func splitReady(name string) bool {
@@ -148,6 +221,24 @@ func splitReady(name string) bool {
 	return v4 && v6
 }
 
+func fullTunnelReady(name string) bool {
+	i, err := net.InterfaceByName(name)
+	if err != nil || i.Flags&net.FlagUp == 0 {
+		return false
+	}
+	addrs, err := i.Addrs()
+	if err != nil {
+		return false
+	}
+	for _, a := range addrs {
+		ip, _, _ := net.ParseCIDR(a.String())
+		if ip.String() == component.TunnelIP {
+			return true
+		}
+	}
+	return false
+}
+
 func openSplitTunnel(ctx context.Context, port int, p *splitPlan) (func() error, error) {
 	if p == nil || p.iface == "" {
 		return nil, &capabilityMissingError{Feature: "split requires pinned engine exits"}
@@ -166,20 +257,27 @@ func openSplitTunnel(ctx context.Context, port int, p *splitPlan) (func() error,
 	if err != nil {
 		return nil, err
 	}
+	if err := waitBridge(ctx, func() bool { return splitReady(p.name) }, alive, release, "split"); err != nil {
+		return nil, err
+	}
+	return release, nil
+}
+
+func waitBridge(ctx context.Context, ready func() bool, alive func() bool, release func() error, label string) error {
 	wait, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()
 	for {
 		if !alive() {
-			return nil, errors.Join(errors.New("split bridge exited"), release())
+			return errors.Join(errors.New(label+" bridge exited"), release())
 		}
-		if splitReady(p.name) {
-			return release, nil
+		if ready() {
+			return nil
 		}
 		select {
 		case <-wait.Done():
-			return nil, errors.Join(wait.Err(), release())
+			return errors.Join(wait.Err(), release())
 		case <-tick.C:
 		}
 	}

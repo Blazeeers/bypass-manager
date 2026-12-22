@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"runtime"
 	"sync"
 	"time"
 
@@ -32,6 +33,7 @@ func tunExclude(node component.Node) []string {
 
 type externalSession struct {
 	split      *splitPlan
+	bridgeName string
 	child      *component.Child
 	node       component.Node
 	release    func() error
@@ -134,6 +136,25 @@ func startExternal(ctx context.Context, dir, registry, alias string, gen int64, 
 		}()
 	}
 	var plan *splitPlan
+	var fullIface string
+	if fullTunnel && runtime.GOOS == "linux" {
+		// Linux full tunnel captures the VPN server address like any other
+		// destination; only loopback and the bridge subnet are excluded from
+		// the TUN (linuxFullExclude). The engine's own external sockets are
+		// pinned to the physical uplink before the bridge routes are installed.
+		iface, e := splitInterface(ctx)
+		if e != nil {
+			return nil, e
+		}
+		policy, ok := cfg.(map[string]any)
+		if !ok {
+			return nil, errors.New("invalid full tunnel policy")
+		}
+		if e := pinFullExits(policy, node.Engine, iface); e != nil {
+			return nil, e
+		}
+		fullIface = iface
+	}
 	if split {
 		if routing == nil || !routing.TunSplit {
 			return nil, errors.New("missing tun_split routing policy")
@@ -163,8 +184,9 @@ func startExternal(ctx context.Context, dir, registry, alias string, gen int64, 
 	}
 	if fullTunnel {
 		// Полный туннель (P1.4): TUN ловит весь трафик кроме exclude;
-		// финальный outbound — SOCKS на port.
-		s.release, err = openFullTunnel(port, tunExclude(node))
+		// финальный outbound — SOCKS на port. Linux-адаптер игнорирует
+		// переданный exclude и использует собственный минимальный список.
+		s.release, s.bridgeName, err = openFullTunnelWith(ctx, dir, registry, managed, node.Engine == "sing-box", fullIface, port, tunExclude(node))
 		if err == nil {
 			err = s.waitPath(ctx, "")
 		}
@@ -285,7 +307,7 @@ func (s *externalSession) watch(disabled bool, observe func(string, time.Duratio
 		defer t.Stop()
 	}
 	var check <-chan time.Time
-	if s.split != nil {
+	if s.split != nil || s.bridgeName != "" {
 		ticker := time.NewTicker(time.Second)
 		defer ticker.Stop()
 		check = ticker.C
@@ -302,8 +324,13 @@ func (s *externalSession) watch(disabled bool, observe func(string, time.Duratio
 			s.mu.Unlock()
 			return
 		case <-check:
-			iface, err := net.InterfaceByName(s.split.iface)
-			if err != nil || iface.Flags&net.FlagUp == 0 || !splitReady(s.split.name) {
+			if s.split != nil {
+				iface, err := net.InterfaceByName(s.split.iface)
+				if err != nil || iface.Flags&net.FlagUp == 0 || !splitReady(s.split.name) {
+					check = nil
+					_ = s.child.Stop()
+				}
+			} else if !fullTunnelReady(s.bridgeName) {
 				check = nil
 				_ = s.child.Stop()
 			}
