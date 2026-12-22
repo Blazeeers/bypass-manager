@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"context"
 	"crypto/tls"
 	"errors"
 	"log"
@@ -10,6 +11,8 @@ import (
 	"time"
 
 	"github.com/Blazeeers/bypass-manager/internal/domain/automation"
+	"github.com/Blazeeers/bypass-manager/internal/domain/quality"
+	"github.com/Blazeeers/bypass-manager/internal/kernel"
 	"github.com/Blazeeers/bypass-manager/internal/storage"
 )
 
@@ -36,6 +39,13 @@ type LabOptions struct {
 	QualityTestTargets []string
 	AllowLoopback      bool
 	TLSConfig          *tls.Config
+	// QualityConfig — единая конфигурация классификатора/бюджета (§4);
+	// nil — DefaultClassifierConfig.
+	QualityConfig *quality.ClassifierConfig
+	// QualityProfile — валидируемый профиль качества (quality_profile).
+	QualityProfile map[string]any
+	// QualityUDPTarget — доверенная цель UDP-проб host:port (quality_udp_target).
+	QualityUDPTarget string
 }
 
 // NewLabSession создаёт копию тестовой схемы degradeSession: временный
@@ -68,6 +78,12 @@ func NewLabSession(opt LabOptions) (a *AdaptiveSession, cleanup func(), err erro
 		if len(targets) > 0 {
 			st.Data["quality_test_targets"] = targets
 		}
+		if opt.QualityProfile != nil {
+			st.Data["quality_profile"] = opt.QualityProfile
+		}
+		if opt.QualityUDPTarget != "" {
+			st.Data["quality_udp_target"] = opt.QualityUDPTarget
+		}
 	})
 	if err != nil {
 		s.Stop()
@@ -87,6 +103,9 @@ func NewLabSession(opt LabOptions) (a *AdaptiveSession, cleanup func(), err erro
 		return nil, nil, errors.New("lab: адаптивная сессия не создана")
 	}
 	s.SetQualityTestAdapter(QualityTestAdapter{AllowLoopback: opt.AllowLoopback, TLSConfig: opt.TLSConfig})
+	if opt.QualityConfig != nil {
+		a.setQualityConfig(*opt.QualityConfig)
+	}
 	sess := a
 	cleanup = func() {
 		sess.Retire()
@@ -111,6 +130,72 @@ type LabCounters struct {
 	TCPBytes         int64            `json:"tcpBytes"`
 	UDPBytes         int64            `json:"udpBytes"`
 	UDPPackets       int64            `json:"udpPackets"`
+}
+
+// LabSubscribe подписывает стенд на шину событий сервера сессии.
+func (a *AdaptiveSession) LabSubscribe(buffer int) (*kernel.Subscription, error) {
+	if a == nil || a.owner == nil || a.owner.bus == nil {
+		return nil, errors.New("lab: шина событий недоступна")
+	}
+	return a.owner.bus.Subscribe(a.owner.bus.LatestSeq(), buffer)
+}
+
+// LabUnsubscribe отписывает стенд от шины событий.
+func (a *AdaptiveSession) LabUnsubscribe(sub *kernel.Subscription) {
+	if a != nil && a.owner != nil && a.owner.bus != nil && sub != nil {
+		a.owner.bus.Unsubscribe(sub)
+	}
+}
+
+// LabEnsureQuality создаёт трекер/классификатор до первого такта.
+func (a *AdaptiveSession) LabEnsureQuality() {
+	if a != nil {
+		a.ensureQuality()
+	}
+}
+
+// LabTracker — пассивный трекер качества сессии.
+func (a *AdaptiveSession) LabTracker() *quality.Tracker {
+	if a == nil {
+		return nil
+	}
+	a.ensureQuality()
+	return a.tracker
+}
+
+// LabQualityKey — ключ наблюдения трекера для цели/пути.
+func (a *AdaptiveSession) LabQualityKey(target, path string, udp bool) (quality.Key, bool) {
+	if a == nil {
+		return quality.Key{}, false
+	}
+	return a.qualityKey(target, path, udp)
+}
+
+// LabState — состояние классификатора по ключу (download) для стенда.
+func (a *AdaptiveSession) LabState(key quality.Key) string {
+	if a == nil {
+		return ""
+	}
+	a.ensureQuality()
+	return a.classifier.Snapshot(key, quality.DirDownload).State.String()
+}
+
+// LabCompareUDP — один полный цикл production UDP-сравнения выходов для
+// цели (активные нумерованные пробы через каждый выход, профиль/бюджет как
+// в бою). Стенд вызывает его вместо ожидания 30-секундного cooldown.
+func (a *AdaptiveSession) LabCompareUDP(target string, degraded bool) (quality.Key, bool) {
+	if a == nil {
+		return quality.Key{}, false
+	}
+	k, ok := a.qualityKey(target, "proxy", true)
+	if !ok {
+		return k, false
+	}
+	a.ensureQuality()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	a.compareUDPExits(ctx, k, degraded)
+	return k, true
 }
 
 // LabCounters возвращает согласованный снимок счётчиков сессии.

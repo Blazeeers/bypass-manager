@@ -1,7 +1,6 @@
 # TUN readiness — журнал готовности (§1, §2 и далее)
 
-Дата: 22.12.2026. Ветка: `Go-migration`, HEAD `538fa69bac935b73170d7aa2218d9c8d6b584697`.
-Правки §2 (Windows tun_split стенд) и §3 (прозрачный UDP и привязки flowproxy) — в рабочем дереве, не закоммичены.
+Дата: 22.12.2026. Ветка: `Go-migration`, HEAD `2e54fa7` (правки §4 — в рабочем дереве, не закоммичены; записи §2/§3 относятся к базе `538fa69`).
 
 Статусы:
 
@@ -27,7 +26,7 @@
 | §1.8 | Системный kill switch отсутствует: удержание — только `auto_route` sing-box (TUN default route + правила); firewall-блокировки после выхода моста нет | анализ `linux_fulltunnel.go`, `tunnel_linux.go`, `sing-tun` | при штатной остановке правила снимает sing-box; при SIGKILL моста — release; при SIGKILL демона правила могут остаться | зафиксировано как ограничение | — | ОГРАНИЧЕНИЕ | системный kill switch вне §1, не реализован |
 | §2 | Windows `tun_split` (Wintun) live-стенд: реальный исполнитель через обычный контракт и штатный helper, два движка, правила целей A/B direct↔VPN, принудительный VPN и запрет fallback, локальный direct-ответчик с журналом, остановка helper и движка, смена профиля, 20 циклов; белый список служб elevated-helper (`bypass-manager`); отдельно — драйвер Wintun и два host-маршрута | `TestWindowsSplitLab` (`windows && integration && components`, `BM_SPLIT_LAB=1`), `tools/lab/live-wintun-split.ps1`, job `split` (только `workflow_dispatch`, input `run_split_lab=true`); unit: `internal/helper` (строгая схема + `TestServiceAllowlist`/`TestExecuteRejectsForeignSchema`), `internal/platform/windows` (UAC/делегирование), `TestSystemElevatedTrigger` (зеркальный белый список служб/TUN-имён); отдельно driver job: `live-wintun.ps1` + `TestExternalComponents/WindowsTUN` | снимки Get-NetAdapter/Get-NetRoute/Get-NetIPInterface/Get-DnsClientServerAddress до/после; после каждого цикла состояние совпадает с baseline; helper не принимает произвольные команды/поля/конфиг и службы ОС (`mpssvc`, `Dnscache` и др.) — только `bypass-manager`; нет компонента/занято имя — отказ до захвата; журнал стенда фиксирует фактический выход A/B (VPN-выход и direct-ответчик); loopback relay доступен; UAC отказ даёт типизированную ошибку | unit/compile PASS: `go test ./internal/helper ./internal/platform/windows ./cmd/bypass-manager` ok, `go test ./internal/daemon` ok (48.951s), `go test -c -tags "integration components" ./tests/integration` ok, `go vet -tags "integration components" ./...` ok, PS-синтаксис ok в pwsh 7 и 5.1, исполнение требует pwsh 7 (`#requires -Version 7.0`), реальный `helper` отвергает `service_start mpssvc`/`service_stop Dnscache`; live-стенд `TestWindowsSplitLab` в этом сеансе НЕ запускался (локально нет прав администратора). Драйвер/два маршрута в CI (2b2a7ca, run 51047842043, job driver) PASS: `PASS Wintun: create, session, adapter visible after reply, remove`, `--- PASS: TestExternalComponents/WindowsTUN (4.22s)`, `PASS default routes preserved; test routes removed` | Windows локально (unit/compile) / windows-2022 opt-in job `split` | PASS (unit/compile), WILL RUN CI (live E2E), BLOCKED локально | локально процесс без прав администратора (`IsInRole(Administrator)=False`), UAC-запуск helper не управляется неинтерактивно; live split-стенд ещё не выполнялся в CI |
 | §3 | Прозрачный UDP и регрессии игровых соединений: flowproxy (независимая оценка/ID целей/события привязок), Linux netns (full IPv4-серия UDP и split IPv4/IPv6 UDP), Windows tun_split (реальные sing-box/xray, обычный UDP-сокет через TUN, два управляемых UDP-ответчика direct/VPN, запрет) | unit: `TestUDPBindingEventsCarryPerTargetDecision`, `TestUDPBindingIdleCloseOnceWhileOtherTargetActive`, `TestUDPBindingCloseOnceOnErrorEpochAndStop`, `TestUDPDegradedTargetSwitchesOnlyOnNewAttemptNoReplay`, `TestUDPDegradedSwitchBlockedNoTransmission`, `TestUDPIPv6TargetsDirectVPNAndBlocked`, `TestUDPAssociationQuotaReleasedAcrossTargets`; live: `TestFullTunnelIsolated` (UDP series 2×8 + blocked series), `TestSplitIsolated` (UDP v4/v6 direct/VPN/block через реальный sing-box TUN), `TestWindowsSplitLab` (UDP SOCKS+TUN, IPv4/IPv6 VPN/block, IPv4 direct через SOCKS-вход политики) | flowproxy: per-binding снимок решения в FirstReply/FlowClose (ID привязки, цель, поколение Epoch, Allowed/DecisionReason/Scope/PolicyRevision), ровно одно закрытие привязки на idle/ошибке/смене эпохи/Stop с причиной, итоги ассоциации отдельным ID; смена выхода B только новой попыткой (Avoid=direct), без дублей/повтора, запрет — событие и ноль пакетов на выходах; IPv6 ATYP4 direct/VPN/block; аренды/Flows освобождены. Live: серии нумерованных пакетов, payload=точно, без дублей, выход по маркеру/журналу, запрет без передачи | локально PASS: `go test -count=3 -timeout 300s ./internal/component/flowproxy` → `ok ... 192.398s` (Windows, Go 1.27.4); `go build ./...`, `GOOS=windows go build ./...`, `go vet -tags 'integration components' ./...`, `go test -count=1 ./cmd/bypass-manager` (0.921s), `GOOS=linux go test -c -tags components ./cmd/bypass-manager`, `go test -c -tags 'integration components' ./tests/integration` — exit 0; devcheck arch 236/0, naming pass. Live-стенды локально не запускались (нет Linux/TUN и прав администратора) | Windows локально (unit/compile) / ubuntu CI `linux` (`TestFullTunnelIsolated`, `TestSplitIsolated`) / windows `split` job (opt-in `run_split_lab=true`) | PASS (unit/compile), WILL RUN CI (live), BLOCKED локально | live требует Linux netns+TUN либо elevated одноразовой Windows VM; CI после пуша прогонит flowproxy с `-race` |
-| §4 | Linux split/full netns на локальной машине | — | — | невозможно | локальная машина | BLOCKED | локально Windows, нет Linux/TUN локально |
+| §4 | Низкая скорость при хорошем ping и подбор узла (quality_degrade/quality_sample/quality_udp/node_router/pathquality/nodepool) | unit: `TestQualitySmallStreamNotDegradedByBytes`, `TestQualityBulkDemandDegradesAndEventsCarryMetrics`, `TestQualityPinnedKeepsRouteWithDiagnostics`, `TestQualityNoAlternativeNoCycles`, `TestQualityUDPSilenceNoLoss`, `TestQualityStarterConfigApplied`, `TestQualityBulkClosedThenSmallSameKeyNotDegraded`, `TestQualityBulkTTLExpiresForThrottledFlow`, `TestRankEventsCarryCandidates`, `TestRankCandidatesViewFieldsOnlyWhenMeasured`, `TestQualitySetConfigWithLoopRunningRefused` + существующие Quality/Rank/V3-V5/NodeRouter; стенд: `go run -tags lab ./tools/lab/bench -variants E -scenarios lowrate -scale 1 -repeats 1 -warmup 0s -out <json> -md <md>` | §4: единая конфигурация StarterClassifierConfig (окна 5 с, 3 плохих окна, min 30 с между переключениями, 3 хороших окна); события несут Б/с, RTT/jitter мс, потери с sample, кандидатов/причины/timeline; авто → следующая попытка через B; ручной/закреплённый A сохраняет маршрут + диагностика; простой/малый поток не degraded; нет циклов без альтернативы; потери UDP только активной нумерованной пробой; активные проверки в бюджете, в простое 0 | локально PASS: daemon Quality/Rank/V3-V5/NodeRouter ok, стенд E/lowrate 20/20 «да», 321.438 с (Windows loopback); `-race` локально BLOCKED (gcc/cgo нет) | Windows локально (loopback-стенд, реальный AdaptiveSession+flowproxy) / CI Linux для `-race` | PASS (unit + loopback-стенд), BLOCKED (реальные движки/сеть РФ/реальный сон), `-race` BLOCKED локально | реальные Xray/sing-box, полевая сеть РФ/сон и `-race` локально не проверяются; подробности — раздел «§4» ниже |
 | §5 | Проверка на реальной сети из РФ | — | — | невозможно | — | BLOCKED | нет доступа из РФ |
 | §6 | Остальные пункты §6 плана | — | — | не выполнялись | — | BLOCKED | нет Linux/TUN локально и Windows VM |
 | §7 | Остальные пункты §7 плана | — | — | не выполнялись | — | BLOCKED | нет доступа из РФ и Windows VM |
@@ -126,6 +125,7 @@ Wintun, адаптер и два отдельных маршрута; глоба
 ## §2. Windows tun_split: что добавлено и как запускать
 
 **Первый CI-прогон split job (run 51056095657, 538fa69):** тест дошёл до негативных сценариев и упал на `labHelperNameConflict` из-за невалидного для split имени `bypass-tun-conflict` (19 символов > 15) в самом тесте — helper вернул `split interface name too long`; исправлено на `bypass-tun-c0de` (15, форма `bypass-tun-<4hex>`) и `bypass-tun-pr0t` (15) в протокольных негативах; живой прогон ещё не завершён.
+**Второй CI-прогон split job (run 51066386307, 2e54fa7):** негативы helper (name conflict `bypass-tun-c0de` → `interface exists`, missing component), TCP original/VPN-L и UDP TUN IPv4 VPN (5 нумерованных пакетов, payload точно)/block прошли для обоих движков; xray UDP SOCKS IPv6 VPN/block прошёл. Подтесты упали на `sing-box UDP SOCKS proxy-правило для direct-ответчика` и `xray TUN IPv6 UDP` — причина в стенде: `labVRExit` читал в UDP ASSOCIATE только ATYP=1, а socks-клиент sing-box (и main-engine из SOCKS-входа, и TUN-мост) кладёт адрес назначения в запрос с ATYP=4 (подтверждено локально на sing-box 1.14.9: `VPN SOCKS req cmd=3 atyp=4`), поэтому мок-выход закрывал соединение без ответа. Исправлено: `labDiscardSocksAddr` читает ATYP 1/3/4 в запросе UDP ASSOCIATE; локальная проверка `labVRExit` (ATYP4 IPv4-mapped и IPv6 → ответ `BM-LAB-VPN:` и журнал) PASS. Это дефект стенда, не ограничение движка/продукта; живой прогон ещё не завершён.
 
 Добавлено (рабочее дерево, не закоммичено):
 
@@ -394,6 +394,21 @@ pwsh -File tools/lab/live-wintun-split.ps1 -RestoreOnly -ResultsDir 'C:\temp\spl
   sing-box полного туннеля — в `TestFullTunnelIsolated`. Живые прогоны
   Linux/Windows локально не выполнялись (WILL RUN CI; Windows `split` job —
   opt-in `workflow_dispatch` с `run_split_lab=true`).
+- **Факт CI run 51066386307 (2e54fa7):** job `linux` — success: новые
+  UDP-серии `TestFullTunnelIsolated` (2 ответчика × 8 пакетов, blocked-серия
+  6 пакетов без выхода) и `TestSplitIsolated` (IPv4/IPv6 direct/VPN/block через
+  реальный sing-box TUN, два управляемых ответчика) прошли, включая IPv6
+  split. Job `split` (Windows) прошёл негативы helper/name conflict/missing
+  component, TCP original и UDP TUN IPv4 VPN/block обоих движков, IPv6 SOCKS
+  UDP xray; упал на двух UDP-проверках из-за дефекта стенда `labVRExit`
+  (ATYP=1-only в UDP ASSOCIATE; см. §2) — исправлено, ожидается повторный
+  opt-in прогон. `xray TUN IPv6 UDP` не является ограничением xray: после
+  исправления мок-выхода IPv6-цель принимается (ATYP=4 в запросе и в
+  датаграмме), что подтверждено локальной проверкой `labVRExit`; на CI
+  остаётся подтвердить полный TUN IPv6 путь xray и оставшиеся шаги
+  (forced-down, swap, циклы). Ограничение прежнее: IPv6 direct через TUN на
+  Windows не проверяется (нет управляемого IPv6 direct-ответчика, достижимого
+  через TUN).
 - **-race:** локально недоступен (`CGO_ENABLED=0`, `gcc` не найден), поэтому
   race-условия закрыты статически и стрессом: в тестах map `replies`,
   разделяемый горутиной-читателем, читается/копируется только под `rmu`
@@ -478,3 +493,214 @@ pwsh -File tools/lab/live-wintun-split.ps1 -RestoreOnly -ResultsDir 'C:\temp\spl
 и UDP-сценарии `TestFullTunnelIsolated`/`TestSplitIsolated` в job `linux`
 (после пуша в CI; локально нет Linux netns/TUN и прав администратора),
 Windows VM-стенды §2/§3, проверка из РФ.
+
+## §4. Низкая скорость при хорошем ping и подбор узла — 22.12.2026
+
+База: ветка `Go-migration`, HEAD `2e54fa7`, правки — в рабочем дереве (не закоммичены).
+Артефакт стенда: [section4-lowrate-bench.md](section4-lowrate-bench.md) (копия MD-отчёта
+прогона; JSON остался в `%TEMP%\bm-e-lowrate.json`).
+
+### Найденные пробелы и правки
+
+Воспроизведено тестами до фикса (`internal/daemon/quality_sec4_test.go`, вывод до правок):
+`TestQualitySmallStreamNotDegradedByBytes` → `малый поток классифицирован как degraded
+(state=degraded, end=1m0s)`; `TestQualityBulkDemandDegradesAndEventsCarryMetrics` →
+`rtt_ms = <nil>, хотим 12..16 мс`; `TestQualityPinnedKeepsRouteWithDiagnostics` →
+`pinned A: Plan="proxy" [proxy] reason="quality_degraded", хотим маршрут direct сохранён`.
+
+1. **Стартовые настройки §4 не были единой конфигурацией.** `DefaultClassifierConfig`
+   давал `RecoveryObservations=2` (два здоровых наблюдения с разносом 10 с), лимит
+   `MaxSwitches=2/10m` без минимального интервала между переключениями. Добавлено поле
+   `quality.ClassifierConfig.MinSwitchInterval` (по умолчанию **0** — обратная
+   совместимость: существующие тесты и их значения не менялись),
+   `quality.StarterClassifierConfig()` = окна **5 с**, `ConsecutiveWindows=3`,
+   `MinSwitchInterval=30s`, `RecoveryObservations=3`, `RecoveryGap=5s` (три соседних
+   хороших окна), остальные пороги из Default (в т.ч. `Hold=120s`, `MaxSwitches=2`,
+   `SwitchWindow=10m`). `SwitchBudget` получил `BlockReason`/`NodeRotationBlockReason`
+   (`switch_cooldown` / `switch_budget_exhausted`); `AdaptiveSession.qualityConfig()/
+   setQualityConfig()` применяет одну конфигурацию к классификатору, бюджету пути и
+   бюджету узлов; `LabOptions.QualityConfig` передаёт её в стенд. `TestQualityStarterConfigApplied`
+   доказывает: 2 плохих окна — не degraded, 3 — degraded; после hold 120 с 2 хороших окна —
+   ещё нет восстановления, 3-е — `quality.recovered`; повторная деградация через 15 с
+   блокируется `blocked_by=switch_cooldown`, маршрут остаётся direct.
+   `setQualityConfig` берёт `qualityMu` и меняет `nr.switchBud` под `nr.mu`; при уже
+   запущенном фоновом цикле оценки (`qualStop != nil`) живые classifier/switchBud НЕ
+   подменяются (возврат false), т.к. их читатели не держат `qualityMu` — иначе была бы
+   гонка; проверено `TestQualitySetConfigWithLoopRunningRefused`. Смена настроек боевой
+   сессии — через пересоздание сессии.
+2. **События API не сохраняли метрики и причины.** `qualityEventData` теперь пишет
+   `goodput_unit=bytes/s`, `rtt_unit=ms`, `jitter_unit=ms`, `loss_unit=fraction`,
+   `window_s=5`, `rtt_ms`/`jitter_ms`/`loss` (null при отсутствии измерения, не 0),
+   `loss_sample`, `timeline` (последние 6 окон: start_ms/end_ms/goodput_bps/bytes/
+   covered_s/valid/demand_confirmed), `candidates` (политика по direct/proxy и выбранный),
+   `choice_reason`/`reject_reason`; `quality.recovered` и `routing.action_required` — те же
+   поля; `node.changed`/`node.recommended`/`routing.action_required` ранжирования несут
+   `candidates` (выход/узел, число отсчётов, окно, observed_ms, selected; метрики
+   `goodput_bps`/`rtt_ms`/`jitter_ms`/`loss` — только при наличии измерения, поле отсутствует
+   при неизвестной метрике; для rank — `rankCandidatesView` из `node_router.go`, также в
+   `publishNodeChanged` и `publishRankBlocked`; проверено `TestRankEventsCarryCandidates` и
+   `TestRankCandidatesViewFieldsOnlyWhenMeasured`), `choice_reason`,
+   `reject_reason`, `goodput_unit=bytes/s`. Существующие поля и типы сохранены
+   (`window_goodput_bps`, `baseline_bps`, `drop`, `slow_windows`, ...). `quality.Tracker.Observed`
+   отдаёт сырые RTT/jitter/loss с числом пар и размером выборки потерь.
+3. **Малый поток классифицировался как замедление по числу байт.** `sampleQualityFlows`
+   выставлял `OnDemand=true` по любому приросту TCP. Теперь спрос подтверждается приростом
+   только для ПОТОКА (FlowID), показавшего объём не ниже минимального уровня класса
+   (`MinProfileGoodput(general)=16 КиБ/с` за такт). Признак объёма хранится по FlowID:
+   пока поток открыт и виден в `Flows()` (включая уже ограниченный сервером до 1024 Б/с
+   открытый большой запрос), demand продолжается и degraded срабатывает за 3 окна; при
+   исчезновении потока из снимка (закрытие/ошибка/смена epoch) запись удаляется, а при
+   отсутствии объёмного прироста дольше `sampleBulkTTL=3m` (> `qualityDegradeHold=120s`)
+   признак объёма снимается. Поэтому новый малый поток на том же host:port/path/upstream
+   не наследует bulk и старую базу. Таблица ограничена числом активных потоков и жёстким
+   cap `sampleBulkMaxFlows=4096`; `sampleSeen`/безлимитные ключевые map удалены.
+   Регрессии: `TestQualitySmallStreamNotDegradedByBytes` (свежий ключ, 60 с × 2 КиБ/с →
+   не degraded); `TestQualityBulkClosedThenSmallSameKeyNotDegraded` (до фикса падал:
+   «новый малый поток на том же ключе унаследовал bulk закрытого потока: state=degraded»;
+   теперь bulk 64 КиБ/с → закрытие 5 с → новый FlowID 2 КиБ/с 30 с на том же ключе →
+   не degraded, `quality.degraded` 0, Plan direct); `TestQualityBulkTTLExpiresForThrottledFlow`
+   (throttled-поток даёт degraded за 3 окна, после TTL признак объёма снят, запись удалена,
+   demand по приросту больше не синтезируется). Большой поток 64 КиБ/с → ограничение
+   1024 Б/с даёт те же 3 окна и degraded. Простой UDP-поток без подтверждения спроса окон
+   не создаёт.
+4. **Закреплённый A переключался.** `qualityBlockedBy` не учитывал `nr.pinned`; добавлено
+   `blocked_by=pinned`, маршрут сохраняется, публикуются `quality.degraded` с диагностикой
+   и `routing.action_required`. Ручной пресет (`select_path_off`) проверен и стендом:
+   `Plan=direct [direct] reason=default_path`, `blocked_by=select_path_off`,
+   `action_required=0`, попытка идёт через A и медленная. `TestQualityNoAlternativeNoCycles`:
+   при `ProxyAllowed=false` degraded фиксируется один раз, переключений 0, recovered 0.
+5. **Потери UDP не выводятся из молчания** (`TestQualityUDPSilenceNoLoss`: без нумерованной
+   пробы `Tracker.Loss` недостоверен, `Quality.Loss.Valid=false`, state не degraded);
+   пассивные байты UDP в goodput не идут. Активные пробы — только в рамках бюджета
+   (`probeUDPExit`/`probe` резервируют и коммитят байты; в простое счётчики 0).
+
+### Стенд с двумя выходами (вариант E, сценарий `lowrate`)
+
+`tools/lab/bench/lowrate.go` (+lab-хуки в `internal/daemon/lab_session.go`:
+`LabQualityKey/LabTracker/LabState/LabSubscribe/LabCompareUDP`, `LabOptions.QualityConfig/
+QualityProfile/QualityUDPTarget`). Новый вариант E и сценарий `lowrate` изолированы:
+дефолтный `all` их не включает, `-variants E` допустим только с `-scenarios lowrate`;
+сценарии/ориентиры A/B/C и D не менялись (общие правки D — только аддитивные счётчики
+решений по primary/причине; быстрый смоук D idle и A/B/C idle на scale 0.05 — exit 0).
+
+Что делает стенд (всё на loopback 127.0.0.1, helper-процессы отдельные: `echo`, `upstream`,
+`gen`, новый `udpresp`):
+- выход A (прямой путь) — малый RTT, начальная скорость 1 МиБ/с; серверный лимитер в
+  процессе `upstream` (monotonic `time.Now/Since`, token bucket) через 36 с режет
+  target→client до **1024 Б/с** на 40 с, затем восстанавливает 1 МиБ/с (`Recover`);
+- выход B (proxy) — задержка ответа CONNECT **+60 мс** на сервере `upstream`, нормальная
+  скорость; запросы переписываются на независимый `echoB`;
+- UDP — новый процесс `udpresp` (udpresponder, протокол BMU1 с номерами seq): выход A —
+  потери `seq%5==0` и задержка 20 мс на чётных, выход B — чистый; пробы идут реальным
+  `compareUDPExits`/`probeUDPExit` через SOCKS5 UDP ASSOCIATE заглушек выходов к
+  доверенной `quality_udp_target`, профиль `min_metrics=1`, 3 окна `quality.Rank`;
+- классификатор/PlanFlow — реальные `quality.Classifier` (StarterClassifierConfig) и
+  `AdaptiveSession.PlanFlow` за production-фильтром Avoid/Strict (`DCollector`).
+
+Точная команда (Windows, без админа, ~5 мин 20 с):
+
+```
+go run -tags lab ./tools/lab/bench -variants E -scenarios lowrate -scale 1 -repeats 1 -warmup 0s -out C:\Users\Egor Egorov\AppData\Local\Temp\bm-e-lowrate.json -md C:\Users\Egor Egorov\AppData\Local\Temp\bm-e-lowrate.md
+```
+
+Фактический прогон 22.12.2026 (Go 1.27.4 windows/amd64, 16 ядер, wall **321.438 с**
+(wallMs=321438), EXIT=0, проверок **20/20 «да»**; шкала и счётчики — из
+[section4-lowrate-bench.md](section4-lowrate-bench.md)):
+
+| Что | Измерено |
+|---|---|
+| A до ограничения | медиана 1 048 400 Б/с (нормальная скорость), последняя 1 048 400 Б/с |
+| A после серверного ограничения | 1 024 Б/с (последняя точка фазы throttle), 3 плохих окна → `quality.degraded` (slow_windows=3, window_goodput_bps=1024) |
+| Авто: следующая попытка после degraded | primary=**proxy**, reason=`quality_degraded`, 114 272 256 байт за 3187 мс → **35 855 649 Б/с** (нормальная скорость B) |
+| Восстановление | `quality.recovered` через **130.1 с** после degraded (hold ≥120 с + 3 хороших окна), state=healthy, Plan=direct |
+| Авто: попытка после восстановления | primary=**direct**, reason=`direct_confirmed`, 361 412 Б/с |
+| Ручной режим | state=degraded, Plan=direct [direct] reason=`default_path`, попытка direct 656 Б/с (2048 байт за 3123 мс), blocked_by=`select_path_off`, action_required=0 |
+| Диагностика в событии | `goodput_unit="bytes/s"`, window_s=5, timeline=6, candidates=2, choice_reason=`keep_direct`, reject_reason=`select_path_off` |
+| Простой (12 с) | probes=0, qualityRequests=0, attempts=0, skipped=0, keys=0, degraded=0 |
+| Малый поток (2 КиБ/с, 32 с) | state=`insufficient_data`, degraded=0, Plan=direct, attempts=0, скорость 2048 Б/с |
+| UDP через A (lossy) | loss=**0.200**, sample=**30**, получено 24, jitter=**16.94 мс**, RTT 0.00 мс (loopback, шаг часов Windows ~0.5 мс; метрика валидна ≥0), ответчик received=90 dropped=18 |
+| UDP через B (clean) | loss=**0.000**, sample=30, получено 30, jitter=**0.09 мс**, RTT 0.00 мс, dropped=0 |
+| UDP выбор | `quality.Rank` за 3 окна → primary=`alt-b`, allowed=[alt-b,proxy], reason=`confirmed_goodput` |
+| Бюджет активных проб | лимит 10 485 760 байт; UDP-этап: 17 100 байт / 342 пакета, attempts=6 ok=6 failed=0; авто-этап: 0 активных проб (лимит 10 485 760, TCP=0 UDP=0) |
+| Освобождение ресурсов | Released=true (авто, ручной, простой/малый поток, UDP — отдельные проверки) |
+
+Уточнения к артефакту прогона: отчёт перегенерирован 22.12.2026 после правок
+`report.go`/`lowrate.go`; строка «счётчики проб только авто-этапа … TCP=0 UDP=0» —
+пассивный классификатор, активных проб нет; счётчики **UDP-этапа** печатаются отдельной
+строкой: UDP=17 100 байт / 342 пакета, attempts=6 ok=6 failed=0 skip=0 (проверка «UDP:
+активные пробы в рамках бюджета, бюджет учтён»). Колонка «Факт. длительность замера,
+с = 330.00» — это EffectiveSec (плановая); фактическая стена — **321.438 с** (wallMs=321438),
+она же напечатана в разделе E. Строка E в «Сводке по сценариям» нулевая (CPU/RSS/байты
+процесса стенда в E не измеряются) — под таблицей стоит отсылка к разделу «Вариант E»;
+строка «простой: probes=…» использует `ScheduledProbes`. В прогоне 20 проверок: 18
+исходных + «ручной режим: освобождение ресурсов после Close» (Released=true) и
+«простой и малый поток: освобождение ресурсов после Close» (Released=true).
+
+Ограничения стенда: это **loopback-заглушки**, а не реальные Xray/sing-box и не полевая
+сеть РФ. RTT/jitter/loss пассивного TCP в событиях честно `null` (пассивный трекер их не
+измеряет); RTT/jitter/loss проверены активной нумерованной UDP-серией. Задержка RTT выхода B
+эмулируется паузой CONNECT на сервере-заглушке; лимитер A — серверный token bucket на
+монотонных часах. `warmup` в E не используется (фазы отсчитываются от первого байта).
+
+### Проверки §4 (локально, Windows, Go 1.27.4, без админа, gcc/cgo нет)
+
+- `go test ./internal/daemon -run 'Quality|Rank|V[345]|NodeRouter|Network' -count=3` →
+  `ok github.com/Blazeeers/bypass-manager/internal/daemon 33.509s`.
+- `go test ./internal/domain/quality -count=3` → `ok ... 0.610s`.
+- `go test ./internal/daemon -count=1` → `ok ... 49.045s`.
+- `go test -tags lab ./tools/lab/bench -count=1` → `ok ... 1.811s` (включая
+  `TestELimiterRecoverPhases`, `TestEUDPKnownNumberPolicy`, `TestSelectScenariosELowrateOnly`;
+  в `d_test.go` неизвестным вариантом теперь `Z`, `E` — допустимый).
+- `go build ./...`, `GOOS=windows go build ./...`, `GOOS=linux go build ./...` → exit 0;
+  `go build -tags lab` под windows и linux → exit 0; `go vet -tags lab ./tools/lab/bench` → exit 0.
+- `go vet -tags 'integration components' ./...` → exit 0.
+- `go run ./cmd/devcheck arch` → `result=pass`, рёбер 236, нарушений 0;
+  `go run ./cmd/devcheck naming` → `result=pass`, совпадений 0.
+- `gofmt -l` по новым файлам и изменённым с LF — пусто; `node_router.go`,
+  `quality_degrade.go`, `quality_sample.go` — единственное расхождение gofmt в рабочей
+  копии это CRLF→LF всего файла (содержимое после нормализации LF — без расхождений).
+- `git diff --check` → exit 0.
+- После закрытия замечаний приёмки и ревью §4 (candidates в rank-событиях `node.changed`
+  из `node_router.go` и `routing.action_required` из `publishRankBlocked`; поля candidates
+  только при измерении; `setQualityConfig`/`ensureQuality`/`qualityConfig` под `qualityMu`;
+  bulk по FlowID с удалением закрытых потоков, TTL 3m и cap 4096; Released-проверки ручного
+  и idle/small этапов стенда; PASS-лог Windows split-стенда только после успешных
+  подтестов): новые тесты `TestRankEventsCarryCandidates`,
+  `TestRankCandidatesViewFieldsOnlyWhenMeasured`, `TestQualitySetConfigWithLoopRunningRefused`,
+  `TestQualityBulkClosedThenSmallSameKeyNotDegraded`, `TestQualityBulkTTLExpiresForThrottledFlow`
+  — ok. Команды этого прохода (фактические выводы):
+  - `go test -count=3 -timeout 300s ./internal/daemon -run 'Quality|Rank|V[345]|NodeRouter|Network'`
+    → `ok ... 33.634s` (первый прогон после правки `ensureQuality` упал по таймауту:
+    `ensureQuality` брал `nr.mu`, а вызывается из `nodeRouter.confirmNode`, который уже
+    держит `nr.mu` → дедлок; `nr.switchBud` из `ensureQuality` убран, обновляется только
+    в `setQualityConfig` под `nr.mu`; повтор `-count=3` — ok);
+  - `go test -count=1 ./internal/daemon` → `ok ... 48.842s`;
+  - `go test -tags lab ./tools/lab/bench -count=1` → `ok ... 1.831s`;
+  - `go build ./...`, `go vet -tags 'integration components' ./...`,
+    `go vet -tags lab ./tools/lab/bench`, `GOOS=windows go test -c -tags 'integration components'
+    ./tests/integration` → exit 0; devcheck arch 236/0, naming pass; `git diff --check` → 0;
+  - полный прогон стенда E/lowrate перезапущен: **20/20 «да»**, wall **321.438 с** (wallMs=321438),
+    артефакт [section4-lowrate-bench.md](section4-lowrate-bench.md) перегенерирован.
+- Смоук обратной совместимости: `-variants D -scenarios idle -scale 0.05` (6 с) и
+  `-variants A,B,C -scenarios idle -scale 0.05` (18 с) → exit 0; `-variants E -scenarios failover`
+  → отказ «доступен только с вариантом D» (exit 2).
+
+### Статусы §4
+
+- **PASS (unit, локально):** все одиннадцать новых тестов §4 (`quality_sec4_test.go`:
+  SmallStream, BulkClosedThenSmallSameKey, BulkTTLExpires, BulkDemand+события, Pinned,
+  NoAlternative, StarterConfig, SetConfigWithLoopRunningRefused, RankEventsCarryCandidates,
+  RankCandidatesViewFieldsOnlyWhenMeasured, UDPSilenceNoLoss) и существующие Quality/Rank/
+  V3–V5/NodeRouter; `-count=3` стабильно; `-race`-специфичных гонок не добавлялось (новые
+  поля под существующими мьютексами `qualityMu`/`sampleMu`/`alt.mu`; `setQualityConfig`
+  не подменяет живые объекты при запущенном цикле).
+- **PASS (loopback-стенд, локально):** `lowrate` E 20/20 «да», 321.438 с, см. выше.
+- **BLOCKED (реальные движки):** поведение §4 не проверялось через реальные Xray/sing-box
+  и реальный TUN — для этого нужен Windows/Linux стенд с движками; локальный стенд
+  использует только loopback-заглушки.
+- **BLOCKED (сеть РФ, реальный сон/смена сети):** полевых проверок §4 нет; смена сети/
+  устаревшие измерения проверены только unit-сценариями (`TestV5... stale_samples_ignored`,
+  `stop_and_network_change_drop_late_result`) и сбросом поколения, не реальным Wi-Fi→Ethernet
+  или сном.
+- **BLOCKED (локально `-race`):** `CGO_ENABLED=0`, gcc/cgo отсутствуют; повторения
+  выполнены `-count=3` на Windows, `-race` — только в Linux CI.

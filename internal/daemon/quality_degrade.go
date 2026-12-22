@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"fmt"
+	"sort"
 	"strconv"
 	"time"
 
@@ -31,18 +32,79 @@ func (a *AdaptiveSession) now() time.Time {
 	return time.Now()
 }
 
+// qualityCfgLocked — чтение конфигурации под qualityMu.
+func (a *AdaptiveSession) qualityCfgLocked() quality.ClassifierConfig {
+	if a.qualityCfgSet {
+		return a.qualityCfg
+	}
+	return quality.DefaultClassifierConfig()
+}
+
+// qualityConfig — единая конфигурация качества сессии: заданная (стенд §4
+// StarterClassifierConfig / тест) либо DefaultClassifierConfig.
+func (a *AdaptiveSession) qualityConfig() quality.ClassifierConfig {
+	if a == nil {
+		return quality.DefaultClassifierConfig()
+	}
+	a.qualityMu.Lock()
+	defer a.qualityMu.Unlock()
+	return a.qualityCfgLocked()
+}
+
+// setQualityConfig задаёт единую конфигурацию классификатора, бюджета
+// переключений и пути (quality.Rank). Допустимо до Ready (штатный путь:
+// NewLabSession/LabOptions) или при выключенном фоновом цикле (qualityNoLoop
+// в тестах). Если фоновый цикл оценки уже запущен (qualStop != nil), живые
+// классификатор/бюджеты не подменяются (возвращается false): горутина
+// evaluateQuality и обработчики сравнений читают classifier/switchBud без
+// qualityMu, поэтому подмена на ходу была бы гонкой. Пока цикл не запущен
+// (или после Retire, который дождался его выхода и сравнений), запись под
+// qualityMu безопасна; порядок локов: qualityMu, затем nr.mu (не наоборот).
+// Смена настроек боевой сессии идёт через пересоздание сессии.
+func (a *AdaptiveSession) setQualityConfig(cfg quality.ClassifierConfig) bool {
+	if a == nil {
+		return false
+	}
+	a.qualityMu.Lock()
+	if a.qualStop != nil {
+		a.qualityMu.Unlock()
+		return false
+	}
+	a.qualityCfg = cfg
+	a.qualityCfgSet = true
+	if a.tracker != nil {
+		a.classifier = quality.NewClassifier(a.tracker, cfg)
+		a.switchBud = quality.NewSwitchBudget(cfg)
+	}
+	a.qualityMu.Unlock()
+	if a.nr != nil {
+		a.nr.mu.Lock()
+		a.nr.switchBud = quality.NewSwitchBudget(cfg)
+		a.nr.mu.Unlock()
+	}
+	return true
+}
+
 // ensureQuality создаёт трекер, классификатор и бюджет переключений лениво.
+// Создание идёт под qualityMu (согласовано с qualityConfig/setQualityConfig).
+// nr.switchBud здесь не трогается: он создаётся в newAdaptiveNodeRouter и
+// обновляется в setQualityConfig (до Ready) под nr.mu; брать nr.mu отсюда
+// нельзя — ensureQuality вызывается из nodeRouter.confirmNode, который уже
+// держит nr.mu (подтверждение узла → qualityTracker → ensureQuality).
 func (a *AdaptiveSession) ensureQuality() {
 	a.qonce.Do(func() {
+		a.qualityMu.Lock()
+		cfg := a.qualityCfgLocked()
 		if a.tracker == nil {
 			a.tracker = quality.NewTracker(a.now)
 		}
 		if a.classifier == nil {
-			a.classifier = quality.NewClassifier(a.tracker, quality.DefaultClassifierConfig())
+			a.classifier = quality.NewClassifier(a.tracker, cfg)
 		}
 		if a.switchBud == nil {
-			a.switchBud = quality.NewSwitchBudget(quality.DefaultClassifierConfig())
+			a.switchBud = quality.NewSwitchBudget(cfg)
 		}
+		a.qualityMu.Unlock()
 	})
 }
 
@@ -183,6 +245,9 @@ func (a *AdaptiveSession) sharedNetwork(now time.Time) bool {
 // Пустой результат — переключать можно. Ручные запреты (block) и VPN-only
 // сюда не попадают: они обрабатываются в Plan/route и не обходятся.
 func (a *AdaptiveSession) qualityBlockedBy(now time.Time) string {
+	if a.nr != nil && a.nr.pinned != "" {
+		return "pinned"
+	}
 	if !effectiveBool(a.switches(), automation.SwitchSelectPath) {
 		return "select_path_off"
 	}
@@ -234,6 +299,10 @@ func (a *AdaptiveSession) publishQuality(topic, dedupKey string, data map[string
 // correlation_id, старая/новая decision и числовые доказательства без
 // полного адреса назначения (host маскирован).
 func (a *AdaptiveSession) qualityEventData(evType, reason, corr, oldDecision, newDecision string, ev quality.Event, now time.Time, extra map[string]any) map[string]any {
+	path := ev.Key.Path
+	if path == "" {
+		path = "direct"
+	}
 	data := map[string]any{
 		"type":               evType,
 		"timestamp":          now.UTC().Format(time.RFC3339Nano),
@@ -243,7 +312,7 @@ func (a *AdaptiveSession) qualityEventData(evType, reason, corr, oldDecision, ne
 		"scope":              "adaptive",
 		"old_decision":       oldDecision,
 		"new_decision":       newDecision,
-		"path":               "direct",
+		"path":               path,
 		"direction":          ev.Direction.String(),
 		"host":               maskHost(ev.Key.Host),
 		"port":               ev.Key.Port,
@@ -255,11 +324,98 @@ func (a *AdaptiveSession) qualityEventData(evType, reason, corr, oldDecision, ne
 		"drop":               ev.Evidence.Drop,
 		"slow_windows":       ev.Evidence.SlowWindows,
 		"slow_duration_ms":   ev.Evidence.SlowDuration.Milliseconds(),
+		// Шкала и единицы: скорость — байт/с, RTT/jitter — мс, потери — доля
+		// 0..1 с размером выборки (loss_sample). Нет измерения — null, не 0.
+		"goodput_unit": "bytes/s",
+		"rtt_unit":     "ms",
+		"jitter_unit":  "ms",
+		"loss_unit":    "fraction",
+		"window_s":     quality.WindowSeconds,
+		"rtt_ms":       nil,
+		"jitter_ms":    nil,
+		"loss":         nil,
+		"loss_sample":  0,
+		"timeline":     []map[string]any{},
+		"candidates":   a.qualityPathCandidates(newDecision),
+	}
+	if a.tracker != nil {
+		obs := a.tracker.Observed(ev.Key)
+		if obs.RTTValid {
+			data["rtt_ms"] = obs.RTTMS
+		}
+		if obs.JitterValid {
+			data["jitter_ms"] = obs.JitterMS
+		}
+		if obs.LossValid {
+			data["loss"] = obs.Loss
+			data["loss_sample"] = obs.LossSample
+		}
+		wins := a.tracker.Windows(ev.Key, now)
+		if len(wins) > 6 {
+			wins = wins[len(wins)-6:]
+		}
+		tl := make([]map[string]any, 0, len(wins))
+		for _, w := range wins {
+			tl = append(tl, map[string]any{
+				"start_ms":         w.Start.UnixMilli(),
+				"end_ms":           w.End.UnixMilli(),
+				"goodput_bps":      w.Sustained[ev.Direction],
+				"bytes":            w.Bytes[ev.Direction],
+				"covered_s":        int(w.Covered),
+				"valid":            w.Valid,
+				"demand_confirmed": w.DemandConfirmed[ev.Direction],
+			})
+		}
+		data["timeline"] = tl
 	}
 	for k, v := range extra {
 		data[k] = v
 	}
 	return data
+}
+
+// qualityPathCandidates — кандидаты пути direct/proxy для события: политика
+// разрешает выход и какой выбран.
+func (a *AdaptiveSession) qualityPathCandidates(selected string) []map[string]any {
+	out := make([]map[string]any, 0, 2)
+	for _, p := range []string{"direct", "proxy"} {
+		allowed := a.policy.DirectAllowed
+		if p == "proxy" {
+			allowed = a.policy.ProxyAllowed
+		}
+		out = append(out, map[string]any{"exit": p, "allowed": allowed, "selected": p == selected})
+	}
+	return out
+}
+
+// altCandidatesLocked — измеренные кандидаты выхода для события смены
+// (node.changed/node.recommended): выход, скорость Б/с, число отсчётов, окно.
+// Вызывается под alt.mu.
+func altCandidatesLocked(b *alternateState, k quality.Key, selected string) []map[string]any {
+	byExit := b.samples[k]
+	ids := make([]string, 0, len(byExit)+1)
+	seen := map[string]bool{}
+	for id := range byExit {
+		ids = append(ids, string(id))
+		seen[string(id)] = true
+	}
+	if !seen["proxy"] {
+		ids = append(ids, "proxy")
+	}
+	sort.Strings(ids)
+	out := make([]map[string]any, 0, len(ids))
+	for _, id := range ids {
+		m := map[string]any{"exit": id, "selected": id == selected}
+		if sm, ok := byExit[quality.NodeID(id)]; ok {
+			m["goodput_bps"] = sm.metrics.Goodput.Value
+			m["goodput_measured"] = sm.metrics.Goodput.Valid
+			m["samples"] = sm.samples
+			m["window"] = sm.window
+			m["observed_ms"] = sm.observed.UnixMilli()
+		}
+		out = append(out, m)
+	}
+	return out
 }
 
 func qualityDedupKey(reason, blocked, decision string, key quality.Key) string {
@@ -280,12 +436,16 @@ func (a *AdaptiveSession) onQualityDegraded(ev quality.Event, now time.Time) {
 		return
 	}
 	blocked := a.qualityBlockedBy(now)
-	if blocked == "" && a.switchBud != nil && !a.switchBud.AllowSwitch(now, false) {
-		blocked = "switch_budget_exhausted"
+	if blocked == "" && a.switchBud != nil {
+		if why := a.switchBud.BlockReason(now, false); why != "" {
+			blocked = why
+		}
 	}
 	corr := a.nextCorrelation(now)
 	newDecision := "direct"
+	choiceReason := "keep_direct"
 	if blocked == "" {
+		choiceReason = "quality_degraded_switch_proxy"
 		newDecision = "proxy"
 		a.qualityMu.Lock()
 		if a.degradations == nil {
@@ -306,8 +466,11 @@ func (a *AdaptiveSession) onQualityDegraded(ev quality.Event, now time.Time) {
 		loc = string(a.classifier.Localize(now).Result)
 	}
 	data := a.qualityEventData("quality.degraded", reasonQualityDegraded, corr, "direct", newDecision, ev, now, map[string]any{
-		"blocked_by":   blocked,
-		"localization": loc,
+		"blocked_by":    blocked,
+		"localization":  loc,
+		"choice_reason": choiceReason,
+		"reject_reason": blocked,
+		"candidates":    a.qualityPathCandidates(newDecision),
 	})
 	a.publishQuality("quality.degraded", qualityDedupKey(reasonQualityDegraded, blocked, newDecision, ev.Key), data)
 	if blocked == "" || blocked == "select_path_off" {
@@ -355,24 +518,29 @@ func (a *AdaptiveSession) tryRestore(now time.Time, ev *quality.Event) {
 		effectiveBool(a.switches(), automation.SwitchAskBeforeSwitch) {
 		return
 	}
-	if a.switchBud != nil && !a.switchBud.AllowSwitch(now, false) {
+	if why := a.restoreBlockReason(now); why != "" {
 		if corr == "" {
 			corr = a.nextCorrelation(now)
 		}
 		action := a.qualityEventData("routing.action_required", reasonQualityRecovered, corr, "proxy", "proxy", *ev, now, map[string]any{
-			"blocked_by":      "switch_budget_exhausted",
+			"blocked_by":      why,
+			"choice_reason":   "keep_proxy",
+			"reject_reason":   why,
 			"allowed_actions": []string{"restore_direct", "keep_proxy"},
 			"ttl_ms":          qualityActionTTL.Milliseconds(),
 			"ttl_s":           int(qualityActionTTL / time.Second),
 		})
-		a.publishQuality("routing.action_required", qualityDedupKey(reasonQualityRecovered, "switch_budget_exhausted", "proxy", ev.Key), action)
+		a.publishQuality("routing.action_required", qualityDedupKey(reasonQualityRecovered, why, "proxy", ev.Key), action)
 		return
 	}
 	if corr == "" {
 		corr = a.nextCorrelation(now)
 	}
 	data := a.qualityEventData("quality.recovered", reasonQualityRecovered, corr, "proxy", "direct", *ev, now, map[string]any{
-		"hold_ms": qualityDegradeHold.Milliseconds(),
+		"hold_ms":       qualityDegradeHold.Milliseconds(),
+		"choice_reason": "quality_recovered_restore_direct",
+		"reject_reason": "",
+		"candidates":    a.qualityPathCandidates("direct"),
 	})
 	a.qualityMu.Lock()
 	delete(a.degradations, ev.Key)
@@ -381,6 +549,15 @@ func (a *AdaptiveSession) tryRestore(now time.Time, ev *quality.Event) {
 		a.switchBud.RecordSwitch(now)
 	}
 	a.publishQuality("quality.recovered", qualityDedupKey(reasonQualityRecovered, "", "direct", ev.Key), data)
+}
+
+// restoreBlockReason — причина, по которой восстановление direct запрещено
+// бюджетом/cooldown переключений ("" — можно).
+func (a *AdaptiveSession) restoreBlockReason(now time.Time) string {
+	if a.switchBud == nil {
+		return ""
+	}
+	return a.switchBud.BlockReason(now, false)
 }
 
 // qualityPlanOverride — новый поток вместо деградировавшего direct идёт на

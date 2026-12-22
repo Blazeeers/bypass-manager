@@ -63,6 +63,7 @@ type scenarioSpec struct {
 	PlanSec  float64
 	Optional bool
 	DOnly    bool
+	EOnly    bool
 	Load     string
 }
 
@@ -76,6 +77,7 @@ var scenarioSpecs = []scenarioSpec{
 	{Name: "throttle", PlanSec: 100, Load: "40 с × 8 МиБ/с, затем 60 с × 1024 байт/с (лимитер на приёмнике)"},
 	{Name: "failover", PlanSec: 120, DOnly: true, Load: "16 TCP/с × 2 КиБ; выход A замедляется до 8 КиБ/с (фаза 2), переход на резерв B"},
 	{Name: "long", PlanSec: 900, Optional: true, Load: "циклы Start/Stop: 30 с лёгкой нагрузки (5 TCP/с × 16 КиБ), Stop и очистка, 2 с паузы"},
+	{Name: "lowrate", PlanSec: 330, EOnly: true, Load: "§4: выход A — малый RTT, 1 МиБ/с → 1024 Б/с (лимитер на сервере echo), выход B — RTT +60 мс, нормальная скорость; авто (следующая попытка через B), ручной A (маршрут сохранён + диагностика), простой/малый поток, восстановление, управляемые UDP-последовательности"},
 }
 
 func specByName(name string) (scenarioSpec, bool) {
@@ -119,6 +121,9 @@ type echoConfig struct {
 	Phase2Ms     int64   `json:"phase2Ms"`
 	Rate1Bps     float64 `json:"rate1Bps"`
 	Rate2Bps     float64 `json:"rate2Bps"`
+	// Recover — после Phase1+Phase2 вернуть Rate1Bps (только новые сценарии;
+	// failover не задаёт и остаётся в фазе 2 навсегда).
+	Recover bool `json:"recover,omitempty"`
 }
 
 type echoReady struct {
@@ -147,6 +152,10 @@ type upstreamConfig struct {
 	Phase2Ms   int64             `json:"phase2Ms,omitempty"`
 	Rate1Bps   float64           `json:"rate1Bps,omitempty"`
 	Rate2Bps   float64           `json:"rate2Bps,omitempty"`
+	Recover    bool              `json:"recover,omitempty"`
+	// ConnectDelayMs — задержка ответа на CONNECT (эмуляция большего RTT
+	// выхода B; серверная сторона, только для lowrate).
+	ConnectDelayMs int64 `json:"connectDelayMs,omitempty"`
 }
 
 type upstreamReady struct {

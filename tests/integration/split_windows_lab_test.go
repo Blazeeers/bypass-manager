@@ -448,15 +448,10 @@ func (x *labVRExit) handle(c net.Conn) {
 		return
 	}
 	if req[1] == 3 {
-		if req[3] != 1 {
-			return
-		}
-		var ip [4]byte
-		if _, err := io.ReadFull(c, ip[:]); err != nil {
-			return
-		}
-		var portB [2]byte
-		if _, err := io.ReadFull(c, portB[:]); err != nil {
+		// SOCKS5-клиент sing-box передаёт в UDP ASSOCIATE адрес назначения
+		// (ATYP=4 даже для IPv4-mapped адреса, и ATYP=4 для IPv6); адрес в
+		// запросе не используется, но должен быть прочитан по его ATYP.
+		if err := labDiscardSocksAddr(c, req[3]); err != nil {
 			return
 		}
 		x.handleUDPAssociate(c)
@@ -744,6 +739,31 @@ func labBuildSocksUDP(target netip.AddrPort, payload []byte) []byte {
 	binary.BigEndian.PutUint16(pb[:], target.Port())
 	b = append(b, pb[:]...)
 	return append(b, payload...)
+}
+
+// labDiscardSocksAddr читает адрес SOCKS5-запроса (ATYP IPv4/IPv6/домен +
+// порт) из потока и отбрасывает его.
+func labDiscardSocksAddr(r io.Reader, atyp byte) error {
+	switch atyp {
+	case 1:
+		var b [4 + 2]byte
+		_, err := io.ReadFull(r, b[:])
+		return err
+	case 4:
+		var b [16 + 2]byte
+		_, err := io.ReadFull(r, b[:])
+		return err
+	case 3:
+		var l [1]byte
+		if _, err := io.ReadFull(r, l[:]); err != nil {
+			return err
+		}
+		b := make([]byte, int(l[0])+2)
+		_, err := io.ReadFull(r, b)
+		return err
+	default:
+		return fmt.Errorf("unsupported socks request atyp %d", atyp)
+	}
 }
 
 // labParseSocksUDP разбирает SOCKS5 UDP-датаграмму: цель, полезная нагрузка,
@@ -1644,8 +1664,17 @@ func TestWindowsSplitLab(t *testing.T) {
 	labMissingComponent(t, manager, ctl, components, hostIP, vpn.port(), baseSnap)
 
 	// --- Main scenarios per engine ---
+	engineFailed := false
 	for _, engine := range []string{"sing-box", "xray"} {
+		engine := engine
 		t.Run(engine, func(t *testing.T) {
+			// defer выполняется и при t.Fatal/Goexit подтеста: PASS пишем
+			// только если все подтесты прошли (проверки не ослабляются).
+			defer func() {
+				if t.Failed() {
+					engineFailed = true
+				}
+			}()
 			labEngineScenario(t, manager, ctl, components, engine, hostIP, vpn, direct, baseSnap)
 		})
 	}
@@ -1654,6 +1683,10 @@ func TestWindowsSplitLab(t *testing.T) {
 	labAssertBaseline(t, baseSnap, "after lab", 20*time.Second)
 	raw, _ := os.ReadFile(journalPath)
 	t.Logf("STAND JOURNAL %s:\n%s", journalPath, raw)
+	if engineFailed || t.Failed() {
+		t.Logf("FAIL Windows tun_split lab: есть упавшие подтесты/проверки, см. вывод выше")
+		return
+	}
 	t.Logf("PASS Windows tun_split lab: sing-box+xray, A/B direct<->VPN swap, forced VPN/no fallback, helper/engine stop, profile change, 20 cycles each")
 }
 

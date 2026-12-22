@@ -69,6 +69,15 @@ type AdaptiveSession struct {
 	// Flows() (quality_sample.go); защищено отдельно от degraded-состояния.
 	sampleMu     sync.Mutex
 	sampleDemand map[quality.Key][2]bool
+	// sampleBulk/sampleBulkAt — признак объёма по КОНКРЕТНОМУ потоку
+	// (FlowID → направления, показавшие прирост за такт не ниже минимального
+	// уровня класса, и время последнего такого прироста). Живёт только пока
+	// поток открыт и виден в Flows(); при исчезновении потока или TTL без
+	// объёмного прироста (больше qualityDegradeHold) сбрасывается, поэтому
+	// новый малый поток на том же ключе не наследует спрос. Таблица
+	// ограничена числом активных потоков и жёстким cap sampleBulkMaxFlows.
+	sampleBulk   map[uint64][2]bool
+	sampleBulkAt map[uint64][2]time.Time
 	// closeSeq — синтетические FlowID для ObserveClose без идентификатора потока.
 	closeSeq atomic.Uint64
 	// clock — источник времени сессии качества (nil — time.Now); подмена в тестах.
@@ -77,6 +86,15 @@ type AdaptiveSession struct {
 	qualityEvery time.Duration
 	// qualityNoLoop — тесты двигают оценку вручную через evaluateQuality.
 	qualityNoLoop bool
+	// qualityCfg — единая конфигурация классификатора и бюджета переключений
+	// (qualityConfig: не задана — DefaultClassifierConfig). Задаётся до Ready
+	// (стенд §4 — StarterClassifierConfig) или тестом; меняется под qualityMu
+	// только пока фоновый цикл оценки не запущен (setQualityConfig отказывает
+	// при qualStop != nil). classifier/switchBud после старта цикла не
+	// переприсваиваются, поэтому горутина evaluateQuality читает их без
+	// qualityMu (happens-before: запуск горутины, sync.Once, ожидание выхода).
+	qualityCfg    quality.ClassifierConfig
+	qualityCfgSet bool
 	qualityMu     sync.Mutex
 	qualStop      chan struct{}
 	qualDone      chan struct{}

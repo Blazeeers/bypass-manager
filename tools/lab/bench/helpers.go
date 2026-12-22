@@ -57,6 +57,12 @@ func (l *echoLimiter) rateAt(elapsed time.Duration) (float64, int) {
 	if elapsed < time.Duration(l.cfg.Phase1Ms)*time.Millisecond {
 		return l.cfg.Rate1Bps, 0
 	}
+	// Recover (только сценарий lowrate): ограничение снимается сервером
+	// после Phase2Ms — фаза восстановления снова Rate1Bps.
+	if l.cfg.Recover && l.cfg.Phase2Ms > 0 &&
+		elapsed >= time.Duration(l.cfg.Phase1Ms+l.cfg.Phase2Ms)*time.Millisecond {
+		return l.cfg.Rate1Bps, 0
+	}
 	return l.cfg.Rate2Bps, 1
 }
 
@@ -375,6 +381,7 @@ func runUpstreamHelper(b64 string) int {
 			Throttle: true,
 			Phase1Ms: cfg.Phase1Ms, Phase2Ms: cfg.Phase2Ms,
 			Rate1Bps: cfg.Rate1Bps, Rate2Bps: cfg.Rate2Bps,
+			Recover: cfg.Recover,
 		}}
 	}
 	for {
@@ -413,6 +420,11 @@ func handleUpstreamConn(conn net.Conn, cfg upstreamConfig, lim *echoLimiter) {
 		if err != nil {
 			_ = flowproxy.WriteResponse(conn, 0x01, zero)
 			return
+		}
+		if cfg.ConnectDelayMs > 0 {
+			// Эмуляция большего RTT выхода: пауза до ответа CONNECT (серверная
+			// сторона, не клиентская задержка).
+			time.Sleep(time.Duration(cfg.ConnectDelayMs) * time.Millisecond)
 		}
 		if err := flowproxy.WriteResponse(conn, 0x00, zero); err != nil {
 			target.Close()

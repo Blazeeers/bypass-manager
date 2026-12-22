@@ -25,8 +25,11 @@ func TestParseVariants(t *testing.T) {
 	if _, err := parseVariants("A,A"); err == nil {
 		t.Fatal("дубль не отклонён")
 	}
-	if _, err := parseVariants("E"); err == nil {
+	if _, err := parseVariants("Z"); err == nil {
 		t.Fatal("неизвестный вариант не отклонён")
+	}
+	if got, err := parseVariants("E"); err != nil || !reflect.DeepEqual(got, []string{"E"}) {
+		t.Fatalf("E -> %v, %v", got, err)
 	}
 	if _, err := parseVariants(" , "); err == nil {
 		t.Fatal("пустой список не отклонён")

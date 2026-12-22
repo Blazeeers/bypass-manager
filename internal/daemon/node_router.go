@@ -676,19 +676,21 @@ func (r *nodeRouter) rankPaths(a *AdaptiveSession, now time.Time, base string, k
 		return current, why, false
 	}
 	if blocked := r.pathGateLocked(a, current, w); blocked != "" {
-		a.publishRankBlocked(now, blocked, "path", current, w, why)
+		a.publishRankBlocked(now, blocked, "path", current, w, why, cands...)
 		return current, blocked, false
 	}
-	if r.switchBud != nil && !r.switchBud.AllowSwitch(now, false) {
-		a.publishRankBlocked(now, "switch_budget_exhausted", "path", current, w, why)
-		return current, "switch_budget_exhausted", false
+	if r.switchBud != nil {
+		if blocked := r.switchBud.BlockReason(now, false); blocked != "" {
+			a.publishRankBlocked(now, blocked, "path", current, w, why, cands...)
+			return current, blocked, false
+		}
 	}
 	r.path = w
 	state.path = w
 	if r.switchBud != nil {
 		r.switchBud.RecordSwitch(now)
 	}
-	r.publishNodeChanged(a, now, "path", current, w, "rank:"+why)
+	r.publishNodeChanged(a, now, "path", current, w, "rank:"+why, cands...)
 	return w, why, true
 }
 
@@ -814,12 +816,14 @@ func (r *nodeRouter) evaluateNodes(a *AdaptiveSession, now time.Time) {
 		return
 	}
 	if blocked := r.nodeGateLocked(a); blocked != "" {
-		a.publishRankBlocked(now, blocked, "node", current, w, why)
+		a.publishRankBlocked(now, blocked, "node", current, w, why, cands...)
 		return
 	}
-	if r.switchBud != nil && !r.switchBud.AllowSwitch(now, false) {
-		a.publishRankBlocked(now, "switch_budget_exhausted", "node", current, w, why)
-		return
+	if r.switchBud != nil {
+		if blocked := r.switchBud.BlockReason(now, false); blocked != "" {
+			a.publishRankBlocked(now, blocked, "node", current, w, why, cands...)
+			return
+		}
 	}
 	var gen uint64
 	found := false
@@ -840,7 +844,7 @@ func (r *nodeRouter) evaluateNodes(a *AdaptiveSession, now time.Time) {
 	if r.switchBud != nil {
 		r.switchBud.RecordSwitch(now)
 	}
-	r.publishNodeChanged(a, now, "node", current, w, "rank:"+why)
+	r.publishNodeChanged(a, now, "node", current, w, "rank:"+why, cands...)
 }
 
 // acquireFlow выдаёт lease потоку на узел: для пути proxy — подтверждённый
@@ -928,9 +932,41 @@ func (r *nodeRouter) close() {
 	}
 }
 
+// rankCandidatesView — кандидаты ранжирования в форме события: выход/узел,
+// число отсчётов, окно, время наблюдения, выбран и метрики ТОЛЬКО при
+// наличии измерения (goodput_bps — Б/с, rtt_ms/jitter_ms — мс, loss — доля):
+// отсутствие измерения — поля нет (не null и не 0).
+func rankCandidatesView(cands []quality.Candidate, selected string) []map[string]any {
+	out := make([]map[string]any, 0, len(cands))
+	for _, c := range cands {
+		m := map[string]any{
+			"exit":        string(c.NodeID),
+			"selected":    string(c.NodeID) == selected,
+			"samples":     c.Samples,
+			"window":      c.WindowID,
+			"observed_ms": c.ObservedAt.UnixMilli(),
+		}
+		if c.Metrics.Goodput.Valid {
+			m["goodput_bps"] = c.Metrics.Goodput.Value
+		}
+		if c.Metrics.RTTMS.Valid {
+			m["rtt_ms"] = c.Metrics.RTTMS.Value
+		}
+		if c.Metrics.JitterMS.Valid {
+			m["jitter_ms"] = c.Metrics.JitterMS.Value
+		}
+		if c.Metrics.Loss.Valid {
+			m["loss"] = c.Metrics.Loss.Value
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
 // publishNodeChanged публикует неблокирующее событие node.changed с
-// old/new/reason/generation/timestamp (формат как у quality.degraded).
-func (r *nodeRouter) publishNodeChanged(a *AdaptiveSession, now time.Time, scope, oldID, newID, reason string) {
+// old/new/reason/generation/timestamp (формат как у quality.degraded) и
+// кандидатами ранжирования (cands — для rank-переключений пути/узла).
+func (r *nodeRouter) publishNodeChanged(a *AdaptiveSession, now time.Time, scope, oldID, newID, reason string, cands ...quality.Candidate) {
 	if a == nil || a.owner == nil || a.owner.bus == nil || oldID == newID {
 		return
 	}
@@ -939,15 +975,19 @@ func (r *nodeRouter) publishNodeChanged(a *AdaptiveSession, now time.Time, scope
 		gen = r.pool.Snapshot().Generation
 	}
 	data := map[string]any{
-		"type":         "node.changed",
-		"scope":        scope,
-		"old":          oldID,
-		"new":          newID,
-		"reason":       reason,
-		"generation":   gen,
-		"epoch":        a.Epoch(),
-		"timestamp":    now.UTC().Format(time.RFC3339Nano),
-		"timestamp_ms": now.UnixMilli(),
+		"type":          "node.changed",
+		"scope":         scope,
+		"old":           oldID,
+		"new":           newID,
+		"reason":        reason,
+		"choice_reason": reason,
+		"reject_reason": "",
+		"goodput_unit":  "bytes/s",
+		"candidates":    rankCandidatesView(cands, newID),
+		"generation":    gen,
+		"epoch":         a.Epoch(),
+		"timestamp":     now.UTC().Format(time.RFC3339Nano),
+		"timestamp_ms":  now.UnixMilli(),
 	}
 	a.owner.bus.Publish("node.changed", data)
 }
@@ -955,7 +995,8 @@ func (r *nodeRouter) publishNodeChanged(a *AdaptiveSession, now time.Time, scope
 // publishRankBlocked — предупреждение routing.action_required, когда
 // quality.Rank нашёл лучший узел/путь, но автоматическое переключение
 // запрещено выключателем automation или исчерпан бюджет (дедуп 30 с).
-func (a *AdaptiveSession) publishRankBlocked(now time.Time, blocked, scope, oldID, newID, why string) bool {
+// cands — кандидаты ранжирования с метриками (для причин выбора/отказа).
+func (a *AdaptiveSession) publishRankBlocked(now time.Time, blocked, scope, oldID, newID, why string, cands ...quality.Candidate) bool {
 	if a == nil || a.owner == nil || a.owner.bus == nil {
 		return false
 	}
@@ -970,6 +1011,10 @@ func (a *AdaptiveSession) publishRankBlocked(now time.Time, blocked, scope, oldI
 		"old_decision":    oldID,
 		"new_decision":    newID,
 		"rank_reason":     why,
+		"choice_reason":   "rank:" + why,
+		"reject_reason":   blocked,
+		"goodput_unit":    "bytes/s",
+		"candidates":      rankCandidatesView(cands, newID),
 		"correlation_id":  a.nextCorrelation(now),
 		"policy_revision": a.PolicyRevision(),
 		"generation":      a.Epoch(),

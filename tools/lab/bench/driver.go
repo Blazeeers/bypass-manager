@@ -71,6 +71,7 @@ type Result struct {
 	Phases             []PhaseStats    `json:"phases,omitempty"`
 	Analytics          *AnalyticsStats `json:"analytics,omitempty"`
 	D                  *DStats         `json:"d,omitempty"`
+	E                  *EStats         `json:"e,omitempty"`
 	Restarts           int             `json:"restarts,omitempty"`
 	RSSSeriesMB        []float64       `json:"rssSeriesMB,omitempty"`
 	ErrorsSample       []string        `json:"errorsSample,omitempty"`
@@ -573,6 +574,9 @@ func measure(rc runConfig, spec scenarioSpec, variant string, repeat, order int,
 	if variant == "D" {
 		return measureD(rc, spec, repeat, order, logf)
 	}
+	if variant == "E" {
+		return measureE(rc, spec, repeat, order, logf)
+	}
 	sc := spec.Name
 	dur := scenarioDuration(spec, rc.Scale)
 	warmup := rc.Warmup
@@ -927,6 +931,7 @@ func runAll(rc runConfig, logf func(string)) (*BenchReport, error) {
 			"B": "flowproxy.Server с фиксированным Decide (один разрешённый выход), без аналитики и проб",
 			"C": "B + пассивная аналитика: OnEvent, снимки Flows() по таймеру, quality.Tracker.OnBytesOnce/OnDemand/Tick, Classifier.Evaluate; активных проб нет",
 			"D": "реальная AdaptiveSession (PlanFlow) + flowproxy, два независимых приёмника echoA/echoB, замедление выхода A и резерв alt-b, активные HTTPS-пробы, счётчики проб/пропусков и освобождение ресурсов",
+			"E": "§4 lowrate: реальная AdaptiveSession (PlanFlow, StarterClassifierConfig) + flowproxy, выход A (малый RTT, серверный лимитер 1МиБ/с→1024 Б/с→восстановление), выход B (RTT +60 мс, нормальная скорость), ручной режим, простой/малый поток и управляемые UDP-последовательности нумерованных пакетов",
 		},
 		VariantsRun: rc.Variants,
 	}
@@ -947,6 +952,9 @@ func runAll(rc runConfig, logf func(string)) (*BenchReport, error) {
 		scBase := base
 		if spec.DOnly {
 			scBase = []string{"D"}
+		}
+		if spec.EOnly {
+			scBase = []string{"E"}
 		}
 		for repIdx := 0; repIdx < rc.Repeats; repIdx++ {
 			order := rotate(scBase, repIdx)
@@ -997,7 +1005,10 @@ func defaultNotes(rc runConfig) []string {
 			break
 		}
 	}
-	if !dRun {
+	if len(rc.Variants) == 1 && rc.Variants[0] == "E" {
+		notes = append(notes, "Вариант E (сценарий lowrate, §4): loopback-стенд с двумя выходами. Выход A (прямой путь) — малый RTT и серверный лимитер echo на 1 МиБ/с, затем 1024 Б/с (фаза восстановления возвращает 1 МиБ/с); выход B (proxy) — задержка CONNECT +60 мс и нормальная скорость. Классификатор — реальный quality.Classifier с единой конфигурацией StarterClassifierConfig (окна 5 с, 3 плохих окна, min 30 с между переключениями, 3 хороших окна восстановления), PlanFlow — реальный AdaptiveSession. Проверяются авто-режим, ручной режим, простой/малый поток, восстановление и управляемые UDP-последовательности (udpresponder с известными номерами).")
+		notes = append(notes, "Вариант E: это не реальные VPN-движки и не полевая сеть РФ; RTT выхода B и ограничение скорости выхода A эмулируются на серверных заглушках loopback.")
+	} else if !dRun {
 		notes = append(notes, "Переключений пути (switches) в стенде нет: Decide фиксирован и возвращает один разрешённый выход. Для C счётчики probes=0 и cacheWrites=0 — активных проб и кеша в стенде нет по построению.")
 	} else {
 		notes = append(notes, "A/B/C: Decide фиксирован, переключений пути нет (для C probes=0 и cacheWrites=0 — активных проб и кеша нет по построению).")
@@ -1126,13 +1137,17 @@ func reportVariants(rep *BenchReport) []string {
 }
 
 func buildVerdicts(sc string, rep *BenchReport, sa *ScenarioAgg) []Verdict {
-	var abcResults, cResults, dResults []Result
+	var abcResults, cResults, dResults, eResults []Result
 	for _, r := range rep.Results {
 		if r.Scenario != sc {
 			continue
 		}
 		if r.Variant == "D" {
 			dResults = append(dResults, r)
+			continue
+		}
+		if r.Variant == "E" {
+			eResults = append(eResults, r)
 			continue
 		}
 		abcResults = append(abcResults, r)
@@ -1146,6 +1161,9 @@ func buildVerdicts(sc string, rep *BenchReport, sa *ScenarioAgg) []Verdict {
 	}
 	if len(dResults) > 0 {
 		v = append(v, buildDVerdicts(sc, rep, sa, dResults)...)
+	}
+	if len(eResults) > 0 {
+		v = append(v, buildEVerdicts(sc, eResults)...)
 	}
 	return v
 }

@@ -68,6 +68,7 @@ type dDecision struct {
 	primary string
 	allowed []string
 	udp     bool
+	reason  string
 }
 
 // DCollector — обёртка production-фильтра Avoid/Strict вокруг реального
@@ -89,6 +90,8 @@ type DCollector struct {
 	reserveFlows int
 	reserveTTFB  *reservoir
 	proxyTTFB    *reservoir
+	byPrimary    map[string]int
+	byReason     map[string]int
 }
 
 func newDCollector(a *daemon.AdaptiveSession, seed uint64) *DCollector {
@@ -107,6 +110,23 @@ func (c *DCollector) reset(start time.Time) {
 	c.switches, c.switchAtMs, c.reserveFlows = 0, 0, 0
 	c.reserveTTFB = newReservoir(200000, c.seed^0x51)
 	c.proxyTTFB = newReservoir(200000, c.seed^0x52)
+	c.byPrimary = map[string]int{}
+	c.byReason = map[string]int{}
+}
+
+// decisionCounts — счётчики решений PlanFlow по primary и по причине
+// (для проверок «следующая попытка через B» и причин выбора/отказа).
+func (c *DCollector) decisionCounts() (byPrimary, byReason map[string]int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	byPrimary, byReason = map[string]int{}, map[string]int{}
+	for k, v := range c.byPrimary {
+		byPrimary[k] = v
+	}
+	for k, v := range c.byReason {
+		byReason[k] = v
+	}
+	return byPrimary, byReason
 }
 
 func (c *DCollector) policyRevision() string {
@@ -148,20 +168,32 @@ func (c *DCollector) Decide(req flowproxy.Request) flowproxy.RouteDecision {
 		}
 	}
 	strict := reason == "blocked" || reason == "direct_forbidden" || reason == "proxy_forbidden"
-	c.recordDecision(req.FlowID, req.IsUDP(), primary, allowed)
+	c.recordDecision(req.FlowID, req.IsUDP(), primary, allowed, reason)
 	return flowproxy.RouteDecision{
 		Primary: primary, Allowed: allowed, Reason: reason, Strict: strict,
 		PolicyRevision: c.policyRevision(), Generation: c.epoch(), Scope: "adaptive",
 	}
 }
 
-func (c *DCollector) recordDecision(flowID uint64, udp bool, primary string, allowed []string) {
+func (c *DCollector) recordDecision(flowID uint64, udp bool, primary string, allowed []string, reason ...string) {
 	now := time.Now()
 	at := now.UnixNano()
 	isReserve := primary == reserveTag || slices.Contains(allowed, reserveTag)
+	rs := ""
+	if len(reason) > 0 {
+		rs = reason[0]
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.decisions[flowID] = dDecision{at: at, primary: primary, allowed: append([]string(nil), allowed...), udp: udp}
+	if c.byPrimary == nil {
+		c.byPrimary = map[string]int{}
+	}
+	if c.byReason == nil {
+		c.byReason = map[string]int{}
+	}
+	c.byPrimary[primary]++
+	c.byReason[rs]++
+	c.decisions[flowID] = dDecision{at: at, primary: primary, allowed: append([]string(nil), allowed...), udp: udp, reason: rs}
 	c.decCount++
 	if udp {
 		c.decUDP++

@@ -37,6 +37,8 @@ func main() {
 			os.Exit(runUpstreamHelper(os.Args[2]))
 		case "gen":
 			os.Exit(runGenHelper(os.Args[2]))
+		case "udpresp":
+			os.Exit(runUDPRespHelper(os.Args[2]))
 		}
 	}
 	os.Exit(runBench())
@@ -65,9 +67,9 @@ func parseVariants(arg string) ([]string, error) {
 			continue
 		}
 		switch name {
-		case "A", "B", "C", "D":
+		case "A", "B", "C", "D", "E":
 		default:
-			return nil, fmt.Errorf("неизвестный вариант %q (допустимы A,B,C,D)", name)
+			return nil, fmt.Errorf("неизвестный вариант %q (допустимы A,B,C,D,E)", name)
 		}
 		if want[name] {
 			return nil, fmt.Errorf("вариант %q указан дважды", name)
@@ -78,7 +80,7 @@ func parseVariants(arg string) ([]string, error) {
 		return nil, fmt.Errorf("не выбрано ни одного варианта")
 	}
 	var out []string
-	for _, v := range []string{"A", "B", "C", "D"} {
+	for _, v := range []string{"A", "B", "C", "D", "E"} {
 		if want[v] {
 			out = append(out, v)
 		}
@@ -86,7 +88,8 @@ func parseVariants(arg string) ([]string, error) {
 	return out, nil
 }
 
-func selectScenarios(arg string, withLong, withD bool) ([]string, error) {
+func selectScenarios(arg string, withLong, withD bool, withEArg ...bool) ([]string, error) {
+	withE := len(withEArg) > 0 && withEArg[0]
 	want := map[string]bool{}
 	all := arg == "" || arg == "all"
 	if all {
@@ -95,6 +98,9 @@ func selectScenarios(arg string, withLong, withD bool) ([]string, error) {
 				continue
 			}
 			if s.DOnly && !withD {
+				continue
+			}
+			if s.EOnly && !withE {
 				continue
 			}
 			want[s.Name] = true
@@ -115,6 +121,9 @@ func selectScenarios(arg string, withLong, withD bool) ([]string, error) {
 			}
 			if spec.DOnly && !withD {
 				return nil, fmt.Errorf("сценарий %q доступен только с вариантом D (-variants ...D...)", name)
+			}
+			if spec.EOnly && !withE {
+				return nil, fmt.Errorf("сценарий %q доступен только с вариантом E (-variants E)", name)
 			}
 			want[name] = true
 		}
@@ -139,7 +148,7 @@ func runBench() int {
 	seed := fs.Int64("seed", 20261221, "seed генератора и резервуарной выборки")
 	long := fs.Bool("long", false, "включить сценарий long (15 мин при scale=1, по умолчанию выключен)")
 	scenarios := fs.String("scenarios", "all", "сценарии через запятую (idle,browser,game,video,bulk,massConnect,throttle,failover,long) или all")
-	variants := fs.String("variants", "A,B,C", "тракты через запятую (A,B,C,D); сценарий failover доступен только с D")
+	variants := fs.String("variants", "A,B,C", "тракты через запятую (A,B,C,D,E); failover только с D, lowrate только с E отдельно")
 	outPath := fs.String("out", "./load-lab-results.json", "куда писать JSON (сырые повторы + агрегат)")
 	mdPath := fs.String("md", "docs/progress/automation-lab-results.md", "куда писать Markdown-отчёт")
 	if err := fs.Parse(os.Args[1:]); err != nil {
@@ -150,15 +159,22 @@ func runBench() int {
 		fmt.Fprintln(os.Stderr, "bench:", err)
 		return 2
 	}
-	withD := false
+	withD, withE := false, false
 	for _, v := range vars {
 		if v == "D" {
 			withD = true
 		}
+		if v == "E" {
+			withE = true
+		}
 	}
-	names, err := selectScenarios(*scenarios, *long, withD)
+	names, err := selectScenarios(*scenarios, *long, withD, withE)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "bench:", err)
+		return 2
+	}
+	if withE && (len(vars) != 1 || len(names) != 1 || names[0] != "lowrate") {
+		fmt.Fprintln(os.Stderr, "bench: вариант E запускается только отдельно: -variants E -scenarios lowrate")
 		return 2
 	}
 	if *scale <= 0 || *scale > 5 {

@@ -85,6 +85,11 @@ func renderMarkdown(rep *BenchReport) string {
 				statRange(va.Errors, 0))
 		}
 		w("\n")
+		if sa.Scenario == "lowrate" {
+			if _, hasE := sa.Variants["E"]; hasE {
+				w("_Вариант E (lowrate): нули в строке E этой сводки — CPU/RSS/байты/латентности процесса стенда в режиме E не измеряются; метрики, временная шкала (Б/с, RTT/jitter мс, потери/sample) и проверки — в разделе «Вариант E: низкая скорость при хорошем ping (§4)»._\n\n")
+			}
+		}
 	}
 
 	w("## Цена аналитики (C−B) и полная добавочная стоимость (C−A)\n\n")
@@ -169,6 +174,58 @@ func renderMarkdown(rep *BenchReport) string {
 		w("Для сценария long: Decisions/Switches/ReserveFlows, счётчики проб, ReserveTTFB/ProxyTTFB — суммы и объединённая выборка по всем циклам; Active/UDP/Flows/ReleaseNote — худшее по циклам (max / первая причина); SwitchAtMs = 0 (у каждого цикла своя сессия); GoroutinesBase/FDsBase — первый цикл, GoroutinesAfterClose/FDsAfterClose/FDsPeak — последний цикл и пик серии.\n")
 	}
 	w("\n")
+
+	// --- вариант E (§4) ---
+	anyE := false
+	for _, r := range rep.Results {
+		if r.Variant != "E" || r.E == nil {
+			continue
+		}
+		e := r.E
+		if !anyE {
+			w("## Вариант E: низкая скорость при хорошем ping (§4)\n\n")
+			w("Единая конфигурация: окна 5 с, 3 плохих окна подряд при подтверждённом спросе, минимум 30 с между переключениями, 3 хороших окна для восстановления (StarterClassifierConfig). Единицы: скорость — байт/с, RTT/jitter — мс, потери — доля 0..1 с размером выборки loss_sample.\n\n")
+			w("### Временная шкала (loopback)\n\n")
+			w("| Фаза | t, мс | Состояние direct | direct Б/с | proxy Б/с | RTT direct, мс | Jitter direct, мс | Loss direct / sample | Событие |\n|---|---:|---|---:|---:|---:|---:|---|---|\n")
+			for _, p := range e.Timeline {
+				w("| %s | %d | %s | %s | %s | %s | %s | %s | %s |\n", p.Phase, p.AtMs, p.DirectState, fnum(p.DirectBps), fnum(p.ProxyBps), fnum(p.DirectRTTMS), fnum(p.DirectJitterMS), lossStr(p.DirectLoss, p.DirectLossSample), p.Event)
+			}
+			w("\n### Попытки новых потоков\n\n")
+			w("| Фаза | Режим | Primary | Причина PlanFlow | Получено, байт | Скорость, Б/с | Длительность, мс |\n|---|---|---|---|---:|---:|---:|\n")
+			for _, at := range e.Attempts {
+				w("| %s | %s | %s | %s | %d | %.0f | %d |\n", at.Phase, at.Mode, at.Primary, at.Reason, at.BytesRecv, at.Bps, at.DurationMs)
+			}
+			if len(e.UDP) > 0 {
+				w("\n### Управляемые UDP-последовательности (нумерованные пакеты)\n\n")
+				w("| Выход | Ответчик | RTT, мс | Jitter, мс | Потери | Sample (sent) | Получено | Переставлено | Дубли | Пакетов принято ответчиком | Отброшено политикой |\n|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n")
+				for _, u := range e.UDP {
+					w("| %s | %s | %.2f | %.2f | %.4f | %d | %d | %d | %d | %d | %d |\n", u.Exit, u.Responder, u.RTTMS, u.JitterMS, u.Loss, u.LossSample, u.Received, u.Reordered, u.Duplicated, u.RespReceived, u.RespDropped)
+				}
+			}
+			w("\n### Счётчики и решения\n\n")
+			w("- фактическая стена прогона E: **%d мс (%.1f с)** (wallMs); колонка «Факт. длительность замера» в таблице сценариев выше — EffectiveSec, плановая длительность %.0f с, а не факт\n", r.WallMs, float64(r.WallMs)/1000, rep.EffectiveSec[r.Scenario])
+			w("- простой: probes=%d попыток=%d пропусков=%d; запросов сравнения=%d; ключей классификатора=0 ожидается; degraded-событий=%d\n", e.IdleCounters.ScheduledProbes, e.IdleCounters.Attempts, e.IdleCounters.Skipped, e.IdleCounters.QualityRequests, e.IdleDegraded)
+			w("- малый поток (2 КиБ/с): проба попыток=%d; degraded=%d; состояние direct=%s; скорость direct=%s Б/с\n", e.SmallCounters.Attempts, e.SmallDegraded, e.SmallState, fnum(e.SmallDirectBps))
+			w("- счётчики проб **только авто-этапа** (пассивный классификатор): лимит=%d байт, TCP=%d UDP=%d, попыток=%d ok=%d fail=%d skip=%d\n", e.BudgetLimit, e.Counters.TCPBytes, e.Counters.UDPBytes, e.Counters.Attempts, e.Counters.OK, e.Counters.Failed, e.Counters.Skipped)
+			w("- счётчики проб **UDP-этапа** (активные нумерованные серии через оба выхода): UDP=%d байт / %d пакетов, попыток=%d ok=%d fail=%d skip=%d (проверка «UDP: активные пробы в рамках бюджета»)\n", e.UDPCounters.UDPBytes, e.UDPCounters.UDPPackets, e.UDPCounters.Attempts, e.UDPCounters.OK, e.UDPCounters.Failed, e.UDPCounters.Skipped)
+			w("- решения PlanFlow по primary: %s; по причинам: %s\n", mdMapInt(e.Decisions), mdMapInt(e.Reasons))
+			w("- освобождение ресурсов: Released=%v\n\n", e.Released)
+			anyE = true
+		}
+	}
+	if anyE {
+		w("### Проверки варианта E\n\n")
+		w("| Проверка | Ожидание | Измерено | Итог |\n|---|---|---|---|\n")
+		for _, r := range rep.Results {
+			if r.Variant != "E" || r.E == nil {
+				continue
+			}
+			for _, c := range r.E.Checks {
+				w("| %s | %s | %s | %s |\n", c.Check, c.Target, c.Measured, c.Pass)
+			}
+		}
+		w("\n")
+	}
 
 	// --- сырые повторы ---
 	w("## Сырые повторы\n\n")

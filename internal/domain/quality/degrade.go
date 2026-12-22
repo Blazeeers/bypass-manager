@@ -98,6 +98,7 @@ type ClassifierConfig struct {
 	NodeWindow           time.Duration            // окно локализации (60 с)
 	MaxSwitches          int                      // неаварийных переключений назначения за окно (2)
 	SwitchWindow         time.Duration            // окно лимита переключений (10 мин)
+	MinSwitchInterval    time.Duration            // минимальный разнос неаварийных переключений (0 — без ограничения)
 	MaxNodeRotations     int                      // ротаций узла за окно (2)
 	NodeRotationWindow   time.Duration            // окно лимита ротации узла (30 мин)
 }
@@ -117,9 +118,24 @@ func DefaultClassifierConfig() ClassifierConfig {
 		NodeWindow:           60 * time.Second,
 		MaxSwitches:          2,
 		SwitchWindow:         10 * time.Minute,
+		MinSwitchInterval:    0, // обратная совместимость: без cooldown между переключениями
 		MaxNodeRotations:     2,
 		NodeRotationWindow:   30 * time.Minute,
 	}
+}
+
+// StarterClassifierConfig — стартовые настройки стенда §4 «низкая скорость
+// при хорошем ping»: окна 5 с, три плохих окна подряд при подтверждённом
+// спросе, минимум 30 с между неаварийными переключениями, три хороших окна
+// для восстановления (разнос 5 с — соседние окна). Остальные пороги — из
+// DefaultClassifierConfig; это параметры испытания, а не универсальные
+// пороги для любого трафика.
+func StarterClassifierConfig() ClassifierConfig {
+	c := DefaultClassifierConfig()
+	c.MinSwitchInterval = 30 * time.Second
+	c.RecoveryGap = 5 * time.Second
+	c.RecoveryObservations = 3
+	return c
 }
 
 func (c ClassifierConfig) withDefaults() ClassifierConfig {
@@ -805,10 +821,13 @@ type SwitchBudget struct {
 	mu           sync.Mutex
 	maxSwitches  int
 	switchWindow time.Duration
+	minInterval  time.Duration
 	maxRotations int
 	rotWindow    time.Duration
 	switches     []time.Time
 	rotations    []time.Time
+	lastSwitch   time.Time
+	lastRotation time.Time
 }
 
 // NewSwitchBudget создаёт бюджет по параметрам классификатора.
@@ -816,8 +835,16 @@ func NewSwitchBudget(cfg ClassifierConfig) *SwitchBudget {
 	cfg = cfg.withDefaults()
 	return &SwitchBudget{
 		maxSwitches: cfg.MaxSwitches, switchWindow: cfg.SwitchWindow,
+		minInterval:  cfg.MinSwitchInterval,
 		maxRotations: cfg.MaxNodeRotations, rotWindow: cfg.NodeRotationWindow,
 	}
+}
+
+// MinInterval возвращает настроенный минимальный разнос переключений.
+func (b *SwitchBudget) MinInterval() time.Duration {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.minInterval
 }
 
 func pruneTimes(times []time.Time, now time.Time, window time.Duration) []time.Time {
@@ -837,8 +864,34 @@ func (b *SwitchBudget) AllowSwitch(now time.Time, urgent bool) bool {
 	if urgent {
 		return true
 	}
+	return b.allowSwitchLocked(now)
+}
+
+func (b *SwitchBudget) allowSwitchLocked(now time.Time) bool {
+	if !b.lastSwitch.IsZero() && b.minInterval > 0 && now.Sub(b.lastSwitch) < b.minInterval {
+		return false
+	}
 	b.switches = pruneTimes(b.switches, now, b.switchWindow)
 	return len(b.switches) < b.maxSwitches
+}
+
+// BlockReason — причина запрета неаварийного переключения назначения:
+// "switch_cooldown" (не прошёл MinSwitchInterval), "switch_budget_exhausted"
+// (исчерпан лимит за окно) или "" (можно). urgent лимитами не ограничен.
+func (b *SwitchBudget) BlockReason(now time.Time, urgent bool) string {
+	if urgent {
+		return ""
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !b.lastSwitch.IsZero() && b.minInterval > 0 && now.Sub(b.lastSwitch) < b.minInterval {
+		return "switch_cooldown"
+	}
+	b.switches = pruneTimes(b.switches, now, b.switchWindow)
+	if len(b.switches) >= b.maxSwitches {
+		return "switch_budget_exhausted"
+	}
+	return ""
 }
 
 // RecordSwitch фиксирует неаварийное переключение назначения.
@@ -846,6 +899,9 @@ func (b *SwitchBudget) RecordSwitch(now time.Time) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.switches = append(pruneTimes(b.switches, now, b.switchWindow), now)
+	if b.lastSwitch.IsZero() || now.After(b.lastSwitch) {
+		b.lastSwitch = now
+	}
 }
 
 // SwitchCount — число переключений назначения за окно.
@@ -863,8 +919,33 @@ func (b *SwitchBudget) AllowNodeRotation(now time.Time, urgent bool) bool {
 	if urgent {
 		return true
 	}
+	return b.allowRotationLocked(now)
+}
+
+func (b *SwitchBudget) allowRotationLocked(now time.Time) bool {
+	if !b.lastRotation.IsZero() && b.minInterval > 0 && now.Sub(b.lastRotation) < b.minInterval {
+		return false
+	}
 	b.rotations = pruneTimes(b.rotations, now, b.rotWindow)
 	return len(b.rotations) < b.maxRotations
+}
+
+// NodeRotationBlockReason — причина запрета неаварийной ротации узла:
+// "switch_cooldown", "switch_budget_exhausted" или "".
+func (b *SwitchBudget) NodeRotationBlockReason(now time.Time, urgent bool) string {
+	if urgent {
+		return ""
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !b.lastRotation.IsZero() && b.minInterval > 0 && now.Sub(b.lastRotation) < b.minInterval {
+		return "switch_cooldown"
+	}
+	b.rotations = pruneTimes(b.rotations, now, b.rotWindow)
+	if len(b.rotations) >= b.maxRotations {
+		return "switch_budget_exhausted"
+	}
+	return ""
 }
 
 // RecordNodeRotation фиксирует неаварийную ротацию узла.
@@ -872,6 +953,9 @@ func (b *SwitchBudget) RecordNodeRotation(now time.Time) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.rotations = append(pruneTimes(b.rotations, now, b.rotWindow), now)
+	if b.lastRotation.IsZero() || now.After(b.lastRotation) {
+		b.lastRotation = now
+	}
 }
 
 // NodeRotationCount — число ротаций узла за окно.

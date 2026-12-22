@@ -539,6 +539,44 @@ func (t *Tracker) Loss(key Key) (float64, bool) {
 	return ks.loss, true
 }
 
+// ObservedMetrics — сырые последние измерения ключа (без порогов Quality):
+// RTT и jitter в мс, потери долей 0..1 с размером выборки. Invalid-поля —
+// метрика не измерялась; отсутствие измерения не равно нулю.
+type ObservedMetrics struct {
+	RTTMS       float64
+	JitterMS    float64
+	Loss        float64
+	RTTValid    bool
+	JitterValid bool
+	LossValid   bool
+	Pairs       int
+	LossSample  int
+	Reordered   int
+	Duplicated  int
+}
+
+// Observed возвращает последние измерения ключа для событий и диагностики
+// (включая размер выборки потерь и число пар RTT).
+func (t *Tracker) Observed(key Key) ObservedMetrics {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	ks := t.states[key]
+	if ks == nil {
+		return ObservedMetrics{}
+	}
+	out := ObservedMetrics{Pairs: ks.pairs, LossSample: ks.sent, Reordered: ks.reordered, Duplicated: ks.duplicated}
+	if ks.haveRTT {
+		out.RTTMS, out.RTTValid = ks.lastRTT, true
+		if ks.haveJitter {
+			out.JitterMS, out.JitterValid = ks.jitter, true
+		}
+	}
+	if ks.haveLoss {
+		out.Loss, out.LossValid = ks.loss, true
+	}
+	return out
+}
+
 // OnUDPObservation учитывает серию нумерованных UDP-проб доверенного
 // ответчика (план §3 п.4–5). RTT/jitter пишутся при Pairs>0 (RTT>0 конечен;
 // jitter — при Pairs≥2), потери при Sent>0: Loss ∈ [0,1], иначе доля

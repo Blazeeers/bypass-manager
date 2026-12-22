@@ -495,19 +495,31 @@ func (a *AdaptiveSession) resolveExitDecision(ctx context.Context, k quality.Key
 	if ctx.Err() != nil || b.gen != gen || (pre != nil && !pre()) {
 		return
 	}
+	cands := altCandidatesLocked(b, k, winner.ID)
 	if !switchAllowed {
 		if b.recommend == nil {
 			b.recommend = map[quality.Key]ExitRecommendation{}
 		}
 		b.recommend[k] = ExitRecommendation{Exit: winner, At: now, Reason: reason, Why: why, Degraded: degraded}
-		data := map[string]any{"scope": "endpoint", "old": oldExit.ID, "new": winner.ID, "reason": reason, "why": why, "recommended": true, "applied": false}
+		data := map[string]any{"scope": "endpoint", "old": oldExit.ID, "new": winner.ID, "reason": reason, "why": why, "recommended": true, "applied": false,
+			"choice_reason": "recommended_" + reason, "reject_reason": "auto_switch_forbidden", "candidates": cands, "goodput_unit": "bytes/s"}
 		for kk, vv := range extra {
 			data[kk] = vv
 		}
 		a.owner.bus.Publish("node.recommended", data)
 		return
 	}
-	if !a.switchBud.AllowNodeRotation(now, urgent) {
+	if whyBlock := a.switchBud.NodeRotationBlockReason(now, urgent); whyBlock != "" {
+		if b.recommend == nil {
+			b.recommend = map[quality.Key]ExitRecommendation{}
+		}
+		b.recommend[k] = ExitRecommendation{Exit: winner, At: now, Reason: reason, Why: why, Degraded: degraded}
+		data := map[string]any{"scope": "endpoint", "old": oldExit.ID, "new": winner.ID, "reason": reason, "why": why, "recommended": true, "applied": false,
+			"blocked_by": whyBlock, "choice_reason": "recommended_" + reason, "reject_reason": whyBlock, "candidates": cands, "goodput_unit": "bytes/s"}
+		for kk, vv := range extra {
+			data[kk] = vv
+		}
+		a.owner.bus.Publish("node.recommended", data)
 		return
 	}
 	if b.choices == nil {
@@ -524,7 +536,8 @@ func (a *AdaptiveSession) resolveExitDecision(ctx context.Context, k quality.Key
 		b.choices[k] = alternateChoice{winner, now.Add(10 * time.Minute)}
 	}
 	a.switchBud.RecordNodeRotation(now)
-	data := map[string]any{"scope": "endpoint", "old": oldExit.ID, "new": winner.ID, "reason": reason, "why": why, "recommended": true, "applied": true}
+	data := map[string]any{"scope": "endpoint", "old": oldExit.ID, "new": winner.ID, "reason": reason, "why": why, "recommended": true, "applied": true,
+		"choice_reason": "applied_" + reason, "reject_reason": "", "candidates": altCandidatesLocked(b, k, winner.ID), "goodput_unit": "bytes/s"}
 	for kk, vv := range extra {
 		data[kk] = vv
 	}
