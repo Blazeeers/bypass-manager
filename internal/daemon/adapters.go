@@ -1,6 +1,10 @@
 package daemon
 
-import "context"
+import (
+	"context"
+
+	"github.com/Blazeeers/bypass-manager/internal/domain/routing"
+)
 
 // Adapters — набор ОС-адаптеров для ядра (P0.4.3, §3.5): передаётся из cmd
 // при запуске; пустые поля — соответствующий эффект не применяется.
@@ -95,4 +99,20 @@ type DRouteController interface {
 // неизвестна (P1.2.2; реализации — cmd/платформа).
 type NetworkDetector interface {
 	Current(ctx context.Context) (ssid, gateway, mac string)
+}
+
+// NetworkSnapshotDetector — расширенный детектор сети (P1 §5): снимок
+// исходной сети — маршруты по умолчанию (v4/v6) с индексом интерфейса,
+// адреса и DNS, без собственного TUN (bypass-tun-*). Реализуется
+// платформенными детекторами cmd; простой NetworkDetector остаётся
+// совместимым (ключ по SSID/шлюзу/MAC).
+type NetworkSnapshotDetector interface {
+	Snapshot(ctx context.Context) routing.NetworkSnapshot
+}
+
+// NetworkEventSource — источник событий ОС о смене маршрутов/адресов
+// (P1 §5). Watch возвращает канал уведомлений (закрывается при отмене ctx);
+// nil — события недоступны, остаётся резервный опрос.
+type NetworkEventSource interface {
+	Watch(ctx context.Context) <-chan struct{}
 }

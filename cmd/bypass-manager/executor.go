@@ -88,7 +88,7 @@ func (e *processExecutor) Start(ctx context.Context, cand daemon.ExecutorCandida
 		return e.status, errors.New("capture mode conflict: split requested as full tunnel")
 	}
 	if alias, ok := strings.CutPrefix(cand.UpstreamAddr, "external:"); ok {
-		ext, err := startExternal(ctx, e.components, e.registry, alias, cand.Generation, e.managed, e.noMonitor, cand.Routing, capture, func(state string, cost time.Duration) { e.advisor.observe(sampleRef, state, cost, time.Now()) }, cand.Adaptive)
+		ext, err := startExternal(ctx, e.components, e.registry, alias, cand.Generation, e.managed, e.noMonitor, cand.Routing, capture, func(state string, cost time.Duration) { e.advisor.observe(sampleRef, state, cost, time.Now()) }, cand.AdaptiveFactory, cand.Adaptive)
 		if err != nil {
 			return daemon.ExecutorStatus{}, err
 		}

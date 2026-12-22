@@ -36,6 +36,11 @@ type ExecutorCandidate struct {
 	OwnedFile       string
 	Routing         *config.Input
 	Adaptive        *AdaptiveSession
+	// AdaptiveFactory — фабрика свежей adaptive-сессии для пересборки
+	// движка при смене сети (P1 §5): старый adaptive после Retire не
+	// переиспользуется; профиль и строгие запреты берутся из текущего
+	// состояния. nil — пересборка с adaptive недоступна.
+	AdaptiveFactory func() *AdaptiveSession
 	// FullTunnel — полный туннель (P1.4):cmd поднимает openFullTunnel
 	// вместо openTunnel; ExecutorStatus.TUN=true. Выводится только из
 	// строгого режима (CaptureMode==tun_full), никогда из факта захвата.
@@ -229,9 +234,23 @@ func (s *Server) confirmSessionExecutor(ctx context.Context) *protocol.Error {
 	fullTunnel := routingInput.FullTunnel()
 	captureMode := routingInput.CaptureMode()
 	adaptive := s.newAdaptive(st, applied, routingInput)
+	var adaptiveFactory func() *AdaptiveSession
+	if adaptive != nil {
+		adaptiveFactory = func() *AdaptiveSession {
+			cur := st
+			if loaded, lerr := s.store.Load(); lerr == nil {
+				cur = loaded
+			}
+			in := routingInput
+			if r2, rerr := s.buildRoutingInput(cur, s.executorRouting(cur)); rerr == nil {
+				in = r2
+			}
+			return s.newAdaptive(cur, applied, in)
+		}
+	}
 	est, serr := ex.Start(runCtx, ExecutorCandidate{NodeID: applied, CatalogRevision: intFromValue(catalog["rev"]),
 		Generation: int64(gen), ListenAddr: "127.0.0.1:0", UpstreamAddr: upstream, Token: token,
-		OwnedFile: s.ownedMarkerFile(), Routing: routingInput, Adaptive: adaptive, FullTunnel: fullTunnel,
+		OwnedFile: s.ownedMarkerFile(), Routing: routingInput, Adaptive: adaptive, AdaptiveFactory: adaptiveFactory, FullTunnel: fullTunnel,
 		CaptureMode: captureMode,
 	})
 	if mustGuard && !s.sameGuard(proof) {

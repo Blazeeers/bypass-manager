@@ -1,6 +1,6 @@
 # TUN readiness — журнал готовности (§1, §2 и далее)
 
-Дата: 22.12.2026. Ветка: `Go-migration`, HEAD `2e54fa7` (правки §4 — в рабочем дереве, не закоммичены; записи §2/§3 относятся к базе `538fa69`).
+Дата: 22.12.2026. Ветка: `Go-migration`, база `d2f7677` (правки §4 — от базы `2e54fa7`, §5 — от `d2f7677` — в рабочем дереве, не закоммичены; записи §2/§3 относятся к базе `538fa69`).
 
 Статусы:
 
@@ -27,7 +27,7 @@
 | §2 | Windows `tun_split` (Wintun) live-стенд: реальный исполнитель через обычный контракт и штатный helper, два движка, правила целей A/B direct↔VPN, принудительный VPN и запрет fallback, локальный direct-ответчик с журналом, остановка helper и движка, смена профиля, 20 циклов; белый список служб elevated-helper (`bypass-manager`); отдельно — драйвер Wintun и два host-маршрута | `TestWindowsSplitLab` (`windows && integration && components`, `BM_SPLIT_LAB=1`), `tools/lab/live-wintun-split.ps1`, job `split` (только `workflow_dispatch`, input `run_split_lab=true`); unit: `internal/helper` (строгая схема + `TestServiceAllowlist`/`TestExecuteRejectsForeignSchema`), `internal/platform/windows` (UAC/делегирование), `TestSystemElevatedTrigger` (зеркальный белый список служб/TUN-имён); отдельно driver job: `live-wintun.ps1` + `TestExternalComponents/WindowsTUN` | снимки Get-NetAdapter/Get-NetRoute/Get-NetIPInterface/Get-DnsClientServerAddress до/после; после каждого цикла состояние совпадает с baseline; helper не принимает произвольные команды/поля/конфиг и службы ОС (`mpssvc`, `Dnscache` и др.) — только `bypass-manager`; нет компонента/занято имя — отказ до захвата; журнал стенда фиксирует фактический выход A/B (VPN-выход и direct-ответчик); loopback relay доступен; UAC отказ даёт типизированную ошибку | unit/compile PASS: `go test ./internal/helper ./internal/platform/windows ./cmd/bypass-manager` ok, `go test ./internal/daemon` ok (48.951s), `go test -c -tags "integration components" ./tests/integration` ok, `go vet -tags "integration components" ./...` ok, PS-синтаксис ok в pwsh 7 и 5.1, исполнение требует pwsh 7 (`#requires -Version 7.0`), реальный `helper` отвергает `service_start mpssvc`/`service_stop Dnscache`; live-стенд `TestWindowsSplitLab` в этом сеансе НЕ запускался (локально нет прав администратора). Драйвер/два маршрута в CI (2b2a7ca, run 51047842043, job driver) PASS: `PASS Wintun: create, session, adapter visible after reply, remove`, `--- PASS: TestExternalComponents/WindowsTUN (4.22s)`, `PASS default routes preserved; test routes removed` | Windows локально (unit/compile) / windows-2022 opt-in job `split` | PASS (unit/compile), WILL RUN CI (live E2E), BLOCKED локально | локально процесс без прав администратора (`IsInRole(Administrator)=False`), UAC-запуск helper не управляется неинтерактивно; live split-стенд ещё не выполнялся в CI |
 | §3 | Прозрачный UDP и регрессии игровых соединений: flowproxy (независимая оценка/ID целей/события привязок), Linux netns (full IPv4-серия UDP и split IPv4/IPv6 UDP), Windows tun_split (реальные sing-box/xray, обычный UDP-сокет через TUN, два управляемых UDP-ответчика direct/VPN, запрет) | unit: `TestUDPBindingEventsCarryPerTargetDecision`, `TestUDPBindingIdleCloseOnceWhileOtherTargetActive`, `TestUDPBindingCloseOnceOnErrorEpochAndStop`, `TestUDPDegradedTargetSwitchesOnlyOnNewAttemptNoReplay`, `TestUDPDegradedSwitchBlockedNoTransmission`, `TestUDPIPv6TargetsDirectVPNAndBlocked`, `TestUDPAssociationQuotaReleasedAcrossTargets`; live: `TestFullTunnelIsolated` (UDP series 2×8 + blocked series), `TestSplitIsolated` (UDP v4/v6 direct/VPN/block через реальный sing-box TUN), `TestWindowsSplitLab` (UDP SOCKS+TUN, IPv4/IPv6 VPN/block, IPv4 direct через SOCKS-вход политики) | flowproxy: per-binding снимок решения в FirstReply/FlowClose (ID привязки, цель, поколение Epoch, Allowed/DecisionReason/Scope/PolicyRevision), ровно одно закрытие привязки на idle/ошибке/смене эпохи/Stop с причиной, итоги ассоциации отдельным ID; смена выхода B только новой попыткой (Avoid=direct), без дублей/повтора, запрет — событие и ноль пакетов на выходах; IPv6 ATYP4 direct/VPN/block; аренды/Flows освобождены. Live: серии нумерованных пакетов, payload=точно, без дублей, выход по маркеру/журналу, запрет без передачи | локально PASS: `go test -count=3 -timeout 300s ./internal/component/flowproxy` → `ok ... 192.398s` (Windows, Go 1.27.4); `go build ./...`, `GOOS=windows go build ./...`, `go vet -tags 'integration components' ./...`, `go test -count=1 ./cmd/bypass-manager` (0.921s), `GOOS=linux go test -c -tags components ./cmd/bypass-manager`, `go test -c -tags 'integration components' ./tests/integration` — exit 0; devcheck arch 236/0, naming pass. Live-стенды локально не запускались (нет Linux/TUN и прав администратора) | Windows локально (unit/compile) / ubuntu CI `linux` (`TestFullTunnelIsolated`, `TestSplitIsolated`) / windows `split` job (opt-in `run_split_lab=true`) | PASS (unit/compile), WILL RUN CI (live), BLOCKED локально | live требует Linux netns+TUN либо elevated одноразовой Windows VM; CI после пуша прогонит flowproxy с `-race` |
 | §4 | Низкая скорость при хорошем ping и подбор узла (quality_degrade/quality_sample/quality_udp/node_router/pathquality/nodepool) | unit: `TestQualitySmallStreamNotDegradedByBytes`, `TestQualityBulkDemandDegradesAndEventsCarryMetrics`, `TestQualityPinnedKeepsRouteWithDiagnostics`, `TestQualityNoAlternativeNoCycles`, `TestQualityUDPSilenceNoLoss`, `TestQualityStarterConfigApplied`, `TestQualityBulkClosedThenSmallSameKeyNotDegraded`, `TestQualityBulkTTLExpiresForThrottledFlow`, `TestRankEventsCarryCandidates`, `TestRankCandidatesViewFieldsOnlyWhenMeasured`, `TestQualitySetConfigWithLoopRunningRefused` + существующие Quality/Rank/V3-V5/NodeRouter; стенд: `go run -tags lab ./tools/lab/bench -variants E -scenarios lowrate -scale 1 -repeats 1 -warmup 0s -out <json> -md <md>` | §4: единая конфигурация StarterClassifierConfig (окна 5 с, 3 плохих окна, min 30 с между переключениями, 3 хороших окна); события несут Б/с, RTT/jitter мс, потери с sample, кандидатов/причины/timeline; авто → следующая попытка через B; ручной/закреплённый A сохраняет маршрут + диагностика; простой/малый поток не degraded; нет циклов без альтернативы; потери UDP только активной нумерованной пробой; активные проверки в бюджете, в простое 0 | локально PASS: daemon Quality/Rank/V3-V5/NodeRouter ok, стенд E/lowrate 20/20 «да», 321.438 с (Windows loopback); `-race` локально BLOCKED (gcc/cgo нет) | Windows локально (loopback-стенд, реальный AdaptiveSession+flowproxy) / CI Linux для `-race` | PASS (unit + loopback-стенд), BLOCKED (реальные движки/сеть РФ/реальный сон), `-race` BLOCKED локально | реальные Xray/sing-box, полевая сеть РФ/сон и `-race` локально не проверяются; подробности — раздел «§4» ниже |
-| §5 | Проверка на реальной сети из РФ | — | — | невозможно | — | BLOCKED | нет доступа из РФ |
+| §5 | Смена сети и сон: ключ сети только SSID/шлюз/MAC, опрос в `routingTick`, `externalSession.watch` не следит за исходной сетью; смена сети не сбрасывала оценки quality.Tracker/nodeRouter; внешний сеанс не пересобирал привязки движка и не подтверждал путь до Running | unit: `internal/domain/routing/network_snapshot_test.go` (Wi-Fi→Ethernet при обоих активных, адрес при том же имени, DNS, игнор bypass-tun-*, offline); `internal/daemon/network_p1_test.go` + `network_legacy_test.go` (смена ключа/поколения, отмена устаревшей пробы, сброс трекера/классификатора/ранжирования, старый выбор выхода не возвращается, фильтр чужой сети, debounce событий, редкий опрос); `cmd/bypass-manager/netinfo_parse_test.go` (фикстуры PowerShell JSON/ip route/addr/resolv.conf/route print); `cmd/bypass-manager/netrecover_test.go` (пересборка/подтверждение до Running, серия уведомлений → один пересмотр, ограниченный backoff, Stop во время backoff/пересборки, fallback poll, симуляция сна/пробуждения); live-детектор: `TestWindowsSnapshotLive`, `TestWindowsNetworkWatchCancel` | ключ = маршрут по умолчанию (v4/v6, индекс/имя/метрика) + адреса + DNS без собственного TUN; события ОС (Windows iphlpapi NotifyAddrChange/NotifyRouteChange, Linux netlink) + резервный опрос 30 с; один пересмотр на серию; смена сети: epoch++, остановка старого run, сброс оценок, устаревший ответ отброшен; внешний сеанс: Running=false до подтверждения пути/данных, backoff 1/2/4/8/16/30 с (7 попыток) и ожидание следующей смены сети, Stop прерывает восстановление, одно активное поколение | локально PASS: дата/домены/quality ok; daemon Network\|Quality\|Rank\|V3-V5\|NodeRouter\|Adaptive `-count=3` 36.365s; полный daemon 49.568s; cmd 3.578s; build windows/linux/darwin ok; vet integration/components ok; devcheck arch 238/0, naming pass. Реальный снимок этой машины и отмена подписки iphlpapi — PASS. Реальный Wi-Fi→Ethernet/сон — тест `TestNetChangeLab*` (`windows && integration`, `BM_NETCHANGE_LAB=1`) и `tools/lab/netchange-windows.ps1` скомпилированы, не запускались | Windows локально (без админа, один активный Ethernet) / одноразовая Windows VM с админом для live | PASS (unit/симуляция/live-снимок), WILL RUN CI/вручную (реальная смена сети), BLOCKED (реальный сон/смена Wi-Fi и `-race` локально) | локально нет прав администратора и второго физического адаптера, реальный сон недопустим на рабочей машине; `-race` — нет gcc/cgo; подробности — раздел «§5» ниже |
 | §6 | Остальные пункты §6 плана | — | — | не выполнялись | — | BLOCKED | нет Linux/TUN локально и Windows VM |
 | §7 | Остальные пункты §7 плана | — | — | не выполнялись | — | BLOCKED | нет доступа из РФ и Windows VM |
 
@@ -121,11 +121,25 @@ Wintun, адаптер и два отдельных маршрута; глоба
    физического интерфейса длиннее маршрута TUN `/0`, поэтому такой запрос не
    попадает в TUN.
    Live-прогон стенда в этом сеансе не выполнялся (см. §2 ниже).
+6. **IPv6 UDP через TUN для xray — продуктовое ограничение (не проверяется,
+   явный SKIP).** TUN-мост всегда использует socks-клиент sing-box и передаёт
+   адрес назначения в запросе SOCKS5 UDP ASSOCIATE как есть; для IPv6 это
+   ATYP=4. xray 26.11.9 socks-inbound такой запрос отвечает `rep=0`, но
+   датаграммы с IPv6-адресом назначения не релеит (локально на xray 26.11.9:
+   запрос с нулевым адресом — OK, с IPv6-адресом — timeout, journal=0).
+   Поэтому xray через TUN не проверяется на IPv6 UDP (в стенде §2/§3 — явный
+   `SKIP` с причиной); проверяются IPv4 TUN VPN/block (оба движка) и SOCKS
+   UDP IPv6 VPN/block (в т.ч. xray). Это ограничение продукта при работе через
+   TUN с xray, а не подмена мока: мост реальный (sing-box), запросы реальные,
+   ограничение подтверждено на реальном xray 26.11.9. IPv6 direct через TUN
+   на Windows дополнительно не проверяется — нет управляемого IPv6
+   direct-ответчика, достижимого через TUN (см. §3).
 
 ## §2. Windows tun_split: что добавлено и как запускать
 
 **Первый CI-прогон split job (run 51056095657, 538fa69):** тест дошёл до негативных сценариев и упал на `labHelperNameConflict` из-за невалидного для split имени `bypass-tun-conflict` (19 символов > 15) в самом тесте — helper вернул `split interface name too long`; исправлено на `bypass-tun-c0de` (15, форма `bypass-tun-<4hex>`) и `bypass-tun-pr0t` (15) в протокольных негативах; живой прогон ещё не завершён.
 **Второй CI-прогон split job (run 51066386307, 2e54fa7):** негативы helper (name conflict `bypass-tun-c0de` → `interface exists`, missing component), TCP original/VPN-L и UDP TUN IPv4 VPN (5 нумерованных пакетов, payload точно)/block прошли для обоих движков; xray UDP SOCKS IPv6 VPN/block прошёл. Подтесты упали на `sing-box UDP SOCKS proxy-правило для direct-ответчика` и `xray TUN IPv6 UDP` — причина в стенде: `labVRExit` читал в UDP ASSOCIATE только ATYP=1, а socks-клиент sing-box (и main-engine из SOCKS-входа, и TUN-мост) кладёт адрес назначения в запрос с ATYP=4 (подтверждено локально на sing-box 1.14.9: `VPN SOCKS req cmd=3 atyp=4`), поэтому мок-выход закрывал соединение без ответа. Исправлено: `labDiscardSocksAddr` читает ATYP 1/3/4 в запросе UDP ASSOCIATE; локальная проверка `labVRExit` (ATYP4 IPv4-mapped и IPv6 → ответ `BM-LAB-VPN:` и журнал) PASS. Это дефект стенда, не ограничение движка/продукта; живой прогон ещё не завершён.
+**Третий CI-прогон split job (run 51080374024, d2f7677):** откат снимка сработал (`restored=true`, `snapshot_diff=[]`, `diff_after_restore=[]`). Прошли негативы helper/имя (`bypass-tun-c0de` → `interface exists`)/компонент, sing-box original/L, UDP TUN IPv4 VPN (5 нумерованных пакетов)/block для обоих движков, UDP SOCKS IPv6 для обоих движков, sing-box UDP TUN IPv6 VPN (3 нумерованных пакета) и block, sing-box forced-vpn (без fallback). Упали: (1) `sing-box vpn-restored: 203.0.113.20 did not exit through VPN` — в журнале VPN-выхода после `vpn.down()`/`up()` нет записей, а в forced-down dial udp6 получил `unreachable network` (признак потери TUN/маршрутов/сеанса, не только клиента); локально подтверждено, что `labVRExit` после down/up переслушивает порт и отвечает (в т.ч. на LAN-адресе), а sing-box/xray восстанавливают выход после down/up (включая цепочку sing-box→sing-box); в стенд добавлены self-check переслушанного VPN-выхода, свежий HTTP-клиент + CloseIdleConnections на каждую попытку, `captureAlive` (TUN-адреса, default-маршруты IPv4/IPv6, helper/engine/bridge/исполнитель) в точках forced-vpn и после `vpn.up()`, а также флаг downFlag у `labVRExit`, чтобы принятые до down соединения не обслуживались в forced-vpn; (2) `xray-tun-v6` — подтверждённое ограничение движка xray 26.11.9: socks-клиент sing-box-моста передаёт в UDP ASSOCIATE адрес назначения; для IPv6 это ATYP=4, xray отвечает rep=0, но датаграммы не релеит (локально на xray 26.11.9: запрос с нулевым адресом работает, с IPv6-адресом — timeout и journal=0); тест теперь явно SKIP-логирует TUN IPv6 VPN/block для xray (SOCKS UDP IPv6 VPN/block для xray остаются), для sing-box добавлен ограниченный warm-up с новыми номерами и строгая серия 3 пакетов; живой прогон ещё не завершён.
 
 Добавлено (рабочее дерево, не закоммичено):
 
@@ -365,9 +379,13 @@ pwsh -File tools/lab/live-wintun-split.ps1 -RestoreOnly -ResultsDir 'C:\temp\spl
   TUN IPv4 VPN — 5 нумерованных пакетов с маркером VPN и журналом; TUN IPv4
   block — тишина и ноль записей на выходах; direct-ответчик с правилом B
   (`proxy`) в исходных правилах выходит через VPN и не попадает в direct;
-  IPv6-цель через SOCKS UDP — VPN и блок; IPv6 через TUN — VPN/block, если у
-  стенда есть пригодный IPv6-маршрут (иначе явный `SKIP ... UDP TUN IPv6` в
-  логе); при закрытом VPN — TUN UDP и SOCKS UDP не проваливаются в direct;
+  IPv6-цель через SOCKS UDP — VPN и блок; IPv6 через TUN — VPN/block для
+  sing-box (ограниченный warm-up с новыми номерами + строгая серия 3 пакетов),
+  для xray — явный `SKIP` с логом продуктового ограничения (TUN-мост всегда
+  передаёт IPv6-адрес назначения socks-клиентом sing-box, ATYP=4; xray 26.11.9
+  socks-inbound не релеит UDP ASSOCIATE с таким адресом — не мока-подмена, см.
+  «Ограничения», п. 6);
+  при закрытом VPN — TUN UDP и SOCKS UDP не проваливаются в direct;
   после подъёма VPN TUN UDP восстанавливается; swap — direct-ответчик
   обслуживает direct-цель (журнал/счётчик), A через TUN уходит в VPN, B
   direct не попадает в VPN; в циклах 1/20 — UDP-проверки. `labWriteNode`
@@ -402,13 +420,27 @@ pwsh -File tools/lab/live-wintun-split.ps1 -RestoreOnly -ResultsDir 'C:\temp\spl
   component, TCP original и UDP TUN IPv4 VPN/block обоих движков, IPv6 SOCKS
   UDP xray; упал на двух UDP-проверках из-за дефекта стенда `labVRExit`
   (ATYP=1-only в UDP ASSOCIATE; см. §2) — исправлено, ожидается повторный
-  opt-in прогон. `xray TUN IPv6 UDP` не является ограничением xray: после
-  исправления мок-выхода IPv6-цель принимается (ATYP=4 в запросе и в
-  датаграмме), что подтверждено локальной проверкой `labVRExit`; на CI
-  остаётся подтвердить полный TUN IPv6 путь xray и оставшиеся шаги
-  (forced-down, swap, циклы). Ограничение прежнее: IPv6 direct через TUN на
-  Windows не проверяется (нет управляемого IPv6 direct-ответчика, достижимого
-  через TUN).
+  opt-in прогон.
+- **Факт CI run 51080374024 (d2f7677):** job `split` (Windows): откат снимка
+  сработал (`restored=true`, `snapshot_diff=[]`, `diff_after_restore=[]`);
+  прошли негативы helper/имя/компонент, sing-box original/L и UDP TUN IPv4
+  VPN/block, UDP SOCKS IPv6 обоих движков, sing-box UDP TUN IPv6 VPN (3 пакета)
+  и block, sing-box forced-vpn без fallback. Упали: `sing-box vpn-restored`
+  (после `vpn.down()/up()` HTTP не дошёл до VPN-выхода, журнал пуст; в
+  forced-down IPv6 dial получил unreachable network — признак возможной
+  потери TUN/маршрутов/сеанса; в §2 добавлены `captureAlive`, self-check
+  VPN-выхода, свежий клиент на попытку и downFlag; локально down/up выхода и
+  восстановление движков подтверждены) и `xray-tun-v6` — продуктовое
+  ограничение (см. «Ограничения», п. 6): TUN-мост всегда использует
+  socks-клиент sing-box, а xray 26.11.9 socks-inbound UDP ASSOCIATE с
+  IPv6-адресом назначения (ATYP=4) отвечает rep=0, но датаграммы не релеит
+  (локально на xray 26.11.9: zero-request OK, v6-address-request timeout,
+  journal=0). Для xray TUN IPv6 VPN/block теперь явный SKIP с причиной;
+  проверяются IPv4 TUN VPN/block (оба движка) и SOCKS UDP IPv6 VPN/block
+  (включая xray); для sing-box TUN IPv6 — warm-up + строгая серия 3 пакетов;
+  это не мока-подмена. Ограничение прежнее:
+  IPv6 direct через TUN на Windows не проверяется (нет управляемого IPv6
+  direct-ответчика, достижимого через TUN).
 - **-race:** локально недоступен (`CGO_ENABLED=0`, `gcc` не найден), поэтому
   race-условия закрыты статически и стрессом: в тестах map `replies`,
   разделяемый горутиной-читателем, читается/копируется только под `rmu`
@@ -704,3 +736,211 @@ go run -tags lab ./tools/lab/bench -variants E -scenarios lowrate -scale 1 -repe
   или сном.
 - **BLOCKED (локально `-race`):** `CGO_ENABLED=0`, gcc/cgo отсутствуют; повторения
   выполнены `-count=3` на Windows, `-race` — только в Linux CI.
+
+## §5. Смена сети и сон — 22.12.2026
+
+База: ветка `Go-migration`, HEAD `d2f7677`, правки — в рабочем дереве (не закоммичены).
+
+### Найденные пробелы (сверка с §5)
+
+1. **Ключ сети не отражал исходный маршрут, индекс, адреса и DNS.** `NetworkKey`
+   брал только MAC→шлюз→SSID; при Wi-Fi→Ethernet с тем же шлюзом или при новом адресе
+   на том же имени интерфейса ключ не менялся. Детекторы Windows/Linux брали только
+   SSID/шлюз (`netsh`/`route print`/`nmcli`/`ip route`), без индекса, v4/v6-адресов и DNS;
+   собственный TUN не исключался. Событий ОС не было — только опрос из `routingTick` (5 с).
+2. **Сброс при смене сети был неполным.** `networkTick` увеличивал `epoch`, отменял
+   сравнения (`stopComparison`) и действия, но не сбрасывал `quality.Tracker`,
+   классификатор, деградации, сэмплы спроса и гистерезис/выбранный путь в `nodeRouter`;
+   ранжирование узлов не фильтровало ключи трекера по сети. Воспроизведено тестом до
+   фикса: `TestNetworkChangeLegacyDetectorResetsEstimates` на HEAD `d2f7677` падает
+   («трекер сохранил оценки прежней сети: [{... old.example 443 direct ...}]»), в рабочем
+   дереве — проходит.
+3. **Внешний сеанс не следил за сменой сети.** `externalSession.watch` проверял только
+   готовность собственного TUN (`splitReady`/`fullTunnelReady`); смена исходного
+   интерфейса оставляла движок привязанным к старому `bind_interface`. Не было
+   пересборки движка/моста, подтверждения пути и передачи данных до `Running=true`,
+   ограниченного backoff, реакции на пробуждение после сна.
+4. **Не было объединения уведомлений и события ОС.** Требовались события ОС + редкий
+   резервный опрос и один пересмотр на серию уведомлений.
+
+### Исправления
+
+- **Ключ и снимок сети** (`internal/domain/routing/network.go`): `NetworkSnapshot`
+  (маршруты по умолчанию v4/v6 с `Gateway/Interface/IfIndex/Metric`, адреса v4/v6,
+  DNS, SSID/MAC), `Key()` (лучший маршрут каждого семейства по метрике, стабильная
+  сортировка адресов/DNS, `bypass-tun-*` исключаются), `StableKey()`/`OfflineNetworkKey`
+  («сети нет» — отдельный переход), `IsOwnTUNInterface`; прежний `NetworkKey` сохранён.
+- **Детекторы** (`cmd/bypass-manager/netinfo_*.go`, платформенный разбор в
+  `netinfo_parse.go`, общий для тестов на фикстурах):
+  - Windows: один снимок PowerShell `Get-NetRoute/Get-NetIPAddress/Get-DnsClientServerAddress/
+    Get-NetAdapter` (JSON, без локалезависимого текста, без админа; проверено на этой
+    машине: `iface="Ethernet" ifIndex=15 gw="192.168.0.1" key="net-4fb0ab4e1c6272aa"`);
+    резерв без PowerShell — `net.Interfaces` + `route print -4 0.0.0.0` + `netsh wlan`.
+  - Linux: `ip -o -4/-6 route show default`, `ip -o addr show` (только адреса
+    интерфейсов-источников, без TUN/lo/link-local), `/etc/resolv.conf`, `nmcli` SSID.
+  - События ОС: Windows `iphlpapi!NotifyAddrChange`/`NotifyRouteChange` (асинхронная
+    форма с OVERLAPPED, отмена `CancelIPChangeNotify`; stdlib `syscall`, без cgo и
+    внешних зависимостей; `TestWindowsNetworkWatchCancel` PASS); Linux — netlink
+    `AF_NETLINK/NETLINK_ROUTE` (link/addr/route группы): неблокирующий сокет
+    (`SetNonblock`), читатель сам опрашивает его с паузой 100 мс и проверяет ctx,
+    дескриптор закрывается ровно один раз (`defer syscall.Close(fd)` в читателе,
+    без закрытия из второй горутины — нет двойного close/fd-reuse); при
+    недоступности — `Watch` возвращает nil/закрытый канал, остаётся опрос.
+  - Windows fallback не меняет ключ при деградации источника: `windowsNetInfo`
+    (общий экземпляр `sharedWindowsNetInfo` для daemon и внешнего наблюдателя)
+    помнит последний удачный PowerShell-снимок (`lastPS` под `mu`); если
+    PowerShell отказал/таймаут, а резервный снимок описывает то же физическое
+    подключение (`samePhysicalConnection`: IPv4-маршрут по умолчанию — шлюз,
+    индекс/имя интерфейса; IPv4-адреса источника; MAC с нормализацией формата;
+    IPv6/DNS в резерве не сравниваются как недоступные), возвращается последний
+    PowerShell-снимок — ключ/epoch/оценки не меняются и движок не пересобирается.
+    Другое подключение в резерве или резерв до первого PS-снимка возвращаются
+    как есть (реальная смена сети).
+  - `tools/lab/netchange-windows.ps1`: `ConvertTo-Json -Depth 5 -Compress`
+    (было `-Depth 5,Compress` — PowerShell читал `5,Compress` как object[] и
+    падал), маршруты по семействам (`Get-NetRoute -AddressFamily IPv4|IPv6
+    -DestinationPrefix ... -ErrorAction SilentlyContinue`) — без IPv6-маршрута
+    по умолчанию `::/0` больше не бросает исключение при `$ErrorActionPreference='Stop'`.
+    Реальный read-only запуск `-Mode snapshot` в pwsh 7 и Windows PowerShell 5.1
+    → exit 0, JSON с `routes`/`addrs` (Ethernet ifIndex 15, gw 192.168.0.1);
+    парсеры 5.1 и pwsh 7 → 0 ошибок; UTF-8 с BOM.
+- **Daemon** (`internal/daemon/network.go`, `server.go`, `adapters.go`):
+  `NetworkSnapshotDetector` и `NetworkEventSource` (опциональные интерфейсы; простой
+  `NetworkDetector` совместим); `networkEventLoop` объединяет серию уведомлений
+  (`networkDebounceQuiet=400ms`, `networkDebounceMax=2s`) в один `networkTick`;
+  закрытие канала событий раньше ctx (API iphlpapi недоступен) снимает канал из
+  select (`events = nil`) — без busy-loop и вечно сдвигаемого debounce, остаются
+  `stopCh` и резервный опрос; мёртвый `Server.NotifyNetworkChange`/`networkEventCh`
+  удалены;
+  `routingTick` у событийного детектора делает редкий резервный опрос
+  (`networkFallbackEvery=30s`, вне такта — PowerShell не задерживает планировщик), у
+  простого — как раньше. На смене ключа (включая offline/возврат): `epoch++`,
+  `network.Store(newKey)`, очистка целей проб, `resetNetworkEstimates` — ожидание
+  отмены активных сравнений (`stopComparison`), `Tracker.ClearAll`,
+  `Classifier.ClearStates`, очистка деградаций/событий/сэмплов спроса,
+  `nodeRouter.resetNetworkEstimates` (endpoints, nodeRank, path, degradeSince,
+  switchBud); `invalidateActions`; политика (VPN-only/proxy_forbidden) и закрепление
+  не меняются; событие `networks.changed` несёт `key`, `prev`, `generation`.
+  `keysForNodeLocked` отбрасывает ключи трекера другой реальной сети (`net-*`).
+- **Внешний сеанс** (`cmd/bypass-manager/external.go`, `netrecover.go`):
+  `externalLaunchSpec.launchRun` — пересборка конфига движка с привязкой к текущему
+  исходному интерфейсу (`pinSplitExits`/`pinFullExits`, новый `splitPlan`/имя TUN,
+  свежий порт), запуск процесса/моста, подтверждение пути (`waitPathWith`) и передачи
+  данных (`confirmDataPath` при `DataProbe`) до `Running=true`; адаптивная сессия
+  пересоздаётся через `ExecutorCandidate.AdaptiveFactory` (daemon берёт текущее
+  состояние профиля/запретов), старый run останавливается и освобождает
+  процесс/TUN/lease/adaptive (одно активное поколение). Закрытый канал событий
+  `s.netEvents` снимается локальной копией (`netEvents = nil`) — без busy-loop;
+  остаются ctx, таймеры пути и резервный опрос. `watch` наблюдает сеть:
+  снимок от `netInfoPort()`, события ОС, резервный опрос 30 с, debounce серии
+  (`networkEventCoalescer`, 300 мс / max 600 мс). На смене ключа: `netGen++`,
+  `Running=false`, `Path=unknown`, `PathMeasuredAt` сбрасывается, старый run
+  останавливается; пересборка повторяется с backoff `[1s,2s,4s,8s,16s,30s]`
+  (7 попыток), после исчерпания — `Running=false`, `Path=unavailable`, причина
+  «исчерпало попытки», повтор только на следующей смене сети (нет бесконечного цикла
+  перезапусков). `stop` отменяет `watchCtx`, прерывает backoff/пересборку, гасит
+  процесс, ждёт выхода наблюдателя, идемпотентен. Пробуждение после сна: разрыв
+  времени между итерациями > `wakeGap` (45 с) → `onWake`: `Running=false` до повторной
+  пробы пути; путь подтверждён — `Running=true` без пересборки, нет — пересборка с
+  backoff. (В симуляции время/события инъецируются; реальный сон см. статусы.)
+- **Тесты**: `internal/domain/routing/network_snapshot_test.go`,
+  `internal/daemon/network_p1_test.go`, `internal/daemon/network_legacy_test.go`,
+  `cmd/bypass-manager/netinfo_parse_test.go`, `cmd/bypass-manager/netinfo_windows_test.go`,
+  `cmd/bypass-manager/netrecover_test.go`, `cmd/bypass-manager/netchange_integration_windows_test.go`
+  (тег `windows && integration`, только VM/админ), `cmd/bypass-manager/netinfo_events_linux_test.go`
+  (тег linux: 20 циклов watch/cancel, канал закрывается, fd не течёт; на Windows
+  только компиляция `GOOS=linux go test -c`), `cmd/bypass-manager/external_adaptive_lab_test.go`
+  (тег lab: `launchRun` до `installAdaptive` с ошибкой → свежая AdaptiveSession
+  Retire'нута, `Plan` → `not_ready`). Регрессии деградации источника и нитов:
+  `TestSamePhysicalConnection`, `TestWindowsNetInfoFallbackKeepsKey` (PS OK →
+  fallback того же подключения → тот же ключ и полный PS-снимок; другой шлюз/
+  индекс → ключ меняется; fallback до первого PS-снимка работает),
+  `TestWindowsNetInfoFallbackExternalNoRebuild` (деградация источника → 0
+  пересборок/поколений, реальная смена → пересборка), `TestNetworkSourceDegradationKeepsKey`
+  (daemon: epoch/networks.changed не растут), `TestNetworkTickAfterStopNoop`
+  (после stopCh снимок не читается), `TestExternalWatchCancelOnChildDone`
+  (watchCtx отменяется при выходе по childDone). До фикса: fallback менял ключ
+  (`net-cd79…` ≠ `net-c565…`) и запускал пересборку (`attempts=1 gen=1`), childDone
+  оставлял `watchCtx` живым, ранняя ошибка `launchRun` оставляла adaptive armed
+  (`reason="default_path"` вместо `not_ready`); после — PASS.
+  Регрессии закрытого канала событий:
+  `TestNetworkEventLoopClosedChannelNoSpin` (2 подтеста: событие+закрытие — пересмотр
+  в тихое окно 25 мс, не в max 400 мс; канал закрыт сразу — нет пересмотров, резервный
+  опрос работает), `TestExternalClosedEventChannelNoSpin` (2 подтеста: закрытый канал
+  без событий — ровно одно чтение ключа, stop без зависания; poll при закрытом канале
+  ловит смену/offline/возврат). До фикса: daemon — «пересмотр не выполнен в тихое окно»
+  и «samples=1» при немедленно закрытом канале; external — «чтений ключа 7, хотим 1».
+
+### Проверки §5 (локально, Windows, Go 1.27.4, без админа, gcc/cgo нет)
+
+- `gofmt -l` по всем изменённым/новым `.go` (29 файлов, включая правку стенда
+  `tests/integration/split_windows_lab_test.go` и новые linux/lab-тесты) → пусто.
+- `go build ./...`; `GOOS=windows|linux|darwin GOARCH=amd64 go build ./...` → exit 0.
+- `go vet -tags 'integration components' ./...` → exit 0.
+- `go test -count=3 -timeout 600s ./internal/daemon -run 'Network|Quality|Rank|V[345]|NodeRouter|Adaptive'`
+  → `ok github.com/Blazeeers/bypass-manager/internal/daemon 36.978s`.
+- `go test -count=1 -timeout 600s ./internal/daemon` → `ok ... 51.716s`.
+- `go test -count=1 ./cmd/bypass-manager ./internal/domain/routing ./internal/domain/quality`
+  → все `ok` (cmd — 4.571s); `go test -count=1 -tags lab ./cmd/bypass-manager -run
+  TestLaunchRunRetiresAdaptiveOnEarlyFailure` → `ok ... 0.147s`.
+- `go test -c -tags integration ./cmd/bypass-manager` (windows) → exit 0;
+  `go test -c -tags 'integration components' ./tests/integration` (windows и
+  `GOOS=linux GOARCH=amd64`) → exit 0; `GOOS=linux go test -c -tags components
+  ./cmd/bypass-manager` → exit 0.
+- `go run ./cmd/devcheck arch` → `рёбер проекта: 238, нарушений: 0`, pass;
+  `naming` → `совпадений: 0`, pass; `git diff --check` → exit 0.
+- `TestWindowsSnapshotLive` → `snapshot: iface="Ethernet" ifIndex=15 gw="192.168.0.1"
+  routes=1 addrs=[192.168.0.151/24] dns=[192.168.0.1 fe80::...] key="net-4fb0ab4e1c6272aa"`,
+  PASS (реальный снимок этой машины, PowerShell 5.1/7 без админа).
+- `TestWindowsNetworkWatchCancel` → PASS (подписка iphlpapi отменяется, канал
+  закрывается за <1 с).
+- Воспроизведение до фикса: копия `network_legacy_test.go` в worktree HEAD `d2f7677` →
+  `--- FAIL: TestNetworkChangeLegacyDetectorResetsEstimates ... трекер сохранил оценки
+  прежней сети`; в рабочем дереве — PASS.
+
+### Статусы §5
+
+- **PASS (unit/симуляция, локально):** Wi-Fi→Ethernet при обоих активных (маршрут/
+  индекс, тот же шлюз), исчезновение и возврат сети (offline-ключ), новый адрес при том
+  же имени, смена DNS, игнор `bypass-tun-*` (маршрут/адрес/DNS), дебаунс серии
+  уведомлений → один пересмотр, отмена устаревшей пробы и увеличение поколения,
+  устаревший ответ не возвращает старый маршрут и не публикует выбор, сброс оценок
+  quality.Tracker/классификатора/nodeRouter, фильтр чужой сети, backoff
+  `[10ms,20ms,40ms]` (тестовая шкала; боевая `[1,2,4,8,16,30]s`) и отсутствие попыток
+  после исчерпания, Stop во время backoff и во время блокирующей пересборки (наблюдатель
+  выходит, процессов/run нет, повторный Stop идемпотентен), сохранение политики и TUN
+  при пересборке, симуляция сна/пробуждения скачком инъецированного времени + события
+  (мёртвый путь → пересборка, живой → Running без пересборки), закрытие канала
+  событий ОС раньше ctx (daemon и внешний watch: без spin/лишних пересмотров,
+  debounce в тихое окно, резервный опрос и Stop работают).
+- **PASS (live-детектор, локально):** реальный снимок сети Windows и отмена подписки
+  iphlpapi (см. выше).
+- **WILL RUN CI/вручную (реальная смена сети):** `TestNetChangeLabWiFiEthernet`,
+  `TestNetChangeLabNewAddressSameInterface`, `TestNetChangeLabSleepWake` в
+  `cmd/bypass-manager/netchange_integration_windows_test.go` (тег `windows && integration`)
+  и скрипт `tools/lab/netchange-windows.ps1`. Запуск на одноразовой Windows VM/стенде с
+  админом и двумя активными физическими адаптерами:
+  ```
+  $env:BM_NETCHANGE_LAB='1'
+  go test -tags integration -run 'TestNetChangeLabWiFiEthernet' -v -timeout 10m ./cmd/bypass-manager
+  $env:BM_NETCHANGE_ADDRESS='1'   # временный 192.0.2.254/32 на интерфейсе стенда
+  go test -tags integration -run 'TestNetChangeLabNewAddressSameInterface' -v ./cmd/bypass-manager
+  $env:BM_NETCHANGE_SLEEP='1'     # реальный сон S3/S4
+  go test -tags integration -run 'TestNetChangeLabSleepWake' -v -timeout 8m ./cmd/bypass-manager
+  # или: pwsh -File tools/lab/netchange-windows.ps1 -Mode switch -AllowNetworkChange
+  ```
+  Локально НЕ запускались (не PASS): нет прав администратора и второго физического
+  адаптера с маршрутом по умолчанию; сон на рабочей машине недопустим.
+- **BLOCKED (реальный сон и реальная смена Wi-Fi→Ethernet на этой машине):** одна
+  активная сетевая карта (Ethernet, `ifIndex=15`), процесс без прав администратора
+  (`IsInRole(Administrator)=False`), нет одноразовой Windows VM/Linux netns под рукой;
+  реальный сон прервал бы сессию на рабочей машине. Симуляция и реальный сон проверяются
+  раздельно: симуляция — PASS (выше), реальный сон — WILL RUN на VM, не PASS.
+- **BLOCKED (локально `-race`):** нет gcc/cgo; код писался race-safe (поля сессии под
+  `mu`, `netGen` atomic; `qualityMu`/`sampleMu`/`alt.mu`/`nr.mu`; `networkReviewMu`
+  сериализует пересмотр), `-race` — только в Linux CI.
+- **Осталось:** прогнать `TestNetChangeLab*` на одноразовой Windows VM (Wi-Fi→Ethernet
+  метриками, новый адрес, реальный сон) и Linux netns CI (netlink-события + смена
+  интерфейса) — после пуша; проверить пересборку реального движка при смене сети под
+  нагрузкой (сейчас покрыта логика пересборки/подтверждения пути и данных, но не живой
+  Xray/sing-box с реальным Wi-Fi→Ethernet).

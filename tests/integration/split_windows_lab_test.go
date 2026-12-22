@@ -198,6 +198,7 @@ type labVRExit struct {
 	targets   []string
 	journal   string
 	closed    bool
+	downFlag  bool
 	conns     map[net.Conn]struct{}
 	udpRelays map[*net.UDPConn]struct{}
 	udpTarget map[string]int
@@ -278,10 +279,14 @@ func (x *labVRExit) countUDPPayload(payload string) int {
 	return x.udpPay[payload]
 }
 
-func (x *labVRExit) trackConn(c net.Conn) {
+func (x *labVRExit) trackConn(c net.Conn) bool {
 	x.mu.Lock()
+	defer x.mu.Unlock()
+	if x.downFlag || x.closed {
+		return false
+	}
 	x.conns[c] = struct{}{}
-	x.mu.Unlock()
+	return true
 }
 
 func (x *labVRExit) untrackConn(c net.Conn) {
@@ -290,10 +295,14 @@ func (x *labVRExit) untrackConn(c net.Conn) {
 	x.mu.Unlock()
 }
 
-func (x *labVRExit) trackUDP(c *net.UDPConn) {
+func (x *labVRExit) trackUDP(c *net.UDPConn) bool {
 	x.mu.Lock()
+	defer x.mu.Unlock()
+	if x.downFlag || x.closed {
+		return false
+	}
 	x.udpRelays[c] = struct{}{}
-	x.mu.Unlock()
+	return true
 }
 
 func (x *labVRExit) untrackUDP(c *net.UDPConn) {
@@ -315,7 +324,10 @@ func (x *labVRExit) handleUDPAssociate(c net.Conn) {
 		_, _ = c.Write([]byte{5, 1, 0, 1, 0, 0, 0, 0, 0, 0})
 		return
 	}
-	x.trackUDP(relay)
+	if !x.trackUDP(relay) {
+		_ = relay.Close()
+		return
+	}
 	defer func() {
 		x.untrackUDP(relay)
 		_ = relay.Close()
@@ -375,6 +387,7 @@ func (x *labVRExit) accept(ln net.Listener) {
 
 func (x *labVRExit) down() {
 	x.mu.Lock()
+	x.downFlag = true
 	if x.socksLn != nil {
 		_ = x.socksLn.Close()
 		x.socksLn = nil
@@ -407,8 +420,63 @@ func (x *labVRExit) up(t *testing.T) {
 	if err != nil {
 		t.Fatalf("vpn socks re-listen: %v", err)
 	}
+	x.downFlag = false
 	x.socksLn = ln
 	go x.accept(ln)
+}
+
+// selfCheck проверяет, что после down()/up() слушатель VPN-выхода реально
+// переслушан и обслуживает SOCKS CONNECT (отдельная цель, журнал растёт).
+func (x *labVRExit) selfCheck(t *testing.T, probeTarget string) {
+	t.Helper()
+	before := x.countTarget(probeTarget)
+	c, err := net.DialTimeout("tcp4", x.socksAddr, 3*time.Second)
+	if err != nil {
+		t.Fatalf("vpn self-check: dial %s: %v", x.socksAddr, err)
+	}
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(4 * time.Second))
+	if _, err := c.Write([]byte{5, 1, 0}); err != nil {
+		t.Fatalf("vpn self-check: greeting: %v", err)
+	}
+	var g [2]byte
+	if _, err := io.ReadFull(c, g[:]); err != nil || g[0] != 5 || g[1] != 0 {
+		t.Fatalf("vpn self-check: greeting reply %v %v", g, err)
+	}
+	host, portStr, err := net.SplitHostPort(probeTarget)
+	if err != nil {
+		t.Fatalf("vpn self-check target %q: %v", probeTarget, err)
+	}
+	ip := net.ParseIP(host).To4()
+	port, err := strconv.Atoi(portStr)
+	if ip == nil || err != nil || port < 1 || port > 65535 {
+		t.Fatalf("vpn self-check target %q: нужен IPv4:port", probeTarget)
+	}
+	req := []byte{5, 1, 0, 1, ip[0], ip[1], ip[2], ip[3], byte(port >> 8), byte(port)}
+	if _, err := c.Write(req); err != nil {
+		t.Fatalf("vpn self-check: request: %v", err)
+	}
+	var rep [10]byte
+	if _, err := io.ReadFull(c, rep[:]); err != nil || rep[0] != 5 || rep[1] != 0 {
+		t.Fatalf("vpn self-check: reply %v %v", rep, err)
+	}
+	if _, err := c.Write([]byte("GET / HTTP/1.0\r\nHost: selfcheck\r\n\r\n")); err != nil {
+		t.Fatalf("vpn self-check: http write: %v", err)
+	}
+	body, err := io.ReadAll(c)
+	if err != nil && len(body) == 0 {
+		t.Fatalf("vpn self-check: http read: %v", err)
+	}
+	if !strings.Contains(string(body), "BM-LAB-VPN") {
+		t.Fatalf("vpn self-check: неожиданный ответ %q", body)
+	}
+	if x.countTarget(probeTarget) <= before {
+		time.Sleep(200 * time.Millisecond)
+	}
+	if x.countTarget(probeTarget) <= before {
+		t.Fatalf("vpn self-check: журнал не вырос для %s", probeTarget)
+	}
+	t.Logf("PASS vpn self-check: слушатель %s переслушан, target=%s exit=vpn journal=%d", x.socksAddr, probeTarget, x.countTarget(probeTarget))
 }
 
 func (x *labVRExit) close() {
@@ -429,7 +497,9 @@ func (x *labVRExit) close() {
 // and forwards the stream to the stand's "VPN exit" HTTP responder.
 func (x *labVRExit) handle(c net.Conn) {
 	defer c.Close()
-	x.trackConn(c)
+	if !x.trackConn(c) {
+		return
+	}
 	defer x.untrackConn(c)
 	_ = c.SetDeadline(time.Now().Add(15 * time.Second))
 	var head [2]byte
@@ -1039,30 +1109,120 @@ func labCheckUDPOriginal(t *testing.T, engine, listen string, vpn *labVRExit, di
 	}
 	t.Logf("PASS %s UDP SOCKS IPv6: цель B exit=vpn payload=точно, запрет без ответа и без передачи", engine)
 
-	// 6. IPv6 через TUN: если у стенда есть рабочий IPv6-путь к TUN, проверить
-	// VPN и запрет; иначе честно отметить ограничение.
-	if c6, err := net.DialTimeout("udp6", net.JoinHostPort(labTargetV6B, "19221"), 3*time.Second); err != nil {
-		t.Logf("SKIP %s UDP TUN IPv6: нет пригодного IPv6-источника/маршрута через TUN: %v", engine, err)
+	// 6. IPv6 через TUN.
+	if engine == "xray" {
+		// Подтверждённое ограничение движка xray 26.11.9: socks-клиент
+		// sing-box-моста передаёт в UDP ASSOCIATE адрес назначения (для IPv6 —
+		// ATYP=4); xray отвечает rep=0, но датаграммы не релеит (локально:
+		// zero-request OK, v6-address-request timeout, journal=0). IPv6 UDP
+		// для xray проверен выше через SOCKS-вход (VPN + блок).
+		t.Logf("SKIP %s UDP TUN IPv6 VPN/block: подтверждённое ограничение движка xray 26.11.9 (UDP ASSOCIATE request с IPv6-адресом назначения не релеит датаграммы; SOCKS UDP IPv6 VPN/block проверены выше)", engine)
 	} else {
-		p6 := labUDPClientSeries(t, c6, "BM-LAB-VPN:", p("tun-v6"), 3, 4*time.Second)
-		c6.Close()
-		for _, p := range p6 {
-			if n := vpn.countUDPPayload(p); n != 1 {
-				t.Fatalf("%s UDP TUN IPv6 VPN: пакет %q в журнале x%d", engine, p, n)
-			}
-		}
-		block6 := net.JoinHostPort(labTargetV6Block, "19223")
-		if c6b, err := net.DialTimeout("udp6", block6, 3*time.Second); err != nil {
-			t.Logf("SKIP %s UDP TUN IPv6 block dial: %v", engine, err)
-		} else {
-			labUDPExpectBlocked(t, c6b, p("tun-v6-block:1"), 1000*time.Millisecond)
-			c6b.Close()
-		}
-		if vpn.countUDPPayload(p("tun-v6-block:1")) != 0 || direct.countUDPPayload(p("tun-v6-block:1")) != 0 {
-			t.Fatalf("%s UDP TUN IPv6 запрет дошёл до выхода", engine)
-		}
-		t.Logf("PASS %s UDP TUN IPv6 VPN: %d нумерованных пакетов exit=vpn; запрет без передачи", engine, len(p6))
+		labCheckUDPTunIPv6(t, engine, vpn, direct, p("tun-v6"))
 	}
+}
+
+// labCheckUDPTunIPv6 — IPv6 через TUN для движка, который реально его
+// проксирует (sing-box). Ограниченный warm-up: первый UDP6-пакет после
+// поднятия TUN может потеряться до готовности IPv6-маршрута; каждая попытка
+// имеет новый номер (без повтора данных), доставленный warm-up учитывается в
+// журнале. Затем строгая серия из 3 нумерованных пакетов: точная нагрузка,
+// без дублей и лишних ответов; запрет — без ответа и без записи на выходах.
+func labCheckUDPTunIPv6(t *testing.T, engine string, vpn *labVRExit, direct *labDirectExit, prefix string) {
+	t.Helper()
+	target := net.JoinHostPort(labTargetV6B, "19221")
+	dial := func() (net.Conn, error) {
+		return net.DialTimeout("udp6", target, 3*time.Second)
+	}
+	conn, err := dial()
+	if err != nil {
+		t.Fatalf("%s UDP TUN IPv6 dial %s: %v", engine, target, err)
+	}
+	// Замыкание: при ошибке записи conn пересоздаётся, defer должен закрыть
+	// актуальное (последнее) соединение, а не первоначальное.
+	defer func() { _ = conn.Close() }()
+	buf := make([]byte, 65535)
+	directBefore := direct.udpHits()
+	journalBefore := vpn.countUDPTarget(target)
+	delivered := 0
+	warm := 0
+	deadline := time.Now().Add(8 * time.Second)
+	for delivered == 0 && time.Now().Before(deadline) {
+		warm++
+		payload := fmt.Sprintf("%s:warmup:%d", prefix, warm)
+		_ = conn.SetDeadline(time.Now().Add(1200 * time.Millisecond))
+		if _, err := conn.Write([]byte(payload)); err != nil {
+			_ = conn.Close()
+			conn, err = dial()
+			if err != nil {
+				t.Fatalf("%s UDP TUN IPv6: dial после warm-up: %v", engine, err)
+			}
+			continue
+		}
+		n, rerr := conn.Read(buf)
+		if rerr != nil {
+			continue
+		}
+		want := "BM-LAB-VPN:" + payload
+		if string(buf[:n]) != want {
+			t.Fatalf("%s UDP TUN IPv6 warm-up %d: ответ %q != %q", engine, warm, buf[:n], want)
+		}
+		if c := vpn.countUDPPayload(payload); c != 1 {
+			t.Fatalf("%s UDP TUN IPv6 warm-up %d: журнал %q x%d", engine, warm, payload, c)
+		}
+		delivered = 1
+	}
+	if delivered == 0 {
+		t.Fatalf("%s UDP TUN IPv6 warm-up: нет ответа за 8с (%d попыток, журнал target=%d)", engine, warm, vpn.countUDPTarget(target))
+	}
+	t.Logf("%s UDP TUN IPv6 warm-up: %d попытка(и), первый доставленный пакет %q", engine, warm, fmt.Sprintf("%s:warmup:%d", prefix, warm))
+	seen := map[string]bool{}
+	for i := 1; i <= 3; i++ {
+		payload := fmt.Sprintf("%s:%d", prefix, i)
+		_ = conn.SetDeadline(time.Now().Add(4 * time.Second))
+		if _, err := conn.Write([]byte(payload)); err != nil {
+			t.Fatalf("%s UDP TUN IPv6: запись %q: %v", engine, payload, err)
+		}
+		n, rerr := conn.Read(buf)
+		if rerr != nil {
+			t.Fatalf("%s UDP TUN IPv6: ответ на %q не получен: %v (журнал target=%d)", engine, payload, rerr, vpn.countUDPTarget(target))
+		}
+		want := "BM-LAB-VPN:" + payload
+		if string(buf[:n]) != want {
+			t.Fatalf("%s UDP TUN IPv6: ответ %q != %q", engine, buf[:n], want)
+		}
+		if seen[payload] {
+			t.Fatalf("%s UDP TUN IPv6: дубль полезной нагрузки %q", engine, payload)
+		}
+		seen[payload] = true
+		if c := vpn.countUDPPayload(payload); c != 1 {
+			t.Fatalf("%s UDP TUN IPv6: журнал %q x%d", engine, payload, c)
+		}
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(150 * time.Millisecond))
+	if n, rerr := conn.Read(buf); rerr == nil {
+		t.Fatalf("%s UDP TUN IPv6: лишний ответ после серии: %q", engine, buf[:n])
+	}
+	if got := vpn.countUDPTarget(target) - journalBefore; got != delivered+3 {
+		t.Fatalf("%s UDP TUN IPv6: журнал цели вырос на %d, ожидалось %d", engine, got, delivered+3)
+	}
+	if direct.udpHits() != directBefore {
+		t.Fatalf("%s UDP TUN IPv6: direct-ответчик получил пакеты (%d -> %d)", engine, directBefore, direct.udpHits())
+	}
+	t.Logf("PASS %s UDP TUN IPv6 VPN: warm-up %d + серия 3 нумерованных пакетов, payload=точно, без дублей, exit=vpn", engine, warm)
+
+	block6 := net.JoinHostPort(labTargetV6Block, "19223")
+	c6b, err := net.DialTimeout("udp6", block6, 3*time.Second)
+	if err != nil {
+		t.Fatalf("%s UDP TUN IPv6 block dial %s: %v", engine, block6, err)
+	}
+	blockPayload := prefix + "-block:1"
+	labUDPExpectBlocked(t, c6b, blockPayload, 1000*time.Millisecond)
+	c6b.Close()
+	if vpn.countUDPPayload(blockPayload) != 0 || direct.countUDPPayload(blockPayload) != 0 {
+		t.Fatalf("%s UDP TUN IPv6 запрет дошёл до выхода", engine)
+	}
+	t.Logf("PASS %s UDP TUN IPv6 block: ответа нет и записи на выходах", engine)
 }
 
 func labCheckUDPForcedDown(t *testing.T, engine, listen string, vpn *labVRExit, direct *labDirectExit) {
@@ -1211,10 +1371,14 @@ func labWaitDirectA(t *testing.T, journal *labVRExit) {
 
 func labWaitVPNTarget(t *testing.T, journal *labVRExit, target, label string) {
 	t.Helper()
-	client := labHTTPClient(10 * time.Second)
 	before := journal.countTarget(target + ":80")
-	for i := 0; i < 4; i++ {
+	var last string
+	for i := 0; i < 6; i++ {
+		// Свежий клиент на каждую попытку: после возврата VPN-выхода не
+		// переиспользуем возможное мёртвое соединение/транспорт.
+		client := labHTTPClient(10 * time.Second)
 		code, hdr, body, err := labGet(client, "http://"+target+"/")
+		client.CloseIdleConnections()
 		if err == nil && code == http.StatusOK && hdr.Get("X-BM-Lab-Exit") == "vpn" && strings.Contains(body, "BM-LAB-VPN") {
 			if journal.countTarget(target+":80") <= before {
 				time.Sleep(300 * time.Millisecond)
@@ -1222,12 +1386,17 @@ func labWaitVPNTarget(t *testing.T, journal *labVRExit, target, label string) {
 			if journal.countTarget(target+":80") <= before {
 				t.Fatalf("%s: VPN response seen but stand journal has no exit record for %s", label, target)
 			}
-			t.Logf("PASS %s: %s exit=vpn journal entries=%d", label, target, journal.countTarget(target+":80"))
+			t.Logf("PASS %s: %s exit=vpn journal entries=%d (attempt %d)", label, target, journal.countTarget(target+":80"), i+1)
 			return
+		}
+		if err != nil {
+			last = fmt.Sprintf("err=%v", err)
+		} else {
+			last = fmt.Sprintf("code=%d exit=%q body=%q", code, hdr.Get("X-BM-Lab-Exit"), body)
 		}
 		time.Sleep(700 * time.Millisecond)
 	}
-	t.Fatalf("%s: %s did not exit through VPN", label, target)
+	t.Fatalf("%s: %s did not exit through VPN (last: %s; journal entries=%d)", label, target, last, journal.countTarget(target+":80"))
 }
 
 func labExpectNoVPN(t *testing.T, journal *labVRExit, url, label string) {
@@ -1849,10 +2018,38 @@ func labEngineScenario(t *testing.T, manager, ctl, components, engine, hostIP st
 		// (only engines and helper); helper/engines are gone after stop.
 		labAssertBaseline(t, base, label, 15*time.Second)
 	}
+	// captureAlive — захват и процессы сеанса живы (не зависит от ответа
+	// VPN-выхода): TUN с обоими адресами, один helper/engine/bridge и
+	// исполнитель по-прежнему сообщает TUN. Без этого проверки «forced VPN»
+	// могли бы пройти на уже упавшем сеансе.
+	captureAlive := func(label string) {
+		t.Helper()
+		tunName := labWaitTun(t, true, 5*time.Second)
+		ex := labExecutor(ctl, dataDir)
+		procs := labProcs(t)
+		helpers := labHelperPIDs(procs)
+		engines := labEnginePIDs(procs, d.cmd.Process.Pid, engine)
+		bridges := labBridgePIDs(procs, helpers)
+		routeScript := fmt.Sprintf("Get-NetRoute -InterfaceAlias '%s' -ErrorAction SilentlyContinue | Where-Object { $_.DestinationPrefix -eq '0.0.0.0/0' -or $_.DestinationPrefix -eq '::/0' } | ForEach-Object { $_.AddressFamily.ToString() + '|' + $_.DestinationPrefix }", tunName)
+		routeOut, _ := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", routeScript).Output()
+		routes := strings.TrimSpace(strings.ReplaceAll(string(routeOut), "\r\n", ","))
+		state := fmt.Sprintf("tun=%s executor=%v engines=%v helpers=%v bridges=%v routes=%q", tunName, ex, engines, helpers, bridges, routes)
+		if ex == nil || ex["tun"] != true || ex["engine"] != engine {
+			t.Fatalf("%s: исполнитель не подтверждает TUN: %s", label, state)
+		}
+		if len(engines) != 1 || len(helpers) != 1 || len(bridges) != 1 {
+			t.Fatalf("%s: процессы сеанса не в норме: %s", label, state)
+		}
+		if !strings.Contains(routes, "IPv4|0.0.0.0/0") || !strings.Contains(routes, "IPv6|::/0") {
+			t.Fatalf("%s: у TUN %s нет default-маршрутов IPv4/IPv6: %s", label, tunName, state)
+		}
+		t.Logf("PASS %s capture alive: %s", label, state)
+	}
 
 	// 1. Normal rules: A direct, B VPN. Local target hostIP mirrors B's rule
 	// and is reachable only through the engine's direct outbound.
 	start("original")
+	captureAlive(engine + " original")
 	labWaitDirectA(t, vpn)
 	labWaitVPNTarget(t, vpn, labTargetB, engine+" original")
 	labWaitVPNLocal(t, vpn, direct, listen, engine+" original-L")
@@ -1860,11 +2057,16 @@ func labEngineScenario(t *testing.T, manager, ctl, components, engine, hostIP st
 	// 2. Forced VPN / no fallback: VPN exit down -> B fails, never direct;
 	// direct responder must not be hit; A direct still works.
 	vpn.down()
+	captureAlive(engine + " vpn-down")
 	labExpectNoVPN(t, vpn, "http://"+labTargetB+"/", engine+" forced-vpn")
+	captureAlive(engine + " forced-vpn after HTTP")
 	labExpectNoFallbackLocal(t, direct, listen, engine+" forced-vpn")
 	labCheckUDPForcedDown(t, engine, listen, vpn, direct)
 	labWaitDirectA(t, vpn)
+	captureAlive(engine + " forced-vpn end")
 	vpn.up(t)
+	vpn.selfCheck(t, "203.0.113.99:80")
+	captureAlive(engine + " after vpn.up")
 	labWaitVPNTarget(t, vpn, labTargetB, engine+" vpn-restored")
 	labWaitVPNLocal(t, vpn, direct, listen, engine+" vpn-restored-L")
 	labCheckUDPRestored(t, engine, vpn)

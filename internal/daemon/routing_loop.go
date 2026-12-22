@@ -54,7 +54,7 @@ func (s *Server) routingTick() {
 	if normalizeSessionState(connStatus(st)) == SessionRunning && s.servicesForPlan().VPN {
 		s.maybeHealthCycle(st)
 	}
-	s.networkTick()
+	s.networkTickFallback()
 	s.routingTickPlanner(st)
 	if current, err := s.store.Load(); err == nil {
 		s.routingTickProxy(current)

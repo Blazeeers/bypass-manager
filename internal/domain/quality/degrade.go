@@ -255,6 +255,17 @@ func NewClassifier(tr *Tracker, cfg ClassifierConfig) *Classifier {
 	}
 }
 
+// ClearStates сбрасывает состояния классификатора и привязки классов
+// (смена сети §5): прежние окна и гистерезис не переносятся на новую сеть.
+// Трекер очищается отдельно (Tracker.ClearAll).
+func (c *Classifier) ClearStates() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.classes = make(map[Key]TrafficClass)
+	c.opaque = make(map[Key]bool)
+	c.states = make(map[classKey]*trackState)
+}
+
 // SetClass задаёт класс трафика ключа (по умолчанию general).
 func (c *Classifier) SetClass(key Key, class TrafficClass) {
 	c.mu.Lock()

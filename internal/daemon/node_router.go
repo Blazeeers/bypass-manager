@@ -358,7 +358,7 @@ func aggregateMetrics(tr *quality.Tracker, keys []quality.Key, now time.Time) (n
 // маппинг по nodeID (NodeID == id) и, для подтверждённого движкового узла,
 // реальный path-ключ proxy (сейчас сбор пишет NodeID = path «direct»/
 // «proxy»; path-ключи direct/proxy для существующего сбора не меняются).
-func (r *nodeRouter) keysForNodeLocked(tr *quality.Tracker, nodeID string) []quality.Key {
+func (r *nodeRouter) keysForNodeLocked(tr *quality.Tracker, nodeID, networkID string) []quality.Key {
 	if tr == nil || nodeID == "" {
 		return nil
 	}
@@ -366,6 +366,12 @@ func (r *nodeRouter) keysForNodeLocked(tr *quality.Tracker, nodeID string) []qua
 	out := make([]quality.Key, 0, 4)
 	proxyNode := nodeID == r.active
 	for _, k := range keys {
+		// §5: оценки прежней сети не участвуют в ранжировании новой.
+		// Пустая сеть сессии (детектор не подключён, тесты) и ключи без
+		// NetworkID — общий контекст, а не «другая сеть».
+		if !networkKeyMatches(k.NetworkID, networkID) {
+			continue
+		}
 		if string(k.NodeID) == nodeID {
 			out = append(out, k)
 			continue
@@ -377,9 +383,24 @@ func (r *nodeRouter) keysForNodeLocked(tr *quality.Tracker, nodeID string) []qua
 	return out
 }
 
+// networkKeyMatches — ключ трекера относится к текущей сети сессии.
+// Реальные ключи сети имеют префикс "net-" (NetworkKey/OfflineNetworkKey):
+// только пара разных реальных ключей означает «другая сеть». Пустые,
+// сессионные и синтетические идентификаторы (сессия без детектора, тесты)
+// считаются общим контекстом.
+func networkKeyMatches(keyNetwork, sessionNetwork string) bool {
+	if keyNetwork == sessionNetwork || keyNetwork == "" || sessionNetwork == "" {
+		return true
+	}
+	if !strings.HasPrefix(keyNetwork, "net-") || !strings.HasPrefix(sessionNetwork, "net-") {
+		return true
+	}
+	return false
+}
+
 // candidatesLocked — кандидаты пула из метаданных каталога с оценкой из
 // истории трекера (Score по сравнимым метрикам узла).
-func (r *nodeRouter) candidatesLocked(tr *quality.Tracker, now time.Time) []nodepool.Candidate {
+func (r *nodeRouter) candidatesLocked(tr *quality.Tracker, now time.Time, networkID string) []nodepool.Candidate {
 	out := make([]nodepool.Candidate, 0, len(r.order))
 	aggs := make(map[string]nodeAgg, len(r.order))
 	maxGP := 0.0
@@ -391,7 +412,7 @@ func (r *nodeRouter) candidatesLocked(tr *quality.Tracker, now time.Time) []node
 			Engine: m.engine, PackageOK: m.packageOK, PackageExpiresAt: m.expires,
 		}
 		if tr != nil {
-			if agg, ok := aggregateMetrics(tr, r.keysForNodeLocked(tr, id), now); ok {
+			if agg, ok := aggregateMetrics(tr, r.keysForNodeLocked(tr, id, networkID), now); ok {
 				aggs[id] = agg
 				c.LastUsed = agg.observed
 				if agg.metrics.Goodput.Valid && agg.metrics.Goodput.Value > maxGP {
@@ -459,7 +480,7 @@ func (r *nodeRouter) confirmNode(a *AdaptiveSession, node string, transferConfir
 		return false
 	}
 	p := r.pool
-	p.Offer(r.candidatesLocked(a.qualityTracker(), now))
+	p.Offer(r.candidatesLocked(a.qualityTracker(), now, a.networkID()))
 	for i := 0; i < len(r.order)+1; i++ {
 		id, gen, ok := p.NextStart()
 		if !ok {
@@ -696,7 +717,7 @@ func (r *nodeRouter) rankPaths(a *AdaptiveSession, now time.Time, base string, k
 
 // nodeCandidatesLocked — кандидаты ранжирования узлов пула: текущий узел и
 // готовые незакреплённые узлы с историей (NodeID-ключи трекера).
-func (r *nodeRouter) nodeCandidatesLocked(tr *quality.Tracker, snap nodepool.Snapshot, current string, now time.Time) []quality.Candidate {
+func (r *nodeRouter) nodeCandidatesLocked(tr *quality.Tracker, snap nodepool.Snapshot, current string, now time.Time, networkID string) []quality.Candidate {
 	out := make([]quality.Candidate, 0, len(snap.Nodes))
 	for _, n := range snap.Nodes {
 		m, known := r.metas[n.ID]
@@ -709,7 +730,7 @@ func (r *nodeRouter) nodeCandidatesLocked(tr *quality.Tracker, snap nodepool.Sna
 		if n.ID != current && (m.pinned || m.explicit) {
 			continue // чужие закреплённые узлы не цель автоподмены
 		}
-		agg, ok := aggregateMetrics(tr, r.keysForNodeLocked(tr, n.ID), now)
+		agg, ok := aggregateMetrics(tr, r.keysForNodeLocked(tr, n.ID, networkID), now)
 		if !ok {
 			continue
 		}
@@ -735,7 +756,7 @@ func (r *nodeRouter) activeDegradedLocked(a *AdaptiveSession, snap nodepool.Snap
 		}
 	}
 	if a.classifier != nil && a.tracker != nil {
-		for _, k := range r.keysForNodeLocked(a.tracker, r.active) {
+		for _, k := range r.keysForNodeLocked(a.tracker, r.active, a.networkID()) {
 			if a.classifier.Snapshot(k, quality.DirDownload).State == quality.StateDegraded {
 				return true
 			}
@@ -758,7 +779,8 @@ func (r *nodeRouter) evaluateNodes(a *AdaptiveSession, now time.Time) {
 		return
 	}
 	p := r.pool
-	p.Offer(r.candidatesLocked(tr, now))
+	networkID := a.networkID()
+	p.Offer(r.candidatesLocked(tr, now, networkID))
 	p.Tick()
 	if r.active == "" {
 		if cur := p.ActiveNode(); cur != "" {
@@ -773,7 +795,7 @@ func (r *nodeRouter) evaluateNodes(a *AdaptiveSession, now time.Time) {
 	if current != r.active {
 		r.active = current
 	}
-	cands := r.nodeCandidatesLocked(tr, snap, current, now)
+	cands := r.nodeCandidatesLocked(tr, snap, current, now, networkID)
 	if len(cands) < 2 {
 		r.degradeSince = time.Time{}
 		return
@@ -863,7 +885,7 @@ func (r *nodeRouter) acquireFlow(a *AdaptiveSession, flowID uint64, now time.Tim
 		return nil
 	}
 	p := r.pool
-	p.Offer(r.candidatesLocked(a.qualityTracker(), now))
+	p.Offer(r.candidatesLocked(a.qualityTracker(), now, a.networkID()))
 	req := nodepool.AcquireRequest{FlowID: flowLeaseFlowID(flowID), CurrentNode: r.active}
 	if r.pinned != "" && r.pinned == r.active {
 		req.PinnedNode = r.pinned
@@ -912,6 +934,26 @@ func (r *nodeRouter) tick(now time.Time) {
 	}
 	r.pool.Tick()
 	_ = now
+}
+
+// resetNetworkEstimates сбрасывает привязанные к прежней сети оценки
+// ранжирования (§5): гистерезис путей и узлов, выбранный путь, удержание
+// деградации и бюджет переключений. Активный/закреплённый узел и политика
+// сохраняются; пул и его lease не пересоздаются.
+func (r *nodeRouter) resetNetworkEstimates(cfg quality.ClassifierConfig) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return
+	}
+	r.endpoints = nil
+	r.nodeRank = quality.NewRankState()
+	r.path = ""
+	r.degradeSince = time.Time{}
+	r.switchBud = quality.NewSwitchBudget(cfg)
 }
 
 // close закрывает пул (lease освобождаются), идемпотентно.

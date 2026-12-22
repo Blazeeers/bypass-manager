@@ -137,7 +137,7 @@ func TestFullTunnelIsolated(t *testing.T) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 		defer cancel()
-		s, err := startExternal(ctx, dir, registryDir, "lab", gen, false, true, nil, "tun_full", func(string, time.Duration) {})
+		s, err := startExternal(ctx, dir, registryDir, "lab", gen, false, true, nil, "tun_full", func(string, time.Duration) {}, nil)
 		if err != nil {
 			t.Fatalf("startExternal full: %v", err)
 		}
@@ -145,8 +145,8 @@ func TestFullTunnelIsolated(t *testing.T) {
 		if !health.Running || !health.TUN || health.Engine != "sing-box" {
 			t.Fatalf("unexpected session health: %+v", health)
 		}
-		if s.bridgeName == "" || !fullTunnelReady(s.bridgeName) {
-			t.Fatalf("bridge %q not ready", s.bridgeName)
+		if s.bridge() == "" || !fullTunnelReady(s.bridge()) {
+			t.Fatalf("bridge %q not ready", s.bridge())
 		}
 		if labLeaseFree(registryDir) {
 			t.Fatal("sing-box lease was not held by the active session")
@@ -245,7 +245,7 @@ func TestFullTunnelIsolated(t *testing.T) {
 	if after.TCPDirect != 0 || after.UDPDirect != 0 || after.DNSDirect != 0 {
 		t.Fatalf("direct leak with unavailable VPN: before=%+v after=%+v", before, after)
 	}
-	if health := s.health(); !health.Running || !fullTunnelReady(s.bridgeName) {
+	if health := s.health(); !health.Running || !fullTunnelReady(s.bridge()) {
 		t.Fatalf("capture stopped when only the VPN exit failed: %+v", health)
 	}
 	helper.proxy(t, "up")
@@ -266,9 +266,9 @@ func TestFullTunnelIsolated(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bridgePIDs := labPIDDiff(pids, basePIDs, s.child.PID())
+	bridgePIDs := labPIDDiff(pids, basePIDs, s.enginePID())
 	if len(bridgePIDs) != 1 {
-		t.Fatalf("expected one bridge sing-box process, got %v (all %v, main %d)", bridgePIDs, pids, s.child.PID())
+		t.Fatalf("expected one bridge sing-box process, got %v (all %v, main %d)", bridgePIDs, pids, s.enginePID())
 	}
 	// SIGTERM terminates the bridge outside the session's release path while
 	// letting sing-box remove its own policy routing/rules.
@@ -301,9 +301,9 @@ func TestFullTunnelIsolated(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bridgePIDs = labPIDDiff(pids, basePIDs, s.child.PID())
+	bridgePIDs = labPIDDiff(pids, basePIDs, s.enginePID())
 	if len(bridgePIDs) != 1 {
-		t.Fatalf("expected one bridge sing-box process, got %v (all %v, main %d)", bridgePIDs, pids, s.child.PID())
+		t.Fatalf("expected one bridge sing-box process, got %v (all %v, main %d)", bridgePIDs, pids, s.enginePID())
 	}
 	if err := syscall.Kill(bridgePIDs[0], syscall.SIGKILL); err != nil {
 		t.Fatal(err)
@@ -336,7 +336,7 @@ func TestFullTunnelIsolated(t *testing.T) {
 	if resp, err := labTCPEcho(tcpAddr, "before-engine-crash", 5*time.Second); err != nil || resp != "PROXIED:before-engine-crash" {
 		t.Fatalf("TCP before engine crash: resp=%q err=%v", resp, err)
 	}
-	if err := syscall.Kill(s.child.PID(), syscall.SIGKILL); err != nil {
+	if err := syscall.Kill(s.enginePID(), syscall.SIGKILL); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -356,7 +356,7 @@ func TestFullTunnelIsolated(t *testing.T) {
 	// --- Cancellation before readiness ---
 	ctx, cancel := context.WithCancel(context.Background())
 	time.AfterFunc(2*time.Millisecond, cancel)
-	s, err = startExternal(ctx, workDir, registryDir, "lab", 3, false, true, nil, "tun_full", func(string, time.Duration) {})
+	s, err = startExternal(ctx, workDir, registryDir, "lab", 3, false, true, nil, "tun_full", func(string, time.Duration) {}, nil)
 	if err == nil {
 		_ = labStopSession(s, 5*time.Second)
 		t.Fatal("cancelled start unexpectedly returned Running session")

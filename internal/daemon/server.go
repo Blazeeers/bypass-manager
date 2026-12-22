@@ -194,6 +194,14 @@ type Server struct {
 	domainProbe DomainProber
 	// networkDetector — порт определения сети (P1.2.2); nil — сеть неизвестна.
 	networkDetector NetworkDetector
+	// networkReviewMu/networkLastSample — сеть (P1 §5): сериализация
+	// пересмотра (событие ОС и резервный опрос) и время последнего замера
+	// для редкого опроса. События ОС приходят из detector.Watch в
+	// networkEventLoop, отдельного канала уведомлений у сервера нет.
+	networkReviewMu      sync.Mutex
+	networkLastSample    atomic.Int64
+	networkDebounceQuiet time.Duration
+	networkDebounceMax   time.Duration
 	// streamProbe — пробы YouTube/Discord для zapret.sweep (P1.2.3).
 	streamProbe StreamProbe
 	// qualityTestMu/qualityTests — RPC quality.test: ленивое состояние
@@ -807,6 +815,9 @@ func (s *Server) Start() error {
 	}
 	if !s.updaterOnly {
 		s.routingWG.Go(s.routingLoop)
+		// События ОС о смене сети (P1 §5): один пересмотр на серию
+		// уведомлений; детектор без событий горутину не запускает.
+		s.routingWG.Go(s.networkEventLoop)
 	}
 	// Координатор адаптивной маршрутизации: планировщик фоновых проб
 	// запускается вместе с сервером (в режиме off задач нет — простой).
