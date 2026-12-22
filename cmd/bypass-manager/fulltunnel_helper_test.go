@@ -26,6 +26,7 @@ import (
 type labHelperInfo struct {
 	TCPPort   int `json:"tcp_port"`
 	UDPPort   int `json:"udp_port"`
+	UDPPort2  int `json:"udp_port2"`
 	DNSPort   int `json:"dns_port"`
 	ProxyPort int `json:"proxy_port"`
 }
@@ -110,17 +111,26 @@ func runLabHelper() error {
 		tcpLn.Close()
 		return err
 	}
+	// Второй управляемый UDP-ответчик (§3): отдельный порт и журнал/счётчик.
+	udpConn2, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero, Port: 0})
+	if err != nil {
+		tcpLn.Close()
+		udpConn.Close()
+		return err
+	}
 	// Port 53 lets an engine resolv.conf point at the lab DNS in the domain
 	// server subtest; the external namespace is disposable and root-owned.
 	dnsConn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero, Port: 53})
 	if err != nil {
 		tcpLn.Close()
 		udpConn.Close()
+		udpConn2.Close()
 		return err
 	}
 	if err := h.startProxy(); err != nil {
 		tcpLn.Close()
 		udpConn.Close()
+		udpConn2.Close()
 		dnsConn.Close()
 		return err
 	}
@@ -130,22 +140,26 @@ func runLabHelper() error {
 	if err != nil {
 		tcpLn.Close()
 		udpConn.Close()
+		udpConn2.Close()
 		dnsConn.Close()
 		h.stopProxy()
 		return err
 	}
 	go h.serveTCP(tcpLn)
 	go h.serveUDP(udpConn)
+	go h.serveUDP(udpConn2)
 	go h.serveDNS(dnsConn)
 	go h.serveControl(unixLn)
 
 	info := labHelperInfo{
 		TCPPort: tcpLn.Addr().(*net.TCPAddr).Port, UDPPort: udpConn.LocalAddr().(*net.UDPAddr).Port,
-		DNSPort: dnsConn.LocalAddr().(*net.UDPAddr).Port, ProxyPort: h.proxyPort(),
+		UDPPort2: udpConn2.LocalAddr().(*net.UDPAddr).Port,
+		DNSPort:  dnsConn.LocalAddr().(*net.UDPAddr).Port, ProxyPort: h.proxyPort(),
 	}
 	if err := writeLabJSONAtomic(filepath.Join(dir, "helper.json"), info); err != nil {
 		tcpLn.Close()
 		udpConn.Close()
+		udpConn2.Close()
 		dnsConn.Close()
 		unixLn.Close()
 		h.stopProxy()
@@ -165,6 +179,7 @@ func runLabHelper() error {
 	}
 	tcpLn.Close()
 	udpConn.Close()
+	udpConn2.Close()
 	dnsConn.Close()
 	unixLn.Close()
 	h.stopProxy()

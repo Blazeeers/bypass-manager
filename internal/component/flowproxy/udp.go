@@ -97,9 +97,15 @@ func (s *Server) handleUDPAssociate(conn net.Conn, req Request) {
 		Scope: scope, PolicyRevision: policyRevision,
 	})
 	// Lease-потоки привязок закрываются после события ассоциации: старые
-	// наблюдатели видят первым тот же FlowClose, что и раньше.
+	// наблюдатели видят первым тот же FlowClose, что и раньше. Каждая привязка
+	// закрывается ровно один раз со своим решением и причиной конца ассоциации.
 	for _, b := range bindings {
-		s.emit(Event{FlowID: b.FlowID, Epoch: epoch, UDP: true, Type: EventFlowClose, Target: b.Target, Upstream: b.Upstream})
+		s.emit(Event{
+			FlowID: b.FlowID, Epoch: epoch, UDP: true, Type: EventFlowClose, Target: b.Target, Upstream: b.Upstream,
+			EndReason: endReason, Reason: endReason,
+			Allowed: b.Allowed, DecisionReason: b.DecisionReason, Scope: b.Scope, PolicyRevision: b.PolicyRevision,
+			FirstReplyAt: b.FirstReplyAt,
+		})
 	}
 }
 
@@ -122,9 +128,14 @@ type udpAvoid struct {
 // горутиной в канал, поэтому непрерывный трафик соседней цели не подавляет
 // оценку молчания. Таблица привязок принадлежит только этому циклу.
 type udpBindingRef struct {
-	FlowID   uint64
-	Target   string
-	Upstream string
+	FlowID         uint64
+	Target         string
+	Upstream       string
+	Allowed        []string
+	DecisionReason string
+	Scope          string
+	PolicyRevision string
+	FirstReplyAt   int64
 }
 
 func (s *Server) udpAssociateLoop(conn net.Conn, udpConn net.PacketConn, rec *flowRecord, requestedPort uint16, idle time.Duration) (reason string, refs []udpBindingRef) {
@@ -174,23 +185,40 @@ func (s *Server) udpAssociateLoop(conn net.Conn, udpConn net.PacketConn, rec *fl
 	var linkGen uint64
 
 	var wg sync.WaitGroup
-	// Every binding has its own ID, distinct from the association.
+	// Every binding has its own ID, distinct from the association. retire
+	// сериализован с горутиной ответов через deliverMu: FlowClose не может
+	// обогнать FirstReply или увидеть FirstReplyAt=0, если ответ уже доставлен.
 	retire := func(dest udpDest, l *udpLink, why string) {
+		l.deliverMu.Lock()
 		l.close()
 		delete(links, dest)
 		if s.opts.Decide != nil {
-			s.emit(Event{FlowID: l.req.FlowID, Epoch: epoch, UDP: true, Type: EventFlowClose, Target: dest.String(), Upstream: l.upstream, EndReason: why})
+			s.emit(Event{
+				FlowID: l.req.FlowID, Epoch: epoch, UDP: true, Type: EventFlowClose, Target: dest.String(), Upstream: l.upstream,
+				EndReason: why, Reason: why,
+				Allowed: cloneStrings(l.allowed), DecisionReason: l.decisionReason, Scope: l.scope, PolicyRevision: l.policyRevision,
+				FirstReplyAt: l.firstReplyAt.Load(),
+			})
 		}
+		l.deliverMu.Unlock()
 	}
 	defer func() {
 		alive.Store(false)
 		for _, l := range links {
-			if l.req.FlowID != 0 && s.opts.Decide != nil {
-				refs = append(refs, udpBindingRef{FlowID: l.req.FlowID, Target: l.dest.String(), Upstream: l.upstream})
-			}
+			l.deliverMu.Lock()
 			l.close()
+			l.deliverMu.Unlock()
 		}
 		wg.Wait()
+		for _, l := range links {
+			if l.req.FlowID != 0 && s.opts.Decide != nil {
+				refs = append(refs, udpBindingRef{
+					FlowID: l.req.FlowID, Target: l.dest.String(), Upstream: l.upstream,
+					Allowed: cloneStrings(l.allowed), DecisionReason: l.decisionReason, Scope: l.scope, PolicyRevision: l.policyRevision,
+					FirstReplyAt: l.firstReplyAt.Load(),
+				})
+			}
+		}
 	}()
 
 	deadline := time.Now().Add(idle)
@@ -201,8 +229,12 @@ func (s *Server) udpAssociateLoop(conn net.Conn, udpConn net.PacketConn, rec *fl
 	// evaluate runs one periodic pass over every binding, independent of reads.
 	evaluate := func(now time.Time) {
 		for dest, l := range links {
-			if l.closed.Load() || (now.Before(deadline) && now.Sub(time.Unix(0, l.last.Load())) >= idle) {
+			if l.closed.Load() {
 				retire(dest, l, "closed")
+				continue
+			}
+			if now.Before(deadline) && now.Sub(time.Unix(0, l.last.Load())) >= idle {
+				retire(dest, l, "idle")
 				continue
 			}
 			if l.state.Load() != udpHealthy {
@@ -323,9 +355,14 @@ func (s *Server) udpAssociateLoop(conn net.Conn, udpConn net.PacketConn, rec *fl
 			client = peer
 			rec.setTarget(dest.String())
 			l := links[dest]
-			if l != nil && (l.closed.Load() || now.Sub(time.Unix(0, l.last.Load())) >= idle) {
-				retire(dest, l, "idle")
-				l = nil
+			if l != nil {
+				if l.closed.Load() {
+					retire(dest, l, "closed")
+					l = nil
+				} else if now.Sub(time.Unix(0, l.last.Load())) >= idle {
+					retire(dest, l, "idle")
+					l = nil
+				}
 			}
 			if l != nil && l.state.Load() == udpSuspect {
 				// Подтверждённая тишина: при новой попытке приложения
@@ -378,7 +415,14 @@ func (s *Server) udpAssociateLoop(conn net.Conn, udpConn net.PacketConn, rec *fl
 				links[dest] = l
 				rec.setUpstream(tag)
 				tagCopy := tag
-				wg.Go(func() { defer l.close(); _, _ = io.Copy(io.Discard, l.control) })
+				wg.Go(func() {
+					defer func() {
+						l.deliverMu.Lock()
+						l.close()
+						l.deliverMu.Unlock()
+					}()
+					_, _ = io.Copy(io.Discard, l.control)
+				})
 				wg.Go(func() {
 					defer l.close()
 					b := make([]byte, udpMaxDatagram)
@@ -401,11 +445,16 @@ func (s *Server) udpAssociateLoop(conn net.Conn, udpConn net.PacketConn, rec *fl
 							(name == "" && domain != "" && from.Addr().IsUnspecified()) {
 							continue
 						}
-						// Поздний ответ старой привязки отсекается её closed.
+						// Поздний ответ старой привязки отсекается её closed, а
+						// доставка/FirstReply/закрытие сериализуются deliverMu:
+						// FlowClose не обгонит уже доставленный ответ.
+						l.deliverMu.Lock()
 						if !alive.Load() || l.closed.Load() {
+							l.deliverMu.Unlock()
 							return
 						}
 						if _, err := udpConn.WriteTo(b[:count], in.src); err != nil {
+							l.deliverMu.Unlock()
 							return
 						}
 						nowNs := time.Now().UnixNano()
@@ -433,11 +482,13 @@ func (s *Server) udpAssociateLoop(conn net.Conn, udpConn net.PacketConn, rec *fl
 							l.windowEnd.Store(nowNs + l.windowDuration().Nanoseconds())
 						}
 						if l.first.CompareAndSwap(false, true) {
+							l.firstReplyAt.Store(nowNs)
 							rec.txMu.Lock()
-							rec.mu.Lock()
-							allowed := cloneStrings(rec.allowed)
-							decisionReason, scope, policyRevision := rec.decisionReason, rec.scope, rec.policyRevision
-							rec.mu.Unlock()
+							// Решение — снимок конкретной привязки, а не последнее
+							// решение ассоциации: у целей в одной ассоциации
+							// политики разные.
+							allowed := cloneStrings(l.allowed)
+							decisionReason, scope, policyRevision := l.decisionReason, l.scope, l.policyRevision
 							s.emit(Event{
 								FlowID: req.FlowID, Epoch: epoch, UDP: true, Type: EventFirstReply,
 								Target: dest.String(), Upstream: tagCopy,
@@ -449,6 +500,7 @@ func (s *Server) udpAssociateLoop(conn net.Conn, udpConn net.PacketConn, rec *fl
 							})
 							rec.txMu.Unlock()
 						}
+						l.deliverMu.Unlock()
 					}
 				})
 			}
@@ -553,6 +605,10 @@ func (s *Server) openUDPForRequest(req Request, rec *flowRecord, epoch uint64, a
 			} else {
 				l, err := s.openUDP(up)
 				if err == nil {
+					l.allowed = cloneStrings(allowed)
+					l.decisionReason = decision.Reason
+					l.scope = decision.Scope
+					l.policyRevision = decision.PolicyRevision
 					return l, cand
 				}
 				lastErr = err
@@ -567,7 +623,16 @@ func (s *Server) openUDPForRequest(req Request, rec *flowRecord, epoch uint64, a
 				Scope: decision.Scope, PolicyRevision: decision.PolicyRevision, Err: lastErr.Error(),
 			})
 		}
-		s.emit(Event{FlowID: req.FlowID, Epoch: epoch, UDP: true, Type: EventFlowClose, Target: target, EndReason: "connect_failed"})
+		curErr := ""
+		if lastErr != nil {
+			curErr = lastErr.Error()
+		}
+		s.emit(Event{
+			FlowID: req.FlowID, Epoch: epoch, UDP: true, Type: EventFlowClose, Target: target,
+			EndReason: "connect_failed", Reason: "connect_failed",
+			Allowed: allowed, DecisionReason: decision.Reason, Scope: decision.Scope, PolicyRevision: decision.PolicyRevision,
+			Err: curErr,
+		})
 		return nil, ""
 	}
 	tag, err := s.opts.Route(req)
@@ -583,6 +648,7 @@ func (s *Server) openUDPForRequest(req Request, rec *flowRecord, epoch uint64, a
 		return nil, ""
 	}
 	rec.setAllowed([]string{tag})
+	l.allowed = []string{tag}
 	return l, tag
 }
 
@@ -613,6 +679,16 @@ type udpLink struct {
 	upstream  string
 	req       Request
 	first     atomic.Bool
+	// deliverMu сериализует доставку ответа клиенту/FirstReply с закрытием и
+	// FlowClose привязки (retire).
+	deliverMu sync.Mutex
+	// Снимок решения политики конкретной привязки (пишется при открытии до
+	// запуска горутин, далее только читается).
+	allowed        []string
+	decisionReason string
+	scope          string
+	policyRevision string
+	firstReplyAt   atomic.Int64
 }
 
 func (l *udpLink) close() {

@@ -4,11 +4,13 @@ package integration
 
 import (
 	"crypto/tls"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
@@ -38,6 +40,10 @@ const (
 	labTargetA     = "1.1.1.1"
 	labTargetB     = "203.0.113.20"
 	labProbeTarget = "203.0.113.21"
+	// §3 UDP: запрещённая цель IPv4 и IPv6-цели с правилом B / блоком.
+	labTargetBlock   = "203.0.113.22"
+	labTargetV6B     = "2001:db8::20"
+	labTargetV6Block = "2001:db8::22"
 )
 
 type labSnapshot struct {
@@ -192,11 +198,15 @@ type labVRExit struct {
 	targets   []string
 	journal   string
 	closed    bool
+	conns     map[net.Conn]struct{}
+	udpRelays map[*net.UDPConn]struct{}
+	udpTarget map[string]int
+	udpPay    map[string]int
 }
 
 func newLabVRExit(t *testing.T, hostIP, journal string) *labVRExit {
 	t.Helper()
-	x := &labVRExit{hostIP: hostIP, journal: journal}
+	x := &labVRExit{hostIP: hostIP, journal: journal, conns: map[net.Conn]struct{}{}, udpRelays: map[*net.UDPConn]struct{}{}, udpTarget: map[string]int{}, udpPay: map[string]int{}}
 	httpLn, err := net.Listen("tcp4", net.JoinHostPort(hostIP, "0"))
 	if err != nil {
 		t.Fatalf("vpn http listen: %v", err)
@@ -228,7 +238,11 @@ func (x *labVRExit) port() int {
 }
 
 func (x *labVRExit) record(kind, exit, target string) {
-	line, _ := json.Marshal(map[string]any{"ts": time.Now().UTC().Format(time.RFC3339Nano), "kind": kind, "exit": exit, "target": target})
+	x.recordPacket(kind, exit, target, "")
+}
+
+func (x *labVRExit) recordPacket(kind, exit, target, payload string) {
+	line, _ := json.Marshal(map[string]any{"ts": time.Now().UTC().Format(time.RFC3339Nano), "kind": kind, "exit": exit, "target": target, "payload": payload, "direction": "request"})
 	x.mu.Lock()
 	if exit == "vpn" {
 		x.targets = append(x.targets, target)
@@ -239,6 +253,101 @@ func (x *labVRExit) record(kind, exit, target string) {
 			_, _ = f.Write(append(line, '\n'))
 			_ = f.Close()
 		}
+	}
+}
+
+// recordUDP — управляемый UDP-ответчик VPN-выхода: фиксирует цель, номер
+// пакета (полезную нагрузку) и идентификатор выхода vpn.
+func (x *labVRExit) recordUDP(target, payload string) {
+	x.mu.Lock()
+	x.udpTarget[target]++
+	x.udpPay[payload]++
+	x.mu.Unlock()
+	x.recordPacket("vpn-udp", "vpn", target, payload)
+}
+
+func (x *labVRExit) countUDPTarget(target string) int {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	return x.udpTarget[target]
+}
+
+func (x *labVRExit) countUDPPayload(payload string) int {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	return x.udpPay[payload]
+}
+
+func (x *labVRExit) trackConn(c net.Conn) {
+	x.mu.Lock()
+	x.conns[c] = struct{}{}
+	x.mu.Unlock()
+}
+
+func (x *labVRExit) untrackConn(c net.Conn) {
+	x.mu.Lock()
+	delete(x.conns, c)
+	x.mu.Unlock()
+}
+
+func (x *labVRExit) trackUDP(c *net.UDPConn) {
+	x.mu.Lock()
+	x.udpRelays[c] = struct{}{}
+	x.mu.Unlock()
+}
+
+func (x *labVRExit) untrackUDP(c *net.UDPConn) {
+	x.mu.Lock()
+	delete(x.udpRelays, c)
+	x.mu.Unlock()
+}
+
+// udpSocksRelay — SOCKS5 UDP ASSOCIATE ответчик VPN-выхода: принимает
+// датаграммы движка и возвращает полезную нагрузку с маркером BM-LAB-VPN.
+func (x *labVRExit) handleUDPAssociate(c net.Conn) {
+	ip := net.ParseIP(x.hostIP).To4()
+	if ip == nil {
+		_, _ = c.Write([]byte{5, 1, 0, 1, 0, 0, 0, 0, 0, 0})
+		return
+	}
+	relay, err := net.ListenUDP("udp4", &net.UDPAddr{IP: ip, Port: 0})
+	if err != nil {
+		_, _ = c.Write([]byte{5, 1, 0, 1, 0, 0, 0, 0, 0, 0})
+		return
+	}
+	x.trackUDP(relay)
+	defer func() {
+		x.untrackUDP(relay)
+		_ = relay.Close()
+	}()
+	port := relay.LocalAddr().(*net.UDPAddr).Port
+	reply := []byte{5, 0, 0, 1, ip[0], ip[1], ip[2], ip[3], byte(port >> 8), byte(port)}
+	if _, err := c.Write(reply); err != nil {
+		return
+	}
+	_ = c.SetDeadline(time.Time{})
+	go func() {
+		_, _ = io.Copy(io.Discard, c)
+		_ = relay.Close()
+	}()
+	buf := make([]byte, 65535)
+	for {
+		n, from, err := relay.ReadFromUDP(buf)
+		if err != nil {
+			return
+		}
+		if n < 4 || buf[0] != 0 || buf[1] != 0 || buf[2] != 0 {
+			continue
+		}
+		target, payload, hdrLen, err := labParseSocksUDP(buf[:n])
+		if err != nil {
+			continue
+		}
+		x.recordUDP(target, string(payload))
+		resp := append([]byte(nil), buf[:hdrLen]...)
+		resp = append(resp, []byte("BM-LAB-VPN:")...)
+		resp = append(resp, payload...)
+		_, _ = relay.WriteToUDP(resp, from)
 	}
 }
 
@@ -266,10 +375,24 @@ func (x *labVRExit) accept(ln net.Listener) {
 
 func (x *labVRExit) down() {
 	x.mu.Lock()
-	defer x.mu.Unlock()
 	if x.socksLn != nil {
 		_ = x.socksLn.Close()
 		x.socksLn = nil
+	}
+	conns := make([]net.Conn, 0, len(x.conns))
+	for c := range x.conns {
+		conns = append(conns, c)
+	}
+	relays := make([]*net.UDPConn, 0, len(x.udpRelays))
+	for r := range x.udpRelays {
+		relays = append(relays, r)
+	}
+	x.mu.Unlock()
+	for _, c := range conns {
+		_ = c.Close()
+	}
+	for _, r := range relays {
+		_ = r.Close()
 	}
 }
 
@@ -296,6 +419,7 @@ func (x *labVRExit) close() {
 		x.socksLn = nil
 	}
 	x.mu.Unlock()
+	x.down()
 	if x.httpSrv != nil {
 		_ = x.httpSrv.Close()
 	}
@@ -305,6 +429,8 @@ func (x *labVRExit) close() {
 // and forwards the stream to the stand's "VPN exit" HTTP responder.
 func (x *labVRExit) handle(c net.Conn) {
 	defer c.Close()
+	x.trackConn(c)
+	defer x.untrackConn(c)
 	_ = c.SetDeadline(time.Now().Add(15 * time.Second))
 	var head [2]byte
 	if _, err := io.ReadFull(c, head[:]); err != nil || head[0] != 5 {
@@ -318,7 +444,25 @@ func (x *labVRExit) handle(c net.Conn) {
 		return
 	}
 	var req [4]byte
-	if _, err := io.ReadFull(c, req[:]); err != nil || req[0] != 5 || req[1] != 1 {
+	if _, err := io.ReadFull(c, req[:]); err != nil || req[0] != 5 {
+		return
+	}
+	if req[1] == 3 {
+		if req[3] != 1 {
+			return
+		}
+		var ip [4]byte
+		if _, err := io.ReadFull(c, ip[:]); err != nil {
+			return
+		}
+		var portB [2]byte
+		if _, err := io.ReadFull(c, portB[:]); err != nil {
+			return
+		}
+		x.handleUDPAssociate(c)
+		return
+	}
+	if req[1] != 1 {
 		return
 	}
 	var host string
@@ -377,6 +521,10 @@ func (x *labVRExit) handle(c net.Conn) {
 type labDirectExit struct {
 	mu      sync.Mutex
 	addr    string
+	udpAddr string
+	udpConn *net.UDPConn
+	udpN    int
+	udpPay  map[string]int
 	hitsN   int
 	journal string
 	srv     *http.Server
@@ -389,7 +537,12 @@ func newLabDirectExit(t *testing.T, hostIP, journal string) *labDirectExit {
 	if err != nil {
 		t.Fatalf("direct responder listen: %v", err)
 	}
-	d := &labDirectExit{addr: ln.Addr().String(), journal: journal, ln: ln}
+	uc, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.ParseIP(hostIP).To4(), Port: 0})
+	if err != nil {
+		ln.Close()
+		t.Fatalf("direct UDP responder listen: %v", err)
+	}
+	d := &labDirectExit{addr: ln.Addr().String(), udpAddr: uc.LocalAddr().String(), udpConn: uc, udpPay: map[string]int{}, journal: journal, ln: ln}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		d.record(r.Host)
@@ -399,7 +552,45 @@ func newLabDirectExit(t *testing.T, hostIP, journal string) *labDirectExit {
 	})
 	d.srv = &http.Server{Handler: mux}
 	go func() { _ = d.srv.Serve(ln) }()
+	go d.serveUDP()
 	return d
+}
+
+// serveUDP — управляемый UDP-ответчик direct-выхода: фиксирует номер пакета
+// (полезную нагрузку), цель (свой адрес) и идентификатор выхода direct.
+func (d *labDirectExit) serveUDP() {
+	buf := make([]byte, 65535)
+	for {
+		n, from, err := d.udpConn.ReadFromUDP(buf)
+		if err != nil {
+			return
+		}
+		payload := string(buf[:n])
+		d.mu.Lock()
+		d.udpN++
+		d.udpPay[payload]++
+		d.mu.Unlock()
+		line, _ := json.Marshal(map[string]any{"ts": time.Now().UTC().Format(time.RFC3339Nano), "kind": "direct-udp", "exit": "direct", "target": d.udpAddr, "payload": payload, "direction": "request", "src": from.String()})
+		if d.journal != "" {
+			if f, err := os.OpenFile(d.journal, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600); err == nil {
+				_, _ = f.Write(append(line, '\n'))
+				_ = f.Close()
+			}
+		}
+		_, _ = d.udpConn.WriteToUDP(append([]byte("BM-LAB-DIRECT:"), buf[:n]...), from)
+	}
+}
+
+func (d *labDirectExit) udpHits() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.udpN
+}
+
+func (d *labDirectExit) countUDPPayload(payload string) int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.udpPay[payload]
 }
 
 func (d *labDirectExit) record(target string) {
@@ -424,6 +615,9 @@ func (d *labDirectExit) hits() int {
 func (d *labDirectExit) close() {
 	if d.srv != nil {
 		_ = d.srv.Close()
+	}
+	if d.udpConn != nil {
+		_ = d.udpConn.Close()
 	}
 }
 
@@ -534,6 +728,448 @@ func labGet(client *http.Client, url string) (int, http.Header, string, error) {
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
 	return resp.StatusCode, resp.Header, string(raw), err
+}
+
+// --- §3: управляемый UDP-клиент и SOCKS UDP ---
+
+// labBuildSocksUDP сериализует SOCKS5 UDP-датаграмму (ATYP по семейству).
+func labBuildSocksUDP(target netip.AddrPort, payload []byte) []byte {
+	var b []byte
+	if target.Addr().Is4() {
+		b = append([]byte{0, 0, 0, 1}, target.Addr().AsSlice()...)
+	} else {
+		b = append([]byte{0, 0, 0, 4}, target.Addr().AsSlice()...)
+	}
+	var pb [2]byte
+	binary.BigEndian.PutUint16(pb[:], target.Port())
+	b = append(b, pb[:]...)
+	return append(b, payload...)
+}
+
+// labParseSocksUDP разбирает SOCKS5 UDP-датаграмму: цель, полезная нагрузка,
+// длина заголовка. Домен переписывается как есть.
+func labParseSocksUDP(b []byte) (string, []byte, int, error) {
+	if len(b) < 4 || b[0] != 0 || b[1] != 0 || b[2] != 0 {
+		return "", nil, 0, fmt.Errorf("bad socks udp header")
+	}
+	var host string
+	var i int
+	switch b[3] {
+	case 1:
+		if len(b) < 10 {
+			return "", nil, 0, fmt.Errorf("short socks udp ipv4")
+		}
+		host = net.IP(b[4:8]).String()
+		i = 8
+	case 4:
+		if len(b) < 22 {
+			return "", nil, 0, fmt.Errorf("short socks udp ipv6")
+		}
+		host = net.IP(b[4:20]).String()
+		i = 20
+	case 3:
+		if len(b) < 5 {
+			return "", nil, 0, fmt.Errorf("short socks udp domain")
+		}
+		l := int(b[4])
+		if len(b) < 5+l+2 {
+			return "", nil, 0, fmt.Errorf("short socks udp domain body")
+		}
+		host = string(b[5 : 5+l])
+		i = 5 + l
+	default:
+		return "", nil, 0, fmt.Errorf("unsupported socks udp atyp %d", b[3])
+	}
+	port := binary.BigEndian.Uint16(b[i : i+2])
+	i += 2
+	return net.JoinHostPort(host, strconv.Itoa(int(port))), b[i:], i, nil
+}
+
+// labReadSocksReply читает ответ SOCKS5 (VER REP RSV ATYP ADDR PORT).
+func labReadSocksReply(r io.Reader) (byte, string, int, error) {
+	var h [4]byte
+	if _, err := io.ReadFull(r, h[:]); err != nil {
+		return 0, "", 0, err
+	}
+	if h[0] != 5 {
+		return 0, "", 0, fmt.Errorf("socks reply version %d", h[0])
+	}
+	var host string
+	switch h[3] {
+	case 1:
+		var b [4]byte
+		if _, err := io.ReadFull(r, b[:]); err != nil {
+			return 0, "", 0, err
+		}
+		host = net.IP(b[:]).String()
+	case 4:
+		var b [16]byte
+		if _, err := io.ReadFull(r, b[:]); err != nil {
+			return 0, "", 0, err
+		}
+		host = net.IP(b[:]).String()
+	case 3:
+		var l [1]byte
+		if _, err := io.ReadFull(r, l[:]); err != nil {
+			return 0, "", 0, err
+		}
+		name := make([]byte, int(l[0]))
+		if _, err := io.ReadFull(r, name); err != nil {
+			return 0, "", 0, err
+		}
+		host = string(name)
+	default:
+		return 0, "", 0, fmt.Errorf("unsupported socks reply atyp %d", h[3])
+	}
+	var pb [2]byte
+	if _, err := io.ReadFull(r, pb[:]); err != nil {
+		return 0, "", 0, err
+	}
+	return h[1], host, int(binary.BigEndian.Uint16(pb[:])), nil
+}
+
+// labSocksUDPExchange — обычный UDP-клиент через штатный SOCKS5 UDP ASSOCIATE
+// вход политики движка (127.0.0.1:<listen>): даёт реальному движку решать
+// direct/proxy/block по правилу цели.
+func labSocksUDPExchange(listen string, target netip.AddrPort, payload []byte, timeout time.Duration) ([]byte, error) {
+	ctrl, err := net.DialTimeout("tcp4", listen, timeout)
+	if err != nil {
+		return nil, err
+	}
+	defer ctrl.Close()
+	_ = ctrl.SetDeadline(time.Now().Add(timeout))
+	if _, err := ctrl.Write([]byte{5, 1, 0}); err != nil {
+		return nil, err
+	}
+	var greet [2]byte
+	if _, err := io.ReadFull(ctrl, greet[:]); err != nil {
+		return nil, err
+	}
+	if greet[0] != 5 || greet[1] != 0 {
+		return nil, fmt.Errorf("socks greeting %v", greet)
+	}
+	if _, err := ctrl.Write([]byte{5, 3, 0, 1, 0, 0, 0, 0, 0, 0}); err != nil {
+		return nil, err
+	}
+	rep, host, port, err := labReadSocksReply(ctrl)
+	if err != nil {
+		return nil, err
+	}
+	if rep != 0 {
+		return nil, fmt.Errorf("socks udp associate rep=%d", rep)
+	}
+	if host == "0.0.0.0" || host == "::" {
+		host = "127.0.0.1"
+	}
+	uc, err := net.DialTimeout("udp4", net.JoinHostPort(host, strconv.Itoa(port)), timeout)
+	if err != nil {
+		return nil, err
+	}
+	defer uc.Close()
+	_ = uc.SetDeadline(time.Now().Add(timeout))
+	if _, err := uc.Write(labBuildSocksUDP(target, payload)); err != nil {
+		return nil, err
+	}
+	buf := make([]byte, 65535)
+	n, err := uc.Read(buf)
+	if err != nil {
+		return nil, err
+	}
+	_, got, _, err := labParseSocksUDP(buf[:n])
+	if err != nil {
+		return nil, err
+	}
+	return append([]byte(nil), got...), nil
+}
+
+// labUDPClientSeries — серия нумерованных датаграмм с одного обычного
+// UDP-сокета: проверяет точную полезную нагрузку, маркер выхода, отсутствие
+// дублей и лишних ответов.
+func labUDPClientSeries(t *testing.T, conn net.Conn, marker, prefix string, count int, timeout time.Duration) []string {
+	t.Helper()
+	buf := make([]byte, 65535)
+	sent := make([]string, 0, count)
+	for i := 1; i <= count; i++ {
+		p := fmt.Sprintf("%s:%d", prefix, i)
+		_ = conn.SetDeadline(time.Now().Add(timeout))
+		if _, err := conn.Write([]byte(p)); err != nil {
+			t.Fatalf("%s: запись %q: %v", prefix, p, err)
+		}
+		n, err := conn.Read(buf)
+		if err != nil {
+			t.Fatalf("%s: ответ на %q не получен: %v", prefix, p, err)
+		}
+		got := string(buf[:n])
+		if !strings.HasPrefix(got, marker) {
+			t.Fatalf("%s: маркер выхода %q не совпал: %q", prefix, marker, got)
+		}
+		body := strings.TrimPrefix(got, marker)
+		if body != p {
+			t.Fatalf("%s: полезная нагрузка %q != запрос %q", prefix, body, p)
+		}
+		for _, prev := range sent {
+			if prev == body {
+				t.Fatalf("%s: дубль полезной нагрузки %q", prefix, body)
+			}
+		}
+		sent = append(sent, body)
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(150 * time.Millisecond))
+	if n, err := conn.Read(buf); err == nil {
+		t.Fatalf("%s: лишний ответ после серии: %q", prefix, buf[:n])
+	}
+	return sent
+}
+
+// labUDPExpectBlocked — цель запрещена или пути нет: ответа быть не должно.
+// Ошибка записи сама по себе не считается доказательством запрета; вызовы
+// дополнительно проверяют журналы/счётчики выходов (пакет туда не дошёл).
+func labUDPExpectBlocked(t *testing.T, conn net.Conn, payload string, timeout time.Duration) {
+	t.Helper()
+	_ = conn.SetDeadline(time.Now().Add(timeout))
+	if _, err := conn.Write([]byte(payload)); err != nil {
+		t.Fatalf("UDP %s: запись не удалась (%v) — это не доказательство запрета", payload, err)
+	}
+	buf := make([]byte, 65535)
+	if n, err := conn.Read(buf); err == nil {
+		t.Fatalf("UDP %s: неожиданный ответ %q (ожидалась тишина/запрет)", payload, buf[:n])
+	}
+}
+
+func labCheckUDPOriginal(t *testing.T, engine, listen string, vpn *labVRExit, direct *labDirectExit) {
+	t.Helper()
+	p := func(s string) string { return engine + "-" + s }
+	directBefore := direct.udpHits()
+	// 1. TUN IPv4 → VPN: обычный сокет клиента, серия нумерованных пакетов.
+	vpnB := net.JoinHostPort(labTargetB, "19120")
+	conn, err := net.DialTimeout("udp4", vpnB, 5*time.Second)
+	if err != nil {
+		t.Fatalf("%s UDP TUN IPv4 VPN dial: %v", engine, err)
+	}
+	payloads := labUDPClientSeries(t, conn, "BM-LAB-VPN:", p("tun-vpn"), 5, 4*time.Second)
+	conn.Close()
+	for _, p := range payloads {
+		if n := vpn.countUDPPayload(p); n != 1 {
+			t.Fatalf("%s UDP TUN VPN: пакет %q в журнале выхода x%d", engine, p, n)
+		}
+	}
+	if n := vpn.countUDPTarget(vpnB); n < len(payloads) {
+		t.Fatalf("%s UDP TUN VPN: записей цели %s=%d, ожидалось >=%d", engine, vpnB, n, len(payloads))
+	}
+	if direct.udpHits() != directBefore {
+		t.Fatalf("%s UDP TUN VPN hit direct responder (%d -> %d)", engine, directBefore, direct.udpHits())
+	}
+	t.Logf("PASS %s UDP TUN IPv4 VPN: %d нумерованных пакетов, payload=точно, exit=vpn, target=%s, direct-udp без изменений", engine, len(payloads), vpnB)
+
+	// 2. TUN IPv4 → запрет: движок reject, ни один ответчик не получает пакет.
+	blockTarget := net.JoinHostPort(labTargetBlock, "19122")
+	bconn, err := net.DialTimeout("udp4", blockTarget, 5*time.Second)
+	if err != nil {
+		t.Fatalf("%s UDP TUN block dial: %v", engine, err)
+	}
+	labUDPExpectBlocked(t, bconn, p("tun-block:1"), 1200*time.Millisecond)
+	bconn.Close()
+	if vpn.countUDPTarget(blockTarget) != 0 || vpn.countUDPPayload(p("tun-block:1")) != 0 || direct.countUDPPayload(p("tun-block:1")) != 0 {
+		t.Fatalf("%s UDP TUN block: запрещённый пакет дошёл до выхода (vpn target=%d payload=%d direct=%d)", engine,
+			vpn.countUDPTarget(blockTarget), vpn.countUDPPayload(p("tun-block:1")), direct.countUDPPayload(p("tun-block:1")))
+	}
+	t.Logf("PASS %s UDP TUN IPv4 block: %s не получил ответа и записи на выходах", engine, blockTarget)
+
+	// 3. SOCKS UDP через вход политики: локальный direct-ответчик имеет правило
+	// routeB=proxy → в исходных правилах выходит через VPN, НЕ через direct.
+	dirAP := netip.MustParseAddrPort(direct.udpAddr)
+	got, err := labSocksUDPExchange(listen, dirAP, []byte(p("socks-direct:1")), 6*time.Second)
+	if err != nil {
+		t.Fatalf("%s UDP SOCKS proxy-правило для direct-ответчика: %v", engine, err)
+	}
+	if string(got) != "BM-LAB-VPN:"+p("socks-direct:1") {
+		t.Fatalf("%s UDP SOCKS proxy-правило: ответ %q", engine, got)
+	}
+	if direct.udpHits() != directBefore || direct.countUDPPayload(p("socks-direct:1")) != 0 {
+		t.Fatalf("%s UDP SOCKS proxy-правило попало в direct-ответчик: %d -> %d", engine, directBefore, direct.udpHits())
+	}
+	if vpn.countUDPPayload(p("socks-direct:1")) != 1 {
+		t.Fatalf("%s UDP SOCKS proxy-правило: журнал VPN=%d", engine, vpn.countUDPPayload(p("socks-direct:1")))
+	}
+
+	// 4. SOCKS UDP на цель B → VPN.
+	got, err = labSocksUDPExchange(listen, netip.MustParseAddrPort(vpnB), []byte(p("socks-vpn:1")), 6*time.Second)
+	if err != nil || string(got) != "BM-LAB-VPN:"+p("socks-vpn:1") {
+		t.Fatalf("%s UDP SOCKS цель B: ответ %q err=%v", engine, got, err)
+	}
+	if vpn.countUDPPayload(p("socks-vpn:1")) != 1 {
+		t.Fatalf("%s UDP SOCKS цель B: журнал VPN=%d", engine, vpn.countUDPPayload(p("socks-vpn:1")))
+	}
+
+	// 5. IPv6-цель через SOCKS UDP: VPN-выход и запрет.
+	v6B := netip.MustParseAddrPort(net.JoinHostPort(labTargetV6B, "19220"))
+	got, err = labSocksUDPExchange(listen, v6B, []byte(p("socks-v6-vpn:1")), 6*time.Second)
+	if err != nil || string(got) != "BM-LAB-VPN:"+p("socks-v6-vpn:1") {
+		t.Fatalf("%s UDP SOCKS IPv6 цель B: ответ %q err=%v", engine, got, err)
+	}
+	if vpn.countUDPPayload(p("socks-v6-vpn:1")) != 1 || vpn.countUDPTarget(v6B.String()) < 1 {
+		t.Fatalf("%s UDP SOCKS IPv6 цель B: журнал payload=%d target=%d", engine, vpn.countUDPPayload(p("socks-v6-vpn:1")), vpn.countUDPTarget(v6B.String()))
+	}
+	v6Block := netip.MustParseAddrPort(net.JoinHostPort(labTargetV6Block, "19222"))
+	if got, err := labSocksUDPExchange(listen, v6Block, []byte(p("socks-v6-block:1")), 1500*time.Millisecond); err == nil {
+		t.Fatalf("%s UDP SOCKS IPv6 запрет: неожиданный ответ %q", engine, got)
+	}
+	if vpn.countUDPPayload(p("socks-v6-block:1")) != 0 || direct.countUDPPayload(p("socks-v6-block:1")) != 0 {
+		t.Fatalf("%s UDP SOCKS IPv6 запрет дошёл до выхода", engine)
+	}
+	t.Logf("PASS %s UDP SOCKS IPv6: цель B exit=vpn payload=точно, запрет без ответа и без передачи", engine)
+
+	// 6. IPv6 через TUN: если у стенда есть рабочий IPv6-путь к TUN, проверить
+	// VPN и запрет; иначе честно отметить ограничение.
+	if c6, err := net.DialTimeout("udp6", net.JoinHostPort(labTargetV6B, "19221"), 3*time.Second); err != nil {
+		t.Logf("SKIP %s UDP TUN IPv6: нет пригодного IPv6-источника/маршрута через TUN: %v", engine, err)
+	} else {
+		p6 := labUDPClientSeries(t, c6, "BM-LAB-VPN:", p("tun-v6"), 3, 4*time.Second)
+		c6.Close()
+		for _, p := range p6 {
+			if n := vpn.countUDPPayload(p); n != 1 {
+				t.Fatalf("%s UDP TUN IPv6 VPN: пакет %q в журнале x%d", engine, p, n)
+			}
+		}
+		block6 := net.JoinHostPort(labTargetV6Block, "19223")
+		if c6b, err := net.DialTimeout("udp6", block6, 3*time.Second); err != nil {
+			t.Logf("SKIP %s UDP TUN IPv6 block dial: %v", engine, err)
+		} else {
+			labUDPExpectBlocked(t, c6b, p("tun-v6-block:1"), 1000*time.Millisecond)
+			c6b.Close()
+		}
+		if vpn.countUDPPayload(p("tun-v6-block:1")) != 0 || direct.countUDPPayload(p("tun-v6-block:1")) != 0 {
+			t.Fatalf("%s UDP TUN IPv6 запрет дошёл до выхода", engine)
+		}
+		t.Logf("PASS %s UDP TUN IPv6 VPN: %d нумерованных пакетов exit=vpn; запрет без передачи", engine, len(p6))
+	}
+}
+
+func labCheckUDPForcedDown(t *testing.T, engine, listen string, vpn *labVRExit, direct *labDirectExit) {
+	t.Helper()
+	p := func(s string) string { return engine + "-" + s }
+	directBefore := direct.udpHits()
+	// TUN IPv4 цель B (правило proxy) при закрытом VPN: ответа нет, direct-ответчик не получает пакет.
+	conn, err := net.DialTimeout("udp4", net.JoinHostPort(labTargetB, "19130"), 4*time.Second)
+	if err != nil {
+		t.Fatalf("%s UDP forced VPN down: dial TUN-цели %s: %v", engine, labTargetB, err)
+	}
+	labUDPExpectBlocked(t, conn, p("tun-down:1"), 1200*time.Millisecond)
+	conn.Close()
+	if vpn.countUDPPayload(p("tun-down:1")) != 0 || direct.countUDPPayload(p("tun-down:1")) != 0 {
+		t.Fatalf("%s UDP forced VPN down: пакет TUN дошёл до выхода (vpn=%d direct=%d)", engine, vpn.countUDPPayload(p("tun-down:1")), direct.countUDPPayload(p("tun-down:1")))
+	}
+	// SOCKS UDP на локальный direct-ответчик (правило routeB=proxy): не должен
+	// провалиться в direct-ответчик.
+	if got, err := labSocksUDPExchange(listen, netip.MustParseAddrPort(direct.udpAddr), []byte(p("socks-down:1")), 1500*time.Millisecond); err == nil {
+		t.Fatalf("%s UDP forced VPN down: неожиданный ответ %q через вход политики", engine, got)
+	}
+	if direct.udpHits() != directBefore || direct.countUDPPayload(p("socks-down:1")) != 0 {
+		t.Fatalf("%s UDP forced VPN down: fallback в direct-ответчик (%d -> %d)", engine, directBefore, direct.udpHits())
+	}
+	if vpn.countUDPPayload(p("socks-down:1")) != 0 {
+		t.Fatalf("%s UDP forced VPN down: пакет дошёл до VPN-журнала", engine)
+	}
+	if c6, err := net.DialTimeout("udp6", net.JoinHostPort(labTargetV6B, "19230"), 2*time.Second); err != nil {
+		t.Logf("SKIP %s UDP forced VPN down IPv6 dial: %v", engine, err)
+	} else {
+		labUDPExpectBlocked(t, c6, p("tun-v6-down:1"), 1000*time.Millisecond)
+		c6.Close()
+		if vpn.countUDPPayload(p("tun-v6-down:1")) != 0 || direct.countUDPPayload(p("tun-v6-down:1")) != 0 {
+			t.Fatalf("%s UDP forced VPN down IPv6: пакет дошёл до выхода", engine)
+		}
+	}
+	t.Logf("PASS %s UDP forced VPN down: ответа нет, direct-udp hits=%d без изменений", engine, direct.udpHits())
+}
+
+// labCheckUDPRestored — после подъёма VPN TUN UDP снова отвечает с маркером VPN.
+func labCheckUDPRestored(t *testing.T, engine string, vpn *labVRExit) {
+	t.Helper()
+	conn, err := net.DialTimeout("udp4", net.JoinHostPort(labTargetB, "19131"), 4*time.Second)
+	if err != nil {
+		t.Fatalf("%s UDP TUN restore dial: %v", engine, err)
+	}
+	defer conn.Close()
+	series := labUDPClientSeries(t, conn, "BM-LAB-VPN:", engine+"-tun-restored", 2, 4*time.Second)
+	for _, x := range series {
+		if n := vpn.countUDPPayload(x); n != 1 {
+			t.Fatalf("%s UDP TUN restore: пакет %q в журнале x%d", engine, x, n)
+		}
+	}
+	t.Logf("PASS %s UDP TUN IPv4 восстановился после подъёма VPN", engine)
+}
+
+func labCheckUDPSwapped(t *testing.T, engine, listen string, vpn *labVRExit, direct *labDirectExit) {
+	t.Helper()
+	p := func(s string) string { return engine + "-" + s }
+	directBefore := direct.udpHits()
+	// Локальный direct-ответчик с routeB=direct: обычный SOCKS UDP клиент
+	// получает маркер direct-ответчика, журнал direct растёт, VPN — нет.
+	got, err := labSocksUDPExchange(listen, netip.MustParseAddrPort(direct.udpAddr), []byte(p("socks-swap:1")), 6*time.Second)
+	if err != nil || string(got) != "BM-LAB-DIRECT:"+p("socks-swap:1") {
+		t.Fatalf("%s UDP swapped direct: ответ %q err=%v", engine, got, err)
+	}
+	if direct.countUDPPayload(p("socks-swap:1")) != 1 || direct.udpHits() <= directBefore {
+		t.Fatalf("%s UDP swapped direct: direct-ответчик не зафиксировал пакет (payload=%d hits=%d->%d)", engine,
+			direct.countUDPPayload(p("socks-swap:1")), directBefore, direct.udpHits())
+	}
+	if vpn.countUDPPayload(p("socks-swap:1")) != 0 {
+		t.Fatalf("%s UDP swapped direct: пакет попал в VPN-журнал", engine)
+	}
+	// TUN IPv4 цель A (после swap правило proxy) → VPN-маркер через обычный сокет.
+	conn, err := net.DialTimeout("udp4", net.JoinHostPort(labTargetA, "19111"), 5*time.Second)
+	if err != nil {
+		t.Fatalf("%s UDP TUN swapped A dial: %v", engine, err)
+	}
+	payloads := labUDPClientSeries(t, conn, "BM-LAB-VPN:", p("tun-a-swap"), 3, 4*time.Second)
+	conn.Close()
+	for _, p := range payloads {
+		if n := vpn.countUDPPayload(p); n != 1 {
+			t.Fatalf("%s UDP TUN swapped A: пакет %q в журнале x%d", engine, p, n)
+		}
+	}
+	// TUN IPv4 цель B (после swap правило direct): не должна попадать в VPN.
+	if bconn, err := net.DialTimeout("udp4", net.JoinHostPort(labTargetB, "19112"), 4*time.Second); err != nil {
+		t.Logf("SKIP %s UDP TUN swapped B dial: %v", engine, err)
+	} else {
+		labUDPExpectBlocked(t, bconn, p("tun-b-swap:1"), 1200*time.Millisecond)
+		bconn.Close()
+	}
+	if vpn.countUDPPayload(p("tun-b-swap:1")) != 0 || direct.countUDPPayload(p("tun-b-swap:1")) != 0 {
+		t.Fatalf("%s UDP TUN swapped B: пакет дошёл до выхода", engine)
+	}
+	// IPv6-цель с routeB=direct через SOCKS UDP: VPN-маркера/записи нет.
+	if got, err := labSocksUDPExchange(listen, netip.MustParseAddrPort(net.JoinHostPort(labTargetV6B, "19220")), []byte(p("socks-v6-swap:1")), 2*time.Second); err == nil {
+		t.Fatalf("%s UDP swapped IPv6 direct: неожиданный ответ %q", engine, got)
+	}
+	if vpn.countUDPPayload(p("socks-v6-swap:1")) != 0 {
+		t.Fatalf("%s UDP swapped IPv6 direct: пакет попал в VPN-журнал", engine)
+	}
+	t.Logf("PASS %s UDP swapped: direct-ответчик обслужил direct-цель, A через TUN ушёл в VPN, B direct не попал в VPN", engine)
+}
+
+func labCheckUDPCycle(t *testing.T, engine, label, listen string, vpn *labVRExit, direct *labDirectExit) {
+	t.Helper()
+	p := func(s string) string { return engine + "-" + label + "-" + s }
+	conn, err := net.DialTimeout("udp4", net.JoinHostPort(labTargetB, "19140"), 4*time.Second)
+	if err != nil {
+		t.Fatalf("%s UDP cycle dial: %v", engine, err)
+	}
+	payloads := labUDPClientSeries(t, conn, "BM-LAB-VPN:", p("tun"), 2, 4*time.Second)
+	conn.Close()
+	for _, p := range payloads {
+		if vpn.countUDPPayload(p) != 1 {
+			t.Fatalf("%s UDP cycle: пакет %q не зафиксирован в VPN-журнале", engine, p)
+		}
+	}
+	directBefore := direct.udpHits()
+	got, err := labSocksUDPExchange(listen, netip.MustParseAddrPort(direct.udpAddr), []byte(p("socks")), 5*time.Second)
+	if err != nil || string(got) != "BM-LAB-VPN:"+p("socks") {
+		t.Fatalf("%s UDP cycle SOCKS: ответ %q err=%v", engine, got, err)
+	}
+	if direct.udpHits() != directBefore {
+		t.Fatalf("%s UDP cycle: proxy-правило попало в direct-ответчик", engine)
+	}
 }
 
 func labWaitDirectA(t *testing.T, journal *labVRExit) {
@@ -715,6 +1351,10 @@ func labWriteNode(t *testing.T, dir, engine, hostIP string, vpnPort int, swap bo
 			// что и B: routeB. Это позволяет наблюдать фактический direct-выход
 			// движка и отсутствие fallback при закрытом VPN.
 			map[string]any{"match": "ip", "value": hostIP, "route": routeB, "priority": 10},
+			// §3 UDP: жёсткий запрет IPv4/IPv6 и IPv6-цель с правилом routeB.
+			map[string]any{"match": "ip", "value": labTargetBlock, "route": "block", "priority": 10},
+			map[string]any{"match": "ip", "value": labTargetV6B, "route": routeB, "priority": 10},
+			map[string]any{"match": "ip", "value": labTargetV6Block, "route": "block", "priority": 10},
 		}},
 	}
 	raw, err := json.Marshal(map[string]any{"lab": node})
@@ -1022,12 +1662,12 @@ func labHelperProtocolNegatives(t *testing.T, manager string) {
 	t.Log("NEGATIVE helper protocol: arbitrary command/config/name")
 	frames := []string{
 		`{"type":"exec","name":"whoami"}`,
-		`{"type":"tun_create","name":"bypass-tun-proto","command":"calc.exe"}`,
+		`{"type":"tun_create","name":"bypass-tun-pr0t","command":"calc.exe"}`,
 		`{"type":"tun_create","name":"Tailscale Tunnel"}`,
-		`{"type":"tun_create","name":"bypass-tun-proto","split":true,"port":1080,"exclude":["0.0.0.0/0"]}`,
-		`{"type":"tun_create","name":"bypass-tun-proto","split":true,"port":1080,"target":"192.0.2.1"}`,
-		`{"type":"tun_create","name":"bypass-tun-proto","full":true,"port":1080,"routes":["192.0.2.1/32"]}`,
-		`{"type":"tun_remove","name":"bypass-tun-proto","port":1080}`,
+		`{"type":"tun_create","name":"bypass-tun-pr0t","split":true,"port":1080,"exclude":["0.0.0.0/0"]}`,
+		`{"type":"tun_create","name":"bypass-tun-pr0t","split":true,"port":1080,"target":"192.0.2.1"}`,
+		`{"type":"tun_create","name":"bypass-tun-pr0t","full":true,"port":1080,"routes":["192.0.2.1/32"]}`,
+		`{"type":"tun_remove","name":"bypass-tun-pr0t","port":1080}`,
 		`{"type":"service_start","name":"bypass-manager","split":true}`,
 	}
 	cmd := exec.Command(manager, "helper")
@@ -1061,7 +1701,7 @@ func labHelperProtocolNegatives(t *testing.T, manager string) {
 func labHelperNameConflict(t *testing.T, manager string) {
 	t.Helper()
 	t.Log("NEGATIVE adapter name conflict: foreign adapter with the same name blocks split bridge")
-	const name = "bypass-tun-conflict"
+	const name = "bypass-tun-c0de"
 	frames := []string{
 		`{"type":"tun_create","name":"` + name + `"}`,
 		`{"type":"tun_create","name":"` + name + `","split":true,"port":18080}`,
@@ -1183,15 +1823,18 @@ func labEngineScenario(t *testing.T, manager, ctl, components, engine, hostIP st
 	labWaitDirectA(t, vpn)
 	labWaitVPNTarget(t, vpn, labTargetB, engine+" original")
 	labWaitVPNLocal(t, vpn, direct, listen, engine+" original-L")
+	labCheckUDPOriginal(t, engine, listen, vpn, direct)
 	// 2. Forced VPN / no fallback: VPN exit down -> B fails, never direct;
 	// direct responder must not be hit; A direct still works.
 	vpn.down()
 	labExpectNoVPN(t, vpn, "http://"+labTargetB+"/", engine+" forced-vpn")
 	labExpectNoFallbackLocal(t, direct, listen, engine+" forced-vpn")
+	labCheckUDPForcedDown(t, engine, listen, vpn, direct)
 	labWaitDirectA(t, vpn)
 	vpn.up(t)
 	labWaitVPNTarget(t, vpn, labTargetB, engine+" vpn-restored")
 	labWaitVPNLocal(t, vpn, direct, listen, engine+" vpn-restored-L")
+	labCheckUDPRestored(t, engine, vpn)
 	stop("original")
 
 	// 3. Swap rules in nodes.json (no code change): A VPN, B direct.
@@ -1213,6 +1856,7 @@ func labEngineScenario(t *testing.T, manager, ctl, components, engine, hostIP st
 		t.Fatalf("%s swapped: local direct target still recorded at VPN exit", engine)
 	}
 	t.Logf("PASS %s swapped: %s exit=vpn; %s and %s exit=direct (direct-responder journal confirms)", engine, labTargetA, labTargetB, direct.addr)
+	labCheckUDPSwapped(t, engine, listen, vpn, direct)
 	stop("swapped")
 
 	// 4. Profile change through the normal contract, then back to original rules.
@@ -1253,6 +1897,7 @@ func labEngineScenario(t *testing.T, manager, ctl, components, engine, hostIP st
 			labWaitDirectA(t, vpn)
 			labWaitVPNTarget(t, vpn, labTargetB, fmt.Sprintf("%s cycle %d", engine, i))
 			labWaitVPNLocal(t, vpn, direct, listen, fmt.Sprintf("%s cycle %d L", engine, i))
+			labCheckUDPCycle(t, engine, fmt.Sprintf("c%02d", i), listen, vpn, direct)
 		}
 		stop(fmt.Sprintf("cycle-%02d", i))
 	}

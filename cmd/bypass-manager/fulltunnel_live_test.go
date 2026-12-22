@@ -189,6 +189,26 @@ func TestFullTunnelIsolated(t *testing.T) {
 	}
 	t.Logf("PASS TCP/UDP/DNS and DNS re-resolution through real sing-box TUN; stats=%+v", st)
 
+	// --- §3: нумерованная серия UDP к двум управляемым ответчикам ---
+	udpAddr2 := net.JoinHostPort(env.externalIP, strconv.Itoa(helper.info.UDPPort2))
+	seriesBefore := helper.mustStats(t)
+	for i, target := range []string{udpAddr, udpAddr2} {
+		prefix := fmt.Sprintf("udp-series-%d", i+1)
+		if got, err := labUDPSeries(target, prefix, 8, 5*time.Second); err != nil {
+			t.Fatalf("UDP series #%d (%s) через туннель: %v", i+1, target, err)
+		} else {
+			t.Logf("UDP series #%d target=%s packets=%d first=%q last=%q", i+1, target, len(got), got[0], got[len(got)-1])
+		}
+	}
+	seriesAfter := helper.mustStats(t)
+	if seriesAfter.UDPDirect != 0 {
+		t.Fatalf("UDP series: direct leak: %+v", seriesAfter)
+	}
+	if got := seriesAfter.UDPProxied - seriesBefore.UDPProxied; got != 16 {
+		t.Fatalf("UDP series: оба ответчика получили %d пакетов, ожидалось 16; stats=%+v", got, seriesAfter)
+	}
+	t.Logf("PASS UDP series: 2 responders x 8 numbered packets, payload exact, no duplicates, exit=PROXIED, direct=0; stats=%+v", seriesAfter)
+
 	// --- Unavailable VPN exit while capture stays alive ---
 	before := helper.mustStats(t)
 	helper.proxy(t, "down")
@@ -201,6 +221,22 @@ func TestFullTunnelIsolated(t *testing.T) {
 	if resp, err := labUDPEcho(udpAddr, "blocked-udp", 2*time.Second); err == nil && strings.HasPrefix(resp, "PROXIED:") {
 		t.Fatalf("UDP unexpectedly succeeded with proxy down: %q", resp)
 	}
+	// §3 запрет: серия нумерованных UDP-пакетов к обоим ответчикам при
+	// закрытом VPN не доходит ни до одного выхода (ни direct, ни proxy).
+	blockedBefore := helper.mustStats(t)
+	for i := 1; i <= 3; i++ {
+		for _, target := range []string{udpAddr, udpAddr2} {
+			if resp, err := labUDPEcho(target, fmt.Sprintf("blocked-udp:%d", i), 1*time.Second); err == nil && strings.HasPrefix(resp, "PROXIED:") {
+				t.Fatalf("UDP unexpectedly succeeded with proxy down: %q", resp)
+			}
+		}
+	}
+	time.Sleep(100 * time.Millisecond)
+	blockedAfter := helper.mustStats(t)
+	if blockedAfter.UDPDirect != 0 || blockedAfter.UDPProxied != blockedBefore.UDPProxied {
+		t.Fatalf("запрещённые UDP-пакеты дошли до выхода: before=%+v after=%+v", blockedBefore, blockedAfter)
+	}
+	t.Logf("PASS UDP blocked series: 6 numbered packets, no reply for any, no exit received them (UDPDirect=0, UDPProxied=%d unchanged)", blockedAfter.UDPProxied)
 	if ip, err := labDNSQueryA(dnsAddr, "blocked.test", 2*time.Second); err == nil {
 		t.Fatalf("DNS unexpectedly succeeded with proxy down: %v", ip)
 	}
@@ -848,6 +884,45 @@ func labUDPEcho(addr, payload string, timeout time.Duration) (string, error) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	return "", fmt.Errorf("UDP %s: no response", addr)
+}
+
+// labUDPSeries — серия нумерованных дейтаграмм с одного обычного UDP-сокета
+// через TUN: проверяет точную полезную нагрузку, маркер выхода PROXIED,
+// отсутствие дублей и лишних ответов.
+func labUDPSeries(addr, prefix string, count int, timeout time.Duration) ([]string, error) {
+	conn, err := net.DialTimeout("udp4", addr, timeout)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	buf := make([]byte, 4096)
+	seen := map[string]bool{}
+	got := make([]string, 0, count)
+	for i := 1; i <= count; i++ {
+		payload := fmt.Sprintf("%s:%d", prefix, i)
+		_ = conn.SetDeadline(time.Now().Add(timeout))
+		if _, err := io.WriteString(conn, payload); err != nil {
+			return nil, fmt.Errorf("запись %s: %w", payload, err)
+		}
+		n, err := conn.Read(buf)
+		if err != nil {
+			return nil, fmt.Errorf("ответ на %s: %w", payload, err)
+		}
+		resp := string(buf[:n])
+		if resp != "PROXIED:"+payload {
+			return nil, fmt.Errorf("пакет %s: ответ %q, ожидался PROXIED:%s", payload, resp, payload)
+		}
+		if seen[resp] {
+			return nil, fmt.Errorf("дубль ответа %q", resp)
+		}
+		seen[resp] = true
+		got = append(got, resp)
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(150 * time.Millisecond))
+	if n, err := conn.Read(buf); err == nil {
+		return nil, fmt.Errorf("лишний ответ после серии: %q", buf[:n])
+	}
+	return got, nil
 }
 
 func labDNSQueryA(addr, name string, timeout time.Duration) (net.IP, error) {

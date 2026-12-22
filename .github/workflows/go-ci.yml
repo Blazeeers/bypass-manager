@@ -87,7 +87,7 @@ jobs:
         with:
           go-version-file: go.mod
           cache-dependency-path: go.mod
-      - run: go test -race -tags integration -count=1 -timeout 180s ./...
+      - run: go test -race -tags integration -count=1 -timeout 300s ./...
   inc:
     name: INC-регрессии (фокус на PR)
     runs-on: ubuntu-latest

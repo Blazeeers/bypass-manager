@@ -1,7 +1,7 @@
 # TUN readiness — журнал готовности (§1, §2 и далее)
 
-Дата: 22.12.2026. Ветка: `Go-migration`, HEAD `2b2a7ca3c68fcb76f08147f25624eede3d0ba84f`.
-Правки §2 (Windows tun_split стенд) — в рабочем дереве, не закоммичены.
+Дата: 22.12.2026. Ветка: `Go-migration`, HEAD `538fa69bac935b73170d7aa2218d9c8d6b584697`.
+Правки §2 (Windows tun_split стенд) и §3 (прозрачный UDP и привязки flowproxy) — в рабочем дереве, не закоммичены.
 
 Статусы:
 
@@ -26,7 +26,7 @@
 | §1.7 | Снимки netns ловили DAD-флаги (`tentative`/`optimistic`/`dadfailed`) и не видели таблицу 2022; cleanup оставлял хост-имена veth | `tools/lab/linux-guard.sh`, `labStripVolatile`, `labNetnsSnapshot`, `TestFullTunnelIsolated` | `accept_dad=0` на veth-c/veth-x до `link set up`; волатильные ключи вычищаются; route-снимки с `table all`; cleanup удаляет veth-c/veth-x | live PASS в составе `TestFullTunnelIsolated (16.67s)`: снимки netns сравниваются с baseline после каждого сценария; `PASS bridge SIGKILL cleaned policy rules and interface`, `PASS 20 start/stop cycles with no leftover interface/rules/process/lease`; `bash -n` PASS | ubuntu CI (run 51047842043) | PASS (live) | — |
 | §1.8 | Системный kill switch отсутствует: удержание — только `auto_route` sing-box (TUN default route + правила); firewall-блокировки после выхода моста нет | анализ `linux_fulltunnel.go`, `tunnel_linux.go`, `sing-tun` | при штатной остановке правила снимает sing-box; при SIGKILL моста — release; при SIGKILL демона правила могут остаться | зафиксировано как ограничение | — | ОГРАНИЧЕНИЕ | системный kill switch вне §1, не реализован |
 | §2 | Windows `tun_split` (Wintun) live-стенд: реальный исполнитель через обычный контракт и штатный helper, два движка, правила целей A/B direct↔VPN, принудительный VPN и запрет fallback, локальный direct-ответчик с журналом, остановка helper и движка, смена профиля, 20 циклов; белый список служб elevated-helper (`bypass-manager`); отдельно — драйвер Wintun и два host-маршрута | `TestWindowsSplitLab` (`windows && integration && components`, `BM_SPLIT_LAB=1`), `tools/lab/live-wintun-split.ps1`, job `split` (только `workflow_dispatch`, input `run_split_lab=true`); unit: `internal/helper` (строгая схема + `TestServiceAllowlist`/`TestExecuteRejectsForeignSchema`), `internal/platform/windows` (UAC/делегирование), `TestSystemElevatedTrigger` (зеркальный белый список служб/TUN-имён); отдельно driver job: `live-wintun.ps1` + `TestExternalComponents/WindowsTUN` | снимки Get-NetAdapter/Get-NetRoute/Get-NetIPInterface/Get-DnsClientServerAddress до/после; после каждого цикла состояние совпадает с baseline; helper не принимает произвольные команды/поля/конфиг и службы ОС (`mpssvc`, `Dnscache` и др.) — только `bypass-manager`; нет компонента/занято имя — отказ до захвата; журнал стенда фиксирует фактический выход A/B (VPN-выход и direct-ответчик); loopback relay доступен; UAC отказ даёт типизированную ошибку | unit/compile PASS: `go test ./internal/helper ./internal/platform/windows ./cmd/bypass-manager` ok, `go test ./internal/daemon` ok (48.951s), `go test -c -tags "integration components" ./tests/integration` ok, `go vet -tags "integration components" ./...` ok, PS-синтаксис ok в pwsh 7 и 5.1, исполнение требует pwsh 7 (`#requires -Version 7.0`), реальный `helper` отвергает `service_start mpssvc`/`service_stop Dnscache`; live-стенд `TestWindowsSplitLab` в этом сеансе НЕ запускался (локально нет прав администратора). Драйвер/два маршрута в CI (2b2a7ca, run 51047842043, job driver) PASS: `PASS Wintun: create, session, adapter visible after reply, remove`, `--- PASS: TestExternalComponents/WindowsTUN (4.22s)`, `PASS default routes preserved; test routes removed` | Windows локально (unit/compile) / windows-2022 opt-in job `split` | PASS (unit/compile), WILL RUN CI (live E2E), BLOCKED локально | локально процесс без прав администратора (`IsInRole(Administrator)=False`), UAC-запуск helper не управляется неинтерактивно; live split-стенд ещё не выполнялся в CI |
-| §3 | Windows split TUN live-стенд (UDP/игровые регрессии, §3) | — | — | не запускалось | Windows VM | BLOCKED | нет Windows VM с админом локально; опора — стенд §2 и Linux-тесты |
+| §3 | Прозрачный UDP и регрессии игровых соединений: flowproxy (независимая оценка/ID целей/события привязок), Linux netns (full IPv4-серия UDP и split IPv4/IPv6 UDP), Windows tun_split (реальные sing-box/xray, обычный UDP-сокет через TUN, два управляемых UDP-ответчика direct/VPN, запрет) | unit: `TestUDPBindingEventsCarryPerTargetDecision`, `TestUDPBindingIdleCloseOnceWhileOtherTargetActive`, `TestUDPBindingCloseOnceOnErrorEpochAndStop`, `TestUDPDegradedTargetSwitchesOnlyOnNewAttemptNoReplay`, `TestUDPDegradedSwitchBlockedNoTransmission`, `TestUDPIPv6TargetsDirectVPNAndBlocked`, `TestUDPAssociationQuotaReleasedAcrossTargets`; live: `TestFullTunnelIsolated` (UDP series 2×8 + blocked series), `TestSplitIsolated` (UDP v4/v6 direct/VPN/block через реальный sing-box TUN), `TestWindowsSplitLab` (UDP SOCKS+TUN, IPv4/IPv6 VPN/block, IPv4 direct через SOCKS-вход политики) | flowproxy: per-binding снимок решения в FirstReply/FlowClose (ID привязки, цель, поколение Epoch, Allowed/DecisionReason/Scope/PolicyRevision), ровно одно закрытие привязки на idle/ошибке/смене эпохи/Stop с причиной, итоги ассоциации отдельным ID; смена выхода B только новой попыткой (Avoid=direct), без дублей/повтора, запрет — событие и ноль пакетов на выходах; IPv6 ATYP4 direct/VPN/block; аренды/Flows освобождены. Live: серии нумерованных пакетов, payload=точно, без дублей, выход по маркеру/журналу, запрет без передачи | локально PASS: `go test -count=3 -timeout 300s ./internal/component/flowproxy` → `ok ... 192.398s` (Windows, Go 1.27.4); `go build ./...`, `GOOS=windows go build ./...`, `go vet -tags 'integration components' ./...`, `go test -count=1 ./cmd/bypass-manager` (0.921s), `GOOS=linux go test -c -tags components ./cmd/bypass-manager`, `go test -c -tags 'integration components' ./tests/integration` — exit 0; devcheck arch 236/0, naming pass. Live-стенды локально не запускались (нет Linux/TUN и прав администратора) | Windows локально (unit/compile) / ubuntu CI `linux` (`TestFullTunnelIsolated`, `TestSplitIsolated`) / windows `split` job (opt-in `run_split_lab=true`) | PASS (unit/compile), WILL RUN CI (live), BLOCKED локально | live требует Linux netns+TUN либо elevated одноразовой Windows VM; CI после пуша прогонит flowproxy с `-race` |
 | §4 | Linux split/full netns на локальной машине | — | — | невозможно | локальная машина | BLOCKED | локально Windows, нет Linux/TUN локально |
 | §5 | Проверка на реальной сети из РФ | — | — | невозможно | — | BLOCKED | нет доступа из РФ |
 | §6 | Остальные пункты §6 плана | — | — | не выполнялись | — | BLOCKED | нет Linux/TUN локально и Windows VM |
@@ -125,6 +125,8 @@ Wintun, адаптер и два отдельных маршрута; глоба
 
 ## §2. Windows tun_split: что добавлено и как запускать
 
+**Первый CI-прогон split job (run 51056095657, 538fa69):** тест дошёл до негативных сценариев и упал на `labHelperNameConflict` из-за невалидного для split имени `bypass-tun-conflict` (19 символов > 15) в самом тесте — helper вернул `split interface name too long`; исправлено на `bypass-tun-c0de` (15, форма `bypass-tun-<4hex>`) и `bypass-tun-pr0t` (15) в протокольных негативах; живой прогон ещё не завершён.
+
 Добавлено (рабочее дерево, не закоммичено):
 
 - `internal/helper/helper.go` — строгий разбор кадра (`DisallowUnknownFields`,
@@ -151,7 +153,7 @@ Wintun, адаптер и два отдельных маршрута; глоба
   - отрицательные сценарии: протокол helper (реальный бинарник, stdin-кадры:
     неизвестный тип, чужое поле, чужое имя, split+Exclude/Target,
     full+Routes, remove+Port, service+Split); конфликт имени (реальный
-    Wintun-адаптер `bypass-tun-conflict` занят → split-мост получает отказ
+    Wintun-адаптер `bypass-tun-c0de` занят → split-мост получает отказ
     `interface exists`, затем адаптер снимается); отсутствие компонента
     (каталог без `sing-box.exe` → `start` отказ, адаптер/маршруты не созданы,
     снимок ОС равен исходному);
@@ -273,6 +275,137 @@ pwsh -File tools/lab/live-wintun-split.ps1 -RestoreOnly -ResultsDir 'C:\temp\spl
   проверена локально на `sing-box 1.14.9` (direct outbound с `bind_interface`
   доходит до HTTP-сервера на `hostIP`), для `xray` — нет.
 
+## §3. Прозрачный UDP и привязки flowproxy
+
+Сделано в рабочем дереве (не закоммичено):
+
+- **flowproxy (`internal/component/flowproxy/udp.go`) — исправленные реальные
+  дефекты (сначала воспроизводящий тест, потом фикс):**
+  1. `EventFirstReply` строил `Allowed/DecisionReason/Scope/PolicyRevision` из
+     `flowRecord` ассоциации, который перезаписывается решением каждого
+     следующего назначения: в одной ассоциации ответ цели A получал политику
+     цели B. Воспроизведено `TestUDPBindingEventsCarryPerTargetDecision`
+     (падение до фикса: `FirstReply ID 2 ... Allowed:[direct]
+     DecisionReason:policy_b ... ожидалось Allowed:[vpn-a] policy_a`). Фикс:
+     снимок решения политики хранится в `udpLink` при открытии привязки и
+     используется в FirstReply и FlowClose.
+  2. `EventFlowClose` привязки не нёс решение конкретной привязки: `retire()`
+     отдавал только `FlowID/Epoch/Target/Upstream/EndReason`, а закрытия
+     привязок при конце ассоциации — только `FlowID/Epoch/Target/Upstream` без
+     `EndReason` и с `FirstReplyAt=0`. Воспроизведено теми же тестами. Фикс:
+     все закрытия привязки несут `Allowed/DecisionReason/Scope/PolicyRevision`,
+     `EndReason` (причина конца ассоциации для активных привязок и причина
+     retire для остальных), `FirstReplyAt` (реальный момент первого ответа;
+     `udpBindingRef` хранит его для закрытий активных привязок в конце
+     ассоциации, 0 — только если ответа не было); ID привязки и ID ассоциации
+     различны, итоги ассоциации (RX/TX/UDPRX/UDPTX) — только в событии закрытия
+     ассоциации. `EventFlowClose connect_failed` (все кандидаты не открылись)
+     теперь несёт снимок решения цели (`Allowed/DecisionReason/Scope/
+     PolicyRevision`), `Reason=connect_failed` и `Err`; своего `FlowOpen` у
+     привязки нет — `FlowOpen` эмитится только для ассоциации.
+  3. Привязка, закрытая по собственному idle при живой ассоциации, получала
+     `EndReason=closed` без решения. Воспроизведено
+     `TestUDPBindingIdleCloseOnceWhileOtherTargetActive` (до фикса
+     `FlowClose B ... EndReason:closed Allowed:[]`). Фикс: раздельные ветви
+     `closed`/`idle`; причина собственного idle — `idle`.
+  4. Пакет после закрытия привязки по ошибке входа, но до тика evaluate
+     (250 мс), уходил в ветку idle и давал `EndReason=idle` вместо `closed`.
+     Воспроизведено `TestUDPErrorClosePacketBeforeEvaluate`; фикс: в обработчике
+     пакета отдельно проверяются `l.closed` → `closed` и истёкший idle → `idle`.
+  5. Гонка между горутиной ответов и `retire()`: `FlowClose` мог обогнать
+     `FirstReply` или нести `FirstReplyAt=0`, а поздний ответ уходил клиенту
+     после закрытия. Фикс: `udpLink.deliverMu` сериализует доставку клиенту +
+     `FirstReplyAt`/`FirstReply` и `retire`/FlowClose (запись `firstReplyAt` и
+     `FirstReply` — под тем же локом до снятия; порядок блокировок `deliverMu`
+     → `rec.txMu`, взаимных блокировок нет); контрольная горутина закрывает
+     привязку тоже под `deliverMu`. Стресс `TestUDPRetireSerializedWithReplies`
+     (много ответов + закрытие одновременно) проверяет порядок событий и
+     согласованность `FirstReplyAt`.
+- **Проверенное новыми тестами поведение (без изменения кода):** окна
+  диагностики per-target (общий независимый тикер 250 мс, у каждой привязки
+  свои `windowEnd/sentWin/replyWin/emptyWindows`, непрерывный A не подавляет
+  окна B); до первого ответа состояние `recovering` и молчание не считается
+  отказом; после `udpSuspect` только новая попытка B (новый `FlowID`, `Avoid`
+  отказавшего выхода) открывает привязку через разрешённый политикой выход —
+  старые пакеты не повторяются и не дублируются, A не переспрашивает политику;
+  запрещённая попытка B даёт `connect_error` и одно `routing.action_required`
+  (`keep_blocked` для Strict) и ноль пакетов на выходах; IPv6-цели (ATYP4)
+  direct/VPN/block; ровно одно закрытие на привязку при control-close/ошибке
+  входа (`closed`)/смене эпохи (`epoch_changed`)/Stop (`server_closed`), причём
+  `Epoch` — поколение открытия, а `FirstReplyAt` у закрытия равен моменту
+  первого ответа (проверяется в `TestUDPBindingEventsCarryPerTargetDecision` и
+  закрытиях idle/ошибка/эпоха/Stop/stress); `connect_failed` несёт решение и
+  `Err` (`TestUDPConnectFailedCloseCarriesDecision`); после 3×200 уникальных
+  целей `ActiveUDP()==0` и `Flows()` пуст.
+- **Linux netns:** `TestFullTunnelIsolated` — добавлена серия из 2×8
+  нумерованных UDP-пакетов к двум управляемым UDP-ответчикам helper-а (два
+  порта, маркер `PROXIED`, счётчики `UDPProxied`/`UDPDirect`), проверка точной
+  полезной нагрузки и отсутствия дублей/лишних ответов; при закрытом VPN —
+  серия 6 нумерованных пакетов без ответа и без попадания на оба выхода
+  (`UDPDirect=0`, `UDPProxied` не растёт). `TestSplitIsolated` — локальная
+  точка политики расширена SOCKS UDP ASSOCIATE, добавлены два управляемых
+  UDP-ответчика с маркерами `BM-LAB-DIRECT:`/`BM-LAB-VPN:` и журналом
+  payload/счётчиками; обычный UDP-сокет клиента через реальный sing-box TUN
+  (`SplitBridgeConfig`, включая IPv6 `fdfe:dcba:9876::1`) проверяет IPv4 и
+  IPv6 direct/VPN (5 нумерованных пакетов каждый, payload=точно, без дублей,
+  один выход на привязку) и запрет (ответа нет, ни один выход не получил
+  пакет, точка политики отбросила 3 пакета). В `tools/lab/linux-guard.sh`
+  для split-пространства добавлены IPv6-адрес и default-маршрут на `testwan`,
+  после `TestSplitIsolated` проверяется очистка IPv4- и IPv6-правил
+  `lookup 2022` и отсутствие IPv6-маршрутов `bypass-tun` в table all;
+  таймаут теста увеличен до 60 с.
+- **Windows tun_split (`tests/integration/split_windows_lab_test.go`):**
+  `labVRExit` получил SOCKS5 UDP ASSOCIATE-ответчик (`BM-LAB-VPN:`, журнал
+  `kind=vpn-udp`, payload, target, direction, exit=vpn, счётчики payload/target;
+  `down()` закрывает активные UDP-ассоциации), `labDirectExit` — UDP-ответчик на
+  hostIP (`BM-LAB-DIRECT:`, журнал `kind=direct-udp`, src/payload, счётчик);
+  добавлен обычный UDP-клиент через TUN (серии с нумерацией и проверкой
+  дублей), SOCKS UDP-клиент к штатному входу политики движка, правила
+  `block`/IPv6-цели в `nodes.json`. Для каждого движка (`sing-box`, `xray`):
+  TUN IPv4 VPN — 5 нумерованных пакетов с маркером VPN и журналом; TUN IPv4
+  block — тишина и ноль записей на выходах; direct-ответчик с правилом B
+  (`proxy`) в исходных правилах выходит через VPN и не попадает в direct;
+  IPv6-цель через SOCKS UDP — VPN и блок; IPv6 через TUN — VPN/block, если у
+  стенда есть пригодный IPv6-маршрут (иначе явный `SKIP ... UDP TUN IPv6` в
+  логе); при закрытом VPN — TUN UDP и SOCKS UDP не проваливаются в direct;
+  после подъёма VPN TUN UDP восстанавливается; swap — direct-ответчик
+  обслуживает direct-цель (журнал/счётчик), A через TUN уходит в VPN, B
+  direct не попадает в VPN; в циклах 1/20 — UDP-проверки. `labWriteNode`
+  добавляет IPv4-block и IPv6 правила в `policy`. Ошибки dial в необязательных
+  IPv6/forced-down ветках логируются как `SKIP ...` (не молча), обязательный
+  IPv4 forced-down dial — `t.Fatalf`; `labUDPExpectBlocked` считает ошибку
+  записи провалом, а не доказательством запрета — запрет подтверждается
+  отсутствием пакетов в журналах/счётчиках выходов.
+- **Ограничение (осознанное, не обещается):** смена IP/выхода при деградации
+  происходит только новой попыткой приложения (после подтверждения `suspect`
+  тремя пустыми окнами уже после первого ответа). Существующие сеансы игры
+  при смене выхода/IP могут требовать переподключения — их сохранение
+  прозрачным UDP не гарантируется и не проверяется.
+- **IPv6 direct на Windows через TUN не проверяется:** локальный
+  direct-ответчик на `hostIP` недостижим через TUN (connected /24 физического
+  интерфейса длиннее TUN `/0`), а внешний управляемый IPv6-ответчик в стенде
+  не используется. Direct UDP проверен на IPv4 через SOCKS-вход политики и в
+  flowproxy unit (IPv6 ATYP4) и в Linux split-стенде (mock-точка политики).
+  IPv6 VPN/block на Windows проверяются через SOCKS UDP-вход всегда и через
+  TUN — условно (см. выше).
+- **Linux split live:** TUN-мост — реальный sing-box; точка политики за ним —
+  mock SOCKS с UDP ASSOCIATE (два управляемых ответчика direct/VPN). Реальные
+  policy-движки sing-box и xray проверяются в Windows-стенде; реальный
+  sing-box полного туннеля — в `TestFullTunnelIsolated`. Живые прогоны
+  Linux/Windows локально не выполнялись (WILL RUN CI; Windows `split` job —
+  opt-in `workflow_dispatch` с `run_split_lab=true`).
+- **-race:** локально недоступен (`CGO_ENABLED=0`, `gcc` не найден), поэтому
+  race-условия закрыты статически и стрессом: в тестах map `replies`,
+  разделяемый горутиной-читателем, читается/копируется только под `rmu`
+  (снимок `snapshotCounts`), у `uc` есть `defer uc.Close()`; в `udp.go`
+  доставка/`FirstReply`/`retire` сериализованы `deliverMu`; стресс
+  `TestUDPRetireSerializedWithReplies` прогнан `-count=20`, затронутые
+  UDP-тесты — `-count=10` (см. «Проверки»). Два тяжёлых UDP-теста деградации
+  помечены `t.Parallel()` и не делят серверов/сокетов. Шаг `race` в
+  `.github/workflows/go-ci.yml` поднят с `-timeout 180s` до `-timeout 300s`
+  (под `-race` новые UDP-тесты могут не уложиться в 180 с; сами тесты не
+  ослаблялись). CI прогонит `go test -race ... ./...`.
+
 ## Проверки
 
 Выполнено локально 22.12.2026 (Windows, PowerShell 7, Go 1.27.4 windows/amd64,
@@ -305,5 +438,43 @@ pwsh -File tools/lab/live-wintun-split.ps1 -RestoreOnly -ResultsDir 'C:\temp\spl
 - `git diff --check` → exit 0.
 - YAML workflow разобран `yaml.safe_load` → jobs `['driver','split','linux']`.
 
-Не выполнялось (WILL RUN/BLOCKED): `TestWindowsSplitLab` в opt-in job `split`,
+§3, выполнено локально 22.12.2026 (те же условия, Windows, Go 1.27.4,
+без прав администратора, gcc/cgo нет — `-race` недоступен):
+
+- `go test -count=3 -timeout 300s ./internal/component/flowproxy` →
+  `ok github.com/Blazeeers/bypass-manager/internal/component/flowproxy 192.398s`
+  (включая 10 новых тестов §3 и все прежние U1–U5/Phase1/binding).
+- `go test -count=10 -run 'TestUDPDegradedSwitchBlockedNoTransmission|TestUDPDegradedTargetSwitchesOnlyOnNewAttemptNoReplay|TestUDPErrorClosePacketBeforeEvaluate' -timeout 280s ./internal/component/flowproxy`
+  → `ok ... 111.748s` (race-подход без `-race`: повторения и проверка
+  синхронизации map `replies`/`uc.Close`).
+- `go test -count=20 -run TestUDPRetireSerializedWithReplies -timeout 120s ./internal/component/flowproxy`
+  → `ok ... 70.597s` (много ответов + закрытие одновременно: ровно одно
+  закрытие, `FirstReply` не позже `FlowClose`, `FirstReplyAt` совпадает).
+- Копия HEAD (`git archive HEAD` во временный каталог + новые тесты):
+  `go test -run TestUDPBindingEventsCarryPerTargetDecision ./internal/component/flowproxy`
+  → FAIL по правильной причине: `FirstReply ID 2 ... Allowed:[direct]
+  DecisionReason:policy_b ... ожидалось [vpn-a]/policy_a` (решение из rec).
+- `CGO_ENABLED=0`, `gcc` не найден → `-race` локально недоступен; шаг `race`
+  в `.github/workflows/go-ci.yml` поднят до `-timeout 300s`.
+- `go test -count=1 -timeout 120s ./cmd/bypass-manager` → `ok ... 0.890s`.
+- `go build ./...` → exit 0; `GOOS=windows GOARCH=amd64 go build ./...` → exit 0.
+- `go vet -tags 'integration components' ./...` → exit 0.
+- `GOOS=linux GOARCH=amd64 go test -c -tags components -o <temp> ./cmd/bypass-manager`
+  → exit 0 (новые `TestFullTunnelIsolated` UDP-серии и `TestSplitIsolated`
+  UDP v4/v6 компилируются; live не запускался — нет Linux netns/TUN).
+- `go test -c -tags 'integration components' -o <temp> ./tests/integration`
+  → exit 0 (расширенный `TestWindowsSplitLab` с UDP-сценариями компилируется;
+  live не запускался — нет прав администратора).
+- `gofmt -l` по изменённым Go-файлам → пусто; `git diff --check` → exit 0
+  (предупреждения Git только о LF→CRLF); `go build ./...` → exit 0.
+- `.github/workflows/go-ci.yml`: `race` шаг `-timeout 180s` → `-timeout 300s`
+  (новые UDP-тесты под `-race`; тесты не ослаблялись).
+- `go run ./cmd/devcheck arch` → `result=pass`, 236 рёбер, 0 нарушений;
+  `go run ./cmd/devcheck naming` → `result=pass`, совпадений 0.
+- `C:\Program Files\Git\bin\bash.exe -n tools/lab/linux-guard.sh` → exit 0
+  (Git bash на машине есть; исполнение — в CI на ubuntu-latest).
+
+Не выполнялось (WILL RUN/BLOCKED): `TestWindowsSplitLab` в opt-in job `split`
+и UDP-сценарии `TestFullTunnelIsolated`/`TestSplitIsolated` в job `linux`
+(после пуша в CI; локально нет Linux netns/TUN и прав администратора),
 Windows VM-стенды §2/§3, проверка из РФ.

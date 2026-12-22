@@ -21,6 +21,15 @@ type fwdRelay struct {
 	addr   string
 	mu     sync.Mutex
 	silent map[string]bool
+	// rx — число датаграмм клиента, дошедших до релея, по целям
+	// (host:port); delay — задержка ответа цели для проверки порядка событий.
+	rx       map[string]int
+	payloads map[string][]string
+	delay    map[string]time.Duration
+	ctrls    map[net.Conn]struct{}
+	// tag — метка выхода, добавляемая к ответной полезной нагрузке (пусто для
+	// старых тестов).
+	tag string
 }
 
 func newFwdRelay(t *testing.T) *fwdRelay {
@@ -29,7 +38,7 @@ func newFwdRelay(t *testing.T) *fwdRelay {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := &fwdRelay{addr: ln.Addr().String(), silent: map[string]bool{}}
+	r := &fwdRelay{addr: ln.Addr().String(), silent: map[string]bool{}, rx: map[string]int{}, payloads: map[string][]string{}, delay: map[string]time.Duration{}, ctrls: map[net.Conn]struct{}{}}
 	t.Cleanup(func() { ln.Close() })
 	go func() {
 		for {
@@ -55,6 +64,57 @@ func (r *fwdRelay) isSilent(target string) bool {
 	return r.silent[target]
 }
 
+func (r *fwdRelay) setDelay(target string, d time.Duration) {
+	r.mu.Lock()
+	r.delay[target] = d
+	r.mu.Unlock()
+}
+
+func (r *fwdRelay) responseDelay(target string) time.Duration {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.delay[target]
+}
+
+func (r *fwdRelay) setTag(tag string) {
+	r.mu.Lock()
+	r.tag = tag
+	r.mu.Unlock()
+}
+
+func (r *fwdRelay) responseTag() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.tag
+}
+
+// count — сколько датаграмм клиента релей получил для цели.
+func (r *fwdRelay) count(target string) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.rx[target]
+}
+
+// recvPayloads — копия полезных нагрузок датаграмм, дошедших до релея.
+func (r *fwdRelay) recvPayloads(target string) []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.payloads[target]...)
+}
+
+// dropAssoc закрывает control-соединения ассоциаций (ошибка входа).
+func (r *fwdRelay) dropAssoc() {
+	r.mu.Lock()
+	conns := make([]net.Conn, 0, len(r.ctrls))
+	for c := range r.ctrls {
+		conns = append(conns, c)
+	}
+	r.mu.Unlock()
+	for _, c := range conns {
+		_ = c.Close()
+	}
+}
+
 func (r *fwdRelay) serve(c net.Conn) {
 	defer c.Close()
 	if _, err := ReadGreeting(c, true); err != nil {
@@ -67,6 +127,14 @@ func (r *fwdRelay) serve(c net.Conn) {
 	if err != nil || req.CMD != cmdUDPAssociate {
 		return
 	}
+	r.mu.Lock()
+	r.ctrls[c] = struct{}{}
+	r.mu.Unlock()
+	defer func() {
+		r.mu.Lock()
+		delete(r.ctrls, c)
+		r.mu.Unlock()
+	}()
 	clientSide, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
 		return
@@ -158,16 +226,27 @@ func (r *fwdRelay) serve(c net.Conn) {
 					if err != nil {
 						return
 					}
+					if d := r.responseDelay(f.target.String()); d > 0 {
+						time.Sleep(d)
+					}
 					if r.isSilent(f.target.String()) {
 						continue
 					}
 					// Ответ может прийти от того же адреса/порта, что и цель.
 					hdr := buildUDPResponseHeader(f.target)
-					_, _ = clientSide.WriteTo(append(hdr, rb[:m]...), clientAddr)
+					body := rb[:m]
+					if tag := r.responseTag(); tag != "" {
+						body = append([]byte(tag+"|"), body...)
+					}
+					_, _ = clientSide.WriteTo(append(hdr, body...), clientAddr)
 				}
 			}(f)
 		}
 		mu.Unlock()
+		r.mu.Lock()
+		r.rx[target.String()]++
+		r.payloads[target.String()] = append(r.payloads[target.String()], string(b[rest:n]))
+		r.mu.Unlock()
 		_, _ = f.conn.Write(b[rest:n])
 	}
 }

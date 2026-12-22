@@ -37,8 +37,13 @@ sudo -n unshare --net -- bash -eu -c '
   ip addr add 192.0.2.2/24 dev testwan
   ip link set testwan up
   ip route add default via 192.0.2.1 dev testwan
-  BM_SPLIT_NS=1 "$1" -test.v -test.run "^TestSplitIsolated$" -test.timeout 35s
+  # §3: IPv6-сторона split-стенда (SplitBridgeConfig несёт fdfe:dcba:9876::1).
+  ip -6 addr add 2001:db8::2/64 dev testwan nodad
+  ip -6 route add default via 2001:db8::1 dev testwan
+  BM_SPLIT_NS=1 "$1" -test.v -test.run "^TestSplitIsolated$" -test.timeout 60s
   if ip rule list | grep -q "lookup 2022"; then exit 1; fi
+  if ip -6 rule list | grep -q "lookup 2022"; then exit 1; fi
+  if ip -6 route show table all | grep -q "bypass-tun"; then exit 1; fi
 ' bash "$RUNNER_TEMP/bypass-manager.test"
 
 # Two disposable namespaces joined by veth for the real full-tunnel test.
