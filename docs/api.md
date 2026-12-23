@@ -1,6 +1,8 @@
 # Публичный API ядра bypass-manager (v1)
 
-Карточка G04. Протокол — JSON-RPC 2.0 поверх локального транспорта
+[Пример взаимодействия клиента с демоном](DEVELOPERS.md) · [Настройка маршрутов](routing-profiles.md)
+
+Протокол — JSON-RPC 2.0 поверх локального транспорта
 (unix-сокет на Linux, TCP-loopback на Windows), кадры — LF-terminated
 JSON. Источник истины — [contracts/ipc/v1/](../contracts/ipc/v1/) (registry.json,
 схемы request/response/event/snapshot/error).

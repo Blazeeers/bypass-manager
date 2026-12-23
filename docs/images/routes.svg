@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 266" width="960" height="266" role="img" aria-labelledby="title">
+<title id="title">Пример маршрутов одного профиля для игры, браузера и Telegram</title>
+<rect width="960" height="266" rx="22" fill="#101c31"/>
+<g fill="none" stroke-width="4" stroke-linecap="round">
+<path stroke="#57e3c3" d="M220 52H280C340 52 318 107 385 107H575C642 107 620 52 680 52H729m-10-9 10 9-10 9"/>
+<path stroke="#7cbcff" d="M220 133H729m-10-9 10 9-10 9"/>
+<path stroke="#c7a6ff" d="M220 214H280C340 214 318 159 385 159H575C642 159 620 214 680 214H729m-10-9 10 9-10 9"/>
+</g>
+<rect x="377" y="72" width="206" height="122" rx="20" fill="#203553" stroke="#557394"/>
+<g font-family="DejaVu Sans,Arial,sans-serif" font-size="24" fill="#f1f5ff">
+<text x="42" y="60">Игра</text><text x="42" y="141">Браузер</text><text x="42" y="222">Telegram</text>
+<g text-anchor="middle"><text x="480" y="122" font-size="18" fill="#afc6e3">ПРОФИЛЬ</text><text x="480" y="159" font-weight="bold">Дом</text></g>
+<text x="758" y="60" fill="#57e3c3">Напрямую</text><text x="758" y="141" fill="#7cbcff">VPN</text><text x="758" y="222" fill="#c7a6ff">Прокси</text>
+</g></svg>
