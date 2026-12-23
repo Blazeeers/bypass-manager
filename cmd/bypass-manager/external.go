@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Blazeeers/bypass-manager/internal/component"
+	"github.com/Blazeeers/bypass-manager/internal/component/flowproxy"
 	"github.com/Blazeeers/bypass-manager/internal/component/pathquality"
 	"github.com/Blazeeers/bypass-manager/internal/daemon"
 	"github.com/Blazeeers/bypass-manager/internal/domain/config"
@@ -55,16 +56,20 @@ func (r realChild) Stop() error             { return r.c.Stop() }
 // сети (§5): старый run останавливается до запуска нового (одно активное
 // поколение).
 type externalRun struct {
-	split        *splitPlan
-	bridgeName   string
-	child        childProc
-	release      func() error // освобождение TUN/моста (nil — нет)
-	cleanup      func()       // очистка adaptive relay (Retire + Close)
-	path         *pathMonitor
-	addr         string
-	engine       string
-	tun          bool
-	releaseLease func()
+	split         *splitPlan
+	bridgeName    string
+	child         childProc
+	release       func() error // освобождение TUN/моста (nil — нет)
+	cleanup       func()       // очистка adaptive relay (Retire + Close)
+	path          *pathMonitor
+	addr          string
+	engine        string
+	engineVersion string
+	tun           bool
+	releaseLease  func()
+	adapter       *flowproxy.Adapter // адаптер совместимости UDP (nil — мост идёт в движок напрямую)
+	adapterPort   int
+	udpTransport  string
 }
 
 func (r *externalRun) pid() int {
@@ -92,6 +97,11 @@ func (r *externalRun) stopResources() error {
 		if err := release(); err != nil {
 			errs = append(errs, fmt.Errorf("release bridge: %w", err))
 		}
+	}
+	if r.adapter != nil {
+		adapter := r.adapter
+		r.adapter = nil
+		_ = adapter.Close()
 	}
 	if r.cleanup != nil {
 		cleanup := r.cleanup
@@ -200,6 +210,9 @@ func (s *externalSession) health() daemon.ExecutorStatus {
 	if s.run == nil {
 		return st
 	}
+	st.EngineVersion = s.run.engineVersion
+	st.UDPAdapterPort = s.run.adapterPort
+	st.UDPTransport = s.run.udpTransport
 	if s.run.child == nil || !s.run.child.Alive() {
 		st.Running = false
 		st.Path = "unavailable"
@@ -337,7 +350,20 @@ func (spec *externalLaunchSpec) launchRun(ctx context.Context, adaptive *daemon.
 	if err != nil {
 		return nil, stageWrap(daemon.ExecutorStageEngineStartFailed, err)
 	}
-	run := &externalRun{split: plan, child: realChild{c: child}, cleanup: cleanup, addr: addr, engine: node.Engine}
+	transport := ""
+	switch {
+	case fullTunnel:
+		transport = string(component.TransportTunFull)
+	case split:
+		transport = string(component.TransportTunSplit)
+	case node.TUN:
+		transport = string(component.TransportTunHost)
+	}
+	version := component.EngineVersion(node.Engine, runtime.GOOS)
+	run := &externalRun{
+		split: plan, child: realChild{c: child}, cleanup: cleanup, addr: addr,
+		engine: node.Engine, engineVersion: version, udpTransport: transport,
+	}
 	cleanup = nil // теперь владеет run
 	fail := func(cerr error) (*externalRun, error) {
 		stopErr := run.stopResources()
@@ -346,6 +372,35 @@ func (spec *externalLaunchSpec) launchRun(ctx context.Context, adaptive *daemon.
 		}
 		return nil, cerr
 	}
+	// Адаптер совместимости UDP: в TUN-режиме мост sing-box кладёт в
+	// UDP ASSOCIATE адрес назначения, а socks-inbound Xray 26.11.9 такую
+	// ассоциацию не релеит. Адаптер принимает мост и открывает ассоциацию
+	// к Xray с DST 0.0.0.0:0; waitPathWith/пробы по-прежнему идут на порт
+	// движка. Решение — по таблице возможностей (overrides selfcheck из
+	// data-dir).
+	bridgePort := port
+	if transport != "" && node.Engine == "xray" {
+		overrides := component.ReadCapabilityOverrides(spec.dir)
+		tr := component.Transport(transport)
+		state := component.Evaluate(node.Engine, version, runtime.GOOS, tr, component.CapabilityTunUDPv6Bridge, overrides)
+		if component.NeedsUDPCompatibilityAdapter(node.Engine, version, runtime.GOOS, tr, overrides) {
+			adapter, aerr := flowproxy.NewAdapter(flowproxy.AdapterOptions{
+				Upstream:        addr,
+				Idle:            120 * time.Second,
+				MaxAssociations: 64,
+				Logf:            log.Printf,
+			})
+			if aerr != nil {
+				return fail(stageWrap(daemon.ExecutorStageEngineStartFailed, aerr))
+			}
+			run.adapter = adapter
+			run.adapterPort = adapter.Port()
+			go adapter.Serve()
+			bridgePort = adapter.Port()
+			log.Printf("udp adapter: engine=%s transport=%s state=%s listen=127.0.0.1:%d upstream=%s",
+				node.Engine, transport, state.State, adapter.Port(), addr)
+		}
+	}
 	// Wait for the process to accept SOCKS connections, then verify the route.
 	if err := waitPathWith(ctx, run.child, node, addr); err != nil {
 		return fail(err)
@@ -353,9 +408,10 @@ func (spec *externalLaunchSpec) launchRun(ctx context.Context, adaptive *daemon.
 	var release func() error
 	if fullTunnel {
 		// Полный туннель (P1.4): TUN ловит весь трафик кроме exclude;
-		// финальный outbound — SOCKS на port. Linux-адаптер игнорирует
-		// переданный exclude и использует собственный минимальный список.
-		release, run.bridgeName, err = openFullTunnelWith(ctx, spec.dir, spec.registry, spec.managed, node.Engine == "sing-box", fullIface, port, tunExclude(node))
+		// финальный outbound — SOCKS на bridgePort (адаптер или движок).
+		// Linux-адаптер игнорирует переданный exclude и использует
+		// собственный минимальный список.
+		release, run.bridgeName, err = openFullTunnelWith(ctx, spec.dir, spec.registry, spec.managed, node.Engine == "sing-box", fullIface, bridgePort, tunExclude(node))
 		run.release = release
 		if err == nil {
 			err = waitPathWith(ctx, run.child, node, "")
@@ -369,7 +425,7 @@ func (spec *externalLaunchSpec) launchRun(ctx context.Context, adaptive *daemon.
 		// only allows exits permitted by the rule. Opening it is delegated to
 		// the platform adapter, which refuses with capability_missing when it
 		// cannot guarantee a loop-free direct exit.
-		release, err = openSplitTunnel(ctx, port, plan)
+		release, err = openSplitTunnel(ctx, bridgePort, plan)
 		run.release = release
 		if err == nil {
 			err = waitPathWith(ctx, run.child, node, "")
@@ -379,7 +435,7 @@ func (spec *externalLaunchSpec) launchRun(ctx context.Context, adaptive *daemon.
 		}
 		run.tun = true
 	} else if node.TUN {
-		release, err = openTunnel(node.Target(), port, node.Routes)
+		release, err = openTunnel(node.Target(), bridgePort, node.Routes)
 		run.release = release
 		if err == nil {
 			err = waitPathWith(ctx, run.child, node, "")
@@ -522,8 +578,9 @@ func startExternal(ctx context.Context, dir, registry, alias string, gen int64, 
 		run:      run,
 		finished: make(chan struct{}),
 		state: daemon.ExecutorStatus{
-			Generation: gen, ListenAddr: run.addr, PID: run.pid(), Engine: node.Engine, TUN: run.tun,
-			Running: true, Path: "verified", PathMeasuredAt: time.Now(),
+			Generation: gen, ListenAddr: run.addr, PID: run.pid(), Engine: node.Engine,
+			EngineVersion: run.engineVersion, UDPAdapterPort: run.adapterPort, UDPTransport: run.udpTransport,
+			TUN: run.tun, Running: true, Path: "verified", PathMeasuredAt: time.Now(),
 		},
 	}
 	// Пересборка при смене сети (§5): свежий adaptive из фабрики (старый
@@ -675,6 +732,9 @@ func (s *externalSession) watch(disabled bool, observe func(string, time.Duratio
 				s.run = nil
 				s.cleanupErr = errors.Join(s.cleanupErr, err)
 				s.state.Running = false
+				s.state.EngineVersion = ""
+				s.state.UDPAdapterPort = 0
+				s.state.UDPTransport = ""
 				s.mu.Unlock()
 			}
 			return
@@ -854,6 +914,9 @@ func (s *externalSession) recoverNetwork(ctx context.Context) {
 	s.state.PathMeasuredAt = time.Time{}
 	s.state.Reason = "смена сети: путь не подтверждён"
 	s.state.PID = 0
+	s.state.EngineVersion = ""
+	s.state.UDPAdapterPort = 0
+	s.state.UDPTransport = ""
 	s.mu.Unlock()
 	if old != nil {
 		if err := old.stopResources(); err != nil {
@@ -915,6 +978,9 @@ func (s *externalSession) installRun(run *externalRun) {
 	s.state.PID = run.pid()
 	s.state.ListenAddr = run.addr
 	s.state.Engine = run.engine
+	s.state.EngineVersion = run.engineVersion
+	s.state.UDPAdapterPort = run.adapterPort
+	s.state.UDPTransport = run.udpTransport
 	s.state.TUN = run.tun
 	s.state.Running = true
 	s.state.Path = "verified"

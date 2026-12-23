@@ -31,38 +31,10 @@ func DialUpstreamUDP(ctx context.Context, d Dialer, up UpstreamConfig, target ne
 	}
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	defer stop()
-	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
-	req := WriteRequestBytes(cmdUDPAssociate, netip.AddrPortFrom(netip.IPv4Unspecified(), 0))
-	if _, err := conn.Write(req); err != nil {
-		conn.Close()
-		return nil, fmt.Errorf("flowproxy: вход %s: UDP ASSOCIATE: %w", up.Tag, err)
-	}
-	rep, bound, err := ReadResponse(conn)
+	data, err := openAssociateData(conn, up.Tag)
 	if err != nil {
 		conn.Close()
-		return nil, fmt.Errorf("flowproxy: вход %s: UDP ASSOCIATE: %w", up.Tag, err)
-	}
-	if rep != repSuccess {
-		conn.Close()
-		return nil, fmt.Errorf("flowproxy: вход %s: UDP ASSOCIATE rep=%d", up.Tag, rep)
-	}
-	if bound.Port() == 0 {
-		conn.Close()
-		return nil, fmt.Errorf("flowproxy: вход %s: UDP ASSOCIATE вернул порт 0", up.Tag)
-	}
-	bound = normalizeUDPAddrPort(bound)
-	if bound.Addr().IsUnspecified() {
-		bound = netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), bound.Port())
-	}
-	if !bound.Addr().IsLoopback() {
-		conn.Close()
-		return nil, fmt.Errorf("flowproxy: вход %s: UDP-релей не на loopback: %s", up.Tag, bound)
-	}
-	_ = conn.SetDeadline(time.Time{})
-	data, err := net.DialUDP("udp", nil, net.UDPAddrFromAddrPort(bound))
-	if err != nil {
-		conn.Close()
-		return nil, fmt.Errorf("flowproxy: вход %s: UDP-сокет к %s: %w", up.Tag, bound, err)
+		return nil, err
 	}
 	return &upstreamUDPConn{
 		control: conn,

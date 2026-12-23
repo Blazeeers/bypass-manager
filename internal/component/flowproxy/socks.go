@@ -263,8 +263,13 @@ func WriteResponse(w io.Writer, rep byte, bound netip.AddrPort) error {
 }
 
 // WriteRequestBytes сериализует запрос CONNECT для исходящего SOCKS5-клиента.
+// ATYP выбирается по семейству адреса: IPv4 — ATYP=1, IPv6 — ATYP=4.
 func WriteRequestBytes(cmd byte, target netip.AddrPort) []byte {
-	b := []byte{socksVersion, cmd, 0, atypIPv4}
+	atyp := atypIPv4
+	if target.Addr().Is6() {
+		atyp = atypIPv6
+	}
+	b := []byte{socksVersion, cmd, 0, atyp}
 	b = append(b, target.Addr().AsSlice()...)
 	var pb [2]byte
 	binary.BigEndian.PutUint16(pb[:], target.Port())

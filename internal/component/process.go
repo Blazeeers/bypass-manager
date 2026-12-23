@@ -24,6 +24,23 @@ var digests = map[string]string{
 	"sing-box.exe": "3b05bed4dcbfcaf2cea3de786486d8bcc0354582b104a31db67c3a7c27ff9b2c",
 }
 
+// Pinned engine versions (docs/EXTERNAL.md), keyed like digests.
+var versions = map[string]string{
+	"xray":         "26.11.9",
+	"xray.exe":     "26.11.9",
+	"sing-box":     "1.14.9",
+	"sing-box.exe": "1.14.9",
+}
+
+// EngineVersion returns the pinned engine version for engine/goos ("" if unknown).
+func EngineVersion(engine, goos string) string {
+	file := engine
+	if goos == "windows" {
+		file += ".exe"
+	}
+	return versions[file]
+}
+
 type Child struct {
 	stopMu sync.Mutex
 	cmd    *exec.Cmd

@@ -59,6 +59,9 @@ type ExecutorStatus struct {
 	ProbeCycles    int
 	LastCycle      time.Duration
 	Engine         string
+	EngineVersion  string
+	UDPAdapterPort int
+	UDPTransport   string
 	TUN            bool
 	Path           string // verified, unavailable or empty when no HTTP probe exists
 	PathMeasuredAt time.Time

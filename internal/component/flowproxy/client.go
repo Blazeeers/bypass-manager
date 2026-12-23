@@ -84,6 +84,16 @@ func writeUserPass(w net.Conn, user, pass string) error {
 }
 
 func openControl(ctx context.Context, d Dialer, up UpstreamConfig) (net.Conn, error) {
+	return openControlMethod(ctx, d, up, methodUserPass)
+}
+
+// openUpstreamNoAuth открывает служебный вход движка без аутентификации
+// (метод 0x00): так подключается адаптер совместимости к socks-inbound Xray.
+func openUpstreamNoAuth(ctx context.Context, d Dialer, addr string) (net.Conn, error) {
+	return openControlMethod(ctx, d, UpstreamConfig{Tag: addr, Addr: addr}, methodNoAuth)
+}
+
+func openControlMethod(ctx context.Context, d Dialer, up UpstreamConfig, method byte) (net.Conn, error) {
 	if d == nil {
 		d = (&net.Dialer{Timeout: 5 * time.Second}).DialContext
 	}
@@ -97,8 +107,8 @@ func openControl(ctx context.Context, d Dialer, up UpstreamConfig) (net.Conn, er
 	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
 	defer conn.SetDeadline(time.Time{}) // после установки — снять
 
-	// Приветствие: предлагаем только user/pass.
-	if _, err := conn.Write([]byte{socksVersion, 1, methodUserPass}); err != nil {
+	// Приветствие: предлагаем только выбранный метод.
+	if _, err := conn.Write([]byte{socksVersion, 1, method}); err != nil {
 		conn.Close()
 		return nil, err
 	}
@@ -107,9 +117,12 @@ func openControl(ctx context.Context, d Dialer, up UpstreamConfig) (net.Conn, er
 		conn.Close()
 		return nil, err
 	}
-	if sel[0] != socksVersion || sel[1] != methodUserPass {
+	if sel[0] != socksVersion || sel[1] != method {
 		conn.Close()
 		return nil, fmt.Errorf("flowproxy: вход %s: метод %02x не принят", up.Tag, sel[1])
+	}
+	if method == methodNoAuth {
+		return conn, nil
 	}
 	// Аутентификация RFC 1929.
 	if err := writeUserPass(conn, up.Username, up.Password); err != nil {
