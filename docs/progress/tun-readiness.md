@@ -2,6 +2,13 @@
 
 Дата: 22.12.2026. Ветка: `Go-migration`, база `d2f7677` (правки §4 — от базы `2e54fa7`, §5 — от `d2f7677` — в рабочем дереве, не закоммичены; записи §2/§3 относятся к базе `538fa69`).
 
+Обновление 23.12.2026 (HEAD `4291a99`): адаптер совместимости UDP ASSOCIATE
+(`internal/component/flowproxy/adapter.go`) и Engine Capabilities
+(`internal/component/capabilities.go`) реализованы в `f8d94ac`/`4291a99`;
+SKIP для xray в opt-in split-лаборатории снят. Ограничение Xray 26.11.9
+(п. 6 «Ограничений») обойдено адаптером и не является открытым ограничением
+продукта; opt-in CI-прогон run 51254307372 (head `4291a99`) зелёный — см. §7.
+
 Статусы:
 
 - **PASS** — проверено исполнением: локально командой (вывод в «Проверках») или
@@ -24,8 +31,8 @@
 | §1.6 | DNS движка не закреплён: `pinFullExits` правил только outbounds; DNS-серверы без `detour` и системный резолвер после установки TUN ушли бы в мост | `TestFullTunnelPinSingBoxDNS`, `TestParseResolvNameservers` (unit); доменный адрес VPN-сервера в `TestFullTunnelIsolated` (live) | sing-box: серверы `dns.servers` без `detour` получают `detour=bypass-pin-dns` (direct-outbound с `bind_interface`); чужие `detour` не меняются; при отсутствии `dns` и доменном `server` у outbound добавляются IPv4 nameserver-ы из `/etc/resolv.conf` с `domain_resolver` | unit PASS; сгенерированный конфиг проходит `sing-box 1.14.9 check`; live PASS: `PASS domain-named VPN server resolved through pinned direct DNS; stats={TCPProxied:3 TCPDirect:0 UDPProxied:0 UDPDirect:0 DNSProxied:0 DNSDirect:6 ProxyUp:true}` (DNSDirect:6 — разрешение имени сервера закреплённым direct DNS, не через мост) | Windows локально / ubuntu CI (run 51047842043) | PASS (unit), PASS (live) | — |
 | §1.7 | Снимки netns ловили DAD-флаги (`tentative`/`optimistic`/`dadfailed`) и не видели таблицу 2022; cleanup оставлял хост-имена veth | `tools/lab/linux-guard.sh`, `labStripVolatile`, `labNetnsSnapshot`, `TestFullTunnelIsolated` | `accept_dad=0` на veth-c/veth-x до `link set up`; волатильные ключи вычищаются; route-снимки с `table all`; cleanup удаляет veth-c/veth-x | live PASS в составе `TestFullTunnelIsolated (16.67s)`: снимки netns сравниваются с baseline после каждого сценария; `PASS bridge SIGKILL cleaned policy rules and interface`, `PASS 20 start/stop cycles with no leftover interface/rules/process/lease`; `bash -n` PASS | ubuntu CI (run 51047842043) | PASS (live) | — |
 | §1.8 | Системный kill switch отсутствует: удержание — только `auto_route` sing-box (TUN default route + правила); firewall-блокировки после выхода моста нет | анализ `linux_fulltunnel.go`, `tunnel_linux.go`, `sing-tun` | при штатной остановке правила снимает sing-box; при SIGKILL моста — release; при SIGKILL демона правила могут остаться | зафиксировано как ограничение | — | ОГРАНИЧЕНИЕ | системный kill switch вне §1, не реализован |
-| §2 | Windows `tun_split` (Wintun) live-стенд: реальный исполнитель через обычный контракт и штатный helper, два движка, правила целей A/B direct↔VPN, принудительный VPN и запрет fallback, локальный direct-ответчик с журналом, остановка helper и движка, смена профиля, 20 циклов; белый список служб elevated-helper (`bypass-manager`); отдельно — драйвер Wintun и два host-маршрута | `TestWindowsSplitLab` (`windows && integration && components`, `BM_SPLIT_LAB=1`), `tools/lab/live-wintun-split.ps1`, job `split` (только `workflow_dispatch`, input `run_split_lab=true`); unit: `internal/helper` (строгая схема + `TestServiceAllowlist`/`TestExecuteRejectsForeignSchema`), `internal/platform/windows` (UAC/делегирование), `TestSystemElevatedTrigger` (зеркальный белый список служб/TUN-имён); отдельно driver job: `live-wintun.ps1` + `TestExternalComponents/WindowsTUN` | снимки Get-NetAdapter/Get-NetRoute/Get-NetIPInterface/Get-DnsClientServerAddress до/после; после каждого цикла состояние совпадает с baseline; helper не принимает произвольные команды/поля/конфиг и службы ОС (`mpssvc`, `Dnscache` и др.) — только `bypass-manager`; нет компонента/занято имя — отказ до захвата; журнал стенда фиксирует фактический выход A/B (VPN-выход и direct-ответчик); loopback relay доступен; UAC отказ даёт типизированную ошибку | unit/compile PASS: `go test ./internal/helper ./internal/platform/windows ./cmd/bypass-manager` ok, `go test ./internal/daemon` ok (48.951s), `go test -c -tags "integration components" ./tests/integration` ok, `go vet -tags "integration components" ./...` ok, PS-синтаксис ok в pwsh 7 и 5.1, исполнение требует pwsh 7 (`#requires -Version 7.0`), реальный `helper` отвергает `service_start mpssvc`/`service_stop Dnscache`; live-стенд `TestWindowsSplitLab` в этом сеансе НЕ запускался (локально нет прав администратора). Драйвер/два маршрута в CI (2b2a7ca, run 51047842043, job driver) PASS: `PASS Wintun: create, session, adapter visible after reply, remove`, `--- PASS: TestExternalComponents/WindowsTUN (4.22s)`, `PASS default routes preserved; test routes removed` | Windows локально (unit/compile) / windows-2022 opt-in job `split` | PASS (unit/compile), WILL RUN CI (live E2E), BLOCKED локально | локально процесс без прав администратора (`IsInRole(Administrator)=False`), UAC-запуск helper не управляется неинтерактивно; live split-стенд ещё не выполнялся в CI |
-| §3 | Прозрачный UDP и регрессии игровых соединений: flowproxy (независимая оценка/ID целей/события привязок), Linux netns (full IPv4-серия UDP и split IPv4/IPv6 UDP), Windows tun_split (реальные sing-box/xray, обычный UDP-сокет через TUN, два управляемых UDP-ответчика direct/VPN, запрет) | unit: `TestUDPBindingEventsCarryPerTargetDecision`, `TestUDPBindingIdleCloseOnceWhileOtherTargetActive`, `TestUDPBindingCloseOnceOnErrorEpochAndStop`, `TestUDPDegradedTargetSwitchesOnlyOnNewAttemptNoReplay`, `TestUDPDegradedSwitchBlockedNoTransmission`, `TestUDPIPv6TargetsDirectVPNAndBlocked`, `TestUDPAssociationQuotaReleasedAcrossTargets`; live: `TestFullTunnelIsolated` (UDP series 2×8 + blocked series), `TestSplitIsolated` (UDP v4/v6 direct/VPN/block через реальный sing-box TUN), `TestWindowsSplitLab` (UDP SOCKS+TUN, IPv4/IPv6 VPN/block, IPv4 direct через SOCKS-вход политики) | flowproxy: per-binding снимок решения в FirstReply/FlowClose (ID привязки, цель, поколение Epoch, Allowed/DecisionReason/Scope/PolicyRevision), ровно одно закрытие привязки на idle/ошибке/смене эпохи/Stop с причиной, итоги ассоциации отдельным ID; смена выхода B только новой попыткой (Avoid=direct), без дублей/повтора, запрет — событие и ноль пакетов на выходах; IPv6 ATYP4 direct/VPN/block; аренды/Flows освобождены. Live: серии нумерованных пакетов, payload=точно, без дублей, выход по маркеру/журналу, запрет без передачи | локально PASS: `go test -count=3 -timeout 300s ./internal/component/flowproxy` → `ok ... 192.398s` (Windows, Go 1.27.4); `go build ./...`, `GOOS=windows go build ./...`, `go vet -tags 'integration components' ./...`, `go test -count=1 ./cmd/bypass-manager` (0.921s), `GOOS=linux go test -c -tags components ./cmd/bypass-manager`, `go test -c -tags 'integration components' ./tests/integration` — exit 0; devcheck arch 236/0, naming pass. Live-стенды локально не запускались (нет Linux/TUN и прав администратора) | Windows локально (unit/compile) / ubuntu CI `linux` (`TestFullTunnelIsolated`, `TestSplitIsolated`) / windows `split` job (opt-in `run_split_lab=true`) | PASS (unit/compile), WILL RUN CI (live), BLOCKED локально | live требует Linux netns+TUN либо elevated одноразовой Windows VM; CI после пуша прогонит flowproxy с `-race` |
+| §2 | Windows `tun_split` (Wintun) live-стенд: реальный исполнитель через обычный контракт и штатный helper, два движка, правила целей A/B direct↔VPN, принудительный VPN и запрет fallback, локальный direct-ответчик с журналом, остановка helper и движка, смена профиля, 20 циклов; белый список служб elevated-helper (`bypass-manager`); отдельно — драйвер Wintun и два host-маршрута | `TestWindowsSplitLab` (`windows && integration && components`, `BM_SPLIT_LAB=1`), `tools/lab/live-wintun-split.ps1`, job `split` (только `workflow_dispatch`, input `run_split_lab=true`); unit: `internal/helper` (строгая схема + `TestServiceAllowlist`/`TestExecuteRejectsForeignSchema`), `internal/platform/windows` (UAC/делегирование), `TestSystemElevatedTrigger` (зеркальный белый список служб/TUN-имён); отдельно driver job: `live-wintun.ps1` + `TestExternalComponents/WindowsTUN` | снимки Get-NetAdapter/Get-NetRoute/Get-NetIPInterface/Get-DnsClientServerAddress до/после; после каждого цикла состояние совпадает с baseline; helper не принимает произвольные команды/поля/конфиг и службы ОС (`mpssvc`, `Dnscache` и др.) — только `bypass-manager`; нет компонента/занято имя — отказ до захвата; журнал стенда фиксирует фактический выход A/B (VPN-выход и direct-ответчик); loopback relay доступен; UAC отказ даёт типизированную ошибку | unit/compile PASS: `go test ./internal/helper ./internal/platform/windows ./cmd/bypass-manager` ok, `go test ./internal/daemon` ok (48.951s), `go test -c -tags "integration components" ./tests/integration` ok, `go vet -tags "integration components" ./...` ok, PS-синтаксис ok в pwsh 7 и 5.1, исполнение требует pwsh 7 (`#requires -Version 7.0`), реальный `helper` отвергает `service_start mpssvc`/`service_stop Dnscache`; live-стенд `TestWindowsSplitLab` в этом сеансе НЕ запускался (локально нет прав администратора); PASS в opt-in CI `split` (run 51254307372, head `4291a99`, 23.12.2026): `TestWindowsSplitLab` ok 343.33s (sing-box 159.78s, xray 167.40s), 20 циклов start/stop на движок со снимками baseline — см. §7. Драйвер/два маршрута в CI (2b2a7ca, run 51047842043, job driver) PASS: `PASS Wintun: create, session, adapter visible after reply, remove`, `--- PASS: TestExternalComponents/WindowsTUN (4.22s)`, `PASS default routes preserved; test routes removed` | Windows локально (unit/compile) / windows-2022 opt-in job `split` | PASS (unit/compile), PASS (live CI 51254307372), BLOCKED локально | локально процесс без прав администратора (`IsInRole(Administrator)=False`), UAC-запуск helper не управляется неинтерактивно; live split-стенд подтверждён opt-in CI |
+| §3 | Прозрачный UDP и регрессии игровых соединений: flowproxy (независимая оценка/ID целей/события привязок), Linux netns (full IPv4-серия UDP и split IPv4/IPv6 UDP), Windows tun_split (реальные sing-box/xray, обычный UDP-сокет через TUN, два управляемых UDP-ответчика direct/VPN, запрет) | unit: `TestUDPBindingEventsCarryPerTargetDecision`, `TestUDPBindingIdleCloseOnceWhileOtherTargetActive`, `TestUDPBindingCloseOnceOnErrorEpochAndStop`, `TestUDPDegradedTargetSwitchesOnlyOnNewAttemptNoReplay`, `TestUDPDegradedSwitchBlockedNoTransmission`, `TestUDPIPv6TargetsDirectVPNAndBlocked`, `TestUDPAssociationQuotaReleasedAcrossTargets`; live: `TestFullTunnelIsolated` (UDP series 2×8 + blocked series), `TestSplitIsolated` (UDP v4/v6 direct/VPN/block через реальный sing-box TUN), `TestWindowsSplitLab` (UDP SOCKS+TUN, IPv4/IPv6 VPN/block, IPv4 direct через SOCKS-вход политики) | flowproxy: per-binding снимок решения в FirstReply/FlowClose (ID привязки, цель, поколение Epoch, Allowed/DecisionReason/Scope/PolicyRevision), ровно одно закрытие привязки на idle/ошибке/смене эпохи/Stop с причиной, итоги ассоциации отдельным ID; смена выхода B только новой попыткой (Avoid=direct), без дублей/повтора, запрет — событие и ноль пакетов на выходах; IPv6 ATYP4 direct/VPN/block; аренды/Flows освобождены. Live: серии нумерованных пакетов, payload=точно, без дублей, выход по маркеру/журналу, запрет без передачи | локально PASS: `go test -count=3 -timeout 300s ./internal/component/flowproxy` → `ok ... 192.398s` (Windows, Go 1.27.4); `go build ./...`, `GOOS=windows go build ./...`, `go vet -tags 'integration components' ./...`, `go test -count=1 ./cmd/bypass-manager` (0.921s), `GOOS=linux go test -c -tags components ./cmd/bypass-manager`, `go test -c -tags 'integration components' ./tests/integration` — exit 0; devcheck arch 236/0, naming pass. Live-стенды локально не запускались (нет Linux/TUN и прав администратора); PASS в opt-in CI split run 51254307372 (head `4291a99`, 23.12.2026): xray IPv6 UDP TUN VPN/block через адаптер совместимости, sing-box — без адаптера, 20 циклов start/stop — см. §7 | Windows локально (unit/compile) / ubuntu CI `linux` (`TestFullTunnelIsolated`, `TestSplitIsolated`) / windows `split` job (opt-in `run_split_lab=true`) | PASS (unit/compile), PASS (live CI 51254307372), BLOCKED локально | live требует Linux netns+TUN либо elevated одноразовой Windows VM; CI прогоняет flowproxy с `-race` |
 | §4 | Низкая скорость при хорошем ping и подбор узла (quality_degrade/quality_sample/quality_udp/node_router/pathquality/nodepool) | unit: `TestQualitySmallStreamNotDegradedByBytes`, `TestQualityBulkDemandDegradesAndEventsCarryMetrics`, `TestQualityPinnedKeepsRouteWithDiagnostics`, `TestQualityNoAlternativeNoCycles`, `TestQualityUDPSilenceNoLoss`, `TestQualityStarterConfigApplied`, `TestQualityBulkClosedThenSmallSameKeyNotDegraded`, `TestQualityBulkTTLExpiresForThrottledFlow`, `TestRankEventsCarryCandidates`, `TestRankCandidatesViewFieldsOnlyWhenMeasured`, `TestQualitySetConfigWithLoopRunningRefused` + существующие Quality/Rank/V3-V5/NodeRouter; стенд: `go run -tags lab ./tools/lab/bench -variants E -scenarios lowrate -scale 1 -repeats 1 -warmup 0s -out <json> -md <md>` | §4: единая конфигурация StarterClassifierConfig (окна 5 с, 3 плохих окна, min 30 с между переключениями, 3 хороших окна); события несут Б/с, RTT/jitter мс, потери с sample, кандидатов/причины/timeline; авто → следующая попытка через B; ручной/закреплённый A сохраняет маршрут + диагностика; простой/малый поток не degraded; нет циклов без альтернативы; потери UDP только активной нумерованной пробой; активные проверки в бюджете, в простое 0 | локально PASS: daemon Quality/Rank/V3-V5/NodeRouter ok, стенд E/lowrate 20/20 «да», 321.438 с (Windows loopback); `-race` локально BLOCKED (gcc/cgo нет) | Windows локально (loopback-стенд, реальный AdaptiveSession+flowproxy) / CI Linux для `-race` | PASS (unit + loopback-стенд), BLOCKED (реальные движки/сеть РФ/реальный сон), `-race` BLOCKED локально | реальные Xray/sing-box, полевая сеть РФ/сон и `-race` локально не проверяются; подробности — раздел «§4» ниже |
 | §5 | Смена сети и сон: ключ сети только SSID/шлюз/MAC, опрос в `routingTick`, `externalSession.watch` не следит за исходной сетью; смена сети не сбрасывала оценки quality.Tracker/nodeRouter; внешний сеанс не пересобирал привязки движка и не подтверждал путь до Running | unit: `internal/domain/routing/network_snapshot_test.go` (Wi-Fi→Ethernet при обоих активных, адрес при том же имени, DNS, игнор bypass-tun-*, offline); `internal/daemon/network_p1_test.go` + `network_legacy_test.go` (смена ключа/поколения, отмена устаревшей пробы, сброс трекера/классификатора/ранжирования, старый выбор выхода не возвращается, фильтр чужой сети, debounce событий, редкий опрос); `cmd/bypass-manager/netinfo_parse_test.go` (фикстуры PowerShell JSON/ip route/addr/resolv.conf/route print); `cmd/bypass-manager/netrecover_test.go` (пересборка/подтверждение до Running, серия уведомлений → один пересмотр, ограниченный backoff, Stop во время backoff/пересборки, fallback poll, симуляция сна/пробуждения); live-детектор: `TestWindowsSnapshotLive`, `TestWindowsNetworkWatchCancel` | ключ = маршрут по умолчанию (v4/v6, индекс/имя/метрика) + адреса + DNS без собственного TUN; события ОС (Windows iphlpapi NotifyAddrChange/NotifyRouteChange, Linux netlink) + резервный опрос 30 с; один пересмотр на серию; смена сети: epoch++, остановка старого run, сброс оценок, устаревший ответ отброшен; внешний сеанс: Running=false до подтверждения пути/данных, backoff 1/2/4/8/16/30 с (7 попыток) и ожидание следующей смены сети, Stop прерывает восстановление, одно активное поколение | локально PASS: дата/домены/quality ok; daemon Network\|Quality\|Rank\|V3-V5\|NodeRouter\|Adaptive `-count=3` 36.365s; полный daemon 49.568s; cmd 3.578s; build windows/linux/darwin ok; vet integration/components ok; devcheck arch 238/0, naming pass. Реальный снимок этой машины и отмена подписки iphlpapi — PASS. Реальный Wi-Fi→Ethernet/сон — тест `TestNetChangeLab*` (`windows && integration`, `BM_NETCHANGE_LAB=1`) и `tools/lab/netchange-windows.ps1` скомпилированы, не запускались | Windows локально (без админа, один активный Ethernet) / одноразовая Windows VM с админом для live | PASS (unit/симуляция/live-снимок), WILL RUN CI/вручную (реальная смена сети), BLOCKED (реальный сон/смена Wi-Fi и `-race` локально) | локально нет прав администратора и второго физического адаптера, реальный сон недопустим на рабочей машине; `-race` — нет gcc/cgo; подробности — раздел «§5» ниже |
 | §6 | Нагрузка и длительная работа: existing_proxy/split/full в ручном и авто режимах; 10 мин простоя, 15 мин смешанных TCP/UDP, ≥60 мин длительной работы; сэмплинг раз в 5 с (CPU/RSS/heap/goroutines/handles/threads/таблицы/пробы/служебные байты отдельно ядро/helper/движок); p50/p95/p99 задержки решения; окна покоя начало/конец; бюджеты | `tools/lab/bench`: варианты F (авто) и G (ручной) с реальным движком xray/sing-box на loopback (только сценарии idle/mixed/long), сценарий `mixed`, пресет `-steady` (idle 600 с, mixed 900 с, long 3600 с), `f_test.go` (12 тестов); `internal/labstat`; WILL RUN `TestSection6TunSteady` (`windows && integration && components`, mode-aware проверка TUN split/full) | 10 мин простоя; 15 мин смешанных TCP/UDP; ≥60 мин тяжёлого режима; одинаковые seed/нагрузка/стенд/версии; рост RSS/handles/goroutines/таблиц и зависшие аренды — проверки с абсолютными значениями и % | локально (22.12.2026, xray 26.11.9, seed 20261221): idle F/G 600 с — **22/22 PASS** (CPU 0,0026/0,0000 п.п., RSS медиана 12,47/9,02 МиБ ≤15 МиБ, пробы 0); mixed F/G 900 с — 9001/9001 решений proxy, 9000 TCP+54000 UDP, 0 ошибок, **16/19 и 17/19** (F: ядро RSS +18,1%, handles +19,7%, threads +26,3%; G: ядро RSS +11,9%, движок RSS +11,5%); повтор mixed/F — **14/19** (ядро handles +19,2%, threads +26,3%, helper handles/threads +14,4%/+23,1%, движок handles +12,1%; RSS ядра −7,0% — не воспроизвёлся); long F: окно 3600 с (активная нагрузка 3325 с — 56 порций: 55×60 с + 25 с; 55 пауз ×5 с = 275 с) — 33 306 решений proxy, 33 250 TCP+199 500 UDP, 0 ошибок, **16/19** (FAIL роста ядра RSS +21,8%, handles +16,1%, threads +20,0%); **формальный FAIL роста**; зависшей аренды/потоков нет (flows/active 0, Released да); для xray F/G handles/threads — ограниченный выход в плато (307–308/24 под нагрузкой, 279–281/24 в покое), end-state 60 мин ≈ 15 мин; **RSS/heap не доказаны** (один 60-мин прогон, медиана HeapAlloc в покое long ≈10,8 МиБ против 4,94/5,30 у mixed, live-heap после GC не снимался, RSS конца 23,06 против 22,09 МиБ — нужен повтор ≥60 мин и live-heap/профиль); sing-box 1.14.9 — короткий mixed smoke: механика/трафик PASS (181 решение, 0 ошибок), growth **14/19 FAIL** на коротком scale (5 «нет»), длинных прогонов нет; подробно — [section6-load-long.md](section6-load-long.md) | Windows локально (без админа) / одноразовая Windows VM с админом для TUN | PASS (idle, механика/трафик/сэмплинг, бюджеты проб); FAIL (повторяемая регрессия >10% handles/threads ядра/helper/движка в mixed/long; RSS нестабилен; RSS/heap не доказаны — нужен повтор ≥60 мин и live-heap/профиль); BLOCKED локально + WILL RUN (реальные split/full) | реальные split/full требуют админа/Wintun/TUN и смены маршрутов — на основной машине недопустимо; симуляция за реальные режимы не выдаётся; подробности — раздел «§6» ниже |
@@ -121,25 +128,40 @@ Wintun, адаптер и два отдельных маршрута; глоба
    физического интерфейса длиннее маршрута TUN `/0`, поэтому такой запрос не
    попадает в TUN.
    Live-прогон стенда в этом сеансе не выполнялся (см. §2 ниже).
-6. **IPv6 UDP через TUN для xray — продуктовое ограничение (не проверяется,
-   явный SKIP).** TUN-мост всегда использует socks-клиент sing-box и передаёт
-   адрес назначения в запросе SOCKS5 UDP ASSOCIATE как есть; для IPv6 это
-   ATYP=4. xray 26.11.9 socks-inbound такой запрос отвечает `rep=0`, но
-   датаграммы с IPv6-адресом назначения не релеит (локально на xray 26.11.9:
-   запрос с нулевым адресом — OK, с IPv6-адресом — timeout, journal=0).
-   Поэтому xray через TUN не проверяется на IPv6 UDP (в стенде §2/§3 — явный
-   `SKIP` с причиной); проверяются IPv4 TUN VPN/block (оба движка) и SOCKS
-   UDP IPv6 VPN/block (в т.ч. xray). Это ограничение продукта при работе через
-   TUN с xray, а не подмена мока: мост реальный (sing-box), запросы реальные,
-   ограничение подтверждено на реальном xray 26.11.9. IPv6 direct через TUN
-   на Windows дополнительно не проверяется — нет управляемого IPv6
-   direct-ответчика, достижимого через TUN (см. §3).
+6. **IPv6 UDP через TUN для xray — не открытое ограничение продукта:
+   обойдено адаптером совместимости UDP ASSOCIATE.** Сам Xray 26.11.9 не
+   исправлен: его socks-inbound на UDP ASSOCIATE с адресом назначения
+   (для IPv6 — ATYP=4) отвечает `rep=0`, но датаграммы не релеит. Менеджер
+   обходит это прозрачным адаптером в процессе демона
+   (`internal/component/flowproxy/adapter.go`, общий шаг ассоциации —
+   `upstream_associate.go`): TUN-мост sing-box → loopback SOCKS5-адаптер без
+   аутентификации на `127.0.0.1:<эфемерный порт>` → socks-inbound Xray. Адаптер
+   сам открывает ассоциацию к Xray с DST `0.0.0.0:0` (как рабочий
+   socks→socks путь) и гоняет датаграммы клиента дословно, сохраняя
+   настоящий IPv6-адрес назначения (ATYP 1/3/4), — маршрутизацию по-прежнему
+   выполняет Xray. Решение принимает Engine Capabilities
+   (`internal/component/capabilities.go`): xray 26.11.9 (win/linux)
+   `tun_host`/`tun_split`/`tun_full` + `tun_udp_v6_bridge` = `compatibility`,
+   sing-box 1.14.9 = `supported`; `supported` → адаптер не нужен,
+   `compatibility`/`unknown` → включается, `unsupported` → адаптер не
+   поможет. Overrides читаются из `<data-dir>/engine-capabilities.json` и
+   учитываются только с `source=selfcheck` (совпадение всех ключей, самый
+   свежий `checked_at`). `health.executor` теперь отдаёт `engine_version`,
+   `udp_transport`, `udp_adapter_port` (у sing-box без адаптера поле
+   отсутствует). В стенде §2/§3 с `4291a99` xray TUN IPv6 VPN/block
+   проверяется без SKIP (см. §7, run 51254307372). Это не подмена мока: мост
+   реальный (sing-box), запросы и датаграммы реальные, проверено на реальном
+   xray 26.11.9. IPv6 direct через TUN на Windows в split-стенде
+   по-прежнему не проверяется (нет управляемого IPv6 direct-ответчика,
+   достижимого через TUN), но изолированный direct-стенд
+   `TestUDP6DirectLab` (`BM_UDP6_LAB=1`, реальный Xray) проверяет `[::1]`
+   direct через адаптер — см. §3 и §7.
 
 ## §2. Windows tun_split: что добавлено и как запускать
 
 **Первый CI-прогон split job (run 51056095657, 538fa69):** тест дошёл до негативных сценариев и упал на `labHelperNameConflict` из-за невалидного для split имени `bypass-tun-conflict` (19 символов > 15) в самом тесте — helper вернул `split interface name too long`; исправлено на `bypass-tun-c0de` (15, форма `bypass-tun-<4hex>`) и `bypass-tun-pr0t` (15) в протокольных негативах; живой прогон ещё не завершён.
-**Второй CI-прогон split job (run 51066386307, 2e54fa7):** негативы helper (name conflict `bypass-tun-c0de` → `interface exists`, missing component), TCP original/VPN-L и UDP TUN IPv4 VPN (5 нумерованных пакетов, payload точно)/block прошли для обоих движков; xray UDP SOCKS IPv6 VPN/block прошёл. Подтесты упали на `sing-box UDP SOCKS proxy-правило для direct-ответчика` и `xray TUN IPv6 UDP` — причина в стенде: `labVRExit` читал в UDP ASSOCIATE только ATYP=1, а socks-клиент sing-box (и main-engine из SOCKS-входа, и TUN-мост) кладёт адрес назначения в запрос с ATYP=4 (подтверждено локально на sing-box 1.14.9: `VPN SOCKS req cmd=3 atyp=4`), поэтому мок-выход закрывал соединение без ответа. Исправлено: `labDiscardSocksAddr` читает ATYP 1/3/4 в запросе UDP ASSOCIATE; локальная проверка `labVRExit` (ATYP4 IPv4-mapped и IPv6 → ответ `BM-LAB-VPN:` и журнал) PASS. Это дефект стенда, не ограничение движка/продукта; живой прогон ещё не завершён.
-**Третий CI-прогон split job (run 51080374024, d2f7677):** откат снимка сработал (`restored=true`, `snapshot_diff=[]`, `diff_after_restore=[]`). Прошли негативы helper/имя (`bypass-tun-c0de` → `interface exists`)/компонент, sing-box original/L, UDP TUN IPv4 VPN (5 нумерованных пакетов)/block для обоих движков, UDP SOCKS IPv6 для обоих движков, sing-box UDP TUN IPv6 VPN (3 нумерованных пакета) и block, sing-box forced-vpn (без fallback). Упали: (1) `sing-box vpn-restored: 203.0.113.20 did not exit through VPN` — в журнале VPN-выхода после `vpn.down()`/`up()` нет записей, а в forced-down dial udp6 получил `unreachable network` (признак потери TUN/маршрутов/сеанса, не только клиента); локально подтверждено, что `labVRExit` после down/up переслушивает порт и отвечает (в т.ч. на LAN-адресе), а sing-box/xray восстанавливают выход после down/up (включая цепочку sing-box→sing-box); в стенд добавлены self-check переслушанного VPN-выхода, свежий HTTP-клиент + CloseIdleConnections на каждую попытку, `captureAlive` (TUN-адреса, default-маршруты IPv4/IPv6, helper/engine/bridge/исполнитель) в точках forced-vpn и после `vpn.up()`, а также флаг downFlag у `labVRExit`, чтобы принятые до down соединения не обслуживались в forced-vpn; (2) `xray-tun-v6` — подтверждённое ограничение движка xray 26.11.9: socks-клиент sing-box-моста передаёт в UDP ASSOCIATE адрес назначения; для IPv6 это ATYP=4, xray отвечает rep=0, но датаграммы не релеит (локально на xray 26.11.9: запрос с нулевым адресом работает, с IPv6-адресом — timeout и journal=0); тест теперь явно SKIP-логирует TUN IPv6 VPN/block для xray (SOCKS UDP IPv6 VPN/block для xray остаются), для sing-box добавлен ограниченный warm-up с новыми номерами и строгая серия 3 пакетов; живой прогон ещё не завершён.
+**Второй CI-прогон split job (run 51066386307, 2e54fa7):** негативы helper (name conflict `bypass-tun-c0de` → `interface exists`, missing component), TCP original/VPN-L и UDP TUN IPv4 VPN (5 нумерованных пакетов, payload точно)/block прошли для обоих движков; xray UDP SOCKS IPv6 VPN/block прошёл. Подтесты упали на `sing-box UDP SOCKS proxy-правило для direct-ответчика` и `xray TUN IPv6 UDP` — причина в стенде: `labVRExit` читал в UDP ASSOCIATE только ATYP=1, а socks-клиент sing-box (и main-engine из SOCKS-входа, и TUN-мост) кладёт адрес назначения в запрос с ATYP=4 (подтверждено локально на sing-box 1.14.9: `VPN SOCKS req cmd=3 atyp=4`), поэтому мок-выход закрывал соединение без ответа. Исправлено: `labDiscardSocksAddr` читает ATYP 1/3/4 в запросе UDP ASSOCIATE; локальная проверка `labVRExit` (ATYP4 IPv4-mapped и IPv6 → ответ `BM-LAB-VPN:` и журнал) PASS. Это дефект стенда, не ограничение движка/продукта; живой прогон ещё не завершён. (Историческая запись; ограничение xray позже обойдено адаптером совместимости в `4291a99`, см. §7.)
+**Третий CI-прогон split job (run 51080374024, d2f7677):** откат снимка сработал (`restored=true`, `snapshot_diff=[]`, `diff_after_restore=[]`). Прошли негативы helper/имя (`bypass-tun-c0de` → `interface exists`)/компонент, sing-box original/L, UDP TUN IPv4 VPN (5 нумерованных пакетов)/block для обоих движков, UDP SOCKS IPv6 для обоих движков, sing-box UDP TUN IPv6 VPN (3 нумерованных пакета) и block, sing-box forced-vpn (без fallback). Упали: (1) `sing-box vpn-restored: 203.0.113.20 did not exit through VPN` — в журнале VPN-выхода после `vpn.down()`/`up()` нет записей, а в forced-down dial udp6 получил `unreachable network` (признак потери TUN/маршрутов/сеанса, не только клиента); локально подтверждено, что `labVRExit` после down/up переслушивает порт и отвечает (в т.ч. на LAN-адресе), а sing-box/xray восстанавливают выход после down/up (включая цепочку sing-box→sing-box); в стенд добавлены self-check переслушанного VPN-выхода, свежий HTTP-клиент + CloseIdleConnections на каждую попытку, `captureAlive` (TUN-адреса, default-маршруты IPv4/IPv6, helper/engine/bridge/исполнитель) в точках forced-vpn и после `vpn.up()`, а также флаг downFlag у `labVRExit`, чтобы принятые до down соединения не обслуживались в forced-vpn; (2) `xray-tun-v6` — подтверждённое ограничение движка xray 26.11.9: socks-клиент sing-box-моста передаёт в UDP ASSOCIATE адрес назначения; для IPv6 это ATYP=4, xray отвечает rep=0, но датаграммы не релеит (локально на xray 26.11.9: запрос с нулевым адресом работает, с IPv6-адресом — timeout и journal=0); тест теперь явно SKIP-логирует TUN IPv6 VPN/block для xray (SOCKS UDP IPv6 VPN/block для xray остаются), для sing-box добавлен ограниченный warm-up с новыми номерами и строгая серия 3 пакетов; живой прогон ещё не завершён. (Историческая запись: SKIP для xray снят в `4291a99` после внедрения адаптера совместимости; см. «Ограничения», п. 6 и §7.)
 
 Добавлено (рабочее дерево, не закоммичено):
 
@@ -380,10 +402,10 @@ pwsh -File tools/lab/live-wintun-split.ps1 -RestoreOnly -ResultsDir 'C:\temp\spl
   block — тишина и ноль записей на выходах; direct-ответчик с правилом B
   (`proxy`) в исходных правилах выходит через VPN и не попадает в direct;
   IPv6-цель через SOCKS UDP — VPN и блок; IPv6 через TUN — VPN/block для
-  sing-box (ограниченный warm-up с новыми номерами + строгая серия 3 пакетов),
-  для xray — явный `SKIP` с логом продуктового ограничения (TUN-мост всегда
-  передаёт IPv6-адрес назначения socks-клиентом sing-box, ATYP=4; xray 26.11.9
-  socks-inbound не релеит UDP ASSOCIATE с таким адресом — не мока-подмена, см.
+  sing-box (ограниченный warm-up 1 + строгая серия 3 пакетов) и для xray
+  через адаптер совместимости UDP ASSOCIATE (с `4291a99`: адаптер открывает
+  ассоциацию к Xray с DST `0.0.0.0:0`, датаграммы с IPv6-адресом назначения
+  идут дословно; сам xray 26.11.9 socks-inbound такой адрес не релеит — см.
   «Ограничения», п. 6);
   при закрытом VPN — TUN UDP и SOCKS UDP не проваливаются в direct;
   после подъёма VPN TUN UDP восстанавливается; swap — direct-ответчик
@@ -405,7 +427,10 @@ pwsh -File tools/lab/live-wintun-split.ps1 -RestoreOnly -ResultsDir 'C:\temp\spl
   не используется. Direct UDP проверен на IPv4 через SOCKS-вход политики и в
   flowproxy unit (IPv6 ATYP4) и в Linux split-стенде (mock-точка политики).
   IPv6 VPN/block на Windows проверяются через SOCKS UDP-вход всегда и через
-  TUN — условно (см. выше).
+  TUN — для обоих движков (xray с `4291a99` — через адаптер совместимости).
+  Изолированный IPv6-direct стенд `TestUDP6DirectLab` (`BM_UDP6_LAB=1`,
+  реальный Xray 26.11.9, loopback, без TUN) проверяет `[::1]` direct через
+  адаптер, block `2001:db8::22` и IPv4 direct — см. §7.
 - **Linux split live:** TUN-мост — реальный sing-box; точка политики за ним —
   mock SOCKS с UDP ASSOCIATE (два управляемых ответчика direct/VPN). Реальные
   policy-движки sing-box и xray проверяются в Windows-стенде; реальный
@@ -440,7 +465,8 @@ pwsh -File tools/lab/live-wintun-split.ps1 -RestoreOnly -ResultsDir 'C:\temp\spl
   (включая xray); для sing-box TUN IPv6 — warm-up + строгая серия 3 пакетов;
   это не мока-подмена. Ограничение прежнее:
   IPv6 direct через TUN на Windows не проверяется (нет управляемого IPv6
-  direct-ответчика, достижимого через TUN).
+  direct-ответчика, достижимого через TUN). (Историческая запись: ограничение
+  xray обойдено адаптером совместимости в `4291a99`, SKIP снят; см. §7.)
 - **-race:** локально недоступен (`CGO_ENABLED=0`, `gcc` не найден), поэтому
   race-условия закрыты статически и стрессом: в тестах map `replies`,
   разделяемый горутиной-читателем, читается/копируется только под `rmu`
@@ -1177,3 +1203,118 @@ HEAD `8e0ac90` запушен; push/PR-джобы зелёные, кроме д�
 - **SKIP/не проверено:** длинные прогоны с sing-box; long 60 мин в ручном G; реальные внешние
   цели/поле РФ; Linux-ветки §6; `-race` локально (нет gcc/cgo); `gcCount` в F-замерах не
   заполнялся (heap оценивался по HeapAlloc сэмплов).
+
+## §7. Адаптер совместимости UDP ASSOCIATE и Engine Capabilities — 23.12.2026
+
+HEAD `4291a99` (реализация — `f8d94ac`, снятие SKIP для xray в split-lab — `4291a99`):
+ограничение Xray 26.11.9 (п. 6 «Ограничений» выше) обойдено в продукте и не
+является открытым ограничением.
+
+### Что сделано
+
+- `internal/component/flowproxy/adapter.go` — прозрачный адаптер совместимости
+  в процессе демона: SOCKS5-сервер без аутентификации на `127.0.0.1:0`
+  (порт выдаёт ОС). TUN-мост sing-box → loopback SOCKS5-адаптер → socks-inbound
+  Xray; пробы пути/health по-прежнему идут на порт Xray (`listen`), а мост
+  получает порт адаптера (`udp_adapter_port`). Для TCP CONNECT адаптер
+  проксирует через noauth-вход Xray; для UDP ASSOCIATE сам открывает
+  ассоциацию к Xray с DST `0.0.0.0:0` (`upstream_associate.go`) и гоняет
+  датаграммы клиента дословно с заголовками ATYP 1/3/4 (настоящий IPv6-адрес
+  назначения сохраняется), FRAG≠0/битые/короткие/oversize/чужие источники
+  отбрасываются со счётчиками; лимит 64 ассоциаций, idle 120 с, закрытие
+  control завершает ассоциацию. Маршрутизация остаётся на стороне Xray.
+- `internal/component/capabilities.go` — Engine Capabilities: Transport
+  (`socks`/`tun_host`/`tun_split`/`tun_full`), Capability
+  (`tcp_v4`/`udp_v4`/`socks_udp_v6`/`tun_udp_v6_bridge`), SupportState
+  (`supported`/`compatibility`/`unsupported`/`unknown`), запись
+  `CapabilityRecord`, встроенная таблица и `Evaluate`/`NeedsUDPCompatibilityAdapter`.
+  xray 26.11.9 (windows/linux) для `tun_host`/`tun_split`/`tun_full` +
+  `tun_udp_v6_bridge` = `compatibility`, sing-box 1.14.9 = `supported`
+  (socks-возможности обоих движков — `supported`, остальное — `unknown`).
+  `supported` → адаптер не нужен, `compatibility`/`unknown` → включается,
+  `unsupported` → адаптер не поможет. Overrides —
+  `<data-dir>/engine-capabilities.json`, учитываются только записи
+  `source=selfcheck` с совпадением всех ключей (самый свежий `checked_at`;
+  нулевой `checked_at` игнорируется). Версии закреплены рядом с SHA-256 в
+  `internal/component/process.go` (`EngineVersion`).
+- `cmd/bypass-manager/external.go`, `internal/daemon/executor.go` — адаптер
+  включается только для `engine=="xray"` в TUN-транспорте, когда capabilities
+  требуют адаптер; `health.executor` отдаёт `engine_version`, `udp_transport`,
+  `udp_adapter_port` (у sing-box адаптера нет — поля порта нет). Лог:
+  `udp adapter: engine=... transport=... state=... listen=127.0.0.1:<p> upstream=...`.
+
+### Opt-in CI run 51254307372 (23.12.2026, head 4291a99)
+
+Workflow **Windows Wintun live** (`workflow_dispatch`), run
+<https://github.com/Blazeeers/bypass-manager/actions/runs/51254307372>,
+создан 23.12.2026 05:14 UTC, завершён 05:21 UTC, conclusion `success`.
+Jobs `linux` (id `158320931972`), `driver` (id `158320932380`) и
+`split` (id `158320932389`) — `success`; `lowrate`/`resource-sample` —
+`skipped`. Артефакт локально: `%TEMP%\opencode\split-art-51254307372\go-test.log`
+(`test_exit=0`, `snapshot_diff=[]`, `diff_after_restore=[]`).
+
+Дословные строки job `split` (`TestWindowsSplitLab`, 343.33s; подтесты
+`sing-box` 159.78s, `xray` 167.40s):
+
+```
+--- PASS: TestWindowsSplitLab (343.33s)
+    --- PASS: TestWindowsSplitLab/sing-box (159.78s)
+    --- PASS: TestWindowsSplitLab/xray (167.40s)
+PASS xray original capture alive: tun=bypass-tun-c9e9 executor=map[engine:xray engine_version:26.11.9 ... listen:127.0.0.1:53763 ... tun:true udp_adapter_port:53764 udp_transport:tun_split]
+PASS xray UDP TUN IPv6 VPN: warm-up 1 + серия 3 нумерованных пакетов, payload=точно, без дублей, exit=vpn
+PASS xray UDP TUN IPv6 block: ответа нет и записи на выходах
+PASS xray UDP TUN IPv4 VPN: 5 нумерованных пакетов, payload=точно, exit=vpn, target=203.0.113.20:19120, direct-udp без изменений
+PASS xray UDP TUN IPv4 block: 203.0.113.22:19122 не получил ответа и записи на выходах
+PASS sing-box original capture alive: tun=bypass-tun-5205 executor=map[engine:sing-box engine_version:1.14.9 ... listen:127.0.0.1:60834 ... tun:true udp_transport:tun_split]
+PASS sing-box UDP TUN IPv4 VPN: 5 нумерованных пакетов, payload=точно, exit=vpn, target=203.0.113.20:19120, direct-udp без изменений
+PASS sing-box UDP TUN IPv4 block: 203.0.113.22:19122 не получил ответа и записи на выходах
+PASS sing-box UDP TUN IPv6 VPN: warm-up 1 + серия 3 нумерованных пакетов, payload=точно, без дублей, exit=vpn
+PASS sing-box UDP TUN IPv6 block: ответа нет и записи на выходах
+PASS xray 20 start/stop cycles: host snapshot (adapters/routes/ipinterfaces/DNS/processes) matches baseline after every cycle
+PASS sing-box 20 start/stop cycles: host snapshot (adapters/routes/ipinterfaces/DNS/processes) matches baseline after every cycle
+PASS Windows tun_split lab: sing-box+xray, A/B direct<->VPN swap, forced VPN/no fallback, helper/engine stop, profile change, 20 cycles each
+```
+
+Итог: xray 26.11.9 в `tun_split` получил отдельный порт адаптера `53764`
+(порт Xray `listen=127.0.0.1:53763`), IPv6 UDP VPN/block и IPv4 UDP
+VPN/block через TUN прошли; sing-box 1.14.9 работает без адаптера
+(`udp_adapter_port` отсутствует), IPv4/IPv6 UDP VPN/block также PASS;
+20 циклов start/stop на движок — снимки ОС совпадают с baseline.
+
+Push-triggered проверки на `4291a99`: Go CI (push 51254308387, PR
+51254317059) — `success`; Process tests (push 51254308223, PR 51254316987) —
+`success`; Windows Wintun live push (51254308366) — `success`.
+
+### Замеры адаптера (этап 7, 23.12.2026, Windows loopback)
+
+Замеры coder/tester на этой машине (Windows 11, AMD Ryzen 7 3700X, Go
+1.27.4, loopback, без реального TUN; числа — диапазон нескольких прогонов):
+
+- `BenchmarkAdapterUDP` против `BenchmarkDirectSocksUDP`
+  (`go test -bench 'Adapter|DirectSocksUDP' -benchmem -run '^$' ./internal/component/flowproxy`):
+  адаптер **71 470–87 319 ns/op, 156 B/op, 6 allocs/op**; прямой SOCKS5-UDP
+  **23 847–26 257 ns/op, 52 B/op, 2 allocs/op**.
+- `TestAdapterLoad`: 64 ассоциации × 2000 датаграмм = **128 000**, `lost=0`,
+  `bad=0`, p50 ≈ 999 µs, p99 ≈ 2.00 ms, max ≈ 17 ms, длительность 1.36–1.44 с.
+- Это loopback-замеры на этой машине, не пропускная способность реальной
+  сети; `-race` локально недоступен (нет gcc, `CGO_ENABLED=0`).
+
+### Изолированный IPv6-direct стенд
+
+`tests/integration/udp6_direct_lab_test.go` (`TestUDP6DirectLab`, теги
+`integration && components`, гейт `BM_UDP6_LAB=1`): реальный Xray 26.11.9 из
+`BM_COMPONENTS`, socks-inbound noauth `udp:true` на `127.0.0.1`, outbounds
+`direct` (freedom) и `block` (blackhole), routing `[::1] → direct`,
+`2001:db8::22 → block`; клиент SOCKS5 → адаптер с ASSOCIATE DST `[::1]:<echo>`
+(как sing-box) и датаграммой ATYP=4 на `[::1]:<echo>`. Прогон 23.12.2026:
+**PASS 1.64s** — `[::1]` direct echo ровно 1 запись, block `2001:db8::22` —
+тишина и 0 записей, IPv4 direct — ok (без TUN, только loopback-сокеты).
+
+### Остаточные замечания
+
+- Сам Xray 26.11.9 не исправлен; обход — адаптер совместимости, включаемый
+  по Engine Capabilities для xray в TUN-транспортах.
+- IPv6 direct через TUN в split-стенде Windows по-прежнему не проверяется
+  (нет управляемого IPv6 direct-ответчика через TUN); direct IPv6 проверен
+  изолированным стендом выше.
+- Замеры адаптера — loopback и без `-race` (локально нет gcc/cgo).
