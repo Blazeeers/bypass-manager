@@ -393,6 +393,20 @@ func TestNetworkEventDebounceOneReview(t *testing.T) {
 	if got := s.currentNetworkKey(); got != snapBothEthernetBest().StableKey() {
 		t.Fatalf("событийный пересмотр не применился: ключ %q", got)
 	}
+	// Ключ сети пишется в хранилище раньше Publish("networks.changed"), и на
+	// нагруженной машине между ними проходит время: ждём публикацию с дедлайном.
+	changed := 0
+	deadline = time.Now().Add(2 * time.Second)
+	for {
+		changed += countNetworkChanged(sub)
+		if changed >= 1 || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if changed != 1 {
+		t.Fatalf("networks.changed = %d после серии уведомлений, хотим 1", changed)
+	}
 	// Даём дождаться возможных лишних пересмотров и шлём ещё уведомления
 	// без изменения сети: переходов больше быть не должно.
 	for i := 0; i < 3; i++ {
@@ -400,8 +414,9 @@ func TestNetworkEventDebounceOneReview(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	time.Sleep(150 * time.Millisecond)
-	if n := countNetworkChanged(sub); n != 1 {
-		t.Fatalf("networks.changed = %d после серии уведомлений, хотим 1", n)
+	changed += countNetworkChanged(sub)
+	if changed != 1 {
+		t.Fatalf("networks.changed = %d после серии уведомлений, хотим 1", changed)
 	}
 	// Повторный опрос без смены сети новых событий не публикует.
 	det.notify()

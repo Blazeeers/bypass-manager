@@ -544,8 +544,13 @@ func TestAdapterHandshakeFailures(t *testing.T) {
 		if rep != repGeneralFailure {
 			t.Fatalf("ASSOCIATE rep=%d, хотим %d", rep, repGeneralFailure)
 		}
-		st := a.Stats()
-		if st.Rejected != 1 || st.Opened != 0 || st.Associations != 0 {
+		// Associations — живой счётчик занятых ассоциаций: release() в
+		// serveUDPAssociate вызывается уже после WriteResponse, поэтому клиент
+		// может прочитать ответ раньше, чем счётчик вернётся к нулю.
+		st := waitAdapterCond(t, a, "Associations вернулась к 0 после отказа", func(s AdapterStats) bool {
+			return s.Associations == 0
+		})
+		if st.Rejected != 1 || st.Opened != 0 {
 			t.Fatalf("stats = %+v, хотим Rejected=1 Opened=0 Associations=0", st)
 		}
 	})
