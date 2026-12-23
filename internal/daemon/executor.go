@@ -398,6 +398,15 @@ func executorHealth(e SessionExecutor, sessionRunning bool) map[string]any {
 	if st.ListenAddr != "" {
 		out["listen"] = st.ListenAddr
 	}
+	if st.EngineVersion != "" {
+		out["engine_version"] = st.EngineVersion
+	}
+	if st.UDPTransport != "" {
+		out["udp_transport"] = st.UDPTransport
+	}
+	if st.UDPAdapterPort > 0 {
+		out["udp_adapter_port"] = st.UDPAdapterPort
+	}
 	if st.Reason != "" {
 		out["reason"] = st.Reason
 	}

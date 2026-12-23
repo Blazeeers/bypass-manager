@@ -1160,21 +1160,14 @@ func labCheckUDPOriginal(t *testing.T, engine, listen string, vpn *labVRExit, di
 	}
 	t.Logf("PASS %s UDP SOCKS IPv6: цель B exit=vpn payload=точно, запрет без ответа и без передачи", engine)
 
-	// 6. IPv6 через TUN.
-	if engine == "xray" {
-		// Подтверждённое ограничение движка xray 26.11.9: socks-клиент
-		// sing-box-моста передаёт в UDP ASSOCIATE адрес назначения (для IPv6 —
-		// ATYP=4); xray отвечает rep=0, но датаграммы не релеит (локально:
-		// zero-request OK, v6-address-request timeout, journal=0). IPv6 UDP
-		// для xray проверен выше через SOCKS-вход (VPN + блок).
-		t.Logf("SKIP %s UDP TUN IPv6 VPN/block: подтверждённое ограничение движка xray 26.11.9 (UDP ASSOCIATE request с IPv6-адресом назначения не релеит датаграммы; SOCKS UDP IPv6 VPN/block проверены выше)", engine)
-	} else {
-		labCheckUDPTunIPv6(t, engine, vpn, direct, p("tun-v6"))
-	}
+	// 6. IPv6 через TUN. Xray 26.11.9 не релеит UDP ASSOCIATE с адресом
+	// назначения (IPv6 — ATYP=4), поэтому мост ходит через адаптер
+	// совместимости демона, открывающий ассоциацию с DST 0.0.0.0:0.
+	labCheckUDPTunIPv6(t, engine, vpn, direct, p("tun-v6"))
 }
 
-// labCheckUDPTunIPv6 — IPv6 через TUN для движка, который реально его
-// проксирует (sing-box). Ограниченный warm-up: первый UDP6-пакет после
+// labCheckUDPTunIPv6 — IPv6 через TUN для обоих движков (для xray — через
+// адаптер совместимости UDP ASSOCIATE). Ограниченный warm-up: первый UDP6-пакет после
 // поднятия TUN может потеряться до готовности IPv6-маршрута; каждая попытка
 // имеет новый номер (без повтора данных), доставленный warm-up учитывается в
 // журнале. Затем строгая серия из 3 нумерованных пакетов: точная нагрузка,
@@ -2223,6 +2216,14 @@ func labEngineScenario(t *testing.T, manager, ctl, components, engine, hostIP st
 		state := fmt.Sprintf("tun=%s executor=%v engines=%v helpers=%v bridges=%v routes=%q", tunName, ex, engines, helpers, bridges, routes)
 		if ex == nil || ex["tun"] != true || ex["engine"] != engine {
 			t.Fatalf("%s: исполнитель не подтверждает TUN: %s", label, state)
+		}
+		adapterPort, _ := ex["udp_adapter_port"].(float64)
+		if engine == "xray" {
+			if adapterPort <= 0 || ex["udp_transport"] != "tun_split" {
+				t.Fatalf("%s: xray TUN без UDP-адаптера совместимости: %s", label, state)
+			}
+		} else if adapterPort != 0 {
+			t.Fatalf("%s: %s не должен использовать UDP-адаптер: %s", label, engine, state)
 		}
 		if len(engines) != 1 || len(helpers) != 1 || len(bridges) != 1 {
 			t.Fatalf("%s: процессы сеанса не в норме: %s", label, state)
