@@ -5,7 +5,7 @@
 Нужен **Go 1.27** (`go.mod`, CI берёт версию оттуда). Поддерживаются **Linux amd64** и **Windows amd64**; для linux/arm64 проверяется только сборка (рантайм движков ARM64 не поддерживается). Все команды — из корня репозитория; для проб используйте отдельный каталог профиля.
 
 ```sh
-git clone --branch Go-migration --single-branch https://github.com/Blazeeers/bypass-manager.git
+git clone --branch Main --single-branch https://github.com/Blazeeers/bypass-manager.git
 cd bypass-manager
 go build -trimpath -o bin/ ./cmd/...
 ```

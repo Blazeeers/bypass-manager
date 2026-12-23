@@ -1,7 +1,7 @@
 name: Windows Wintun live
 on:
   push:
-    branches: [feature/wintun-external, Go-migration]
+    branches: [feature/wintun-external, Main]
   workflow_dispatch:
     inputs:
       run_split_lab:

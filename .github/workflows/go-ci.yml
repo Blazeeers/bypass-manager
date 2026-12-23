@@ -2,7 +2,7 @@ name: Go CI
 
 on:
   push:
-    branches: [Go-migration]
+    branches: [Main]
   pull_request:
   workflow_dispatch:
 
