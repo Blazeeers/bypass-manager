@@ -697,6 +697,60 @@ func (p *Pool) MarkReady(id string, gen uint64, transferConfirmed bool) error {
 	return nil
 }
 
+// ConfirmTransfer records a confirmed transfer through a configured local exit
+// that is not started by the engine's single-process NextStart path. With
+// confirmed=true the node becomes ready and may serve lifetime-bound leases;
+// confirmed=false marks it degraded without issuing leases.
+func (p *Pool) ConfirmTransfer(id string, confirmed bool) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return ErrClosed
+	}
+	n := p.nodes[id]
+	if n == nil {
+		return ErrUnknownNode
+	}
+	now := p.nowLocked()
+	if !confirmed {
+		if n.status == StatusDraining || n.status == StatusFailed {
+			return ErrInvalidState
+		}
+		if n.status != StatusDegraded {
+			n.status = StatusDegraded
+			n.lastError = "передача не подтверждена"
+			p.gen++
+			p.emitLocked(Event{Type: EventNodeDegraded, NodeID: n.id, Generation: n.generation, Reason: n.lastError, At: now})
+		}
+		return nil
+	}
+	if n.status == StatusDraining {
+		return ErrInvalidState
+	}
+	if n.status == StatusReady {
+		return nil
+	}
+	if n.status != StatusStarting {
+		n.generation++
+	}
+	n.status = StatusReady
+	n.lastError = ""
+	n.startedAt = now
+	n.cooldownUntil = time.Time{}
+	n.idleSince = time.Time{}
+	p.gen++
+	p.emitLocked(Event{Type: EventNodeReady, NodeID: n.id, Generation: n.generation, At: now})
+	p.ensureActiveLocked(n.id)
+	for p.readyCountLocked() > p.maxReady {
+		victim := p.weakestDisplaceableReadyLocked(n.id)
+		if victim == nil {
+			break
+		}
+		p.markDrainingLocked(victim, now, "ready limit")
+	}
+	return nil
+}
+
 // MarkDegraded помечает узел (starting/ready/degraded) как degraded с причиной;
 // действующие lease сохраняются, новые lease на degraded не выдаются.
 func (p *Pool) MarkDegraded(id string, gen uint64, reason string) error {

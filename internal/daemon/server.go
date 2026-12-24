@@ -82,6 +82,16 @@ type Server struct {
 	reachCoord   *kreach.Coordinator
 	reachSession string
 	liveReach    atomic.Pointer[AdaptiveSession]
+	// mainOutboundDirect records that the active engine's proxy-tag outbound
+	// is physically direct-only (Xray freedom / sing-box direct). Owner tokens
+	// prevent a retiring predecessor from clearing a successor's capability.
+	mainOutboundMu      sync.Mutex
+	mainOutboundDirect  atomic.Bool
+	mainOutboundServers map[string]bool
+	mainOutboundNative  []NativePolicyRule
+	mainOutboundOwner   uint64
+	mainOutboundSeq     uint64
+	executorMainOwner   uint64
 	// reachCache — персистентный кеш reachability.v1.json (HMAC ключей);
 	// nil если секрет недоступен (только RAM).
 	reachCache *storage.ReachabilityCache

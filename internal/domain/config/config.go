@@ -65,13 +65,35 @@ type Server struct {
 // Input — параметры build_config. Zero-значения: RoutingMode → "blocked",
 // DiscordVia → "zapret", DroutePort → 10819, XrayStatsPort → 10085.
 type Input struct {
-	ProfileRoutes        []ProfileRoute
+	ProfileRoutes []ProfileRoute
+	// ProfileOrdered records that ProfileRoutes already went through the
+	// canonical precedence sort in daemon route resolution.
+	ProfileOrdered bool
+	// ProfilePreserveOrder marks daemon-finalized legacy order that already
+	// places promoted raw overrides without reordering unrelated selectors.
+	ProfilePreserveOrder bool
 	AdaptiveAll          bool
-	Server               Server
-	Port                 int
-	ExtraDomains         []string
-	StreamViaProxy       bool
-	DirectDomains        []string
+	// FinalBlock routes unmatched captured traffic to block. It is emitted only
+	// for eligible full-tunnel policy exhaustion by the daemon compiler.
+	FinalBlock bool
+	// UnknownPolicyEligible marks eligible unmatched captured traffic that
+	// inherits the profile policy under full tunnel. Engine compilation
+	// recomputes FinalBlock from UnknownPolicyVPN and the actual main outbound.
+	UnknownPolicyEligible bool
+	// UnknownPolicyVPN is true when the eligible unknown-destination policy
+	// resolves to the VPN/proxy path under the current static policy rules.
+	UnknownPolicyVPN bool
+	// RawSuffixOrder keeps longest-suffix precedence for explicit raw routes
+	// in dynamic/policy-enabled compilation. Legacy static Xray without a
+	// profile keeps its historical direct-before-proxy emission order.
+	RawSuffixOrder bool
+	Server         Server
+	Port           int
+	ExtraDomains   []string
+	StreamViaProxy bool
+	DirectDomains  []string
+	// AuditTargets are scoped to dedicated probe-source audit proxy checks.
+	AuditTargets         []string
 	UserRoutes           map[string]any
 	BlockedRule          string
 	RoutingMode          string
@@ -96,6 +118,14 @@ type Input struct {
 	// DiscordStreamDomains не добавляются ни в proxy, ни в direct.
 	// false — прежнее поведение для внешних вызовов без каталога.
 	CatalogAuthoritative bool
+}
+
+// RawRouteSuffixOrder reports whether explicit raw user routes use
+// longest-suffix ordering. Only canonical/dynamic/policy-ordered compilation
+// enables it; legacy preserve-order profiles (including promoted raw entries)
+// keep their historical emission order.
+func RawRouteSuffixOrder(in Input) bool {
+	return in.RawSuffixOrder || in.ProfileOrdered || in.AdaptiveAll || in.FinalBlock
 }
 
 // tunFull — строгий полный туннель: direct пользователя запрещён.
@@ -686,18 +716,33 @@ func BuildConfig(in Input) (BuiltConfig, error) {
 			"type": "field", "inboundTag": []string{"droute"},
 			"outboundTag": drouteTag,
 		},
-		{
-			"type": "field", "outboundTag": "proxy",
-			"domain": []string{domainRule(VerifyHost)},
-		},
 	}
-	if !in.tunFull() {
-		// Bot API Telegram не должен уходить напрямую даже если попал в
-		// direct-списки: health и бот получают TimeoutError.
-		rules = append(rules, map[string]any{
-			"type": "field", "outboundTag": "proxy",
-			"domain": []string{"domain:api.telegram.org"},
-		})
+	var deferredBuiltins []map[string]any
+	verifyRule := map[string]any{
+		"type": "field", "outboundTag": "proxy",
+		"domain": []string{domainRule(VerifyHost)},
+	}
+	if in.FinalBlock {
+		// Exhausted unmatched policy traffic must reach the terminal block
+		// before built-in proxy/direct exceptions; explicit profile and user
+		// routes plus internal API/DNS/droute handling stay ahead of it.
+		deferredBuiltins = append(deferredBuiltins, verifyRule)
+		if !in.tunFull() {
+			deferredBuiltins = append(deferredBuiltins, map[string]any{
+				"type": "field", "outboundTag": "proxy",
+				"domain": []string{"domain:api.telegram.org"},
+			})
+		}
+	} else {
+		rules = append(rules, verifyRule)
+		if !in.tunFull() {
+			// Bot API Telegram не должен уходить напрямую даже если попал в
+			// direct-списки: health и бот получают TimeoutError.
+			rules = append(rules, map[string]any{
+				"type": "field", "outboundTag": "proxy",
+				"domain": []string{"domain:api.telegram.org"},
+			})
+		}
 	}
 	if in.tunFull() {
 		// В TUN отвечаем на любые запросы :53 внутри Xray его DoH-апстримами.
@@ -705,23 +750,53 @@ func BuildConfig(in Input) (BuiltConfig, error) {
 			"type": "field", "port": "53", "outboundTag": "dns",
 		})
 	}
-	if len(userDirect) > 0 {
-		appendRouteRules(&rules, userDirect, "direct")
+	// Explicit raw user routes stay below the protected engine rules above.
+	// Policy/profile-enabled and dynamic captured modes keep longest-suffix
+	// precedence; legacy static Xray without a profile preserves the historical
+	// emission order (all direct raw rules before proxy raw rules).
+	rawSuffixOrder := RawRouteSuffixOrder(in)
+	rawUserRoutes := make([]ProfileRoute, 0, len(rulesMap))
+	for _, e := range rulesMap {
+		if e.Route == "direct" && in.tunFull() {
+			continue
+		}
+		rawUserRoutes = append(rawUserRoutes, ProfileRoute{Target: e.Domain, Path: e.Route, Server: e.Server, Raw: true})
 	}
-	if len(userProxy) > 0 {
-		groups := map[string][]string{}
-		var tagOrder []string
-		for _, name := range userProxy {
-			tag := targets.tags[name]
-			if tag == "" {
-				tag = "proxy"
+	if rawSuffixOrder {
+		OrderProfile(rawUserRoutes)
+		for _, route := range rawUserRoutes {
+			tag := route.Path
+			if route.Path == "proxy" && route.Server != "" {
+				if named := targets.tags[route.Target]; named != "" {
+					tag = named
+				}
 			}
-			if _, ok := groups[tag]; !ok {
+			appendRouteRules(&rules, []string{route.Target}, tag)
+		}
+	} else {
+		var userDirect []string
+		proxyGroups := map[string][]string{}
+		var tagOrder []string
+		for _, route := range rawUserRoutes {
+			if route.Path == "direct" {
+				userDirect = append(userDirect, route.Target)
+				continue
+			}
+			tag := route.Path
+			if route.Server != "" {
+				if named := targets.tags[route.Target]; named != "" {
+					tag = named
+				}
+			}
+			if _, ok := proxyGroups[tag]; !ok {
 				tagOrder = append(tagOrder, tag)
 			}
-			groups[tag] = append(groups[tag], name)
+			proxyGroups[tag] = append(proxyGroups[tag], route.Target)
 		}
-		// "proxy" первым: он и стоял здесь до схемы v2, приоритет не меняется.
+		if len(userDirect) > 0 {
+			appendRouteRules(&rules, userDirect, "direct")
+		}
+		// "proxy" first as before schema v2; named tags follow sorted.
 		sort.Slice(tagOrder, func(i, j int) bool {
 			pi, pj := tagOrder[i] != "proxy", tagOrder[j] != "proxy"
 			if pi != pj {
@@ -730,8 +805,16 @@ func BuildConfig(in Input) (BuiltConfig, error) {
 			return tagOrder[i] < tagOrder[j]
 		})
 		for _, tag := range tagOrder {
-			appendRouteRules(&rules, groups[tag], tag)
+			appendRouteRules(&rules, proxyGroups[tag], tag)
 		}
+	}
+	if in.FinalBlock {
+		// Eligible unmatched captured traffic is exhausted by the profile
+		// policy; block it before observation layers and built-in fallback
+		// routes while keeping explicit user/profile rules above. Xray rejects
+		// empty field rules, so match both captured transports explicitly.
+		rules = append(rules, map[string]any{"type": "field", "network": "tcp,udp", "outboundTag": "block"})
+		rules = append(rules, deferredBuiltins...)
 	}
 	if len(auditDirect) > 0 {
 		rules = append(rules, map[string]any{
@@ -780,8 +863,10 @@ func BuildConfig(in Input) (BuiltConfig, error) {
 		"type": "field", "outboundTag": "proxy",
 		"ip": []string{"geoip:telegram"},
 	})
-	if in.tunFull() {
-		// Полный туннель: напрямую только приватные адреса.
+	privateOnlyGeo := in.tunFull() || in.UnknownPolicyEligible && in.UnknownPolicyVPN
+	if privateOnlyGeo {
+		// Полный туннель or managed VPN-only unknown policy: публичные
+		// geo-исключения (RU) не должны уводить трафик напрямую.
 		rules = append(rules,
 			map[string]any{"type": "field", "outboundTag": "direct",
 				"domain": []string{"geosite:private"}},
@@ -809,7 +894,6 @@ func BuildConfig(in Input) (BuiltConfig, error) {
 			"ip": append([]string{}, DohIPs...),
 		})
 	}
-
 	dnsExcluded := map[string]bool{}
 	for d := range prioritySet {
 		dnsExcluded[d] = true

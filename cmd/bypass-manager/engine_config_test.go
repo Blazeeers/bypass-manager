@@ -191,8 +191,19 @@ func TestEngineRuntimeWithoutGeodata(t *testing.T) {
 		t.Fatal("missing proxy tag")
 	}
 	rules := cfg["routing"].(map[string]any)["rules"].([]map[string]any)
-	if rules[1]["ip"].([]string)[0] != "192.0.2.1" || rules[1]["outboundTag"] != "proxy" {
-		t.Fatal(rules[1])
+	probeFound := false
+	for _, rule := range rules {
+		ips, _ := rule["ip"].([]string)
+		if len(ips) == 1 && ips[0] == "192.0.2.1" && rule["outboundTag"] == "proxy" {
+			source, _ := rule["sourceIP"].([]string)
+			if len(source) != 1 || source[0] != "127.0.0.2/32" {
+				t.Fatalf("probe rule not scoped to dedicated source: %v", rule)
+			}
+			probeFound = true
+		}
+	}
+	if !probeFound {
+		t.Fatal("missing scoped probe rule", rules)
 	}
 	for _, r := range rules {
 		if len(r) <= 2 {

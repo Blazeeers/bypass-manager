@@ -56,20 +56,26 @@ type ExecutorCandidate struct {
 // PathMeasuredAt — время последнего измерения пути (снимок свежести, M01):
 // читатель health проверяет свежесть независимо от живости наблюдателя.
 type ExecutorStatus struct {
-	ProbeCycles    int
-	LastCycle      time.Duration
-	Engine         string
-	EngineVersion  string
-	UDPAdapterPort int
-	UDPTransport   string
-	TUN            bool
-	Path           string // verified, unavailable or empty when no HTTP probe exists
-	PathMeasuredAt time.Time
-	Running        bool
-	Generation     int64
-	ListenAddr     string
-	PID            int
-	Reason         string
+	ProbeCycles        int
+	LastCycle          time.Duration
+	Engine             string
+	EngineVersion      string
+	UDPAdapterPort     int
+	UDPTransport       string
+	TUN                bool
+	MainOutboundDirect bool
+	MainOutboundKnown  bool
+	OutboundDirect     map[string]bool
+	// NativePolicyRules are the ordered applied node-policy restrictions.
+	// They are runtime-only and never serialized into diagnostics.
+	NativePolicyRules []NativePolicyRule `json:"-"`
+	Path              string             // verified, unavailable or empty when no HTTP probe exists
+	PathMeasuredAt    time.Time
+	Running           bool
+	Generation        int64
+	ListenAddr        string
+	PID               int
+	Reason            string
 }
 
 // ExecutorReaper — порт возврата owned-ресурса после аварии (QR08): демон
@@ -270,6 +276,7 @@ func (s *Server) confirmSessionExecutor(ctx context.Context) *protocol.Error {
 		return protocol.NewError(protocol.KindBusy, "сеанс не подтверждён: запуск отменён")
 	}
 	if serr != nil {
+		s.clearExecutorMainOutbound()
 		if adaptive != nil {
 			adaptive.engineStartFailed()
 		}
@@ -296,6 +303,7 @@ func (s *Server) confirmSessionExecutor(ctx context.Context) *protocol.Error {
 		}
 	}
 	if !est.Running || est.Generation != int64(gen) {
+		s.clearExecutorMainOutbound()
 		if adaptive != nil {
 			adaptive.engineStartFailed()
 		}
@@ -309,6 +317,9 @@ func (s *Server) confirmSessionExecutor(ctx context.Context) *protocol.Error {
 			Message: "сеанс не подтверждён: исполнитель не подтвердил запуск",
 			Data:    map[string]any{"reason_code": ReasonExecutorStartFailed, "stage": stage},
 		}
+	}
+	if est.MainOutboundKnown {
+		s.publishExecutorOutboundCapabilitiesWithNative(est.MainOutboundDirect, est.OutboundDirect, est.NativePolicyRules)
 	}
 	s.recordRouting(eff, s.routingSettingsKey(st))
 	// QR08: эффект запуска зафиксирован маркером владельца (пишет движок до
@@ -329,6 +340,7 @@ func (s *Server) stopSessionExecutor() error {
 	}
 	status := ex.Status()
 	if !status.Running && status.Engine == "" {
+		s.clearExecutorMainOutbound()
 		return nil // уже завершившийся процесс: повтор идемпотентен
 	}
 	budget := sessionConfirmTimeout
@@ -348,6 +360,7 @@ func (s *Server) stopSessionExecutor() error {
 		return fmt.Errorf("исполнитель не вышел после остановки")
 	}
 	// Выход подтверждён наблюдением: ресурс возвращён, реестр владельца удалён.
+	s.clearExecutorMainOutbound()
 	_ = os.Remove(s.ownedMarkerFile())
 	return nil
 }

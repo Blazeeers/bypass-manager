@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"strings"
 
+	"github.com/Blazeeers/bypass-manager/internal/domain/automation"
 	"github.com/Blazeeers/bypass-manager/internal/domain/routes"
 	"github.com/Blazeeers/bypass-manager/internal/domain/servicecatalog"
 )
@@ -199,6 +200,7 @@ func SettingsFrom(data map[string]any) Settings {
 		s.ServiceCatalog = servicecatalog.Builtin()
 	}
 	s.Selection, _ = ResolveProfiles(data)
+	selectPath := legacySelectPathEnabled(data)
 	for _, rule := range s.Selection.Rules {
 		if g, ok := s.ServiceCatalog.Group(rule.Service); ok {
 			switch g.Legacy {
@@ -211,7 +213,7 @@ func SettingsFrom(data map[string]any) Settings {
 				}
 			case servicecatalog.LegacyMessenger:
 				s.TelegramMode = "xray"
-				if rule.Path == "tgws" {
+				if rule.Path == "tgws" && legacyTGWSSelected(s.Selection, rule, selectPath) {
 					s.TelegramMode = "tgws"
 				}
 			}
@@ -241,6 +243,33 @@ func SettingsFrom(data map[string]any) Settings {
 		s.RoutingActive = v
 	}
 	return s
+}
+
+// legacyTGWSSelected derives TGWS client activation from the effective rule
+// policy. Without an explicit policy the legacy tgws path behavior is kept;
+// with a policy only a first/primary tgws strategy enables TGWS.
+func legacyTGWSSelected(sel Selection, rule ProfileRule, selectPath bool) bool {
+	if rule.Path != "tgws" {
+		return false
+	}
+	if !selectPath {
+		return true
+	}
+	policy, _ := sel.RulePolicy(rule)
+	if policy == nil {
+		return true
+	}
+	eff := policy.WithDefaults()
+	return len(eff.Strategies) > 0 && eff.Strategies[0] == StrategyTGWS
+}
+
+// legacySelectPathEnabled mirrors the daemon effective select_path gate so
+// inactive/manual profiles keep explicit legacy TGWS selection unchanged.
+func legacySelectPathEnabled(data map[string]any) bool {
+	auto := automation.FromLegacy(data)
+	state := auto.Effective()[automation.SwitchSelectPath]
+	enabled, _ := state.Effective.(bool)
+	return enabled
 }
 
 // normaliseSubnets — список CIDR/IP из state.Data/IPC в канонический вид

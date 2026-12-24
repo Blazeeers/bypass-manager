@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -133,6 +134,111 @@ func (n Node) Target() string {
 	return u.Hostname()
 }
 
+// probeTransport builds the probe HTTP transport. SOCKS readiness probes use
+// the dedicated 127.0.0.2 source address so engine rules can route them
+// through the selected outbound without exempting ordinary client traffic.
+func probeTransport(socks string) *http.Transport {
+	tr := &http.Transport{DisableKeepAlives: true}
+	if socks == "" {
+		// Restrict the probe to the owned interface, never the default route.
+		d := &net.Dialer{LocalAddr: &net.TCPAddr{IP: net.ParseIP(TunnelIP)}}
+		tr.DialContext = d.DialContext
+		return tr
+	}
+	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		d := net.Dialer{LocalAddr: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 2)}}
+		conn, err := d.DialContext(ctx, "tcp4", socks)
+		if err != nil {
+			return nil, err
+		}
+		deadline := time.Now().Add(2500 * time.Millisecond)
+		if d, ok := ctx.Deadline(); ok {
+			deadline = d
+		}
+		_ = conn.SetDeadline(deadline)
+		stopCancel := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Now()) })
+		herr := probeSOCKS5Connect(conn, addr)
+		stopped := stopCancel()
+		if herr == nil && (!stopped || ctx.Err() != nil) {
+			herr = ctx.Err()
+			if herr == nil {
+				herr = context.Canceled
+			}
+		}
+		if herr != nil {
+			conn.Close()
+			return nil, herr
+		}
+		if err := conn.SetDeadline(time.Time{}); err != nil {
+			conn.Close()
+			return nil, err
+		}
+		return conn, nil
+	}
+	return tr
+}
+
+// probeSOCKS5Connect performs a no-auth SOCKS5 CONNECT handshake.
+func probeSOCKS5Connect(conn net.Conn, addr string) error {
+	if _, err := conn.Write([]byte{0x05, 0x01, 0x00}); err != nil {
+		return err
+	}
+	hello := make([]byte, 2)
+	if _, err := io.ReadFull(conn, hello); err != nil {
+		return err
+	}
+	if hello[0] != 0x05 || hello[1] != 0x00 {
+		return fmt.Errorf("socks5: handshake version=%#x method=%#x", hello[0], hello[1])
+	}
+	host, portStr, err := net.SplitHostPort(addr)
+	if err != nil {
+		return err
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port < 0 || port > 65535 {
+		return fmt.Errorf("socks5: port %q", portStr)
+	}
+	req := []byte{0x05, 0x01, 0x00}
+	if ip := net.ParseIP(host); ip != nil && ip.To4() != nil {
+		req = append(req, 0x01)
+		req = append(req, ip.To4()...)
+	} else if ip != nil && ip.To16() != nil {
+		req = append(req, 0x04)
+		req = append(req, ip.To16()...)
+	} else {
+		if len(host) == 0 || len(host) > 255 {
+			return fmt.Errorf("socks5: host %q", host)
+		}
+		req = append(req, 0x03, byte(len(host)))
+		req = append(req, host...)
+	}
+	req = append(req, byte(port>>8), byte(port))
+	if _, err := conn.Write(req); err != nil {
+		return err
+	}
+	head := make([]byte, 4)
+	if _, err := io.ReadFull(conn, head); err != nil {
+		return err
+	}
+	if head[0] != 0x05 || head[1] != 0x00 {
+		return fmt.Errorf("socks5: connect rejected: %#x", head[1])
+	}
+	switch head[3] {
+	case 0x01:
+		_, err = io.ReadFull(conn, make([]byte, 6))
+	case 0x03:
+		n := make([]byte, 1)
+		if _, err = io.ReadFull(conn, n); err == nil {
+			_, err = io.ReadFull(conn, make([]byte, int(n[0])+2))
+		}
+	case 0x04:
+		_, err = io.ReadFull(conn, make([]byte, 18))
+	default:
+		return fmt.Errorf("socks5: atyp=%#x", head[3])
+	}
+	return err
+}
+
 // headPath — HEAD-проба произвольного URL через выбранный путь (SOCKS или
 // TUN-интерфейс).
 func headPath(ctx context.Context, rawURL, socks string) error {
@@ -142,14 +248,7 @@ func headPath(ctx context.Context, rawURL, socks string) error {
 	if err != nil {
 		return errors.New("invalid probe")
 	}
-	tr := &http.Transport{DisableKeepAlives: true}
-	if socks != "" {
-		tr.Proxy = http.ProxyURL(&url.URL{Scheme: "socks5", Host: socks})
-	} else {
-		// Restrict the probe to the owned interface, never the default route.
-		d := &net.Dialer{LocalAddr: &net.TCPAddr{IP: net.ParseIP(TunnelIP)}}
-		tr.DialContext = d.DialContext
-	}
+	tr := probeTransport(socks)
 	resp, err := tr.RoundTrip(req)
 	if err != nil {
 		return errors.New("нет ответа через выбранный сетевой путь")
@@ -180,13 +279,7 @@ func (n Node) DataProbePath(ctx context.Context, socks string) error {
 	if err != nil {
 		return errors.New("invalid data probe")
 	}
-	tr := &http.Transport{DisableKeepAlives: true}
-	if socks != "" {
-		tr.Proxy = http.ProxyURL(&url.URL{Scheme: "socks5", Host: socks})
-	} else {
-		d := &net.Dialer{LocalAddr: &net.TCPAddr{IP: net.ParseIP(TunnelIP)}}
-		tr.DialContext = d.DialContext
-	}
+	tr := probeTransport(socks)
 	resp, err := tr.RoundTrip(req)
 	if err != nil {
 		return errors.New("нет ответа через выбранный сетевой путь")

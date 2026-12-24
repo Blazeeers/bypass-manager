@@ -103,11 +103,25 @@ func (s *Server) recordRouting(eff EffectiveRouting, key string) {
 func (s *Server) routingSettingsKey(st *storage.State) string {
 	settings := routing.SettingsFrom(st.Data)
 	keys := map[string]any{"capture_mode": settings.Capture(), "reach_mode": settings.Reachability.Mode, "udp_idle": settings.Reachability.UDPIdleSeconds, "checks": settings.Reachability.ActiveChecks, "workers": settings.Reachability.ProbeWorkers, "budget": settings.Reachability.ProbesPerMinute}
-	for _, key := range []string{"xray_routes", "routing_mode", "xray_stats_port", "routing_catalog", "routing_active", "routing_profiles", "service_catalog", "droute_socks_port", "droute_game_enabled"} {
+	for _, key := range []string{"xray_routes", "routing_mode", "xray_stats_port", "routing_catalog", "routing_active", "routing_profiles", "service_catalog", "droute_socks_port", "droute_game_enabled", "youtube_via_vpn", "discord_via"} {
 		keys[key] = st.Data[key]
 	}
+	keys["policy_managed_unknown"] = unknownPolicyManaged(st, settings, settings.Selection)
+	keys["raw_suffix_order"] = rawRouteSuffixOrder(st, settings, settings.Selection)
 	if settings.Selection.ID != "" {
-		keys["resolved"] = settings.Selection.Compile(s.loadLayers(), s.servicesForPlan().Zapret && !settings.ZapretUserOff, settings.Mode == "all" || settings.TunFull(), settings.Reachability.Mode != "off")
+		zapretLegacy := s.zapretRunningLegacyForPlan() && !settings.ZapretUserOff
+		zapretPolicy := s.zapretRunningForPlan() && !settings.ZapretUserOff
+		layers := s.loadLayers()
+		if userRoutes, uerr := s.routingUserRoutes(st, layers); uerr == nil {
+			profile, ordered, preserve := s.resolveProfileRoutes(st, settings, settings.Selection, layers, userRoutes)
+			keys["resolved"] = map[string]any{"routes": profile, "ordered": ordered, "preserve": preserve}
+		} else {
+			keys["resolved"] = settings.Selection.CompileWithOptions(layers, zapretLegacy, settings.Mode == "all" || settings.TunFull(), routing.CompileOptions{
+				Dynamic: settings.Reachability.Mode != "off", SelectPath: selectPathEnabled(st.Data, settings), FallbackDisabled: !fallbackEnabled(st.Data, settings),
+				ForcedVPN: legacyForcedProxyDomains(st.Data, settings), PolicyZapretAvailable: &zapretPolicy,
+			})
+		}
+		keys["final_block"] = unknownFullTunnelPolicyBlocked(st, settings, settings.Selection)
 	}
 	return operations.Fingerprint(keys)
 }
@@ -402,6 +416,55 @@ func (s *Server) servicesForPlan() krouting.Services {
 		svc.Tgws = tgws.Status(context.Background()).Observed == "running"
 	}
 	return svc
+}
+
+// zapretRunningLegacyForPlan preserves the historical readiness used by
+// policy-free legacy zapret rules and service summaries.
+func (s *Server) zapretRunningLegacyForPlan() bool {
+	if dpi := s.dpiController(); dpi != nil {
+		return dpi.Status(context.Background()).Observed == "running"
+	}
+	return false
+}
+
+// zapretRunningForPlan checks only the DPI mechanism, avoiding unrelated
+// module readiness sockets in route-input/settings-key construction. Managed
+// modules are ready for policy capabilities only in strict running state
+// (degraded is treated as unavailable).
+func (s *Server) zapretRunningForPlan() bool {
+	if s == nil {
+		return false
+	}
+	dpi := s.dpiController()
+	if dpi == nil {
+		return false
+	}
+	if m, managed := dpi.(*managedDPI); managed {
+		if m != nil && m.s != nil && m.s.moduleStore != nil {
+			if _, err := m.s.moduleStore.Get(m.id); err == nil {
+				return s.moduleRunningStrict(m.id)
+			}
+		}
+		if m != nil && m.external != nil {
+			st := m.external.Status(context.Background())
+			return st.Observed == "running" && !st.UserOff
+		}
+		return false
+	}
+	st := dpi.Status(context.Background())
+	return st.Observed == "running" && !st.UserOff
+}
+
+// moduleRunningStrict reports only an observed running module (not degraded)
+// without invoking adapter readiness probes or sockets.
+func (s *Server) moduleRunningStrict(id string) bool {
+	if s == nil || s.moduleRT == nil {
+		return false
+	}
+	s.moduleRT.mu.Lock()
+	defer s.moduleRT.mu.Unlock()
+	st := s.moduleRT.states[id]
+	return st != nil && st.observed == ModRTRunning
 }
 
 // healthEvidence — измерения youtube/discord из отчёта здоровья: путь

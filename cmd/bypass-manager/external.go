@@ -56,20 +56,23 @@ func (r realChild) Stop() error             { return r.c.Stop() }
 // сети (§5): старый run останавливается до запуска нового (одно активное
 // поколение).
 type externalRun struct {
-	split         *splitPlan
-	bridgeName    string
-	child         childProc
-	release       func() error // освобождение TUN/моста (nil — нет)
-	cleanup       func()       // очистка adaptive relay (Retire + Close)
-	path          *pathMonitor
-	addr          string
-	engine        string
-	engineVersion string
-	tun           bool
-	releaseLease  func()
-	adapter       *flowproxy.Adapter // адаптер совместимости UDP (nil — мост идёт в движок напрямую)
-	adapterPort   int
-	udpTransport  string
+	split              *splitPlan
+	bridgeName         string
+	child              childProc
+	release            func() error // освобождение TUN/моста (nil — нет)
+	cleanup            func()       // очистка adaptive relay (Retire + Close)
+	path               *pathMonitor
+	addr               string
+	engine             string
+	engineVersion      string
+	tun                bool
+	mainOutboundDirect bool
+	outboundDirect     map[string]bool
+	nativePolicyRules  []daemon.NativePolicyRule
+	releaseLease       func()
+	adapter            *flowproxy.Adapter // адаптер совместимости UDP (nil — мост идёт в движок напрямую)
+	adapterPort        int
+	udpTransport       string
 }
 
 func (r *externalRun) pid() int {
@@ -210,6 +213,10 @@ func (s *externalSession) health() daemon.ExecutorStatus {
 	if s.run == nil {
 		return st
 	}
+	st.MainOutboundDirect = s.run.mainOutboundDirect
+	st.MainOutboundKnown = true
+	st.OutboundDirect = s.run.outboundDirect
+	st.NativePolicyRules = s.run.nativePolicyRules
 	st.EngineVersion = s.run.engineVersion
 	st.UDPAdapterPort = s.run.adapterPort
 	st.UDPTransport = s.run.udpTransport
@@ -286,16 +293,21 @@ func (spec *externalLaunchSpec) launchRun(ctx context.Context, adaptive *daemon.
 		return nil, err
 	}
 	if spec.routing != nil && node.Engine == "xray" && !node.TUN {
-		if err := prepareXrayRuntime(cfg.(map[string]any), spec.binDir, node, port); err != nil {
+		preparedRouting := prepareEngineRoutingInput(spec.dir, spec.alias, node, port, spec.routing)
+		if err := prepareXrayRuntime(cfg.(map[string]any), spec.binDir, node, port, preparedRouting); err != nil {
 			return nil, err
 		}
+	}
+	native, nerr := nativePolicyRulesFromNode(node, port)
+	if nerr != nil {
+		return nil, stageWrap(daemon.ExecutorStageNodeConfigInvalid, nerr)
 	}
 	var cleanup func()
 	if adaptive != nil {
 		if fullTunnel || node.TUN {
 			return nil, stageWrap(daemon.ExecutorStageNodeConfigInvalid, errors.New("adaptive routing unavailable for TUN"))
 		}
-		cleanup, err = installAdaptive(cfg.(map[string]any), node.Engine, port, adaptive, spec.dir, spec.alias)
+		cleanup, err = installAdaptive(cfg.(map[string]any), node.Engine, port, adaptive, spec.dir, spec.alias, native...)
 		if err != nil {
 			return nil, err
 		}
@@ -363,6 +375,9 @@ func (spec *externalLaunchSpec) launchRun(ctx context.Context, adaptive *daemon.
 	run := &externalRun{
 		split: plan, child: realChild{c: child}, cleanup: cleanup, addr: addr,
 		engine: node.Engine, engineVersion: version, udpTransport: transport,
+		mainOutboundDirect: nodeOutboundDirectOnly(node),
+		outboundDirect:     outboundCapabilities(spec.dir, spec.alias, node, spec.routing),
+		nativePolicyRules:  native,
 	}
 	cleanup = nil // теперь владеет run
 	fail := func(cerr error) (*externalRun, error) {
@@ -580,7 +595,9 @@ func startExternal(ctx context.Context, dir, registry, alias string, gen int64, 
 		state: daemon.ExecutorStatus{
 			Generation: gen, ListenAddr: run.addr, PID: run.pid(), Engine: node.Engine,
 			EngineVersion: run.engineVersion, UDPAdapterPort: run.adapterPort, UDPTransport: run.udpTransport,
-			TUN: run.tun, Running: true, Path: "verified", PathMeasuredAt: time.Now(),
+			TUN: run.tun, MainOutboundDirect: run.mainOutboundDirect, MainOutboundKnown: true, OutboundDirect: run.outboundDirect,
+			NativePolicyRules: run.nativePolicyRules,
+			Running:           true, Path: "verified", PathMeasuredAt: time.Now(),
 		},
 	}
 	// Пересборка при смене сети (§5): свежий adaptive из фабрики (старый
@@ -735,6 +752,10 @@ func (s *externalSession) watch(disabled bool, observe func(string, time.Duratio
 				s.state.EngineVersion = ""
 				s.state.UDPAdapterPort = 0
 				s.state.UDPTransport = ""
+				s.state.MainOutboundDirect = false
+				s.state.MainOutboundKnown = true
+				s.state.OutboundDirect = nil
+				s.state.NativePolicyRules = nil
 				s.mu.Unlock()
 			}
 			return
@@ -749,7 +770,7 @@ func (s *externalSession) watch(disabled bool, observe func(string, time.Duratio
 				s.run = nil
 			}
 			s.cleanupErr = errors.Join(s.cleanupErr, err)
-			s.state = daemon.ExecutorStatus{Reason: "внешний процесс завершился", Path: "unavailable", Engine: engine}
+			s.state = daemon.ExecutorStatus{Reason: "внешний процесс завершился", Path: "unavailable", Engine: engine, MainOutboundKnown: true}
 			s.mu.Unlock()
 			return
 		case <-checkC:
@@ -917,6 +938,10 @@ func (s *externalSession) recoverNetwork(ctx context.Context) {
 	s.state.EngineVersion = ""
 	s.state.UDPAdapterPort = 0
 	s.state.UDPTransport = ""
+	s.state.MainOutboundDirect = false
+	s.state.MainOutboundKnown = true
+	s.state.OutboundDirect = nil
+	s.state.NativePolicyRules = nil
 	s.mu.Unlock()
 	if old != nil {
 		if err := old.stopResources(); err != nil {
@@ -982,6 +1007,10 @@ func (s *externalSession) installRun(run *externalRun) {
 	s.state.UDPAdapterPort = run.adapterPort
 	s.state.UDPTransport = run.udpTransport
 	s.state.TUN = run.tun
+	s.state.MainOutboundDirect = run.mainOutboundDirect
+	s.state.MainOutboundKnown = true
+	s.state.OutboundDirect = run.outboundDirect
+	s.state.NativePolicyRules = run.nativePolicyRules
 	s.state.Running = true
 	s.state.Path = "verified"
 	s.state.PathMeasuredAt = time.Now()

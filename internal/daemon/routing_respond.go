@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -123,6 +124,7 @@ func (a *AdaptiveSession) invalidateActions(why string) {
 		}
 	}
 	a.actionAllow = nil
+	a.actionFlow = nil
 	// Смена профиля/сети/поколения аннулирует и дедупликацию событий:
 	// следующее уведомление по тому же назначению с новой ревизией не
 	// глотается старым ключом.
@@ -177,7 +179,7 @@ func (a *AdaptiveSession) actionSoftAllowed(host string, port int, udp bool) str
 	if !a.armed.Load() {
 		return "сессия не готова: relay не смонтирован"
 	}
-	if !a.policy.ProxyAllowed {
+	if !a.policy.ProxyAllowed || a.mainOutboundIsDirect() {
 		return "альтернативный путь (proxy) запрещён политикой"
 	}
 	if !a.policy.DirectAllowed {
@@ -190,6 +192,12 @@ func (a *AdaptiveSession) actionSoftAllowed(host string, port int, udp bool) str
 		return "пассивные наблюдения отключены (passive=false)"
 	}
 	target := net.JoinHostPort(host, strconv.Itoa(port))
+	dec, _, hasPolicy := a.policyDecisionReserve(target, "", 0, udp, false)
+	if hasPolicy {
+		if dec.Primary == "" || !slices.Contains(dec.Allowed, "proxy") {
+			return "альтернативный путь (proxy) запрещён политикой профиля"
+		}
+	}
 	path, _, err := a.route(target, udp)
 	if err != nil {
 		return "некорректное назначение токена"
@@ -282,11 +290,8 @@ func (a *AdaptiveSession) publishActionRequired(ev quality.Event, now time.Time,
 	return true
 }
 
-// consumeAllowOnce атомарно потребляет одноразовое разрешение для target
-// (вызывается из Plan при первом новом решении direct). Если соединение не
-// состоялось, разрешение всё равно считается использованным: потребление
-// происходит в момент выдачи решения.
-func (a *AdaptiveSession) consumeAllowOnce(target string, udp bool) bool {
+// hasAllowOnce reports a pending one-time allowance without consuming it.
+func (a *AdaptiveSession) hasAllowOnce(target string, udp bool) bool {
 	if a == nil || a.owner == nil || !a.armed.Load() {
 		return false
 	}
@@ -298,7 +303,52 @@ func (a *AdaptiveSession) consumeAllowOnce(target string, udp bool) bool {
 	if err != nil {
 		return false
 	}
-	if !a.policy.ProxyAllowed || !a.policy.DirectAllowed ||
+	if !a.policy.ProxyAllowed || a.mainOutboundIsDirect() || !a.policy.DirectAllowed ||
+		!effectiveBool(a.switches(), automation.SwitchSelectPath) ||
+		!effectiveBool(a.switches(), automation.SwitchPassive) {
+		return false
+	}
+	host = normalizeActionHost(host)
+	now := a.now()
+	a.actionMu.Lock()
+	defer a.actionMu.Unlock()
+	for _, al := range a.actionAllow {
+		if al.Host != host || al.Port != port || al.UDP != udp {
+			continue
+		}
+		if now.After(al.ExpiresAt) || al.PolicyRevision != a.PolicyRevision() ||
+			al.Network != a.networkID() || al.Generation != a.Epoch() {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// consumeAllowOnce атомарно потребляет одноразовое разрешение для target
+// (вызывается из Plan при первом новом решении direct). Если соединение не
+// состоялось, разрешение всё равно считается использованным: потребление
+// происходит в момент выдачи решения.
+func (a *AdaptiveSession) consumeAllowOnce(target string, udp bool) bool {
+	return a.consumeAllowOnceFlow(0, target, udp)
+}
+
+// consumeAllowOnceFlow consumes a one-time allowance and records it for the
+// planning flow so pre-dial authorization can still accept the selected proxy
+// retry. The record is cleared by ReleaseFlow/invalidateActions.
+func (a *AdaptiveSession) consumeAllowOnceFlow(flowID uint64, target string, udp bool) bool {
+	if a == nil || a.owner == nil || !a.armed.Load() {
+		return false
+	}
+	host, portStr, err := net.SplitHostPort(target)
+	if err != nil {
+		return false
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil {
+		return false
+	}
+	if !a.policy.ProxyAllowed || a.mainOutboundIsDirect() || !a.policy.DirectAllowed ||
 		!effectiveBool(a.switches(), automation.SwitchSelectPath) ||
 		!effectiveBool(a.switches(), automation.SwitchPassive) {
 		return false
@@ -313,9 +363,56 @@ func (a *AdaptiveSession) consumeAllowOnce(target string, udp bool) bool {
 			continue
 		}
 		a.actionAllow = append(a.actionAllow[:i], a.actionAllow[i+1:]...)
+		if flowID != 0 {
+			if a.actionFlow == nil {
+				a.actionFlow = map[uint64]routeAllowance{}
+			}
+			a.actionFlow[flowID] = al
+		}
 		return true
 	}
 	return false
+}
+
+// hasFlowAllowOnce revalidates a consumed allowance for a pending flow.
+func (a *AdaptiveSession) hasFlowAllowOnce(flowID uint64, target string, udp bool) bool {
+	if a == nil || flowID == 0 || !a.armed.Load() {
+		return false
+	}
+	host, portStr, err := net.SplitHostPort(target)
+	if err != nil {
+		return false
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil {
+		return false
+	}
+	host = normalizeActionHost(host)
+	now := a.now()
+	a.actionMu.Lock()
+	defer a.actionMu.Unlock()
+	al, ok := a.actionFlow[flowID]
+	if !ok || al.Host != host || al.Port != port || al.UDP != udp {
+		return false
+	}
+	if now.After(al.ExpiresAt) || al.PolicyRevision != a.PolicyRevision() ||
+		al.Network != a.networkID() || al.Generation != a.Epoch() {
+		delete(a.actionFlow, flowID)
+		return false
+	}
+	return a.policy.ProxyAllowed && !a.mainOutboundIsDirect() && a.policy.DirectAllowed &&
+		effectiveBool(a.switches(), automation.SwitchSelectPath) &&
+		effectiveBool(a.switches(), automation.SwitchPassive)
+}
+
+// releaseFlowAllowance drops a flow-scoped consumed allowance record.
+func (a *AdaptiveSession) releaseFlowAllowance(flowID uint64) {
+	if a == nil || flowID == 0 {
+		return
+	}
+	a.actionMu.Lock()
+	delete(a.actionFlow, flowID)
+	a.actionMu.Unlock()
 }
 
 // prepareActionToken проверяет токен и действие без погашения; ошибки —

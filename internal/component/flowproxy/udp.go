@@ -41,6 +41,10 @@ const (
 // udpFragDropped — счётчик отброшенных фрагментированных датграмм (FRAG != 0).
 var udpFragDropped atomic.Int64
 
+// errUDPCapacity distinguishes local UDP association capacity exhaustion from
+// an upstream path failure; it must not be recorded as a failed policy path.
+var errUDPCapacity = errors.New("UDP capacity")
+
 // UDPFragDropped — число отброшенных FRAG != 0 (для тестов и метрик).
 func UDPFragDropped() int64 { return udpFragDropped.Load() }
 
@@ -371,6 +375,14 @@ func (s *Server) udpAssociateLoop(conn net.Conn, udpConn net.PacketConn, rec *fl
 				// отказавший выход исключается на cooldown, решение
 				// запрашивается у политики заново.
 				avoid[dest] = udpAvoid{tag: l.upstream, until: now.Add(udpAvoidTTL)}
+				if s.opts.Decide != nil {
+					s.emit(Event{
+						FlowID: l.req.FlowID, Epoch: epoch, UDP: true, Type: EventConnectError, Target: dest.String(),
+						Upstream: l.upstream, Reason: "udp_suspect", DecisionReason: l.decisionReason,
+						Allowed: cloneStrings(l.allowed), Scope: l.scope, PolicyRevision: l.policyRevision,
+						Err: "udp destination stopped replying",
+					})
+				}
 				retire(dest, l, "udp_suspect")
 				l = nil
 			}
@@ -400,8 +412,13 @@ func (s *Server) udpAssociateLoop(conn net.Conn, udpConn net.PacketConn, rec *fl
 					bindingID = s.flowSeq.Add(1)
 				}
 				req := Request{CMD: cmdUDPAssociate, Addr: target, Domain: domain, FlowID: bindingID, Avoid: av}
-				opened, tag := s.openUDPForRequest(req, rec, epoch, actionSent, now)
+				opened, tag, capacity := s.openUDPForRequest(req, rec, epoch, actionSent, now)
 				if opened == nil {
+					if capacity {
+						// A local capacity rejection must not poison the per-destination
+						// retry cooldown: once capacity is freed the next packet may bind.
+						delete(lastAttempt, dest)
+					}
 
 					continue
 				}
@@ -416,6 +433,14 @@ func (s *Server) udpAssociateLoop(conn net.Conn, udpConn net.PacketConn, rec *fl
 				l = opened
 				links[dest] = l
 				rec.setUpstream(tag)
+				if s.opts.Decide != nil {
+					s.emit(Event{
+						FlowID: req.FlowID, Epoch: epoch, UDP: true, Type: EventConnectOK,
+						Target: dest.String(), Upstream: tag,
+						Allowed: cloneStrings(opened.allowed), DecisionReason: opened.decisionReason,
+						Scope: opened.scope, PolicyRevision: opened.policyRevision,
+					})
+				}
 				tagCopy := tag
 				wg.Go(func() {
 					defer func() {
@@ -560,7 +585,7 @@ func (l *udpLink) windowDuration() time.Duration {
 // разрешённые пути (Primary затем Allowed), без безусловного резерва; при
 // старом Route — один тег. Отказы Decide сопровождаются EventConnectError и
 // routing.action_required (для жёсткого запрета — без allow_once).
-func (s *Server) openUDPForRequest(req Request, rec *flowRecord, epoch uint64, actionSent map[udpDest]time.Time, now time.Time) (*udpLink, string) {
+func (s *Server) openUDPForRequest(req Request, rec *flowRecord, epoch uint64, actionSent map[udpDest]time.Time, now time.Time) (*udpLink, string, bool) {
 	target := reqAddr(req)
 	host, _, _ := net.SplitHostPort(target)
 	dest := udpDest{host: host, port: req.Addr.Port()}
@@ -585,7 +610,7 @@ func (s *Server) openUDPForRequest(req Request, rec *flowRecord, epoch uint64, a
 			// Запрещённый переход: одно уведомление на назначение за TTL.
 			if prev, ok := actionSent[dest]; !ok || now.Sub(prev) >= udpActionTTL {
 				if len(actionSent) >= 1024 && !ok {
-					return nil, ""
+					return nil, "", false
 				}
 				actionSent[dest] = now
 				actions := []string{"allow_once", "keep_blocked"}
@@ -599,10 +624,20 @@ func (s *Server) openUDPForRequest(req Request, rec *flowRecord, epoch uint64, a
 					Scope: decision.Scope, PolicyRevision: decision.PolicyRevision, Err: reason,
 				})
 			}
-			return nil, ""
+			return nil, "", false
 		}
 		var lastErr error
-		for _, cand := range attempts {
+		capacityBlocked := false
+		for i, cand := range attempts {
+			if !s.candidateAllowed(req, cand, true, i > 0) {
+				lastErr = fmt.Errorf("flowproxy: вход %s недоступен", cand)
+				s.emit(Event{
+					FlowID: req.FlowID, Epoch: epoch, UDP: true, Type: EventConnectSkipped, Target: target, Upstream: cand,
+					Allowed: allowed, Reason: "upstream_unauthorized", DecisionReason: decision.Reason,
+					Scope: decision.Scope, PolicyRevision: decision.PolicyRevision, Err: lastErr.Error(),
+				})
+				continue
+			}
 			up, ok := s.opts.Upstreams[cand]
 			if !ok {
 				lastErr = fmt.Errorf("flowproxy: неизвестный вход %s", cand)
@@ -613,9 +648,13 @@ func (s *Server) openUDPForRequest(req Request, rec *flowRecord, epoch uint64, a
 					l.decisionReason = decision.Reason
 					l.scope = decision.Scope
 					l.policyRevision = decision.PolicyRevision
-					return l, cand
+					return l, cand, false
 				}
 				lastErr = err
+				if errors.Is(err, errUDPCapacity) {
+					capacityBlocked = true
+					break
+				}
 			}
 			reason := decision.Reason
 			if reason == "" {
@@ -631,29 +670,47 @@ func (s *Server) openUDPForRequest(req Request, rec *flowRecord, epoch uint64, a
 		if lastErr != nil {
 			curErr = lastErr.Error()
 		}
+		if capacityBlocked {
+			// Local capacity rejection is neither a failed candidate nor a
+			// destination-path failure: emit an untagged skip and close the
+			// binding reservation cleanly so no tagged failure observation or
+			// policy penalty is recorded.
+			s.emit(Event{
+				FlowID: req.FlowID, Epoch: epoch, UDP: true, Type: EventConnectSkipped, Target: target,
+				Allowed: allowed, Reason: "udp_capacity", DecisionReason: decision.Reason,
+				Scope: decision.Scope, PolicyRevision: decision.PolicyRevision, Err: curErr,
+			})
+			s.emit(Event{
+				FlowID: req.FlowID, Epoch: epoch, UDP: true, Type: EventFlowClose, Target: target,
+				EndReason: "udp_capacity", Reason: "udp_capacity",
+				Allowed: allowed, DecisionReason: decision.Reason, Scope: decision.Scope, PolicyRevision: decision.PolicyRevision,
+				Err: curErr,
+			})
+			return nil, "", true
+		}
 		s.emit(Event{
 			FlowID: req.FlowID, Epoch: epoch, UDP: true, Type: EventFlowClose, Target: target,
 			EndReason: "connect_failed", Reason: "connect_failed",
 			Allowed: allowed, DecisionReason: decision.Reason, Scope: decision.Scope, PolicyRevision: decision.PolicyRevision,
 			Err: curErr,
 		})
-		return nil, ""
+		return nil, "", false
 	}
 	tag, err := s.opts.Route(req)
 	if err != nil {
-		return nil, ""
+		return nil, "", false
 	}
 	up, ok := s.opts.Upstreams[tag]
 	if !ok {
-		return nil, ""
+		return nil, "", false
 	}
 	l, err := s.openUDP(up)
 	if err != nil {
-		return nil, ""
+		return nil, "", false
 	}
 	rec.setAllowed([]string{tag})
 	l.allowed = []string{tag}
-	return l, tag
+	return l, tag, false
 }
 
 type udpLink struct {
@@ -703,9 +760,13 @@ func (l *udpLink) close() {
 	}
 }
 func (s *Server) openUDP(up UpstreamConfig) (*udpLink, error) {
-	if s.udpCount.Add(1) > 512 {
+	limit := int64(s.opts.MaxUDP)
+	if limit <= 0 {
+		limit = 512
+	}
+	if s.udpCount.Add(1) > limit {
 		s.udpCount.Add(-1)
-		return nil, errors.New("UDP capacity")
+		return nil, errUDPCapacity
 	}
 	ok := false
 	defer func() {

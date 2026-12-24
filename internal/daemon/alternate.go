@@ -2,9 +2,11 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -50,12 +52,16 @@ type ExitRecommendation struct {
 type alternateState struct {
 	mu         sync.Mutex
 	candidates []AlternateExit
-	dial       probeDial
-	dialUDP    probeDial
-	choices    map[quality.Key]alternateChoice
-	cancel     context.CancelFunc
-	done       chan struct{}
-	next       time.Time
+	// dormant keeps configured exits whose catalog authorization/state is
+	// temporarily ineligible so a later committed catalog update can restore
+	// the same provider without implicitly configuring new ones.
+	dormant map[string]AlternateExit
+	dial    probeDial
+	dialUDP probeDial
+	choices map[quality.Key]alternateChoice
+	cancel  context.CancelFunc
+	done    chan struct{}
+	next    time.Time
 	// gen — поколение сравнений: stopComparison/смена настроек/сети
 	// увеличивают его, поздние результаты со старым gen отбрасываются.
 	gen uint64
@@ -76,21 +82,31 @@ func (a *AdaptiveSession) nodeAutomation() automation.Settings {
 	}
 	return a.auto
 }
-func (a *AdaptiveSession) mayCompare() bool {
+
+// comparisonAllowed gates automatic TCP/UDP quality comparisons on the
+// effective measurement permissions. Switching-specific gates (pinned,
+// ask_before_switch, select_node/switch_node) are checked when applying a
+// result so a forbidden switch can still produce a recommendation.
+func (a *AdaptiveSession) comparisonAllowed() bool {
+	if a == nil || a.nr == nil || a.owner == nil {
+		return false
+	}
 	eff := a.switches()
-	return a.nr != nil && a.nr.pinned == "" && a.nr.nodeGateLocked(a) == "" &&
-		effectiveBool(eff, automation.SwitchPassive) && effectiveBool(eff, automation.SwitchGoodput) &&
+	return effectiveBool(eff, automation.SwitchPassive) && effectiveBool(eff, automation.SwitchGoodput) &&
 		effectiveString(eff, automation.SwitchSpeedConfirm) == automation.SpeedConfirmOnSuspicion &&
 		effectiveString(eff, automation.SwitchActiveChecks) == automation.ActiveChecksConfigured &&
 		automation.BudgetBytes(a.nodeAutomation().Budget) > 0 && a.nodeAutomation().Pool.MaxReady > 1
+}
+
+func (a *AdaptiveSession) mayCompare() bool {
+	return a.comparisonAllowed() && a.nr.pinnedID() == "" && a.nr.nodeGateLocked(a) == ""
 }
 
 // comparePossible — можно ли вообще запускать замеры (в т.ч. ради
 // рекомендации при запрещённой автосмене): нужен пул/альтернативы, бюджет и
 // активная сессия. Запрет смены проверяется отдельно при применении.
 func (a *AdaptiveSession) comparePossible() bool {
-	return a != nil && a.nr != nil && a.owner != nil && a.owner.liveReach.Load() == a &&
-		automation.BudgetBytes(a.nodeAutomation().Budget) > 0 && a.nodeAutomation().Pool.MaxReady > 1
+	return a.comparisonAllowed() && a.owner.liveReach.Load() == a
 }
 
 // switchApplyAllowed — разрешено ли применить подтверждённую смену выхода
@@ -99,32 +115,76 @@ func (a *AdaptiveSession) switchApplyAllowed() bool {
 	return a.mayCompare()
 }
 
+// nodeAlternatesAllowed applies the documented node selection/capacity gates
+// for explicit node:<id> policy exits, independently of comparison/probing
+// switches (passive, goodput, active_checks, budget).
+func (a *AdaptiveSession) nodeAlternatesAllowed() bool {
+	if a == nil || a.nr == nil || a.nr.pinnedID() != "" {
+		return false
+	}
+	if a.nr.nodeGateLocked(a) != "" {
+		return false
+	}
+	return a.nodeAutomation().Pool.MaxReady > 1
+}
+
 func (a *AdaptiveSession) initAlternates(st *storage.State) {
-	if !a.mayCompare() || st.Data["selection_mode"] != "auto" {
+	if st == nil || a.nr == nil {
 		return
 	}
-	if _, ok := a.nr.metas[a.nr.engine]; !ok {
+	if a.nodeAutomation().Pool.MaxReady <= 1 || a.nr.pinnedID() != "" {
 		return
 	}
-	targets, err := qualityTestTargetsFrom(st.Data, false)
-	if err != nil || len(targets) == 0 {
-		return
+	requested := a.requestedPolicyNodeIDs()
+	requestedSet := make(map[string]bool, len(requested))
+	for _, id := range requested {
+		requestedSet[id] = true
 	}
-	var added []AlternateExit
-	for _, id := range a.nr.order {
-		m := a.nr.metas[id]
-		if !slices.Contains(m.protocols, "tcp") && !slices.Contains(m.protocols, "udp") {
-			continue
+	general := a.nodeAlternatesAllowed()
+	candidate := func(id string) (AlternateExit, bool) {
+		m, ok := a.nr.metas[id]
+		if !ok {
+			return AlternateExit{}, false
 		}
-		if id == a.nr.engine || m.pinned || m.explicit || !m.packageOK || (!m.expires.IsZero() && !m.expires.After(a.now())) {
-			continue
+		protocols := transportsForMeta(m)
+		if len(protocols) == 0 {
+			return AlternateExit{}, false
+		}
+		if id == a.nr.engine || m.pinned || !m.packageOK || (!m.expires.IsZero() && !m.expires.After(a.now())) {
+			return AlternateExit{}, false
+		}
+		if m.explicit && !requestedSet[id] {
+			return AlternateExit{}, false
 		}
 		ep, err := nodeEndpoint(st.Data, id)
 		alias, ok := strings.CutPrefix(ep, "external:")
 		if err != nil || !ok || alias == "" {
-			continue
+			return AlternateExit{}, false
 		}
-		added = append(added, AlternateExit{ID: id, Alias: alias, Protocols: slices.Clone(m.protocols), expires: m.expires})
+		return AlternateExit{ID: id, Alias: alias, Protocols: protocols, expires: m.expires}, true
+	}
+	seen := map[string]bool{}
+	var added []AlternateExit
+	add := func(id string) {
+		if seen[id] {
+			return
+		}
+		if x, ok := candidate(id); ok {
+			seen[id] = true
+			added = append(added, x)
+		}
+	}
+	// Requested policy exits keep their strategy order and are configured even
+	// while ask_before_switch/selection gates are off so a live patch can grant
+	// them without restarting the engine. Ineligible requested nodes are skipped
+	// before they consume a bounded pool slot.
+	for _, id := range requested {
+		add(id)
+	}
+	if general {
+		for _, id := range a.nr.order {
+			add(id)
+		}
 	}
 	if len(added) > 0 {
 		a.alt.mu.Lock()
@@ -162,7 +222,11 @@ func (a *AdaptiveSession) setUnknown(k quality.Key, reason string) {
 
 // ConfigureExits must run before Arm, after the engine has accepted the local configurations.
 func (a *AdaptiveSession) AlternateExits() ([]AlternateExit, int) {
-	return a.altSnapshot().candidates, a.auto.Pool.MaxReady - 1
+	limit := a.nodeAutomation().Pool.MaxReady - 1
+	if limit < 0 {
+		limit = 0
+	}
+	return a.altSnapshot().candidates, limit
 }
 func (a *AdaptiveSession) ConfigureExits(exits []AlternateExit, dial func(context.Context, string, string) (net.Conn, error)) {
 	// Для тестов на loopback тот же dial обслуживает и UDP; боевой cmd
@@ -177,6 +241,7 @@ func (a *AdaptiveSession) ConfigureExitsWithUDP(exits []AlternateExit, dial, udp
 	b := &a.alt
 	b.mu.Lock()
 	b.candidates = slices.Clone(exits)
+	b.dormant = nil
 	b.dial = dial
 	b.dialUDP = udpDial
 	b.gen++
@@ -258,6 +323,10 @@ func (a *AdaptiveSession) compareVPNMode(k quality.Key, degraded bool) {
 }
 
 func (a *AdaptiveSession) scheduleCompare(k quality.Key, degraded, udp bool) {
+	if !a.comparisonAllowed() {
+		a.qstats.skip("not_compare_possible")
+		return
+	}
 	a.qstats.request()
 	b := &a.alt
 	snap := a.altSnapshot()
@@ -334,6 +403,10 @@ func (a *AdaptiveSession) compareExits(ctx context.Context, k quality.Key) {
 }
 
 func (a *AdaptiveSession) compareExitsMode(ctx context.Context, k quality.Key, degraded bool) {
+	if !a.comparisonAllowed() {
+		a.qstats.skip("not_compare_possible")
+		return
+	}
 	s := a.owner
 	st, err := s.store.Load()
 	if err != nil {
@@ -344,10 +417,22 @@ func (a *AdaptiveSession) compareExitsMode(ctx context.Context, k quality.Key, d
 	if err != nil || len(targets) == 0 {
 		return
 	}
-	u, err := validateQualityTargetURL(targets[0], adapter.AllowLoopback)
+	targetRaw := targets[0]
+	u, err := validateQualityTargetURL(targetRaw, adapter.AllowLoopback)
 	if err != nil {
 		return
 	}
+	port := 443
+	if p := u.Port(); p != "" {
+		if n, perr := strconv.Atoi(p); perr == nil && n > 0 && n <= 65535 {
+			port = n
+		}
+	}
+	allowedTags, pinned, ok := a.authorizeComparisonTarget(ctx, u.Hostname(), port, false, adapter.AllowLoopback, targetRaw)
+	if !ok || (allowedTags != nil && !allowedTags["proxy"]) {
+		return
+	}
+	startRev := st.Revision
 	b := &a.alt
 	snap := a.altSnapshot()
 	if snap.dial == nil {
@@ -357,8 +442,19 @@ func (a *AdaptiveSession) compareExitsMode(ctx context.Context, k quality.Key, d
 	gen := b.gen
 	b.mu.Unlock()
 	stillCurrent := func() bool {
-		return ctx.Err() == nil && a.owner.liveReach.Load() == a && a.Epoch() == uint64(k.StrategyGeneration) && a.networkID() == k.NetworkID &&
-			(!effectiveBool(a.switches(), automation.SwitchRespectMetered) || !s.qualityTestMeteredNow())
+		if ctx.Err() != nil || a.owner.liveReach.Load() != a || a.Epoch() != uint64(k.StrategyGeneration) || a.networkID() != k.NetworkID ||
+			(effectiveBool(a.switches(), automation.SwitchRespectMetered) && s.qualityTestMeteredNow()) {
+			return false
+		}
+		cur, cerr := s.store.Load()
+		return cerr == nil && cur != nil && cur.Revision == startRev
+	}
+	revalidate := func(tag string) (map[string]bool, bool) {
+		tags, ok := a.currentComparisonAuthorization(u.Hostname(), nil, pinned, port, false, adapter.AllowLoopback, targetRaw)
+		if !ok || (tags != nil && !tags[tag]) {
+			return nil, false
+		}
+		return tags, true
 	}
 	genCurrent := func() bool {
 		b.mu.Lock()
@@ -385,7 +481,8 @@ func (a *AdaptiveSession) compareExitsMode(ctx context.Context, k quality.Key, d
 		bytes  int64
 	}
 	probe := func(tag string) altSample {
-		if !valid() {
+		freshTags, ok := revalidate(tag)
+		if !ok || !valid() || (freshTags != nil && !freshTags[tag]) {
 			return altSample{}
 		}
 		m := s.qualityTestManager()
@@ -400,10 +497,15 @@ func (a *AdaptiveSession) compareExitsMode(ctx context.Context, k quality.Key, d
 		m.mu.Unlock()
 		timed, cancel := context.WithTimeout(ctx, 6*time.Second)
 		defer cancel()
-		adapter.dial = func(c context.Context, addr string) (net.Conn, error) { return snap.dial(c, tag, addr) }
+		adapter.dial = func(c context.Context, addr string) (net.Conn, error) {
+			if tags, ok := revalidate(tag); !ok || (tags != nil && !tags[tag]) || !stillCurrent() {
+				return nil, errors.New("policy_revoked")
+			}
+			return snap.dial(c, tag, addr)
+		}
 		start := time.Now()
 		a.qstats.attempt()
-		res := fetchQualityProbe(timed, adapter, u, limit)
+		res := fetchQualityProbeAt(timed, adapter, u, limit, pinned, start)
 		a.qstats.tcpResult(res.failed, res.bytesRead)
 		elapsed := time.Since(start)
 		m.mu.Lock()
@@ -427,6 +529,12 @@ func (a *AdaptiveSession) compareExitsMode(ctx context.Context, k quality.Key, d
 		regByID[rc.NodeID] = rc
 	}
 	eligibleExit := func(x AlternateExit) bool {
+		if a.isExplicitNode(x.ID) {
+			return false
+		}
+		if allowedTags != nil && !allowedTags[x.Tag] {
+			return false
+		}
 		if !a.permitsExit(x, a.now()) {
 			return false
 		}
