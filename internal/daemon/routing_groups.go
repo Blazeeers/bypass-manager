@@ -1,6 +1,9 @@
 package daemon
 
 import (
+	"sort"
+	"strings"
+
 	"github.com/Blazeeers/bypass-manager/internal/domain/routing"
 	"github.com/Blazeeers/bypass-manager/internal/domain/servicecatalog"
 	krouting "github.com/Blazeeers/bypass-manager/internal/kernel/routing"
@@ -72,6 +75,113 @@ func legacyForcedGroups(cat servicecatalog.Catalog, settings routing.Settings) m
 	if b != "" && (settings.DiscordVia == "vpn" || modeAll) {
 		out[b] = true
 	}
+	return out
+}
+
+// legacyForcedGroupsData honors explicit legacy VPN flags (including raw
+// flags that SettingsFrom may have overwritten when a profile rule uses an
+// automatic path for that group). Mode-level default VPN is not an explicit
+// legacy force and must not override the profile policy.
+func legacyForcedGroupsData(data map[string]any, settings routing.Settings) map[string]bool {
+	out := map[string]bool{}
+	a, b := streamLegacyIDs(settings.ServiceCatalog)
+	if a != "" && settings.YouTubeViaVPN {
+		out[a] = true
+	}
+	if b != "" && settings.DiscordVia == "vpn" {
+		out[b] = true
+	}
+	if data != nil {
+		if a != "" {
+			if v, ok := data["youtube_via_vpn"].(bool); ok && v {
+				out[a] = true
+			}
+		}
+		if b != "" {
+			if v, ok := data["discord_via"].(string); ok && strings.EqualFold(strings.TrimSpace(v), "vpn") {
+				out[b] = true
+			}
+		}
+	}
+	return out
+}
+
+// legacyForcedGroupsForHealth ignores legacy VPN flags for groups whose
+// explicit fixed profile rule (direct/zapret/tgws) already overrides them.
+func legacyForcedGroupsForHealth(data map[string]any, settings routing.Settings) map[string]bool {
+	forced := legacyForcedGroupsData(data, settings)
+	if len(forced) == 0 {
+		return forced
+	}
+	cat := settings.ServiceCatalog
+	for id, on := range forced {
+		if !on {
+			continue
+		}
+		overridden := false
+		groupDomains := cat.Domains(id)
+		for _, rule := range settings.Selection.Rules {
+			if rule.Path != "direct" && rule.Path != "zapret" && rule.Path != "tgws" {
+				continue
+			}
+			if rule.Service == id {
+				overridden = true
+				break
+			}
+			if rule.Service != "" || len(groupDomains) == 0 {
+				continue
+			}
+			// A fixed domain exception waives only its own destinations; the
+			// group-level legacy flag disappears only when the rule covers the
+			// whole service.
+			coversAll := true
+			for _, gd := range groupDomains {
+				matchedOne := false
+				for _, rd := range rule.Domains {
+					if matched, _ := routing.MatchRuleDomain(rd, gd); matched {
+						matchedOne = true
+						break
+					}
+				}
+				if !matchedOne {
+					coversAll = false
+					break
+				}
+			}
+			if coversAll {
+				overridden = true
+				break
+			}
+		}
+		if overridden {
+			delete(forced, id)
+		}
+	}
+	return forced
+}
+
+// legacyForcedProxyDomains returns catalog domains of forced legacy VPN
+// groups, used to constrain automatic profile rules.
+func legacyForcedProxyDomains(data map[string]any, settings routing.Settings) []string {
+	forced := legacyForcedGroupsData(data, settings)
+	if len(forced) == 0 {
+		return nil
+	}
+	cat := settings.ServiceCatalog
+	seen := map[string]bool{}
+	var out []string
+	for _, g := range cat.PlannedGroups() {
+		if !forced[g.ID] {
+			continue
+		}
+		for _, domain := range cat.Domains(g.ID) {
+			if domain != "" && !seen[domain] {
+				seen[domain] = true
+				out = append(out, domain)
+			}
+		}
+	}
+	sort.Strings(out)
 	return out
 }
 

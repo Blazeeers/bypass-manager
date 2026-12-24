@@ -3,8 +3,6 @@ package main
 import (
 	"encoding/json"
 	"fmt"
-	"net"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,12 +21,120 @@ func engineConfig(node component.Node, alias string, port int, routing *config.I
 	return engineConfigFromDir("", node, alias, port, routing)
 }
 
+func effectiveFinalBlock(in *config.Input, directOnly bool) bool {
+	if in == nil {
+		return false
+	}
+	if !in.UnknownPolicyEligible {
+		return in.FinalBlock
+	}
+	if !in.UnknownPolicyVPN {
+		return true
+	}
+	return directOnly
+}
+
+// prepareEngineRoutingInput applies the actually selected outbound transport to
+// compiled profile restrictions and full-tunnel unknown-policy exhaustion.
+func prepareEngineRoutingInput(dir, alias string, node component.Node, port int, routing *config.Input) *config.Input {
+	if routing == nil {
+		return nil
+	}
+	directOnly := nodeOutboundDirectOnly(node)
+	finalBlock := effectiveFinalBlock(routing, directOnly)
+	profileRoutes := append([]config.ProfileRoute(nil), routing.ProfileRoutes...)
+	routesChanged := false
+	transformedRaw := map[string]bool{}
+	for i := range profileRoutes {
+		r := &profileRoutes[i]
+		proxyTransform := r.Path == "proxy" && (r.RequiresVPN || r.FallbackDirect)
+		policyVPNFallback := r.Path == "direct" && r.PolicyVPNFallback
+		if !proxyTransform && !policyVPNFallback {
+			continue
+		}
+		selectedDirect := directOnly
+		if r.Server != "" && r.Server != alias {
+			other, err := component.Load(dir, r.Server)
+			if err != nil || other.Engine != node.Engine {
+				// Preserve the compiler's existing missing/incompatible server
+				// error path; only known transports are rewritten here.
+				continue
+			}
+			selectedDirect = nodeOutboundDirectOnly(other)
+		}
+		if policyVPNFallback {
+			if selectedDirect {
+				// Keep the eligibility bit for native-intersection handling, but
+				// disable it when the selected outbound cannot provide a real VPN.
+				r.PolicyVPNFallback = false
+				routesChanged = true
+			}
+			continue
+		}
+		if !selectedDirect {
+			continue
+		}
+		switch {
+		case r.RequiresVPN:
+			if r.Raw && r.Target != "" {
+				transformedRaw[strings.ToLower(strings.TrimSuffix(strings.TrimSpace(r.Target), "."))] = true
+			}
+			r.Path = "block"
+			r.Server = ""
+			routesChanged = true
+		case r.FallbackDirect:
+			if r.Raw && r.Target != "" {
+				transformedRaw[strings.ToLower(strings.TrimSuffix(strings.TrimSpace(r.Target), "."))] = true
+			}
+			r.Path = "direct"
+			r.Server = ""
+			routesChanged = true
+		}
+	}
+	if finalBlock == routing.FinalBlock && !routesChanged {
+		return routing
+	}
+	copyIn := *routing
+	copyIn.FinalBlock = finalBlock
+	if routesChanged {
+		copyIn.ProfileRoutes = profileRoutes
+	}
+	if len(transformedRaw) > 0 && len(routing.UserRoutes) > 0 {
+		userRoutes := make(map[string]any, len(routing.UserRoutes))
+		for key, value := range routing.UserRoutes {
+			if transformedRaw[normalizedRawRouteTarget(key)] && rawUserRouteIsProxy(value) {
+				continue
+			}
+			userRoutes[key] = value
+		}
+		copyIn.UserRoutes = userRoutes
+	}
+	return &copyIn
+}
+
+func normalizedRawRouteTarget(raw string) string {
+	return strings.ToLower(strings.TrimPrefix(strings.TrimSuffix(strings.TrimSpace(raw), "."), "www."))
+}
+
+func rawUserRouteIsProxy(value any) bool {
+	switch v := value.(type) {
+	case string:
+		return strings.EqualFold(strings.TrimSpace(v), "proxy")
+	case map[string]any:
+		route, _ := v["route"].(string)
+		return strings.EqualFold(strings.TrimSpace(route), "proxy")
+	default:
+		return false
+	}
+}
+
 func engineConfigFromDir(dir string, node component.Node, alias string, port int, routing *config.Input) (any, error) {
+	routing = prepareEngineRoutingInput(dir, alias, node, port, routing)
+	if node.TUN && routing != nil && (len(routing.ProfileRoutes) > 0 || routing.FinalBlock) {
+		return nil, fmt.Errorf("host-route TUN cannot apply a routing profile")
+	}
 	if routing != nil && !node.TUN && node.Engine == "sing-box" {
 		return singConfig(dir, node, alias, port, routing)
-	}
-	if node.TUN && routing != nil && len(routing.ProfileRoutes) > 0 {
-		return nil, fmt.Errorf("host-route TUN cannot apply a routing profile")
 	}
 	if routing == nil || node.Engine != "xray" || node.TUN {
 		return node.Compile(port)
@@ -39,6 +145,10 @@ func engineConfigFromDir(dir string, node component.Node, alias string, port int
 	}
 	out["tag"] = "proxy"
 	in := *routing
+	if len(in.ProfileRoutes) > 0 && !in.ProfilePreserveOrder && (in.ProfileOrdered || config.ProfileNeedsOrder(in.ProfileRoutes)) {
+		in.ProfileRoutes = append([]config.ProfileRoute(nil), in.ProfileRoutes...)
+		config.OrderProfile(in.ProfileRoutes)
+	}
 	in.Port = port
 	srv := config.Server{Name: alias, Link: "node:" + alias, Outbound: out}
 	in.Server, in.Servers, in.CurrentServer = srv, []config.Server{srv}, &srv
@@ -69,12 +179,43 @@ func engineConfigFromDir(dir string, node component.Node, alias string, port int
 	if err != nil {
 		return nil, err
 	}
+	if auditRules := xrayAuditProbeRules(routing, nodeOutboundDirectOnly(node)); len(auditRules) > 0 {
+		routingSection := built.Config["routing"].(map[string]any)
+		rules := routingSection["rules"].([]map[string]any)
+		if len(rules) > 0 {
+			combined := make([]map[string]any, 0, len(rules)+len(auditRules))
+			combined = append(combined, rules[0])
+			combined = append(combined, auditRules...)
+			combined = append(combined, rules[1:]...)
+			routingSection["rules"] = combined
+		}
+	}
 	return built.Config, nil
+}
+
+func nativeRouteName(v any) string {
+	switch t := v.(type) {
+	case string:
+		return t
+	case routes.Route:
+		return string(t)
+	default:
+		return ""
+	}
 }
 
 // Runtime distributions may contain only the executable. Retain explicit
 // domains, and never turn an empty geodata match into a catch-all rule.
-func prepareXrayRuntime(cfg map[string]any, dir string, node component.Node, port int) error {
+func xrayConfigModeAll(cfg map[string]any) bool {
+	outbounds, _ := cfg["outbounds"].([]map[string]any)
+	if len(outbounds) == 0 {
+		return false
+	}
+	tag, _ := outbounds[0]["tag"].(string)
+	return tag == "proxy"
+}
+
+func prepareXrayRuntime(cfg map[string]any, dir string, node component.Node, port int, routingInput ...*config.Input) error {
 	available := map[string]bool{}
 	for _, name := range []string{"geoip", "geosite"} {
 		info, err := os.Stat(filepath.Join(dir, name+".dat"))
@@ -105,47 +246,86 @@ func prepareXrayRuntime(cfg map[string]any, dir string, node component.Node, por
 	}
 	routing := cfg["routing"].(map[string]any)
 	rules := routing["rules"].([]map[string]any)
-	// Keep API traffic internal. Explicit node policy precedes generated routes.
-	result := []map[string]any{rules[0]}
+	generated := make([]map[string]any, 0, len(rules)-1)
+	for _, rule := range rules[1:] {
+		if filter(rule, "domain") && filter(rule, "ip") {
+			generated = append(generated, rule)
+		}
+	}
+	// Intersect native node restrictions with generated profile/catalog
+	// restrictions while preserving native rule priority and generated order.
+	var nativeRules []map[string]any
 	if node.Policy != nil {
 		native, err := node.Compile(port)
 		if err != nil {
 			return err
 		}
-		policy := native.(map[string]any)["routing"].(map[string]any)["rules"].([]map[string]any)
-		result = append(result, policy...)
+		nativeRules = native.(map[string]any)["routing"].(map[string]any)["rules"].([]map[string]any)
 	}
-	// An engine readiness check must exercise the selected outbound.
-	for _, raw := range []string{node.Probe, node.Probe2, node.DataProbe} {
-		if raw == "" {
-			continue
-		}
-		u, err := url.Parse(raw)
-		if err != nil || u.Hostname() == "" {
-			return fmt.Errorf("invalid engine probe")
-		}
-		host := u.Hostname()
-		rule := map[string]any{"type": "field", "outboundTag": "proxy", "inboundTag": []string{"in"}}
-		if net.ParseIP(host) != nil {
-			rule["ip"] = []string{host}
-		} else {
-			rule["domain"] = []string{"full:" + host}
-		}
-		if port := u.Port(); port != "" {
-			rule["port"] = port
-		} else if u.Scheme == "https" {
-			rule["port"] = "443"
-		} else {
-			rule["port"] = "80"
-		}
-		result = append(result, rule)
+	constrainNativeDirect := false
+	if len(routingInput) > 0 && routingInput[0] != nil {
+		constrainNativeDirect = routingInput[0].UnknownPolicyEligible
+	} else {
+		constrainNativeDirect = xrayConfigModeAll(cfg)
 	}
-	result = append(result, map[string]any{"type": "field", "inboundTag": []string{"in"}, "sourceIP": []string{"127.0.0.2/32"}, "outboundTag": "proxy"})
-	for _, rule := range rules[1:] {
-		if filter(rule, "domain") && filter(rule, "ip") {
-			result = append(result, rule)
+	if constrainNativeDirect {
+		nativeRules = filterNativeDirectRules(nativeRules, "xray")
+	}
+	var intersectionOptions []nativeIntersectionOptions
+	if len(routingInput) > 0 && routingInput[0] != nil {
+		if matchers := profileFallbackMatcherKeys(dir, node, routingInput[0], "xray"); len(matchers) > 0 {
+			intersectionOptions = append(intersectionOptions, nativeIntersectionOptions{fallbackMatchers: matchers})
 		}
 	}
+	generated = applyNativeIntersections(generated, nativeRules, "xray", intersectionOptions...)
+	probeRules, err := xrayProbeRules(node)
+	if err != nil {
+		return err
+	}
+	generatedBefore := generated
+	var generatedOpaque []map[string]any
+	if len(nativeRules) > 0 {
+		generatedBefore = make([]map[string]any, 0, len(generated))
+		for _, rule := range generated {
+			if ruleMatcherOf(rule, "xray").opaque {
+				generatedOpaque = append(generatedOpaque, rule)
+				continue
+			}
+			generatedBefore = append(generatedBefore, rule)
+		}
+	}
+	endpoints, eerr := nodeProbeEndpoints(node)
+	if eerr != nil {
+		return eerr
+	}
+	forcedForbidden := make([]bool, len(endpoints))
+	for i, ep := range endpoints {
+		if len(routingInput) > 0 && routingInput[0] != nil {
+			forcedForbidden[i] = explicitReadinessBlocked(routingInput[0], ep.host)
+		}
+		if !forcedForbidden[i] && nativeBlockedReadiness(nativeRules, "xray", ep) {
+			forcedForbidden[i] = true
+		}
+	}
+	if nodeOutboundDirectOnly(node) {
+		scan := make([]map[string]any, 0, len(generatedBefore)+len(nativeRules)+len(generatedOpaque))
+		scan = append(scan, generatedBefore...)
+		scan = append(scan, nativeRules...)
+		scan = append(scan, generatedOpaque...)
+		probeRules = filterReadinessProbeRules(probeRules, endpoints, scan, "xray", true, forcedForbidden)
+	} else {
+		probeRules = filterReadinessProbeRules(probeRules, endpoints, nil, "xray", false, forcedForbidden)
+	}
+	result := make([]map[string]any, 0, 1+len(probeRules)+len(generatedBefore)+len(nativeRules)+len(generatedOpaque))
+	result = append(result, rules[0])
+	// Readiness exceptions are scoped to configured probe hosts/ports so a
+	// local source-address shortcut cannot override client blocks/exhaustion.
+	result = append(result, probeRules...)
+	result = append(result, generatedBefore...)
+	// Native restrictions stay ahead of opaque geodata defaults whose matcher
+	// cannot be statically intersected with a specific native rule.
+	result = append(result, nativeRules...)
+	result = append(result, generatedOpaque...)
 	routing["rules"] = result
 	return nil
 }

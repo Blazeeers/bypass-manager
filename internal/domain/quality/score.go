@@ -142,6 +142,21 @@ type RankState struct {
 // NewRankState создаёт память гистерезиса Rank.
 func NewRankState() *RankState { return &RankState{} }
 
+// Clone returns an independent copy for read-only ranking simulations.
+func (r *RankState) Clone() *RankState {
+	if r == nil {
+		return &RankState{}
+	}
+	out := &RankState{current: r.current, challenger: r.challenger, streak: r.streak}
+	if len(r.windows) > 0 {
+		out.windows = make(map[string]struct{}, len(r.windows))
+		for k := range r.windows {
+			out.windows[k] = struct{}{}
+		}
+	}
+	return out
+}
+
 func (r *RankConfig) normalize() {
 	if r.MaxAge <= 0 {
 		r.MaxAge = 5 * time.Minute

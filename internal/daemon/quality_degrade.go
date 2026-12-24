@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"fmt"
+	"net"
+	"slices"
 	"sort"
 	"strconv"
 	"time"
@@ -245,7 +247,7 @@ func (a *AdaptiveSession) sharedNetwork(now time.Time) bool {
 // Пустой результат — переключать можно. Ручные запреты (block) и VPN-only
 // сюда не попадают: они обрабатываются в Plan/route и не обходятся.
 func (a *AdaptiveSession) qualityBlockedBy(now time.Time) string {
-	if a.nr != nil && a.nr.pinned != "" {
+	if a.nr != nil && a.nr.pinnedID() != "" {
 		return "pinned"
 	}
 	if !effectiveBool(a.switches(), automation.SwitchSelectPath) {
@@ -257,7 +259,7 @@ func (a *AdaptiveSession) qualityBlockedBy(now time.Time) string {
 	if !effectiveBool(a.switches(), automation.SwitchFallback) {
 		return "fallback_off"
 	}
-	if !a.policy.ProxyAllowed {
+	if !a.policy.ProxyAllowed || a.mainOutboundIsDirect() {
 		return "proxy_forbidden"
 	}
 	if effectiveBool(a.switches(), automation.SwitchAskBeforeSwitch) {
@@ -381,9 +383,29 @@ func (a *AdaptiveSession) qualityPathCandidates(selected string) []map[string]an
 	for _, p := range []string{"direct", "proxy"} {
 		allowed := a.policy.DirectAllowed
 		if p == "proxy" {
-			allowed = a.policy.ProxyAllowed
+			allowed = a.policy.ProxyAllowed && !a.mainOutboundIsDirect()
 		}
 		out = append(out, map[string]any{"exit": p, "allowed": allowed, "selected": p == selected})
+	}
+	return out
+}
+
+func (a *AdaptiveSession) qualityPathCandidatesFor(host string, port int, proto, selected string) []map[string]any {
+	out := a.qualityPathCandidates(selected)
+	if a == nil {
+		return out
+	}
+	udp := proto == "udp"
+	target := net.JoinHostPort(host, strconv.Itoa(port))
+	dec, _, ok := a.policyDecisionReserve(target, "", 0, udp, false)
+	if !ok {
+		return out
+	}
+	for _, item := range out {
+		exit, _ := item["exit"].(string)
+		if !slices.Contains(dec.Allowed, exit) {
+			item["allowed"] = false
+		}
 	}
 	return out
 }
@@ -436,6 +458,20 @@ func (a *AdaptiveSession) onQualityDegraded(ev quality.Event, now time.Time) {
 		return
 	}
 	blocked := a.qualityBlockedBy(now)
+	if blocked == "" {
+		udp := ev.Key.Protocol == "udp"
+		target := net.JoinHostPort(ev.Key.Host, strconv.Itoa(ev.Key.Port))
+		if dec, _, ok := a.policyDecisionReserve(target, "", 0, udp, false); ok {
+			switch {
+			case dec.Primary == "" || dec.Primary == "direct" && !slices.Contains(dec.Allowed, "proxy"):
+				blocked = "policy_forbidden"
+			case dec.Primary != "direct":
+				// The policy already prefers a non-direct path; degrading direct
+				// does not change flow planning and must not consume budget.
+				blocked = "policy_primary_not_direct"
+			}
+		}
+	}
 	if blocked == "" && a.switchBud != nil {
 		if why := a.switchBud.BlockReason(now, false); why != "" {
 			blocked = why
@@ -470,10 +506,10 @@ func (a *AdaptiveSession) onQualityDegraded(ev quality.Event, now time.Time) {
 		"localization":  loc,
 		"choice_reason": choiceReason,
 		"reject_reason": blocked,
-		"candidates":    a.qualityPathCandidates(newDecision),
+		"candidates":    a.qualityPathCandidatesFor(ev.Key.Host, ev.Key.Port, ev.Key.Protocol, newDecision),
 	})
 	a.publishQuality("quality.degraded", qualityDedupKey(reasonQualityDegraded, blocked, newDecision, ev.Key), data)
-	if blocked == "" || blocked == "select_path_off" {
+	if blocked == "" || blocked == "select_path_off" || blocked == "policy_forbidden" || blocked == "policy_primary_not_direct" {
 		return
 	}
 	// routing.action_required: дедупликация 10 минут и одноразовый токен
@@ -513,6 +549,17 @@ func (a *AdaptiveSession) tryRestore(now time.Time, ev *quality.Event) {
 	if !a.policy.DirectAllowed {
 		return
 	}
+	{
+		udp := ev.Key.Protocol == "udp"
+		target := net.JoinHostPort(ev.Key.Host, strconv.Itoa(ev.Key.Port))
+		if dec, _, ok := a.policyDecisionReserve(target, "", 0, udp, false); ok {
+			// Restore direct only when direct is the policy's actual primary;
+			// merely listing it as an allowed fallback is not a transition.
+			if dec.Primary != "direct" {
+				return
+			}
+		}
+	}
 	if !effectiveBool(a.switches(), automation.SwitchSelectPath) ||
 		!effectiveBool(a.switches(), automation.SwitchSwitchNode) ||
 		effectiveBool(a.switches(), automation.SwitchAskBeforeSwitch) {
@@ -540,7 +587,7 @@ func (a *AdaptiveSession) tryRestore(now time.Time, ev *quality.Event) {
 		"hold_ms":       qualityDegradeHold.Milliseconds(),
 		"choice_reason": "quality_recovered_restore_direct",
 		"reject_reason": "",
-		"candidates":    a.qualityPathCandidates("direct"),
+		"candidates":    a.qualityPathCandidatesFor(ev.Key.Host, ev.Key.Port, ev.Key.Protocol, "direct"),
 	})
 	a.qualityMu.Lock()
 	delete(a.degradations, ev.Key)
@@ -568,7 +615,7 @@ func (a *AdaptiveSession) qualityPlanOverride(why, target string, udp bool) bool
 	if why == d.ReasonPolicyForced {
 		return false
 	}
-	if !a.policy.ProxyAllowed || !a.policy.DirectAllowed {
+	if !a.policy.ProxyAllowed || a.mainOutboundIsDirect() || !a.policy.DirectAllowed {
 		return false
 	}
 	if !effectiveBool(a.switches(), automation.SwitchSelectPath) ||

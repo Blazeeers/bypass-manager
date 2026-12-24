@@ -155,7 +155,7 @@ func (a *AdaptiveSession) udpDial() probeDial {
 // через конкретный выход. Возвращает наблюдение и причину отказа ("" — успех
 // или частичные данные). Бюджет: резерв MaxBytes на пробу, коммит
 // фактических BytesTx+BytesRx через общий qualityTestManager.
-func (a *AdaptiveSession) probeUDPExit(ctx context.Context, tag, addr, targetHost string) (udpresponder.Observation, string) {
+func (a *AdaptiveSession) probeUDPExit(ctx context.Context, tag, addr, targetHost string, dialAllowed func() bool) (udpresponder.Observation, string) {
 	dial := a.udpDial()
 	if dial == nil {
 		a.qstats.skip(reasonUDPUnsupported)
@@ -202,6 +202,9 @@ func (a *AdaptiveSession) probeUDPExit(ctx context.Context, tag, addr, targetHos
 	defer cancel()
 	a.qstats.attempt()
 	obs := udpresponder.Probe(timed, func(c context.Context, network, addr string) (net.Conn, error) {
+		if dialAllowed != nil && !dialAllowed() {
+			return nil, errors.New("policy_revoked")
+		}
 		return dial(c, tag, addr)
 	}, addr, cfg)
 	commit(obs)
@@ -241,6 +244,10 @@ func udpObservationFromProbe(obs udpresponder.Observation) quality.UDPObservatio
 // выход не участвует и выиграть UDP-сравнение не может. Без цели/при
 // технической невозможности UDP через выход — unknown с причиной.
 func (a *AdaptiveSession) compareUDPExits(ctx context.Context, k quality.Key, degraded bool) {
+	if !a.comparisonAllowed() {
+		a.qstats.skip("not_compare_possible")
+		return
+	}
 	b := &a.alt
 	unknown := func(reason string) {
 		b.mu.Lock()
@@ -273,6 +280,27 @@ func (a *AdaptiveSession) compareUDPExits(ctx context.Context, k quality.Key, de
 		unknown(profileReason)
 		return
 	}
+	startSt, stErr := a.owner.store.Load()
+	if stErr != nil || startSt == nil {
+		a.qstats.skip("path_forbidden")
+		unknown("path_forbidden")
+		return
+	}
+	startRev := startSt.Revision
+	host, portStr, splitErr := net.SplitHostPort(target.Addr)
+	udpPort, portErr := strconv.Atoi(portStr)
+	if splitErr != nil || portErr != nil {
+		a.qstats.skip("path_forbidden")
+		unknown("path_forbidden")
+		return
+	}
+	allowedTags, pinned, authorized := a.authorizeComparisonTarget(ctx, host, udpPort, true, true, target.Addr)
+	if !authorized || (allowedTags != nil && !allowedTags["proxy"]) {
+		a.qstats.skip("path_forbidden")
+		unknown("path_forbidden")
+		return
+	}
+	probeAddr := net.JoinHostPort(pinned.String(), strconv.Itoa(udpPort))
 	snap := a.altSnapshot()
 	s := a.owner
 
@@ -287,17 +315,33 @@ func (a *AdaptiveSession) compareUDPExits(ctx context.Context, k quality.Key, de
 		if effectiveBool(a.switches(), automation.SwitchRespectMetered) && s.qualityTestMeteredNow() {
 			return false
 		}
+		if cur, err := s.store.Load(); err != nil || cur == nil || cur.Revision != startRev {
+			return false
+		}
 		b.mu.Lock()
 		same := b.gen == gen
 		b.mu.Unlock()
 		return same
+	}
+	revalidate := func(tag string) (map[string]bool, bool) {
+		tags, ok := a.currentComparisonAuthorization(host, nil, pinned, udpPort, true, true, target.Addr)
+		if !ok || (tags != nil && !tags[tag]) {
+			return nil, false
+		}
+		return tags, true
 	}
 
 	now := a.now()
 	reg := a.exitRegistry(now)
 	pool := a.nodeAutomation().Pool
 	allowedExit := func(c ExitCandidate) bool {
+		if c.Explicit || a.isExplicitNode(c.NodeID) {
+			return false
+		}
 		if !c.Usable(now) || !c.SupportsUDP() || c.Tag == "" {
+			return false
+		}
+		if allowedTags != nil && !allowedTags[c.Tag] {
 			return false
 		}
 		if len(pool.Allow) > 0 && !slicesContains(pool.Allow, c.NodeID) {
@@ -310,11 +354,38 @@ func (a *AdaptiveSession) compareUDPExits(ctx context.Context, k quality.Key, de
 		tag    string
 		exit   AlternateExit
 	}
+	authorizedBaseline := func(nodeID, tag string, exit AlternateExit) bool {
+		if nodeID == "proxy" || tag == "proxy" {
+			return allowedTags == nil || allowedTags["proxy"]
+		}
+		for _, c := range reg {
+			if c.NodeID == nodeID || (tag != "" && c.Tag == tag) {
+				return allowedExit(c)
+			}
+		}
+		if a.isExplicitNode(nodeID) || !a.permitsExit(exit, now) || tag == "" {
+			return false
+		}
+		if allowedTags != nil && !allowedTags[tag] {
+			return false
+		}
+		if len(pool.Allow) > 0 && !slicesContains(pool.Allow, exit.ID) {
+			return false
+		}
+		if len(exit.Protocols) > 0 && !slicesContains(exit.Protocols, "udp") {
+			return false
+		}
+		return true
+	}
 	// Текущий выход: применённый выбор для этого ключа, иначе базовый proxy.
+	// Cached choices are reauthorized against current policy/expiry/capability
+	// before any budget reservation or UDP dial.
 	base := probeTarget{nodeID: "proxy", tag: "proxy"}
 	b.mu.Lock()
 	if c, found := b.choices[k]; found && now.Before(c.until) {
-		base = probeTarget{nodeID: c.exit.ID, tag: c.exit.Tag, exit: c.exit}
+		if authorizedBaseline(c.exit.ID, c.exit.Tag, c.exit) {
+			base = probeTarget{nodeID: c.exit.ID, tag: c.exit.Tag, exit: c.exit}
+		}
 	}
 	b.mu.Unlock()
 	var alts []probeTarget
@@ -363,10 +434,14 @@ func (a *AdaptiveSession) compareUDPExits(ctx context.Context, k quality.Key, de
 	}
 	var got []sample
 	run := func(t probeTarget) (sample, bool) {
-		if !valid() {
+		freshTags, ok := revalidate(t.tag)
+		if !ok || !valid() || (freshTags != nil && !freshTags[t.tag]) {
 			return sample{}, false
 		}
-		obs, reason := a.probeUDPExit(ctx, t.tag, target.Addr, k.Host)
+		obs, reason := a.probeUDPExit(ctx, t.tag, probeAddr, k.Host, func() bool {
+			tags, ok := revalidate(t.tag)
+			return ok && valid() && (tags == nil || tags[t.tag])
+		})
 		if reason != "" {
 			if reason == reasonUDPUnsupported || reason == reasonUDPBudgetDenied || reason == reasonUDPBudgetBusy {
 				unknown(reason)

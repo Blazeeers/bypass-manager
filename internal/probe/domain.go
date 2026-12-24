@@ -17,6 +17,19 @@ import (
 // или через прокси (viaProxy=true, proxyAddr). Свой Transport: env-прокси
 // игнорируются. Невалидный прокси не должен приводить к прямой пробе.
 func CheckDomain(ctx context.Context, domain string, proxyAddr string, viaProxy bool, timeout time.Duration) (ok bool, detail string) {
+	return CheckDomainWithHostPolicy(ctx, domain, proxyAddr, viaProxy, timeout, nil)
+}
+
+func CheckDomainWithHostPolicy(ctx context.Context, domain string, proxyAddr string, viaProxy bool, timeout time.Duration, allowHost func(host string, viaProxy bool) bool) (ok bool, detail string) {
+	return CheckDomainWithPolicy(ctx, domain, proxyAddr, viaProxy, timeout, allowHost, nil)
+}
+
+// CheckDomainWithPolicy is CheckDomain with hostname and resolved-address
+// authorization for direct audit probes.
+func CheckDomainWithPolicy(ctx context.Context, domain string, proxyAddr string, viaProxy bool, timeout time.Duration, allowHost func(host string, viaProxy bool) bool, allowAddr func(host, addr string, viaProxy bool) bool) (ok bool, detail string) {
+	if allowHost != nil && !allowHost(domain, viaProxy) {
+		return false, "хост запрещён политикой"
+	}
 	transport := &http.Transport{}
 	defer transport.CloseIdleConnections()
 	if viaProxy {
@@ -39,10 +52,27 @@ func CheckDomain(ctx context.Context, domain string, proxyAddr string, viaProxy 
 			_ = conn.SetDeadline(time.Time{})
 			return conn, nil
 		}
+	} else if allowHost != nil || allowAddr != nil {
+		transport.DialContext = policyDirectDialer(allowHost, allowAddr)
 	}
 	client := &http.Client{
 		Transport: transport,
 		Timeout:   timeout,
+	}
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return fmt.Errorf("probe: слишком много перенаправлений")
+		}
+		if allowHost != nil {
+			if !allowHost(req.URL.Hostname(), viaProxy) {
+				return fmt.Errorf("probe: перенаправление на запрещённый хост")
+			}
+			return nil
+		}
+		if len(via) > 0 && !strings.EqualFold(req.URL.Host, via[len(via)-1].URL.Host) {
+			return fmt.Errorf("probe: перенаправление на другой хост запрещено")
+		}
+		return nil
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+domain+"/", nil)
 	if err != nil {

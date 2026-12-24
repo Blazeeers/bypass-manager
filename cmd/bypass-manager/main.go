@@ -125,6 +125,10 @@ func (networkHealthProber) Run(ctx context.Context, env daemon.HealthEnv, items 
 		YouTubeViaProxy:  env.YouTubeViaProxy,
 		DiscordViaProxy:  env.DiscordViaProxy,
 		TelegramViaProxy: env.TelegramViaProxy,
+		DirectAllowed:    env.ProbeDirectAllowed,
+		ProxyAllowed:     env.ProbeProxyAllowed,
+		HostAllowed:      env.HostAllowed,
+		AddressAllowed:   env.AddressAllowed,
 	}
 	results := probe.Run(ctx, cfg, items)
 	out := make([]daemon.HealthProbeResult, 0, len(results))
