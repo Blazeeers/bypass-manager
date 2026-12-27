@@ -16,6 +16,10 @@ const routingTickEvery = 5 * time.Second
 // routingLoop — такт оркестратора: тикер плюс пробуждение после мутаций
 // настроек (routingWake, P0.2.2). P0.4: эффект системного прокси.
 func (s *Server) routingLoop() {
+	// Первый такт без ожидания тикера: сиротский системный прокси после
+	// падения демона снимается сразу при старте (store и порт к этому
+	// моменту готовы — SetSystemProxyPort вызывается до Start).
+	s.routingTick()
 	t := time.NewTicker(routingTickEvery)
 	defer t.Stop()
 	for {

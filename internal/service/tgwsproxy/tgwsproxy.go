@@ -13,6 +13,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -241,6 +242,13 @@ func toPort(v any) (int, error) {
 		return int(n), nil
 	case float64:
 		return int(n), nil
+	case json.Number:
+		// Декодер IPC отдаёт числа как json.Number (UseNumber).
+		parsed, err := strconv.Atoi(string(n))
+		if err != nil {
+			return 0, fmt.Errorf("port: %w", err)
+		}
+		return parsed, nil
 	case string:
 		parsed, err := strconv.Atoi(n)
 		if err != nil {

@@ -35,6 +35,9 @@ func TestDaemonEventChannel(t *testing.T) {
 	defer es.Close()
 	srv.Bus().Publish("live.event", "x")
 
+	// Служебные события (первый такт оркестратора при старте публикует
+	// automation.action/routing.changed) в счёт не берём: ждём именно три
+	// нужных топика.
 	topics := map[string]bool{}
 	deadline := time.After(3 * time.Second)
 	for len(topics) < 3 {
@@ -44,7 +47,10 @@ func TestDaemonEventChannel(t *testing.T) {
 				t.Fatalf("событийный канал закрыт: %v", topics)
 			}
 			topic, _ := params["topic"].(string)
-			topics[topic] = true
+			switch topic {
+			case "test.one", "test.two", "live.event":
+				topics[topic] = true
+			}
 		case <-deadline:
 			t.Fatalf("не все события получены: %v", topics)
 		}
@@ -167,25 +173,54 @@ func TestAuditEventsE02(t *testing.T) {
 	}
 }
 
+// waitBusQuiet — ждёт, пока шина затихнет (нет событий в течение quiet):
+// первый такт оркестратора при старте демона публикует automation.action/
+// routing.changed асинхронно, тестам границ нужна детерминированная история.
+func waitBusQuiet(t *testing.T, srv *daemon.Server, quiet time.Duration) {
+	t.Helper()
+	sub, err := srv.Bus().Subscribe(0, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Bus().Unsubscribe(sub)
+	last := time.Now()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		select {
+		case <-sub.Events():
+			last = time.Now()
+		case <-time.After(time.Until(last.Add(quiet))):
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("шина не затихла")
+		}
+	}
+}
+
 // TestAuditEventsE03 — E03: догонка на границе 256/257 (после курсора ровно
 // MaxEventQueue событий — ок, на одно больше — RESYNC_REQUIRED), вытеснение
 // истории (после MaxEventBuffer старый курсор — RESYNC_REQUIRED) и перезапуск
 // демона (старый instance_id — RESYNC_REQUIRED).
 func TestAuditEventsE03(t *testing.T) {
 	srv, dir := startServer(t)
+	waitBusQuiet(t, srv, 100*time.Millisecond)
 	id := srv.InstanceID()
-	// Граница 256/257: буфер 1024 — 257 событий помещаются.
+	// Граница 256/257: буфер 1024 — 257 событий помещаются. Первый такт
+	// оркестратора при старте публикует события асинхронно: курсор берём от
+	// фактического последнего seq (проба), а не от единицы.
 	for i := 0; i < protocol.MaxEventQueue+1; i++ {
 		srv.Bus().Publish("e03.b", i)
 	}
-	// afterSeq=1: после курсора ровно 256 событий — догонка разрешена.
-	es, e := client.ResumeEvents(dir, id, 1)
+	probe := srv.Bus().Publish("e03.probe", nil)
+	// afterSeq=probe-256: после курсора ровно 256 событий — догонка разрешена.
+	es, e := client.ResumeEvents(dir, id, probe.Seq-int64(protocol.MaxEventQueue))
 	if e != nil {
 		t.Fatalf("догонка 256: %v", e)
 	}
 	es.Close()
-	// afterSeq=0: 257 событий — RESYNC_REQUIRED.
-	if _, e := client.ResumeEvents(dir, id, 0); e == nil {
+	// afterSeq=probe-257: 257 событий — RESYNC_REQUIRED.
+	if _, e := client.ResumeEvents(dir, id, probe.Seq-int64(protocol.MaxEventQueue)-1); e == nil {
 		t.Fatal("догонка 257 принята, хотим RESYNC_REQUIRED")
 	}
 	// Вытеснение истории: буфер переполнен, старый курсор — RESYNC_REQUIRED.
@@ -368,7 +403,8 @@ func TestAuditEventsStopLatencyUnderLoad(t *testing.T) {
 
 func TestResumeFromSnapshot(t *testing.T) {
 	srv, dir := startServer(t)
-	srv.Bus().Publish("before", nil)
+	waitBusQuiet(t, srv, 100*time.Millisecond)
+	before := srv.Bus().Publish("before", nil)
 	c := dial(t, dir)
 	if _, e := c.Hello("test", "1", protocol.ChannelCommands, c.Token(dir)); e != nil {
 		t.Fatal(e)
@@ -386,7 +422,9 @@ func TestResumeFromSnapshot(t *testing.T) {
 		t.Fatal(snap)
 	}
 	seq, err := cursor.Int64()
-	if err != nil || seq != 1 {
+	// Первый такт оркестратора при старте публикует события асинхронно:
+	// курсор снимка должен быть не старше последнего опубликованного события.
+	if err != nil || seq < before.Seq {
 		t.Fatal(cursor)
 	}
 	srv.Bus().Publish("after", nil)

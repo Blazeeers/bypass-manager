@@ -2,6 +2,7 @@ package tgwsproxy
 
 import (
 	"context"
+	"encoding/json"
 	"net"
 	"os"
 	"path/filepath"
@@ -81,6 +82,22 @@ func TestValidateSettings(t *testing.T) {
 	// localhost — допустимый loopback.
 	if err := ValidateSettings(map[string]any{"host": "localhost"}); err != nil {
 		t.Errorf("localhost должен приниматься: %v", err)
+	}
+}
+
+// TestToPort — порт из IPC: json.Number (декодер UseNumber), строка, мусор.
+func TestToPort(t *testing.T) {
+	if n, err := toPort(json.Number("1444")); err != nil || n != 1444 {
+		t.Errorf("json.Number: n=%d err=%v", n, err)
+	}
+	if n, err := toPort("1445"); err != nil || n != 1445 {
+		t.Errorf("string: n=%d err=%v", n, err)
+	}
+	if _, err := toPort(json.Number("abc")); err == nil {
+		t.Error("json.Number с мусором: хотим ошибку")
+	}
+	if _, err := toPort(json.Number("1444.5")); err == nil {
+		t.Error("нецелый json.Number: хотим ошибку")
 	}
 }
 

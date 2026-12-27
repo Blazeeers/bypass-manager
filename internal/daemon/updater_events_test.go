@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -343,7 +344,15 @@ func TestUpdateEventsResumeSuccess(t *testing.T) {
 		t.Fatal(e)
 	}
 	// update.committed; update.resume_failed не появляется (возобновление успешно).
-	ev := updateEventPayload(t, ch, 2*time.Second)
+	// Первый такт оркестратора при старте публикует служебные события
+	// (automation.action, routing.changed) — ждём первое событие update.*.
+	var ev kernelEvent
+	for {
+		ev = updateEventPayload(t, ch, 2*time.Second)
+		if strings.HasPrefix(ev.topic, "update.") {
+			break
+		}
+	}
 	if ev.topic != "update.committed" {
 		t.Fatalf("событие = %s, хотим update.committed", ev.topic)
 	}

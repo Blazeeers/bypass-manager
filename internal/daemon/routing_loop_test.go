@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Blazeeers/bypass-manager/internal/storage"
 )
@@ -203,4 +204,62 @@ func TestRoutingTickNoPort(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.routingTick() // не паникует, эффектов нет
+}
+
+// orphanProxySetup — сиротский системный прокси после падения демона:
+// сеанс stopped, proxy_previous сохранён (disabled), наблюдаемый прокси
+// включён на наш ListenAddr.
+func orphanProxySetup(t *testing.T) (*Server, *fakeSysProxy) {
+	t.Helper()
+	s, _, sp := routingTestServer(t)
+	s.saveProxyPrevious(SystemProxyView{Enabled: false})
+	sp.mu.Lock()
+	sp.state = SystemProxyView{Enabled: true, Server: "127.0.0.1:10818"}
+	sp.mu.Unlock()
+	if _, err := s.store.Save(func(st *storage.State) {
+		st.Data["connection"] = map[string]any{"status": SessionStopped, "generation": 1}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return s, sp
+}
+
+// TestRoutingTickOrphanProxyRestored — сиротский прокси: такт восстанавливает
+// сохранённое Previous (Restore) и очищает ключ proxy_previous.
+func TestRoutingTickOrphanProxyRestored(t *testing.T) {
+	s, sp := orphanProxySetup(t)
+	s.routingTick()
+	_, restores := sp.counts()
+	if restores != 1 {
+		t.Fatalf("Restore = %d, хотим 1", restores)
+	}
+	sp.mu.Lock()
+	got := sp.restores[0]
+	sp.mu.Unlock()
+	if got.Enabled {
+		t.Errorf("Restore = %+v, хотим Previous (disabled)", got)
+	}
+	if _, ok := s.loadProxyPrevious(); ok {
+		t.Errorf("proxy_previous не очищен")
+	}
+}
+
+// TestRoutingLoopFirstTickImmediate — первый такт случается сразу при
+// старте цикла, без ожидания 5-секундного тикера.
+func TestRoutingLoopFirstTickImmediate(t *testing.T) {
+	s, sp := orphanProxySetup(t)
+	done := make(chan struct{})
+	go func() { s.routingLoop(); close(done) }()
+	t.Cleanup(func() { close(s.stopCh); <-done })
+	deadline := time.Now().Add(1 * time.Second)
+	for {
+		_, restores := sp.counts()
+		if restores >= 1 || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if _, restores := sp.counts(); restores < 1 {
+		t.Fatalf("первый такт не случился за 1 с (тикер %v): Restore = %d", routingTickEvery, restores)
+	}
 }

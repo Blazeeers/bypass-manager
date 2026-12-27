@@ -25,6 +25,32 @@ func TestBridgeLimits(t *testing.T) {
 	}
 }
 
+// TestNodeConfigInboundType — инбаунд-вход: sing-box — mixed (SOCKS5+HTTP,
+// порт становится системным прокси Windows), xray — socks.
+func TestNodeConfigInboundType(t *testing.T) {
+	sb := Node{Engine: "sing-box", Outbound: json.RawMessage(`{"type":"direct"}`)}
+	cfg := sb.Config(1089).(map[string]any)
+	in := cfg["inbounds"].([]any)[0].(map[string]any)
+	if in["type"] != "mixed" {
+		t.Errorf("sing-box type = %v, хотим mixed", in["type"])
+	}
+	if in["listen_port"] != 1089 {
+		t.Errorf("sing-box listen_port = %v, хотим 1089", in["listen_port"])
+	}
+	if in["listen"] != "127.0.0.1" {
+		t.Errorf("sing-box listen = %v, хотим 127.0.0.1", in["listen"])
+	}
+	xr := Node{Engine: "xray", Outbound: json.RawMessage(`{"protocol":"freedom"}`)}
+	cfg = xr.Config(1080).(map[string]any)
+	in = cfg["inbounds"].([]any)[0].(map[string]any)
+	if in["protocol"] != "socks" {
+		t.Errorf("xray protocol = %v, хотим socks", in["protocol"])
+	}
+	if in["port"] != 1080 {
+		t.Errorf("xray port = %v, хотим 1080", in["port"])
+	}
+}
+
 func TestRejectUnknownBinary(t *testing.T) {
 	dir := t.TempDir()
 	file := "xray"

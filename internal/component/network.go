@@ -120,7 +120,9 @@ func (n Node) Config(port int) any {
 		in["port"] = port
 		in["settings"] = map[string]any{"auth": "noauth", "udp": true}
 	} else {
-		in["type"] = "socks"
+		// mixed — SOCKS5 + HTTP на одном порту: порт инбаунда становится
+		// системным прокси Windows (HTTP), а проба идёт по SOCKS5 туда же.
+		in["type"] = "mixed"
 		in["listen_port"] = port
 	}
 	return map[string]any{"inbounds": []any{in}, "outbounds": []any{n.Outbound}}
