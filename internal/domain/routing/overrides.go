@@ -37,6 +37,13 @@ func (l Layers) Effective() map[string]Path {
 	return out
 }
 
+// VerdictFor resolves the strongest matching override for a target using the
+// same precedence as Effective (user > zapret_off > escalation > audit), with
+// exact or parent-suffix domain matching. Last matching entry within a layer wins.
+func (l Layers) VerdictFor(target string) (Path, Source) {
+	return layerVerdictFor(l, target)
+}
+
 // EnableServiceProxy — включить проксирование доменов сервиса от имени
 // источника (запись в слое источника; service — справочно, домены
 // приходят явно). Идемпотентно: повторный вызов заменяет записи тех же

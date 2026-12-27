@@ -2,6 +2,7 @@ package flowproxy
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"sync"
@@ -46,64 +47,6 @@ type RelayResults struct {
 	RX, TX int64
 }
 
-// copyHalf копирует из src в dst с использованием пула буферов; учитывает
-// half-close (CloseWrite) и отмену ctx. Возвращает число байт и ошибку
-// (io.EOF — штатное завершение). В счётчики попадают только байты
-// полностью успешного Write; колбэк first вызывается после первой успешной
-// записи в направлении TX (ответ входа клиенту).
-func copyHalf(ctx context.Context, dst net.Conn, src net.Conn, stats *LiveStats, rx bool, first ...func()) (int64, error) {
-	buf := getBuf()
-	defer putBuf(buf)
-	b := *buf
-	var total int64
-	firstDone := rx || len(first) == 0 || first[0] == nil
-	for {
-		if ctx.Err() != nil {
-			return total, ctx.Err()
-		}
-		n, err := src.Read(b)
-		if n > 0 {
-			written, werr := dst.Write(b[:n])
-			if werr != nil {
-				// Недописанные байты не считаются успешной передачей.
-				return total, werr
-			}
-			if written > 0 {
-				total += int64(written)
-				now := time.Now().UnixNano()
-				if stats != nil {
-					if rx {
-						// Метка раньше счётчика: увидевший новый счётчик
-						// гарантированно видит и время.
-						stats.LastRX.Store(now)
-						stats.RX.Add(int64(written))
-					} else {
-						// Сначала метки, счётчик последним: к моменту
-						// первого успешного байта TX уже видны и время, и счётчик.
-						stats.LastTX.Store(now)
-						stats.FirstByte.CompareAndSwap(0, now)
-						stats.TX.Add(int64(written))
-					}
-				}
-				if !firstDone {
-					firstDone = true
-					first[0]()
-				}
-			}
-		}
-		if err != nil {
-			if err == io.EOF {
-				// Штатный EOF: попробовать half-close, если поддерживается.
-				if cw, ok := dst.(interface{ CloseWrite() error }); ok {
-					_ = cw.CloseWrite()
-				}
-				return total, nil
-			}
-			return total, err
-		}
-	}
-}
-
 // Relay выполняет двустороннюю пересылку между client и upstream до
 // завершения одного из направлений или отмены ctx. Возвращает результаты и
 // ошибку. Отмена ограничивает ожидание незакрытого второго направления.
@@ -115,6 +58,72 @@ func Relay(ctx context.Context, client, upstream net.Conn, first ...func()) (Rel
 // first вызывается один раз после первой успешной записи ответа входа
 // клиенту.
 func RelayWithStats(ctx context.Context, client, upstream net.Conn, stats *LiveStats, first ...func()) (RelayResults, error) {
+	out := relayAdvanced(ctx, client, upstream, stats, first...)
+	return out.results, out.err
+}
+
+type halfCopyResult struct {
+	n        int64
+	readErr  error
+	writeErr error
+}
+
+func copyHalfDetailed(ctx context.Context, dst net.Conn, src net.Conn, stats *LiveStats, rx bool, first ...func()) halfCopyResult {
+	buf := getBuf()
+	defer putBuf(buf)
+	b := *buf
+	var total int64
+	firstDone := rx || len(first) == 0 || first[0] == nil
+	for {
+		if ctx.Err() != nil {
+			return halfCopyResult{n: total, readErr: ctx.Err()}
+		}
+		n, rerr := src.Read(b)
+		if n > 0 {
+			written, werr := dst.Write(b[:n])
+			if werr != nil {
+				return halfCopyResult{n: total, writeErr: werr}
+			}
+			if written > 0 {
+				total += int64(written)
+				now := time.Now().UnixNano()
+				if stats != nil {
+					if rx {
+						stats.LastRX.Store(now)
+						stats.RX.Add(int64(written))
+					} else {
+						stats.LastTX.Store(now)
+						stats.FirstByte.CompareAndSwap(0, now)
+						stats.TX.Add(int64(written))
+					}
+				}
+				if !firstDone {
+					firstDone = true
+					first[0]()
+				}
+			}
+		}
+		if rerr != nil {
+			if rerr == io.EOF {
+				if cw, ok := dst.(interface{ CloseWrite() error }); ok {
+					_ = cw.CloseWrite()
+				}
+				return halfCopyResult{n: total}
+			}
+			return halfCopyResult{n: total, readErr: rerr}
+		}
+	}
+}
+
+type relayOutcome struct {
+	results       RelayResults
+	err           error
+	upstreamError error
+}
+
+// relayAdvanced retains the direction of the first copy error so the server
+// can report an attributable upstream failure before any reply byte.
+func relayAdvanced(ctx context.Context, client, upstream net.Conn, stats *LiveStats, first ...func()) relayOutcome {
 	var res RelayResults
 	var once sync.Once
 	finish := func() {
@@ -123,42 +132,85 @@ func RelayWithStats(ctx context.Context, client, upstream net.Conn, stats *LiveS
 			_ = upstream.Close()
 		})
 	}
-
-	errc := make(chan error, 2)
+	type half struct {
+		upstreamSide bool
+		res          halfCopyResult
+	}
+	errc := make(chan half, 2)
 	var rx, tx int64
-
+	var replied atomic.Bool
+	firstReply := func() {
+		replied.Store(true)
+		if len(first) > 0 && first[0] != nil {
+			first[0]()
+		}
+	}
 	go func() {
-		n, err := copyHalf(ctx, upstream, client, stats, true)
-		atomic.AddInt64(&rx, n)
-		errc <- err
+		// client -> upstream (RX)
+		r := copyHalfDetailed(ctx, upstream, client, stats, true)
+		atomic.AddInt64(&rx, r.n)
+		errc <- half{upstreamSide: false, res: r}
 	}()
 	go func() {
-		n, err := copyHalf(ctx, client, upstream, stats, false, first...)
-		atomic.AddInt64(&tx, n)
-		errc <- err
+		// upstream -> client (TX)
+		r := copyHalfDetailed(ctx, client, upstream, stats, false, firstReply)
+		atomic.AddInt64(&tx, r.n)
+		errc <- half{upstreamSide: true, res: r}
 	}()
-
-	// Ждём первое завершение; затем даём второму направлению ограниченный
-	// бюджет на закрытие (не короткий общий idle timeout на живые матчи).
+	upstreamCandidate := func(h half) error {
+		if h.upstreamSide {
+			return h.res.readErr
+		}
+		return h.res.writeErr
+	}
+	attributable := func(err error) bool {
+		if err == nil || errors.Is(err, io.EOF) || errors.Is(err, context.Canceled) ||
+			errors.Is(err, context.DeadlineExceeded) || errors.Is(err, net.ErrClosed) {
+			return false
+		}
+		return ctx.Err() == nil
+	}
+	var firstHalf half
 	select {
-	case <-errc:
+	case firstHalf = <-errc:
 	case <-ctx.Done():
 		finish()
 		res.RX, res.TX = atomic.LoadInt64(&rx), atomic.LoadInt64(&tx)
-		return res, ctx.Err()
+		return relayOutcome{results: res, err: ctx.Err()}
 	}
-	// Небольшой бюджет на хвост второго направления.
-	deadline := time.NewTimer(2 * time.Second)
-	defer deadline.Stop()
+	if ctx.Err() == nil && !replied.Load() {
+		candidate := upstreamCandidate(firstHalf)
+		if attributable(candidate) {
+			finish()
+			res.RX, res.TX = atomic.LoadInt64(&rx), atomic.LoadInt64(&tx)
+			return relayOutcome{results: res, upstreamError: candidate}
+		}
+	}
+	// The second half may still surface an upstream reset after the client
+	// half-closed first (EOF was copied cleanly in the other direction).
+	var secondHalf *half
+	timer := time.NewTimer(2 * time.Second)
+	defer timer.Stop()
 	var stopErr error
 	select {
-	case <-errc:
-	case <-deadline.C:
+	case h := <-errc:
+		secondHalf = &h
+	case <-timer.C:
 	case <-ctx.Done():
 		stopErr = ctx.Err()
 	}
 	finish()
-
 	res.RX, res.TX = atomic.LoadInt64(&rx), atomic.LoadInt64(&tx)
-	return res, stopErr
+	if ctx.Err() == nil && stopErr == nil && !replied.Load() && secondHalf != nil {
+		// Only attribute the second side after a clean client-side half-close
+		// (client CloseWrite/EOF). A client read failure is cancellation, and
+		// a clean upstream-side EOF is not an upstream fault.
+		firstClientClean := !firstHalf.upstreamSide && firstHalf.res.readErr == nil && firstHalf.res.writeErr == nil
+		if firstClientClean {
+			if err := upstreamCandidate(*secondHalf); attributable(err) {
+				return relayOutcome{results: res, upstreamError: err}
+			}
+		}
+	}
+	return relayOutcome{results: res, err: stopErr}
 }

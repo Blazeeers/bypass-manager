@@ -74,6 +74,10 @@ type nodeMeta struct {
 	expires     time.Time
 	pinned      bool
 	explicit    bool
+	endpoint    string
+	// stale keeps a node visible for diagnostics (authorized but unavailable)
+	// after a catalog remap; automatic selection and probes skip it.
+	stale string
 }
 
 // nodeRouter — рантайм-связка AdaptiveSession с NodePool и quality.Rank.
@@ -83,17 +87,18 @@ type endpointRank struct {
 	seen time.Time
 }
 type nodeRouter struct {
-	endpoints map[quality.Key]*endpointRank
-	mu        sync.Mutex
-	owner     *Server
-	now       func() time.Time
-	pool      *nodepool.Pool
-	metas     map[string]nodeMeta
-	order     []string
-	engine    string // узел, с которым запущен движок (applied_node)
-	active    string // подтверждённый движком узел (Ready)
-	pinned    string // закреплённый пользователем узел (selection_mode != auto)
-	closed    bool
+	endpoints       map[quality.Key]*endpointRank
+	mu              sync.Mutex
+	owner           *Server
+	now             func() time.Time
+	pool            *nodepool.Pool
+	metas           map[string]nodeMeta
+	order           []string
+	engine          string // узел, с которым запущен движок (applied_node)
+	mainUDPDisabled bool   // явный udp=false текущего main-узла вне pool.allow
+	active          string // подтверждённый движком узел (Ready)
+	pinned          string // закреплённый пользователем узел (selection_mode != auto)
+	closed          bool
 
 	path string // выбранный ранжированием выход новых потоков ("" — не выбирался)
 
@@ -101,18 +106,38 @@ type nodeRouter struct {
 	switchBud    *quality.SwitchBudget
 	degradeSince time.Time
 
-	flows     map[uint64]string // активные lease: flowID → leaseID
-	flowNodes map[uint64]string // flowID → узел (и диагностика после Release)
+	flows        map[uint64]string // активные lease: flowID → leaseID
+	flowNodes    map[uint64]string // flowID → узел (и диагностика после Release)
+	flowUpstream map[uint64]string // flowID → фактически выбранный upstream-тег
+}
+
+func catalogMainUDPDisabled(st *storage.State, id string) bool {
+	if st == nil || id == "" {
+		return false
+	}
+	catalog, _ := st.Data["catalog"].(map[string]any)
+	nodes, _ := catalog["nodes"].([]any)
+	for _, item := range nodes {
+		obj, ok := item.(map[string]any)
+		if !ok || optString(obj["id"]) != id {
+			continue
+		}
+		if v, ok := obj["udp"].(bool); ok {
+			return !v
+		}
+		return false
+	}
+	return false
 }
 
 func newAdaptiveNodeRouter(a *AdaptiveSession, st *storage.State, in *config.Input, engineNode string) *nodeRouter {
 	metas, pinned := catalogNodeMetas(st, in, a.auto)
 	r := &nodeRouter{
 		owner: a.owner, now: func() time.Time { return a.now() },
-		engine: engineNode, pinned: pinned,
+		engine: engineNode, mainUDPDisabled: catalogMainUDPDisabled(st, engineNode), pinned: pinned,
 		nodeRank:  quality.NewRankState(),
 		switchBud: quality.NewSwitchBudget(quality.DefaultClassifierConfig()),
-		flows:     map[uint64]string{}, flowNodes: map[uint64]string{},
+		flows:     map[uint64]string{}, flowNodes: map[uint64]string{}, flowUpstream: map[uint64]string{},
 	}
 	if len(metas) == 0 {
 		return r
@@ -190,6 +215,7 @@ func catalogNodeMetas(st *storage.State, in *config.Input, auto automation.Setti
 			expires:   nodeExpires(obj["package_expires_at"]),
 			pinned:    optBool(obj["pinned"]) || id == pinnedNode,
 			explicit:  optBool(obj["explicit"]) || explicit[id],
+			endpoint:  optString(obj["endpoint"]),
 		}
 		if v, ok := obj["udp"].(bool); ok {
 			m.udp = v
@@ -406,6 +432,9 @@ func (r *nodeRouter) candidatesLocked(tr *quality.Tracker, now time.Time, networ
 	maxGP := 0.0
 	for _, id := range r.order {
 		m := r.metas[id]
+		if m.stale != "" {
+			continue
+		}
 		c := nodepool.Candidate{
 			ID: id, Pinned: m.pinned, Explicit: m.explicit, ProfileAllowed: true,
 			Protocols: append([]string(nil), m.protocols...), UDP: m.udp,
@@ -476,7 +505,7 @@ func (r *nodeRouter) confirmNode(a *AdaptiveSession, node string, transferConfir
 	if r.closed || r.pool == nil {
 		return false
 	}
-	if _, ok := r.metas[node]; !ok {
+	if m, ok := r.metas[node]; !ok || m.stale != "" {
 		return false
 	}
 	p := r.pool
@@ -511,7 +540,7 @@ func (r *nodeRouter) pathCandidatesLocked(a *AdaptiveSession, tr *quality.Tracke
 		if !a.policy.DirectAllowed {
 			paths = []string{"proxy"}
 		}
-		if !a.policy.ProxyAllowed {
+		if !a.policy.ProxyAllowed || a.mainOutboundIsDirect() {
 			paths = []string{"direct"}
 		}
 	}
@@ -570,6 +599,16 @@ func candidateGoodput(cands []quality.Candidate, current string) (cur, bestOther
 
 // pathGateLocked — automation-выключатели для автопереключения пути нового
 // потока. Пустой результат — можно; иначе причина блокировки.
+// pinnedID returns the manually pinned node under the router lock.
+func (r *nodeRouter) pinnedID() string {
+	if r == nil {
+		return ""
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.pinned
+}
+
 func (r *nodeRouter) pathGateLocked(a *AdaptiveSession, current, winner string) string {
 	if !effectiveBool(a.switches(), automation.SwitchSelectPath) {
 		return "select_path_off"
@@ -619,6 +658,12 @@ func (r *nodeRouter) nodeGateLocked(a *AdaptiveSession) string {
 // реального Tracker (path-ключи direct/proxy); при неуверенности/равенстве
 // остаётся текущий путь. pin/explicit узел: автосмена пути не делается.
 func (r *nodeRouter) rankPaths(a *AdaptiveSession, now time.Time, base string, keys ...quality.Key) (string, string, bool) {
+	return r.rankPathsMode(a, now, base, true, keys...)
+}
+
+// rankPathsMode is the shared path ranking decision. apply=false returns the
+// same decision without mutating endpoint/rank state, switch budget or events.
+func (r *nodeRouter) rankPathsMode(a *AdaptiveSession, now time.Time, base string, apply bool, keys ...quality.Key) (string, string, bool) {
 	if a == nil || r == nil {
 		return base, "", false
 	}
@@ -644,7 +689,9 @@ func (r *nodeRouter) rankPaths(a *AdaptiveSession, now time.Time, base string, k
 	scope := keys[0]
 	state := r.endpoints[scope]
 	if state != nil && now.Sub(state.seen) > 10*time.Minute {
-		delete(r.endpoints, scope)
+		if apply {
+			delete(r.endpoints, scope)
+		}
 		state = nil
 	}
 	if base == "proxy" && state == nil {
@@ -654,25 +701,49 @@ func (r *nodeRouter) rankPaths(a *AdaptiveSession, now time.Time, base string, k
 	if len(cands) < 2 {
 		return base, "", false
 	}
-	if state == nil {
-		if r.endpoints == nil {
-			r.endpoints = map[quality.Key]*endpointRank{}
+	rankState := quality.NewRankState()
+	currentPath := ""
+	if state != nil {
+		currentPath = state.path
+		if apply {
+			rankState = state.rank
+		} else if state.rank != nil {
+			rankState = state.rank.Clone()
 		}
-		if len(r.endpoints) >= 1024 {
-			for k, v := range r.endpoints {
-				if now.Sub(v.seen) > 10*time.Minute {
-					delete(r.endpoints, k)
+	} else {
+		if !apply {
+			live := 0
+			for _, v := range r.endpoints {
+				if now.Sub(v.seen) <= 10*time.Minute {
+					live++
 				}
 			}
-			if len(r.endpoints) >= 1024 {
+			if live >= 1024 {
 				return base, "capacity", false
 			}
+		} else {
+			if r.endpoints == nil {
+				r.endpoints = map[quality.Key]*endpointRank{}
+			}
+			if len(r.endpoints) >= 1024 {
+				for k, v := range r.endpoints {
+					if now.Sub(v.seen) > 10*time.Minute {
+						delete(r.endpoints, k)
+					}
+				}
+				if len(r.endpoints) >= 1024 {
+					return base, "capacity", false
+				}
+			}
+			state = &endpointRank{rank: quality.NewRankState()}
+			r.endpoints[scope] = state
+			rankState = state.rank
 		}
-		state = &endpointRank{rank: quality.NewRankState()}
-		r.endpoints[scope] = state
 	}
-	state.seen = now
-	current := state.path
+	if apply && state != nil {
+		state.seen = now
+	}
+	current := currentPath
 	if current == "" || (current != base && r.pathGateLocked(a, base, current) != "") {
 		current = base
 	}
@@ -684,7 +755,7 @@ func (r *nodeRouter) rankPaths(a *AdaptiveSession, now time.Time, base string, k
 		PreferDirect:     a.policy.PreferDirect && current == "direct",
 		DirectHealthy:    pathDirectHealthy(a, now, scope),
 		SpeedCriteriaMet: !(altGP > curGP) || quality.AlternativeSufficient(curGP, altGP, quality.ClassGeneral),
-		State:            state.rank,
+		State:            rankState,
 		Profile:          profile,
 		RequireWindows:   profile != nil,
 	}
@@ -697,14 +768,21 @@ func (r *nodeRouter) rankPaths(a *AdaptiveSession, now time.Time, base string, k
 		return current, why, false
 	}
 	if blocked := r.pathGateLocked(a, current, w); blocked != "" {
-		a.publishRankBlocked(now, blocked, "path", current, w, why, cands...)
+		if apply {
+			a.publishRankBlocked(now, blocked, "path", current, w, why, cands...)
+		}
 		return current, blocked, false
 	}
 	if r.switchBud != nil {
 		if blocked := r.switchBud.BlockReason(now, false); blocked != "" {
-			a.publishRankBlocked(now, blocked, "path", current, w, why, cands...)
+			if apply {
+				a.publishRankBlocked(now, blocked, "path", current, w, why, cands...)
+			}
 			return current, blocked, false
 		}
+	}
+	if !apply {
+		return w, why, true
 	}
 	r.path = w
 	state.path = w
@@ -721,7 +799,7 @@ func (r *nodeRouter) nodeCandidatesLocked(tr *quality.Tracker, snap nodepool.Sna
 	out := make([]quality.Candidate, 0, len(snap.Nodes))
 	for _, n := range snap.Nodes {
 		m, known := r.metas[n.ID]
-		if !known {
+		if !known || m.stale != "" {
 			continue
 		}
 		if n.ID != current && n.Status != nodepool.StatusReady {
@@ -878,7 +956,11 @@ func (r *nodeRouter) acquireFlow(a *AdaptiveSession, flowID uint64, now time.Tim
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.closed || r.pool == nil {
+	return r.acquireFlowLocked(a, flowID, now)
+}
+
+func (r *nodeRouter) acquireFlowLocked(a *AdaptiveSession, flowID uint64, now time.Time) error {
+	if r == nil || a == nil || flowID == 0 || r.closed || r.pool == nil {
 		return nil
 	}
 	if _, ok := r.flows[flowID]; ok {
@@ -896,11 +978,22 @@ func (r *nodeRouter) acquireFlow(a *AdaptiveSession, flowID uint64, now time.Tim
 	}
 	r.flows[flowID] = lease.ID
 	r.flowNodes[flowID] = lease.NodeID
+	r.flowUpstream[flowID] = "proxy"
 	return nil
 }
 
 func flowLeaseFlowID(flowID uint64) string {
 	return "flow-" + strconv.FormatUint(flowID, 10)
+}
+
+func (r *nodeRouter) releaseFlowLocked(flowID uint64) {
+	lid, ok := r.flows[flowID]
+	if ok && r.pool != nil && lid != "" && !strings.HasPrefix(lid, "exit:") {
+		_ = r.pool.Release(lid)
+	}
+	delete(r.flows, flowID)
+	delete(r.flowNodes, flowID)
+	delete(r.flowUpstream, flowID)
 }
 
 // releaseFlow освобождает lease потока; повторный вызов безопасен.
@@ -910,14 +1003,105 @@ func (r *nodeRouter) releaseFlow(flowID uint64) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	lid, ok := r.flows[flowID]
-	if !ok {
+	r.releaseFlowLocked(flowID)
+}
+
+// bindFlow ties a flow reservation to the upstream tag that actually served
+// the connection, releasing an unused primary reservation when fallback wins.
+func (r *nodeRouter) bindFlow(a *AdaptiveSession, flowID uint64, upstream, nodeID string, now time.Time) {
+	if r == nil || a == nil || flowID == 0 {
 		return
 	}
-	if r.pool != nil {
-		_ = r.pool.Release(lid)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return
 	}
-	delete(r.flows, flowID)
+	if current, ok := r.flowUpstream[flowID]; ok && current == upstream {
+		if upstream == "proxy" && r.flows[flowID] == "" {
+			_ = r.acquireFlowLocked(a, flowID, now)
+		}
+		if upstream != "direct" && upstream != "proxy" && r.flows[flowID] == "" {
+			r.flows[flowID] = "exit:" + upstream
+		}
+		return
+	}
+	r.releaseFlowLocked(flowID)
+	r.flowUpstream[flowID] = upstream
+	switch upstream {
+	case "direct":
+		return
+	case "proxy":
+		_ = r.acquireFlowLocked(a, flowID, now)
+		return
+	}
+	id := nodeID
+	if id == "" {
+		id = upstream
+	}
+	r.flowNodes[flowID] = id
+	if r.pool != nil {
+		// Keep the destination visible as a non-ready reservation. Readiness
+		// and a real lease are issued only after a confirmed payload reply.
+		r.pool.Offer(r.candidatesLocked(a.qualityTracker(), now, a.networkID()))
+	}
+	r.flows[flowID] = "exit:" + upstream
+}
+
+// confirmFlow promotes a reserved alternate flow only after its first payload
+// reply. Until then the exit must not become ready or displace ready nodes.
+func (r *nodeRouter) confirmFlow(a *AdaptiveSession, flowID uint64, upstream string) {
+	if r == nil || a == nil || flowID == 0 || upstream == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return
+	}
+	if current, ok := r.flowUpstream[flowID]; !ok || current != upstream {
+		return
+	}
+	switch upstream {
+	case "direct":
+		return
+	case "proxy":
+		if r.flows[flowID] == "" {
+			_ = r.acquireFlowLocked(a, flowID, a.now())
+		}
+		return
+	}
+	id := r.flowNodes[flowID]
+	if id == "" {
+		id = upstream
+	}
+	if r.pool != nil {
+		r.pool.Offer(r.candidatesLocked(a.qualityTracker(), a.now(), a.networkID()))
+		meta, known := r.metas[id]
+		if known && meta.stale == "" {
+			if err := r.pool.ConfirmTransfer(id, true); err == nil {
+				if lease, err := r.pool.Acquire(nodepool.AcquireRequest{FlowID: flowLeaseFlowID(flowID), PinnedNode: id, CurrentNode: id}); err == nil {
+					r.flows[flowID] = lease.ID
+					r.flowNodes[flowID] = id
+					return
+				}
+			}
+		}
+	}
+	if r.flows[flowID] == "" {
+		r.flows[flowID] = "exit:" + upstream
+	}
+}
+
+func (r *nodeRouter) failFlow(flowID uint64, upstream string) {
+	if r == nil || flowID == 0 || upstream == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if current, ok := r.flowUpstream[flowID]; ok && current == upstream {
+		r.releaseFlowLocked(flowID)
+	}
 }
 
 // tick — продвинуть время пула (закрытие draining после 60 с покоя,
@@ -1119,6 +1303,10 @@ func (r *nodeRouter) snapshot() map[string]any {
 }
 
 func (a *AdaptiveSession) rankedPath(base, target string, udp bool) string {
+	return a.rankedPathMode(base, target, udp, true)
+}
+
+func (a *AdaptiveSession) rankedPathMode(base, target string, udp, apply bool) string {
 	if a == nil || a.nr == nil {
 		return base
 	}
@@ -1126,7 +1314,12 @@ func (a *AdaptiveSession) rankedPath(base, target string, udp bool) string {
 	if !ok {
 		return base
 	}
-	winner, _, _ := a.nr.rankPaths(a, a.now(), base, k)
+	var winner string
+	if apply {
+		winner, _, _ = a.nr.rankPaths(a, a.now(), base, k)
+	} else {
+		winner, _, _ = a.nr.rankPathsMode(a, a.now(), base, false, k)
+	}
 	if winner == "direct" || winner == "proxy" {
 		return winner
 	}
@@ -1143,10 +1336,56 @@ func (a *AdaptiveSession) acquireProxyLease(flowID uint64) {
 // ReleaseFlow освобождает lease потока relay (вызывается при закрытии/
 // окончательном отказе потока flowproxy; не зависит от passive).
 func (a *AdaptiveSession) ReleaseFlow(flowID uint64) {
-	if a == nil || a.nr == nil || flowID == 0 {
+	if a == nil || flowID == 0 {
+		return
+	}
+	a.releaseFlowAllowance(flowID)
+	a.releasePolicyFlowReservations(flowID, "")
+	if a.nr == nil {
 		return
 	}
 	a.nr.releaseFlow(flowID)
+}
+
+// BindFlowUpstream binds a relay flow reservation to the actually selected
+// upstream (proxy, direct or a named alternate exit).
+func (a *AdaptiveSession) BindFlowUpstream(flowID uint64, upstream string) {
+	if a == nil || flowID == 0 || upstream == "" {
+		return
+	}
+	a.releasePolicyFlowReservations(flowID, upstream)
+	if a.nr == nil {
+		return
+	}
+	nodeID := ""
+	for _, x := range a.altSnapshot().candidates {
+		if x.Tag == upstream {
+			nodeID = x.ID
+			break
+		}
+	}
+	a.nr.bindFlow(a, flowID, upstream, nodeID, a.now())
+}
+
+// ConfirmFlowUpstream promotes a flow reservation after a confirmed payload
+// reply, issuing a real lease and marking the configured exit ready.
+func (a *AdaptiveSession) ConfirmFlowUpstream(flowID uint64, upstream string) {
+	if a == nil || flowID == 0 || upstream == "" {
+		return
+	}
+	if a.nr == nil {
+		return
+	}
+	a.nr.confirmFlow(a, flowID, upstream)
+}
+
+// FailFlowUpstream releases a reservation when its planned/actual candidate
+// fails before a usable upstream is established.
+func (a *AdaptiveSession) FailFlowUpstream(flowID uint64, upstream string) {
+	if a == nil || a.nr == nil || flowID == 0 {
+		return
+	}
+	a.nr.failFlow(flowID, upstream)
 }
 
 // engineStartFailed — старт движка не подтверждён: узел пула не Ready.

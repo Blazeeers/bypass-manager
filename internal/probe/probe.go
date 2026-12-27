@@ -9,7 +9,10 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -30,6 +33,18 @@ type Config struct {
 	YouTubeViaProxy  bool
 	DiscordViaProxy  bool
 	TelegramViaProxy bool
+	// DirectAllowed/ProxyAllowed are optional per-probe policy permissions;
+	// absence means allowed (backward compatible). When false, the probe must
+	// not dial that path.
+	DirectAllowed map[string]bool
+	ProxyAllowed  map[string]bool
+	// HostAllowed authorizes follow-up hosts (redirects/media) for the chosen
+	// path when the probe can enforce routing policy.
+	HostAllowed func(host string, viaProxy bool) bool
+	// AddressAllowed authorizes a resolved numeric address in the context of
+	// its original hostname for direct dialing. When nil, HostAllowed is
+	// applied to the numeric address itself.
+	AddressAllowed func(host, addr string, viaProxy bool) bool
 }
 
 // vpnCheckURL — цель проверки данных VPN (256 КиБ, speed.cloudflare.com;
@@ -122,28 +137,175 @@ func socks5Connect(conn net.Conn, addr string) error {
 	return nil
 }
 
+var probeLookupIPAddr = func(ctx context.Context, host string) ([]netip.Addr, error) {
+	return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+}
+
+var probeDirectDial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+	return (&net.Dialer{}).DialContext(ctx, network, addr)
+}
+
+func resolveProbeAddrs(ctx context.Context, host string) ([]netip.Addr, error) {
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if len(h) >= 2 && h[0] == '[' && h[len(h)-1] == ']' {
+		h = h[1 : len(h)-1]
+	}
+	if addr, err := netip.ParseAddr(h); err == nil {
+		return []netip.Addr{addr.Unmap()}, nil
+	}
+	ips, err := probeLookupIPAddr(ctx, h)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]netip.Addr, 0, len(ips))
+	for _, addr := range ips {
+		if addr.IsValid() {
+			out = append(out, addr.Unmap())
+		}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("probe: нет адресов для %s", host)
+	}
+	return out, nil
+}
+
+// policyDirectDialer authorizes the resolved numeric address before a direct
+// dial and pins the approved address; TLS keeps the original hostname.
+func policyDirectDialer(allowHost func(string, bool) bool, allowAddr func(string, string, bool) bool) func(context.Context, string, string) (net.Conn, error) {
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, err
+		}
+		addrs, err := resolveProbeAddrs(ctx, host)
+		if err != nil {
+			return nil, err
+		}
+		var approved netip.Addr
+		for _, ip := range addrs {
+			ip = ip.Unmap()
+			if !ip.IsValid() {
+				continue
+			}
+			allowed := false
+			if allowAddr != nil {
+				allowed = allowAddr(host, ip.String(), false)
+			} else if allowHost != nil {
+				allowed = allowHost(ip.String(), false)
+			}
+			if !allowed {
+				continue
+			}
+			if !approved.IsValid() || ip.Is4() && !approved.Is4() {
+				approved = ip
+			}
+		}
+		if !approved.IsValid() {
+			return nil, fmt.Errorf("probe: прямой адрес %s запрещён политикой", host)
+		}
+		return probeDirectDial(ctx, network, net.JoinHostPort(approved.String(), port))
+	}
+}
+
 // HTTPClient — клиент без env-прокси: Proxy=nil, DialContext — SOCKS5
 // (proxyAddr != "") или прямой диал. Timeout applies ко всему запросу.
 func HTTPClient(proxyAddr string, timeout time.Duration) *http.Client {
 	transport := &http.Transport{
 		Proxy:                 nil, // env-прокси игнорируется намеренно
-		DialContext:           (&net.Dialer{}).DialContext,
+		DialContext:           probeDirectDial,
 		TLSHandshakeTimeout:   timeout,
 		ResponseHeaderTimeout: timeout,
 	}
 	if proxyAddr != "" {
 		transport.DialContext = Socks5Dialer(proxyAddr)
 	}
-	return &http.Client{Timeout: timeout, Transport: transport}
+	client := &http.Client{Timeout: timeout, Transport: transport}
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return fmt.Errorf("probe: слишком много перенаправлений")
+		}
+		if len(via) > 0 && !strings.EqualFold(req.URL.Host, via[len(via)-1].URL.Host) {
+			return fmt.Errorf("probe: перенаправление на другой хост запрещено")
+		}
+		return nil
+	}
+	return client
+}
+
+func httpClientWithPolicy(proxyAddr string, timeout time.Duration, viaProxy bool, allowHost func(string, bool) bool, allowAddr ...func(string, string, bool) bool) *http.Client {
+	var addrAuth func(string, string, bool) bool
+	if len(allowAddr) > 0 {
+		addrAuth = allowAddr[0]
+	}
+	client := HTTPClient(proxyAddr, timeout)
+	if !viaProxy && (allowHost != nil || addrAuth != nil) {
+		if tr, ok := client.Transport.(*http.Transport); ok {
+			tr.DialContext = policyDirectDialer(allowHost, addrAuth)
+		}
+	}
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return fmt.Errorf("probe: слишком много перенаправлений")
+		}
+		if allowHost != nil {
+			if !allowHost(req.URL.Hostname(), viaProxy) {
+				return fmt.Errorf("probe: перенаправление на запрещённый хост")
+			}
+			return nil
+		}
+		if len(via) > 0 && !strings.EqualFold(req.URL.Host, via[len(via)-1].URL.Host) {
+			return fmt.Errorf("probe: перенаправление на другой хост запрещено")
+		}
+		return nil
+	}
+	return client
+}
+
+// HTTPClientWithPolicy creates a policy-aware probe client. Direct dials
+// authorize and pin resolved addresses via allowHost/allowAddr.
+func HTTPClientWithPolicy(proxyAddr string, timeout time.Duration, viaProxy bool, allowHost func(string, bool) bool, allowAddr func(string, string, bool) bool) *http.Client {
+	return httpClientWithPolicy(proxyAddr, timeout, viaProxy, allowHost, allowAddr)
+}
+
+func urlHostname(raw string) string {
+	if u, err := url.Parse(raw); err == nil {
+		return strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	}
+	return ""
+}
+
+func hostOnly(raw string) string {
+	if host, _, err := net.SplitHostPort(raw); err == nil {
+		return strings.ToLower(strings.TrimSuffix(host, "."))
+	}
+	return strings.ToLower(strings.TrimSuffix(raw, "."))
+}
+
+func sameHostname(a, b string) bool {
+	return hostOnly(a) != "" && strings.EqualFold(hostOnly(a), hostOnly(b))
 }
 
 // CheckVPN — проверка данных VPN: GET через SOCKS5, прочитать ≥ 131072
 // байт, две попытки. Пустой ProxyAddr — «bad» (VPN не работает).
 func CheckVPN(ctx context.Context, proxyAddr string, timeout time.Duration) Result {
+	return checkVPNWithPolicy(ctx, proxyAddr, timeout, nil)
+}
+
+// CheckVPNWithHostPolicy reauthorizes the VPN check hostname before every
+// attempt so health retries respect live policy changes.
+func CheckVPNWithHostPolicy(ctx context.Context, proxyAddr string, timeout time.Duration, allowHost func(string, bool) bool) Result {
+	return checkVPNWithPolicy(ctx, proxyAddr, timeout, allowHost)
+}
+
+func checkVPNWithPolicy(ctx context.Context, proxyAddr string, timeout time.Duration, allowHost func(string, bool) bool) Result {
 	start := time.Now()
 	at := start.UnixMilli()
 	if proxyAddr == "" {
 		return Result{ID: "vpn", Path: "direct", State: "bad", Detail: "VPN не работает: прокси не задан", MS: msSince(start), AtMS: at}
+	}
+	host := urlHostname(vpnCheckURL)
+	allowed := func() bool {
+		return allowHost == nil || allowHost(host, true)
 	}
 	client := HTTPClient(proxyAddr, timeout)
 	for attempt := 0; attempt < 2; attempt++ {
@@ -153,6 +315,9 @@ func CheckVPN(ctx context.Context, proxyAddr string, timeout time.Duration) Resu
 				return Result{ID: "vpn", Path: "vpn", State: "bad", Detail: "данные VPN не подтверждены", MS: msSince(start), AtMS: at}
 			case <-time.After(500 * time.Millisecond):
 			}
+		}
+		if !allowed() {
+			return Result{ID: "vpn", Path: "proxy", State: "bad", Detail: "хост проверки запрещён политикой", MS: msSince(start), AtMS: at}
 		}
 		n, err := readVPNBytes(ctx, client)
 		if err == nil && n >= vpnMinBytes {
@@ -184,6 +349,41 @@ func readVPNBytes(ctx context.Context, client *http.Client) (int, error) {
 	return n, nil
 }
 
+func probeAllowed(m map[string]bool, id string) bool {
+	if m == nil {
+		return true
+	}
+	if v, ok := m[id]; ok {
+		return v
+	}
+	return true
+}
+
+func skippedPath(item, detail string) Result {
+	return Result{ID: item, Path: "none", State: "warn", Detail: detail, AtMS: time.Now().UnixMilli()}
+}
+
+func chooseProbePath(item string, desiredProxy bool, proxyAddr string, cfg Config) (viaProxy bool, skip bool) {
+	directOK := probeAllowed(cfg.DirectAllowed, item)
+	proxyOK := probeAllowed(cfg.ProxyAllowed, item)
+	if desiredProxy {
+		if proxyOK && proxyAddr != "" {
+			return true, false
+		}
+		if directOK {
+			return false, false
+		}
+		return false, true
+	}
+	if directOK {
+		return false, false
+	}
+	if proxyOK && proxyAddr != "" {
+		return true, false
+	}
+	return false, true
+}
+
 // Run — прогон проб по списку идентификаторов; общий дедлайн цикла — 60 с,
 // у каждой пробы свой таймаут. Неизвестная проба — «warn» (не ok, не ложная
 // проверка).
@@ -194,15 +394,40 @@ func Run(ctx context.Context, cfg Config, items []string) []Result {
 	for _, item := range items {
 		switch item {
 		case "vpn":
-			out = append(out, CheckVPN(ctx, cfg.ProxyAddr, 10*time.Second))
+			if !probeAllowed(cfg.ProxyAllowed, item) {
+				out = append(out, skippedPath(item, "прокси-путь запрещён политикой"))
+				continue
+			}
+			out = append(out, CheckVPNWithHostPolicy(ctx, cfg.ProxyAddr, 10*time.Second, cfg.HostAllowed))
 		case "youtube":
-			out = append(out, CheckYouTube(ctx, cfg.ProxyAddr, cfg.YouTubeViaProxy, 10*time.Second))
+			via, skip := chooseProbePath(item, cfg.YouTubeViaProxy, cfg.ProxyAddr, cfg)
+			if skip {
+				out = append(out, skippedPath(item, "путь пробы запрещён политикой"))
+				continue
+			}
+			out = append(out, checkYouTubePaths(ctx, cfg.ProxyAddr, via, 10*time.Second, cfg.HostAllowed, cfg.AddressAllowed))
 		case "discord":
-			out = append(out, CheckDiscord(ctx, cfg.ProxyAddr, cfg.DiscordViaProxy, 10*time.Second))
+			via, skip := chooseProbePath(item, cfg.DiscordViaProxy, cfg.ProxyAddr, cfg)
+			if skip {
+				out = append(out, skippedPath(item, "путь пробы запрещён политикой"))
+				continue
+			}
+			out = append(out, checkDiscordPaths(ctx, cfg.ProxyAddr, via, 10*time.Second, cfg.HostAllowed, cfg.AddressAllowed))
 		case "deepseek":
-			out = append(out, CheckDeepSeek(ctx, cfg.ProxyAddr, 7*time.Second))
+			directOK := probeAllowed(cfg.DirectAllowed, item)
+			proxyOK := probeAllowed(cfg.ProxyAllowed, item)
+			if !directOK && (cfg.ProxyAddr == "" || !proxyOK) {
+				out = append(out, skippedPath(item, "прямой путь запрещён политикой"))
+				continue
+			}
+			out = append(out, checkDeepSeekPaths(ctx, cfg.ProxyAddr, directOK, proxyOK, 7*time.Second, cfg.HostAllowed, cfg.AddressAllowed))
 		case "telegram":
-			out = append(out, CheckTelegram(ctx, cfg.ProxyAddr, 7*time.Second))
+			via, skip := chooseProbePath(item, cfg.TelegramViaProxy, cfg.ProxyAddr, cfg)
+			if skip {
+				out = append(out, skippedPath(item, "путь пробы запрещён политикой"))
+				continue
+			}
+			out = append(out, checkTelegramPath(ctx, cfg.ProxyAddr, via, 7*time.Second, cfg.HostAllowed, cfg.AddressAllowed))
 		default:
 			out = append(out, Result{ID: item, State: "warn", Detail: "проба не реализована", AtMS: time.Now().UnixMilli()})
 		}

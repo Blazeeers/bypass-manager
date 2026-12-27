@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/Blazeeers/bypass-manager/internal/domain/routing"
@@ -29,6 +31,17 @@ const (
 // sweepWait — пауза после LaunchTrial перед замером (шов тестов).
 var sweepWait = 3500 * time.Millisecond
 
+// sweepBaselineURL is the direct control target for zapret.sweep.
+var sweepBaselineURL = "https://ya.ru/"
+
+func sweepBaselineHost() string {
+	u, err := url.Parse(sweepBaselineURL)
+	if err != nil {
+		return ""
+	}
+	return strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+}
+
 // StreamProbe — пробы YouTube/Discord и контрольная цель для sweep
 // (шов тестов; по умолчанию — internal/probe).
 type StreamProbe interface {
@@ -37,12 +50,32 @@ type StreamProbe interface {
 	Discord(ctx context.Context, viaProxy bool) (state string, ms int)
 }
 
-type defaultStreamProbe struct{}
+type defaultStreamProbe struct {
+	allowHost func(string, bool) bool
+	allowAddr func(string, string, bool) bool
+}
 
-func (defaultStreamProbe) Baseline(ctx context.Context) (bool, int) {
+func (p defaultStreamProbe) withHostAllowed(fn func(string, bool) bool) StreamProbe {
+	p.allowHost = fn
+	return p
+}
+
+func (p defaultStreamProbe) withPolicy(allowHost func(string, bool) bool, allowAddr func(string, string, bool) bool) StreamProbe {
+	p.allowHost = allowHost
+	p.allowAddr = allowAddr
+	return p
+}
+
+func (p defaultStreamProbe) Baseline(ctx context.Context) (bool, int) {
 	start := time.Now()
+	if p.allowHost != nil && !p.allowHost(sweepBaselineHost(), false) {
+		return false, int(time.Since(start).Milliseconds())
+	}
 	client := probe.HTTPClient("", sweepProbeTimeout)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://ya.ru/", nil)
+	if p.allowHost != nil || p.allowAddr != nil {
+		client = probe.HTTPClientWithPolicy("", sweepProbeTimeout, false, p.allowHost, p.allowAddr)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, sweepBaselineURL, nil)
 	if err != nil {
 		return false, 0
 	}
@@ -54,13 +87,27 @@ func (defaultStreamProbe) Baseline(ctx context.Context) (bool, int) {
 	return resp.StatusCode < 600, int(time.Since(start).Milliseconds())
 }
 
-func (defaultStreamProbe) YouTube(ctx context.Context, viaProxy bool) (string, int) {
-	r := probe.CheckYouTube(ctx, "", viaProxy, sweepProbeTimeout)
+func (p defaultStreamProbe) YouTube(ctx context.Context, viaProxy bool) (string, int) {
+	var r probe.Result
+	if p.allowAddr != nil {
+		r = probe.CheckYouTubeWithPolicy(ctx, "", viaProxy, sweepProbeTimeout, p.allowHost, p.allowAddr)
+	} else if p.allowHost != nil {
+		r = probe.CheckYouTubeWithHostPolicy(ctx, "", viaProxy, sweepProbeTimeout, p.allowHost)
+	} else {
+		r = probe.CheckYouTube(ctx, "", viaProxy, sweepProbeTimeout)
+	}
 	return r.State, r.MS
 }
 
-func (defaultStreamProbe) Discord(ctx context.Context, viaProxy bool) (string, int) {
-	r := probe.CheckDiscord(ctx, "", viaProxy, sweepProbeTimeout)
+func (p defaultStreamProbe) Discord(ctx context.Context, viaProxy bool) (string, int) {
+	var r probe.Result
+	if p.allowAddr != nil {
+		r = probe.CheckDiscordWithPolicy(ctx, "", viaProxy, sweepProbeTimeout, p.allowHost, p.allowAddr)
+	} else if p.allowHost != nil {
+		r = probe.CheckDiscordWithHostPolicy(ctx, "", viaProxy, sweepProbeTimeout, p.allowHost)
+	} else {
+		r = probe.CheckDiscord(ctx, "", viaProxy, sweepProbeTimeout)
+	}
 	return r.State, r.MS
 }
 
@@ -177,6 +224,22 @@ func (s *Server) runZapretSweep(ctx context.Context, bats []string, j *jobs.Job)
 	if dpi == nil {
 		return nil, protocol.NewError(protocol.KindFeatureUnavailable, "адаптер zapret не подключён")
 	}
+	if _, serr := s.store.Load(); serr != nil {
+		return nil, protocol.InternalError("чтение настроек")
+	}
+	directAllowed := func() bool {
+		_, _, current, _, err := s.auditProbeState(ctx)
+		if err != nil {
+			return false
+		}
+		ytDirect, _ := current.permissionsMainOnly("youtube")
+		dcDirect, _ := current.permissionsMainOnly("discord")
+		baselineHost := sweepBaselineHost()
+		return ytDirect && dcDirect && baselineHost != "" && current.routeAllowedMainOnly(baselineHost, false)
+	}
+	if !directAllowed() {
+		return nil, protocol.NewError(protocol.KindFeatureUnavailable, "zapret sweep: прямой путь запрещён политикой")
+	}
 	names := bats
 	if len(names) == 0 {
 		list, err := dpi.Strategies(ctx)
@@ -190,12 +253,41 @@ func (s *Server) runZapretSweep(ctx context.Context, bats []string, j *jobs.Job)
 	previous := dpi.Status(ctx).Strategy
 	candidates := make([]sweepCandidate, 0, len(names))
 	probePort := s.streamProbePort()
+	allowHost := func(host string, via bool) bool {
+		if ctx.Err() != nil {
+			return false
+		}
+		cur, ok := s.liveHealthProbePolicy()
+		return ok && cur.routeAllowedMainOnly(host, via)
+	}
+	allowAddr := func(host, addr string, via bool) bool {
+		if ctx.Err() != nil {
+			return false
+		}
+		cur, ok := s.liveHealthProbePolicy()
+		return ok && cur.routeAllowedResolvedMainOnly(host, addr, via)
+	}
+	if sp, ok := probePort.(interface {
+		withPolicy(func(string, bool) bool, func(string, string, bool) bool) StreamProbe
+	}); ok {
+		probePort = sp.withPolicy(allowHost, allowAddr)
+	} else if sp, ok := probePort.(interface {
+		withHostAllowed(func(string, bool) bool) StreamProbe
+	}); ok {
+		probePort = sp.withHostAllowed(allowHost)
+	}
 	// Контрольный замер (напрямую): показывает, что проблема в zapret,
 	// а не в сети целиком.
+	if !directAllowed() {
+		return nil, protocol.NewError(protocol.KindFeatureUnavailable, "zapret sweep: прямой путь запрещён политикой")
+	}
 	baselineOK, baselineMS := probePort.Baseline(ctx)
 	for i, name := range names {
 		if ctx.Err() != nil {
 			break
+		}
+		if !directAllowed() {
+			return nil, protocol.NewError(protocol.KindFeatureUnavailable, "zapret sweep: прямой путь запрещён политикой")
 		}
 		cand := sweepCandidate{Name: name}
 		stop, err := dpi.LaunchTrial(ctx, name)
@@ -206,7 +298,15 @@ func (s *Server) runZapretSweep(ctx context.Context, bats []string, j *jobs.Job)
 				case <-time.After(sweepWait):
 				}
 			}
+			if !directAllowed() {
+				stop()
+				return nil, protocol.NewError(protocol.KindFeatureUnavailable, "zapret sweep: прямой путь запрещён политикой")
+			}
 			ytState, ytMS := probePort.YouTube(ctx, false)
+			if !directAllowed() {
+				stop()
+				return nil, protocol.NewError(protocol.KindFeatureUnavailable, "zapret sweep: прямой путь запрещён политикой")
+			}
 			dcState, _ := probePort.Discord(ctx, false)
 			cand.OK = ytState == "ok" && dcState == "ok"
 			cand.MS = ytMS

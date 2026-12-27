@@ -294,6 +294,7 @@ func (s *Server) handleCatalogUpdate(params map[string]any) (map[string]any, *pr
 			}
 			return updateErr
 		}
+		s.syncLiveCatalog(saved)
 		j.ReportProgress(100, 100)
 		j.SetResult(map[string]any{
 			"catalog_rev": cand.Rev, "config_rev": saved.Revision, "nodes_count": len(nodesAny),

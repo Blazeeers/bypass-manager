@@ -436,14 +436,49 @@ func (s *Server) qualityTestStart(m *qualityTestManager, opID string, params map
 		return nil, protocol.InvalidParams(uerr.Error())
 	}
 
-	auto, eff := adaptiveAutomation(st.Data, routing.SettingsFrom(st.Data))
+	settings := routing.SettingsFrom(st.Data)
+	_, eff := adaptiveAutomation(st.Data, settings)
 	if effectiveString(eff, automation.SwitchActiveChecks) != automation.ActiveChecksConfigured {
 		return nil, qualityFreeTextError("active_checks_disabled", "активные проверки выключены (effective active_checks=off)")
 	}
 	if effectiveBool(eff, automation.SwitchRespectMetered) && s.qualityTestMeteredNow() {
 		return nil, qualityFreeTextError("metered", "сеть с лимитным тарифом — диагностические загрузки запрещены")
 	}
-	budgetLimit := automation.BudgetBytes(auto.Budget)
+	hp := s.newHealthProbePolicy(st, settings, s.zapretRunningLegacyForPlan() && !settings.ZapretUserOff)
+	policyHost := canonicalPolicyHost(u.Hostname())
+	if !hp.routeAllowedMainOnly(policyHost, false) {
+		return nil, qualityFreeTextError("path_forbidden", "прямой путь к тестовому ресурсу запрещён политикой")
+	}
+	resolveCtx, resolveCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	addrs, rerr := resolveQualityAddrs(resolveCtx, policyHost)
+	resolveCancel()
+	if rerr != nil {
+		return nil, qualityFreeTextError("path_forbidden", "не удалось проверить адреса тестового ресурса")
+	}
+	if cerr := checkQualityAddrs(addrs, adapter.AllowLoopback); cerr != nil {
+		return nil, qualityFreeTextError("path_forbidden", "адрес тестового ресурса запрещён")
+	}
+	for _, addr := range addrs {
+		if !hp.routeAllowedResolvedMainOnly(policyHost, addr.Unmap().String(), false) {
+			return nil, qualityFreeTextError("path_forbidden", "адрес тестового ресурса запрещён политикой")
+		}
+	}
+	pinned := pickQualityAddr(addrs)
+	if !pinned.IsValid() {
+		return nil, qualityFreeTextError("path_forbidden", "не удалось проверить адреса тестового ресурса")
+	}
+	// DNS may block for seconds: re-authorize current settings, trusted target
+	// list, active checks, metered gate and resolved addresses before charging
+	// budget or starting the dial. The pinned address from this resolution is
+	// retained.
+	budgetLimit, currentRev, revalErr := s.revalidateQualityTest(chosen, policyHost, addrs, pinned, adapter)
+	if revalErr != nil {
+		return nil, revalErr
+	}
+	if hasExpected && int64(currentRev) != expectedRev {
+		return nil, protocol.NewError(protocol.KindStaleRevision,
+			fmt.Sprintf("ревизия настроек: ожидается %d, фактическая %d", expectedRev, currentRev))
+	}
 
 	digest := operations.Fingerprint(params)
 	m.mu.Lock()
@@ -498,16 +533,91 @@ func (s *Server) qualityTestStart(m *qualityTestManager, opID string, params map
 	m.current = task
 	view := m.viewLocked(task)
 	m.mu.Unlock()
-	go s.runQualityTest(m, task, ctx, adapter, u, limit)
+	go s.runQualityTest(m, task, ctx, adapter, u, chosen, limit, pinned, addrs)
 	return view, nil
 }
 
-func (s *Server) runQualityTest(m *qualityTestManager, t *qualityTestTask, ctx context.Context, adapter QualityTestAdapter, u *url.URL, limit int64) {
+// revalidateQualityTest reloads live settings and re-authorizes a resolved
+// quality target before budget reservation or dialing. It never performs DNS
+// and preserves the already chosen pinned address.
+func (s *Server) revalidateQualityTest(chosen, policyHost string, addrs []netip.Addr, pinned netip.Addr, adapter QualityTestAdapter) (int64, int, *protocol.Error) {
+	st, err := s.store.Load()
+	if err != nil {
+		return 0, 0, protocol.InternalError("чтение настроек")
+	}
+	targets, terr := qualityTestTargetsFrom(st.Data, adapter.AllowLoopback)
+	if terr != nil || len(targets) == 0 {
+		return 0, st.Revision, qualityFreeTextError("path_forbidden", "тестовый ресурс исключён из доверенного списка")
+	}
+	found := false
+	for _, target := range targets {
+		if target == chosen {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return 0, st.Revision, qualityFreeTextError("path_forbidden", "тестовый ресурс исключён из доверенного списка")
+	}
+	if _, verr := validateQualityTargetURL(chosen, adapter.AllowLoopback); verr != nil {
+		return 0, st.Revision, qualityFreeTextError("path_forbidden", "тестовый ресурс больше не разрешён")
+	}
+	settings := routing.SettingsFrom(st.Data)
+	auto, eff := adaptiveAutomation(st.Data, settings)
+	if effectiveString(eff, automation.SwitchActiveChecks) != automation.ActiveChecksConfigured {
+		return 0, st.Revision, qualityFreeTextError("active_checks_disabled", "активные проверки выключены (effective active_checks=off)")
+	}
+	if effectiveBool(eff, automation.SwitchRespectMetered) && s.qualityTestMeteredNow() {
+		return 0, st.Revision, qualityFreeTextError("metered", "сеть с лимитным тарифом — диагностические загрузки запрещены")
+	}
+	hp := s.newHealthProbePolicy(st, settings, s.zapretRunningLegacyForPlan() && !settings.ZapretUserOff)
+	if !hp.routeAllowedMainOnly(policyHost, false) {
+		return 0, st.Revision, qualityFreeTextError("path_forbidden", "прямой путь к тестовому ресурсу запрещён политикой")
+	}
+	if !pinned.IsValid() {
+		return 0, st.Revision, qualityFreeTextError("path_forbidden", "не удалось проверить адреса тестового ресурса")
+	}
+	if len(addrs) == 0 {
+		addrs = []netip.Addr{pinned}
+	}
+	for _, addr := range addrs {
+		if !addr.IsValid() || !hp.routeAllowedResolvedMainOnly(policyHost, addr.Unmap().String(), false) {
+			return 0, st.Revision, qualityFreeTextError("path_forbidden", "адрес тестового ресурса запрещён политикой")
+		}
+	}
+	if !hp.routeAllowedResolvedMainOnly(policyHost, pinned.Unmap().String(), false) {
+		return 0, st.Revision, qualityFreeTextError("path_forbidden", "адрес тестового ресурса запрещён политикой")
+	}
+	return automation.BudgetBytes(auto.Budget), st.Revision, nil
+}
+
+func qualityRevalidateReason(perr *protocol.Error) string {
+	if perr != nil && perr.Data != nil {
+		if m, ok := perr.Data.(map[string]any); ok {
+			if code, _ := m["reason_code"].(string); code != "" {
+				return code
+			}
+		}
+	}
+	return "path_forbidden"
+}
+
+func (s *Server) runQualityTest(m *qualityTestManager, t *qualityTestTask, ctx context.Context, adapter QualityTestAdapter, u *url.URL, chosen string, limit int64, pinned netip.Addr, addrs []netip.Addr) {
 	defer close(t.done)
 	timeout := adapter.timeout(t.mode)
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	res := fetchQualityProbe(runCtx, adapter, u, limit)
+	policyHost := canonicalPolicyHost(u.Hostname())
+	budgetLimit, _, rerr := s.revalidateQualityTest(chosen, policyHost, addrs, pinned, adapter)
+	var res qualityProbeResult
+	switch {
+	case rerr != nil:
+		res = qualityProbeResult{failed: true, errCode: qualityRevalidateReason(rerr)}
+	case budgetLimit < limit*2:
+		res = qualityProbeResult{failed: true, errCode: "budget_exhausted"}
+	default:
+		res = fetchQualityProbeAt(runCtx, adapter, u, limit, pinned)
+	}
 	charged := res.bytesRead * 2
 
 	m.mu.Lock()
@@ -664,12 +774,18 @@ func pickQualityAddr(addrs []netip.Addr) netip.Addr {
 	return first
 }
 
+// qualityLookupIPAddr is the DNS seam for quality target authorization; tests
+// may substitute a deterministic resolver.
+var qualityLookupIPAddr = func(ctx context.Context, host string) ([]net.IPAddr, error) {
+	return net.DefaultResolver.LookupIPAddr(ctx, host)
+}
+
 func resolveQualityAddrs(ctx context.Context, host string) ([]netip.Addr, error) {
 	h := strings.TrimSuffix(strings.ToLower(host), ".")
 	if addr, err := netip.ParseAddr(h); err == nil {
 		return []netip.Addr{addr.Unmap()}, nil
 	}
-	ips, err := net.DefaultResolver.LookupIPAddr(ctx, h)
+	ips, err := qualityLookupIPAddr(ctx, h)
 	if err != nil {
 		return nil, err
 	}
@@ -685,6 +801,114 @@ func resolveQualityAddrs(ctx context.Context, host string) ([]netip.Addr, error)
 		return nil, errors.New("нет адресов")
 	}
 	return out, nil
+}
+
+func canonicalPolicyHost(host string) string {
+	h := strings.TrimSpace(host)
+	if len(h) >= 2 && h[0] == '[' && h[len(h)-1] == ']' {
+		h = h[1 : len(h)-1]
+	}
+	if addr, err := netip.ParseAddr(h); err == nil {
+		return addr.Unmap().String()
+	}
+	return strings.ToLower(strings.TrimSuffix(h, "."))
+}
+
+// authorizeComparisonTarget validates policy permissions for an automatic
+// quality comparison target (host and every resolved, unmapped address) and
+// returns the pinned approved address plus the policy-allowed candidate tags.
+// A nil tag set means no profile policy is active (legacy behavior).
+func (a *AdaptiveSession) authorizeComparisonTarget(ctx context.Context, host string, port int, udp, allowLoopback bool, targetRaw string) (map[string]bool, netip.Addr, bool) {
+	var zero netip.Addr
+	if a == nil || a.owner == nil || port < 1 || port > 65535 {
+		return nil, zero, false
+	}
+	st, err := a.owner.store.Load()
+	if err != nil || st == nil {
+		return nil, zero, false
+	}
+	settings := routing.SettingsFrom(st.Data)
+	zapret := a.owner.zapretRunningLegacyForPlan() && !settings.ZapretUserOff
+	hp := a.owner.newHealthProbePolicy(st, settings, zapret)
+	canonHost := canonicalPolicyHost(host)
+	if !hp.routeAllowedMainOnly(canonHost, true) {
+		return nil, zero, false
+	}
+	addrs, err := resolveQualityAddrs(ctx, canonHost)
+	if err != nil {
+		return nil, zero, false
+	}
+	if err := checkQualityAddrs(addrs, allowLoopback); err != nil {
+		return nil, zero, false
+	}
+	pinned := pickQualityAddr(addrs)
+	if !pinned.IsValid() {
+		return nil, zero, false
+	}
+	// DNS may block for seconds: recheck the current trusted target, host and
+	// every resolved address against fresh policy before returning.
+	allowedTags, ok := a.currentComparisonAuthorization(host, addrs, pinned, port, udp, allowLoopback, targetRaw)
+	if !ok {
+		return nil, zero, false
+	}
+	return allowedTags, pinned, true
+}
+
+// currentComparisonAuthorization reloads live settings and reauthorizes an
+// automatic comparison target (trusted target identity, host and pinned/
+// resolved addresses). It performs no DNS and holds no manager locks.
+func (a *AdaptiveSession) currentComparisonAuthorization(host string, addrs []netip.Addr, pinned netip.Addr, port int, udp, allowLoopback bool, targetRaw string) (map[string]bool, bool) {
+	if a == nil || a.owner == nil || !pinned.IsValid() || port < 1 || port > 65535 {
+		return nil, false
+	}
+	st, err := a.owner.store.Load()
+	if err != nil || st == nil {
+		return nil, false
+	}
+	if udp {
+		parsed, perr := parseQualityUDPTarget(st.Data[settingQualityUDPTarget])
+		if perr != nil || parsed.Addr != targetRaw || parsed.Addr == "" {
+			return nil, false
+		}
+	} else {
+		targets, terr := qualityTestTargetsFrom(st.Data, allowLoopback)
+		if terr != nil || len(targets) == 0 {
+			return nil, false
+		}
+		found := false
+		for _, target := range targets {
+			if target == targetRaw {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return nil, false
+		}
+	}
+	settings := routing.SettingsFrom(st.Data)
+	hp := a.owner.newHealthProbePolicy(st, settings, a.owner.zapretRunningLegacyForPlan() && !settings.ZapretUserOff)
+	canonHost := canonicalPolicyHost(host)
+	if !hp.routeAllowedMainOnly(canonHost, true) || !hp.routeAllowedResolvedMainOnly(canonHost, pinned.Unmap().String(), true) {
+		return nil, false
+	}
+	if len(addrs) == 0 {
+		addrs = []netip.Addr{pinned}
+	}
+	for _, addr := range addrs {
+		if !addr.IsValid() || !hp.routeAllowedResolvedMainOnly(canonHost, addr.Unmap().String(), true) {
+			return nil, false
+		}
+	}
+	allowedTags := map[string]bool(nil)
+	target := net.JoinHostPort(canonHost, strconv.Itoa(port))
+	if dec, choice, ok := a.policyDecisionReserve(target, "", 0, udp, false); ok && choice.Policy != nil {
+		allowedTags = make(map[string]bool, len(dec.Allowed))
+		for _, tag := range dec.Allowed {
+			allowedTags[tag] = true
+		}
+	}
+	return allowedTags, true
 }
 
 func validateQualityHostname(h string) error {
@@ -879,13 +1103,8 @@ func steadyBPS(chunks []qualityProbeChunk, total int64) float64 {
 // больше limit (Range лишь просьба серверу; читатель обрывает на лимите).
 func fetchQualityProbe(ctx context.Context, adapter QualityTestAdapter, u *url.URL, limit int64) qualityProbeResult {
 	res := qualityProbeResult{}
-	host := u.Hostname()
-	port := u.Port()
-	if port == "" {
-		port = "443"
-	}
 	start := time.Now()
-	addrs, err := resolveQualityAddrs(ctx, host)
+	addrs, err := resolveQualityAddrs(ctx, u.Hostname())
 	if err != nil {
 		res.failed, res.errCode = true, "dns_failed"
 		if ctx.Err() == context.DeadlineExceeded {
@@ -902,6 +1121,29 @@ func fetchQualityProbe(ctx context.Context, adapter QualityTestAdapter, u *url.U
 	pinned := pickQualityAddr(addrs)
 	if !pinned.IsValid() {
 		res.failed, res.errCode = true, "dns_failed"
+		return res
+	}
+	return fetchQualityProbeAt(ctx, adapter, u, limit, pinned, start)
+}
+
+func fetchQualityProbeAt(ctx context.Context, adapter QualityTestAdapter, u *url.URL, limit int64, pinned netip.Addr, started ...time.Time) qualityProbeResult {
+	res := qualityProbeResult{}
+	host := u.Hostname()
+	port := u.Port()
+	if port == "" {
+		port = "443"
+	}
+	start := time.Now()
+	if len(started) > 0 && !started[0].IsZero() {
+		start = started[0]
+	}
+	pinned = pinned.Unmap()
+	if !pinned.IsValid() {
+		res.failed, res.errCode = true, "dns_failed"
+		return res
+	}
+	if err := checkQualityAddrs([]netip.Addr{pinned}, adapter.AllowLoopback); err != nil {
+		res.failed, res.errCode = true, "address_not_allowed"
 		return res
 	}
 	dialAddr := net.JoinHostPort(pinned.String(), port)

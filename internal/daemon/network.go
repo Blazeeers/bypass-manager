@@ -360,6 +360,7 @@ func (a *AdaptiveSession) resetNetworkEstimates() {
 	a.sampleBulk = nil
 	a.sampleBulkAt = nil
 	a.sampleMu.Unlock()
+	a.resetPolicyState()
 	if a.nr != nil {
 		a.nr.resetNetworkEstimates(a.qualityConfig())
 	}

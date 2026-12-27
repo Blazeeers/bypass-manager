@@ -5,6 +5,7 @@ import (
 	"strconv"
 
 	"github.com/Blazeeers/bypass-manager/internal/domain/automation"
+	"github.com/Blazeeers/bypass-manager/internal/domain/config"
 	"github.com/Blazeeers/bypass-manager/internal/domain/routing"
 	"github.com/Blazeeers/bypass-manager/internal/protocol"
 	"github.com/Blazeeers/bypass-manager/internal/storage"
@@ -50,16 +51,37 @@ func (s *Server) routingSnapshot(st *storage.State) map[string]any {
 		}
 	}
 	layers := s.loadLayers()
-	resolved := settings.Selection.Compile(layers, s.servicesForPlan().Zapret && !settings.ZapretUserOff, settings.Mode == "all" || settings.TunEnabled, settings.Reachability.Mode != "off")
+	var resolved []config.ProfileRoute
+	if selection, serr := routing.ResolveProfiles(st.Data); serr == nil {
+		if userRoutes, uerr := s.routingUserRoutes(st, layers); uerr == nil {
+			resolved, _, _ = s.resolveProfileRoutes(st, settings, selection, layers, userRoutes)
+		}
+	}
 	paths := map[string]any{}
 	games := map[string]any{}
 	for _, entry := range resolved {
+		entryPath := entry.Path
+		if entryPath == "proxy" && (entry.RequiresVPN || entry.FallbackDirect) && s.outboundIsDirect(entry.Server) {
+			switch {
+			case entry.RequiresVPN:
+				entryPath = "block"
+			case entry.FallbackDirect:
+				entryPath = "direct"
+			}
+		}
 		if entry.Process != "" {
-			games[entry.Process] = entry.Path
+			if _, exists := games[entry.Process]; !exists {
+				games[entry.Process] = entryPath
+			}
 		} else if entry.GamePort != 0 {
-			games[strconv.Itoa(entry.GamePort)] = entry.Path
+			key := strconv.Itoa(entry.GamePort)
+			if _, exists := games[key]; !exists {
+				games[key] = entryPath
+			}
 		} else {
-			paths[entry.Target] = entry.Path
+			if _, exists := paths[entry.Target]; !exists {
+				paths[entry.Target] = entryPath
+			}
 		}
 	}
 	eff := s.effectiveRouting(st)
@@ -70,7 +92,7 @@ func (s *Server) routingSnapshot(st *storage.State) map[string]any {
 		}
 	}
 	suppressed := 0
-	if settings.TunEnabled {
+	if settings.TunFull() {
 		for _, v := range settings.UserRoutes {
 			if v == "direct" {
 				suppressed++
@@ -99,8 +121,9 @@ func (s *Server) routingSnapshot(st *storage.State) map[string]any {
 			"escalation": len(layers.Escalation),
 			"zapret_off": len(layers.ZapretOff),
 		},
-		"automation": s.automationSnapshot(st),
-		"pool":       s.poolStateSnapshot(),
+		"automation":     s.automationSnapshot(st),
+		"profile_policy": settings.Selection.PolicyView(),
+		"pool":           s.poolStateSnapshot(),
 	}
 }
 

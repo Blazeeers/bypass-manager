@@ -33,6 +33,14 @@ type HealthEnv struct {
 	// ViaProxyByGroup — путь пробы каждой stream-группы каталога:
 	// true — измерение идёт через локальный прокси (VPN-путь группы).
 	ViaProxyByGroup map[string]bool
+	// ProbeDirectAllowed/ProbeProxyAllowed — эффективные разрешения путей
+	// для каждой встроенной/каталожной пробы по реальным целевым хостам.
+	ProbeDirectAllowed map[string]bool
+	ProbeProxyAllowed  map[string]bool
+	// HostAllowed authorizes follow-up/redirect/media hosts for probe path.
+	HostAllowed func(host string, viaProxy bool) bool
+	// AddressAllowed authorizes resolved numeric addresses in hostname context.
+	AddressAllowed func(host, addr string, viaProxy bool) bool
 }
 
 // HealthProbeResult — результат одной пробы.

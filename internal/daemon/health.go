@@ -5,13 +5,17 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"strings"
 	"time"
 
+	"github.com/Blazeeers/bypass-manager/internal/domain/automation"
 	"github.com/Blazeeers/bypass-manager/internal/domain/policy"
+	domainroutes "github.com/Blazeeers/bypass-manager/internal/domain/routes"
 	"github.com/Blazeeers/bypass-manager/internal/domain/routing"
 	"github.com/Blazeeers/bypass-manager/internal/kernel/jobs"
 	"github.com/Blazeeers/bypass-manager/internal/kernel/operations"
 	krouting "github.com/Blazeeers/bypass-manager/internal/kernel/routing"
+	"github.com/Blazeeers/bypass-manager/internal/probe"
 	"github.com/Blazeeers/bypass-manager/internal/protocol"
 	"github.com/Blazeeers/bypass-manager/internal/storage"
 )
@@ -141,6 +145,435 @@ func (s *Server) maybeHealthCycle(st *storage.State) {
 	})
 }
 
+func healthProbeDomains(settings routing.Settings, item string) []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(host string) {
+		host = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+		if host != "" && !seen[host] {
+			seen[host] = true
+			out = append(out, host)
+		}
+	}
+	for _, d := range probe.TargetDomains(item) {
+		add(d)
+	}
+	if g, ok := settings.ServiceCatalog.Group(item); ok {
+		for _, d := range settings.ServiceCatalog.Domains(g.ID) {
+			add(d)
+		}
+	}
+	if strings.Contains(item, ".") {
+		add(item)
+	}
+	return out
+}
+
+func probeHostMatches(pattern, target string) bool {
+	p := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(pattern), "."))
+	t := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(target), "."))
+	return p != "" && t != "" && (p == t || strings.HasSuffix(t, "."+p))
+}
+
+func matchingUserProbeRoute(routes map[string]string, target string) (string, bool) {
+	best := 0
+	route := ""
+	found := false
+	for domain, r := range routes {
+		if matched, spec := routing.MatchRuleDomain(domain, target); matched && (!found || spec > best) {
+			best, route, found = spec, r, true
+		}
+	}
+	return route, found
+}
+
+func matchingLayerProbeRoute(layers map[string]routing.Path, target string) (routing.Path, bool) {
+	best := 0
+	var path routing.Path
+	found := false
+	for domain, p := range layers {
+		if matched, spec := routing.MatchRuleDomain(domain, target); matched && (!found || spec > best) {
+			best, path, found = spec, p, true
+		}
+	}
+	return path, found
+}
+
+type healthProbePolicy struct {
+	settings         routing.Settings
+	zapret           bool
+	policyZapret     bool
+	full             bool
+	opts             routing.ProbePermissionOptions
+	userRoutes       map[string]string
+	layers           routing.Layers
+	forced           map[string]bool
+	forcedHost       []string
+	mainDirect       bool
+	userRouteServers map[string]string
+	outboundDirect   func(string) bool
+	nativeRules      []NativePolicyRule
+}
+
+// unknownProbeBehavior mirrors AdaptiveSession's unknown destination gate for
+// probe authorization: only unknown_destinations=auto applies profile policy.
+func unknownProbeBehavior(data map[string]any, settings routing.Settings) (mode, path string) {
+	auto, eff := adaptiveAutomation(data, settings)
+	mode = effectiveString(eff, automation.SwitchUnknownDestinations)
+	if mode == "" || mode == automation.UnknownAuto {
+		return automation.UnknownAuto, ""
+	}
+	path = string(auto.DefaultPath)
+	switch path {
+	case "direct", "proxy", "block":
+		return mode, path
+	}
+	if settings.Mode == "all" || settings.TunFull() {
+		return mode, "proxy"
+	}
+	return mode, "direct"
+}
+
+func (s *Server) newHealthProbePolicy(st *storage.State, settings routing.Settings, zapret bool) healthProbePolicy {
+	// Only raw xray_routes are explicit user overrides for probe policy;
+	// routes synthesized from profile rules (e.g. tgws -> proxy) must not
+	// widen the rule's policy permissions.
+	userRoutes := map[string]string{}
+	if raw, err := routing.NormaliseUserRoutes(st.Data["xray_routes"]); err == nil {
+		for domain, route := range raw {
+			userRoutes[domain] = route
+		}
+	}
+	userRouteServers := map[string]string{}
+	if raw, ok := st.Data["xray_routes"].(map[string]any); ok {
+		for _, entry := range domainroutes.NormaliseRoutes(raw) {
+			if entry.Server != "" {
+				userRouteServers[entry.Domain] = entry.Server
+			}
+		}
+	}
+	forced := legacyForcedGroupsForHealth(st.Data, settings)
+	forcedDomains := legacyForcedProxyDomains(st.Data, settings)
+	unknownMode, unknownPath := unknownProbeBehavior(st.Data, settings)
+	opts := routing.ProbePermissionOptions{
+		PolicyActive:     selectPathEnabled(st.Data, settings),
+		FallbackDisabled: !fallbackEnabled(st.Data, settings),
+		UnknownMode:      unknownMode,
+		UnknownPath:      unknownPath,
+		Ordering:         probeCanonicalOrdering(st, settings, forcedDomains),
+	}
+	var forcedHosts []string
+	seenHost := map[string]bool{}
+	for id, on := range forced {
+		if !on {
+			continue
+		}
+		for _, domain := range healthProbeDomains(settings, id) {
+			if rule, ok := settings.Selection.RuleForProbeTargetWithOptions(domain, opts); ok {
+				switch rule.Path {
+				case "direct", "zapret", "tgws":
+					// An explicit fixed exception waives forced VPN only for
+					// destinations it actually governs.
+					continue
+				}
+			}
+			if !seenHost[domain] {
+				seenHost[domain] = true
+				forcedHosts = append(forcedHosts, domain)
+			}
+		}
+	}
+	// Prior audit/escalation verdicts are observations, not safety
+	// restrictions: a new probe/audit cycle must be able to re-measure both
+	// paths. Only explicit user overrides and profile/legacy policy restrict it.
+	layers := s.loadLayers()
+	layers.Audit = nil
+	layers.Escalation = nil
+	layers.ZapretOff = nil
+	policyZapret := zapret
+	if dpi := s.dpiController(); dpi != nil {
+		if _, managed := dpi.(*managedDPI); managed {
+			policyZapret = zapret && s.zapretRunningForPlan()
+		}
+	}
+	nativeRules := s.nativePolicyRulesSnapshot()
+	return healthProbePolicy{
+		settings: settings, zapret: zapret, policyZapret: policyZapret, full: settings.Mode == "all" || settings.TunFull(),
+		opts:             opts,
+		userRoutes:       userRoutes,
+		layers:           layers,
+		forced:           forced,
+		forcedHost:       forcedHosts,
+		mainDirect:       s.mainOutboundIsDirect(),
+		userRouteServers: userRouteServers,
+		outboundDirect:   s.outboundIsDirect,
+		nativeRules:      nativeRules,
+	}
+}
+
+func probeCanonicalOrdering(st *storage.State, settings routing.Settings, forcedDomains []string) string {
+	if profileCanonicalOrdering(st, settings, settings.Selection, forcedDomains) {
+		return routing.ProbeOrderCanonical
+	}
+	return routing.ProbeOrderLegacy
+}
+
+func (p healthProbePolicy) selectedRouteServer(target string) string {
+	if rule, ok := p.settings.Selection.RuleForProbeTargetWithOptions(target, p.opts); ok {
+		if rule.Server != "" {
+			return rule.Server
+		}
+		switch rule.Path {
+		case "vpn", "block", "direct", "zapret", "tgws":
+			return ""
+		}
+	}
+	best := -1
+	server := ""
+	found := false
+	for domain := range p.userRoutes {
+		if matched, spec := routing.MatchRuleDomain(domain, target); matched && (!found || spec > best) {
+			best, server, found = spec, p.userRouteServers[domain], true
+		}
+	}
+	return server
+}
+
+func (p healthProbePolicy) nativeAction(target string) string {
+	return nativeRulesAction(p.nativeRules, target)
+}
+
+func (p healthProbePolicy) nativeProxyAllowed(capabilityTarget string, mainOnly bool) bool {
+	directOnly := p.mainDirect
+	if !mainOnly {
+		directOnly = p.selectedOutboundDirect(capabilityTarget)
+	}
+	return !directOnly
+}
+
+func (p healthProbePolicy) nativeTargetAllows(target, capabilityTarget string, viaProxy, mainOnly bool) bool {
+	switch p.nativeAction(target) {
+	case "block":
+		return false
+	case "proxy":
+		return viaProxy && p.nativeProxyAllowed(capabilityTarget, mainOnly)
+	default:
+		return true
+	}
+}
+
+func (p healthProbePolicy) selectedOutboundDirect(target string) bool {
+	server := p.selectedRouteServer(target)
+	if p.outboundDirect != nil {
+		return p.outboundDirect(server)
+	}
+	return p.mainDirect
+}
+
+func (p healthProbePolicy) routeAllowed(target string, viaProxy bool) bool {
+	return p.routeAllowedMode(target, viaProxy, false)
+}
+
+func (p healthProbePolicy) routeAllowedMainOnly(target string, viaProxy bool) bool {
+	return p.routeAllowedMode(target, viaProxy, true)
+}
+
+func (p healthProbePolicy) routeAllowedMode(target string, viaProxy bool, mainOnly bool) bool {
+	opts := p.opts
+	policyZapret := p.policyZapret
+	opts.PolicyZapret = &policyZapret
+	direct, proxy := p.settings.Selection.ProbePermissionsWithOptions(target, p.zapret, p.full, opts)
+	baseDirect, baseProxy := direct, proxy
+	fixedBlocked, fixedVPN, fixedExplicit, fixedTGWS := false, false, false, false
+	applyForced := true
+	ruleLevelPolicy := false
+	ruleMatched := false
+	forcedMatched := false
+	if rule, ok := p.settings.Selection.RuleForProbeTargetWithOptions(target, p.opts); ok {
+		ruleMatched = true
+		switch rule.Path {
+		case "block":
+			fixedBlocked = true
+		case "vpn":
+			fixedVPN = true
+		case "direct", "zapret":
+			fixedExplicit = true
+			// Explicit fixed profile routes are stronger than legacy defaults.
+			applyForced = false
+		case "tgws":
+			fixedTGWS = true
+			applyForced = false
+		}
+		ruleLevelPolicy = p.opts.PolicyActive && rule.Policy != nil && (rule.Path == "auto" || rule.Path == "tgws")
+	}
+	layer, source := p.layers.VerdictFor(target)
+	if layer == routing.PathBlock {
+		fixedBlocked = true
+	}
+	rawRoute, hasRaw := matchingUserProbeRoute(p.userRoutes, target)
+	if hasRaw && ruleLevelPolicy {
+		hasRaw = routing.RawRouteAllowedByRules(p.settings.Selection.Rules, target, rawRoute, p.policyZapret, p.full, !p.opts.FallbackDisabled)
+	}
+	if hasRaw {
+		switch rawRoute {
+		case "direct":
+			direct = !p.full
+			proxy = false
+		case "proxy":
+			direct = false
+			proxy = true
+		case "block":
+			direct, proxy = false, false
+			fixedBlocked = true
+		}
+	} else if layer != "" {
+		if source == routing.SourceUser {
+			switch layer {
+			case routing.PathDirect:
+				if !ruleLevelPolicy || baseDirect {
+					direct = !p.full
+					proxy = false
+				}
+			case routing.PathProxy:
+				if !ruleLevelPolicy || baseProxy {
+					direct = false
+					proxy = true
+				}
+			case routing.PathBlock:
+				direct, proxy = false, false
+			}
+		} else {
+			switch layer {
+			case routing.PathDirect:
+				proxy = false
+			case routing.PathProxy:
+				direct = false
+			case routing.PathBlock:
+				direct, proxy = false, false
+			}
+		}
+	}
+	// Fixed profile restrictions are stronger than raw/synthetic user routes;
+	// an explicit block can never be reopened.
+	if fixedExplicit || fixedTGWS {
+		direct, proxy = baseDirect, baseProxy
+	}
+	if fixedVPN {
+		direct = false
+		proxy = true
+	}
+	if fixedBlocked {
+		direct, proxy = false, false
+	}
+	if applyForced {
+		for _, host := range p.forcedHost {
+			if probeHostMatches(host, target) {
+				forcedMatched = true
+				direct = false
+				if !fixedBlocked {
+					proxy = true
+				}
+				break
+			}
+		}
+	}
+	legacyUnknownProxy := !ruleMatched && !hasRaw && layer == "" && !forcedMatched &&
+		p.opts.UnknownMode == automation.UnknownDefaultPath && p.opts.UnknownPath == "proxy"
+	if !direct && !legacyUnknownProxy {
+		// Only destinations whose effective permissions require proxy/VPN lose
+		// the probe path when the selected outbound is physically direct-only.
+		// Audit/quality/private adaptive probes opt into the main-only check.
+		directOnly := p.mainDirect
+		if !mainOnly {
+			directOnly = p.selectedOutboundDirect(target)
+		}
+		if directOnly {
+			proxy = false
+		}
+	}
+	switch p.nativeAction(target) {
+	case "block":
+		direct, proxy = false, false
+	case "proxy":
+		direct = false
+		if !p.nativeProxyAllowed(target, mainOnly) {
+			proxy = false
+		}
+	}
+	if viaProxy {
+		return proxy
+	}
+	return direct
+}
+
+func (p healthProbePolicy) explicitTargetRule(target string) bool {
+	if _, ok := p.settings.Selection.RuleForProbeTargetWithOptions(target, p.opts); ok {
+		return true
+	}
+	if _, ok := matchingUserProbeRoute(p.userRoutes, target); ok {
+		return true
+	}
+	layer, _ := p.layers.VerdictFor(target)
+	return layer != ""
+}
+
+// routeAllowedResolved authorizes a resolved numeric address in the context
+// of the originally permitted hostname: address-specific explicit rules still
+// apply, otherwise the host rule's authorization is inherited.
+func (p healthProbePolicy) routeAllowedResolved(host, addr string, viaProxy bool) bool {
+	return p.routeAllowedResolvedMode(host, addr, viaProxy, false)
+}
+
+func (p healthProbePolicy) routeAllowedResolvedMainOnly(host, addr string, viaProxy bool) bool {
+	return p.routeAllowedResolvedMode(host, addr, viaProxy, true)
+}
+
+func (p healthProbePolicy) routeAllowedResolvedMode(host, addr string, viaProxy bool, mainOnly bool) bool {
+	allowed := p.routeAllowed
+	if mainOnly {
+		allowed = p.routeAllowedMainOnly
+	}
+	if !allowed(host, viaProxy) {
+		return false
+	}
+	if !p.nativeTargetAllows(addr, host, viaProxy, mainOnly) {
+		return false
+	}
+	if p.explicitTargetRule(addr) && !allowed(addr, viaProxy) {
+		return false
+	}
+	return true
+}
+
+func (p healthProbePolicy) permissions(item string) (direct, proxy bool) {
+	return p.permissionsMode(item, false)
+}
+
+func (p healthProbePolicy) permissionsMainOnly(item string) (direct, proxy bool) {
+	return p.permissionsMode(item, true)
+}
+
+func (p healthProbePolicy) permissionsMode(item string, mainOnly bool) (direct, proxy bool) {
+	domains := healthProbeDomains(p.settings, item)
+	if len(domains) == 0 {
+		return !p.forced[item], true
+	}
+	allowed := p.routeAllowed
+	if mainOnly {
+		allowed = p.routeAllowedMainOnly
+	}
+	direct, proxy = true, true
+	for _, domain := range domains {
+		if !allowed(domain, false) {
+			direct = false
+		}
+		if !allowed(domain, true) {
+			proxy = false
+		}
+	}
+	return direct, proxy
+}
+
 // runHealthCycle — цикл проб (P0.5.3): сетевые пункты — через порт проб;
 // сервисные (zapret/tgwsproxy/tun) — из контроллеров механизмов; отчёт
 // сохраняется в health-хранилище; публикуется health.updated.
@@ -149,7 +582,11 @@ func (s *Server) runHealthCycle(ctx context.Context, items []map[string]any) {
 	if prober == nil {
 		return
 	}
-	env := s.healthEnv()
+	st, loadErr := s.store.Load()
+	env := deniedHealthEnv()
+	if loadErr == nil {
+		env = s.healthEnvForState(st)
+	}
 	trial := s.trialActive()
 	proberItems := []string{}
 	var serviceItems []string
@@ -167,6 +604,29 @@ func (s *Server) runHealthCycle(ctx context.Context, items []map[string]any) {
 			}
 		}
 	}
+	if loadErr == nil {
+		settings := routing.SettingsFrom(st.Data)
+		zapret := false
+		if dpi := s.dpiController(); dpi != nil {
+			zapret = dpi.Status(ctx).Observed == "running"
+		}
+		if settings.ZapretUserOff {
+			zapret = false
+		}
+		hp := s.newHealthProbePolicy(st, settings, zapret)
+		filtered := proberItems[:0]
+		for _, id := range proberItems {
+			direct, proxy := hp.permissions(id)
+			if !direct && !proxy {
+				continue
+			}
+			filtered = append(filtered, id)
+		}
+		proberItems = filtered
+	} else {
+		// Fail closed: without an authorization snapshot no network probe runs.
+		proberItems = nil
+	}
 	outItems := []map[string]any{}
 	for _, r := range prober.Run(ctx, env, proberItems) {
 		outItems = append(outItems, map[string]any{
@@ -175,50 +635,67 @@ func (s *Server) runHealthCycle(ctx context.Context, items []map[string]any) {
 		})
 	}
 	// Проверяем восстановление основного пути отдельно от состояния VPN.
-	// Не посылаем прямые пробы при явном выборе VPN.
+	// Не посылаем прямые пробы при явном выборе VPN. Recovery reloads live
+	// state so a settings change during the main pass cannot authorize stale
+	// direct probes.
 	var recovery []map[string]any
-	if st, err := s.store.Load(); err == nil && env.ProxyAddr != "" && !trial {
-		settings := routing.SettingsFrom(st.Data)
-		if settings.StreamFallback && !settings.TunEnabled && settings.Mode != "all" && !settings.ZapretUserOff {
-			cat := settings.ServiceCatalog
-			decision, hasDecision := s.routingAdvisorLast()
-			userForced := legacyForcedGroups(cat, settings)
-			var retry []string
-			for _, id := range proberItems {
-				g, ok := cat.Group(id)
-				if !ok || g.Class != "stream" {
-					continue
-				}
-				viaProxy := env.ViaProxyByGroup[g.ID]
-				if hasDecision {
-					reason := decision.Reasons[g.ID]
-					if reason == "user" || reason == "mode_all" {
+	if loadErr == nil && env.ProxyAddr != "" && !trial {
+		if freshSt, ferr := s.store.Load(); ferr == nil {
+			freshEnv := s.healthEnvForState(freshSt)
+			settings := routing.SettingsFrom(freshSt.Data)
+			if settings.StreamFallback && !settings.TunEnabled && settings.Mode != "all" && !settings.ZapretUserOff {
+				cat := settings.ServiceCatalog
+				decision, hasDecision := s.routingAdvisorLast()
+				userForced := legacyForcedGroupsForHealth(freshSt.Data, settings)
+				var retry []string
+				for _, id := range proberItems {
+					g, ok := cat.Group(id)
+					if !ok || g.Class != "stream" {
+						continue
+					}
+					viaProxy := freshEnv.ViaProxyByGroup[g.ID]
+					if hasDecision {
+						reason := decision.Reasons[g.ID]
+						if reason == "user" || reason == "mode_all" {
+							viaProxy = false
+						}
+					}
+					if userForced[g.ID] {
 						viaProxy = false
 					}
-				}
-				if userForced[g.ID] {
-					viaProxy = false
-				}
-				if !viaProxy {
-					continue
-				}
-				forced := false
-				for _, domain := range cat.Domains(g.ID) {
-					if settings.UserRoutes[domain] == "proxy" {
-						forced = true
+					if !viaProxy {
+						continue
+					}
+					zapret := false
+					if dpi := s.dpiController(); dpi != nil {
+						zapret = dpi.Status(ctx).Observed == "running"
+					}
+					if settings.ZapretUserOff {
+						zapret = false
+					}
+					hp := s.newHealthProbePolicy(freshSt, settings, zapret)
+					directAllowed, _ := hp.permissions(g.ID)
+					if !directAllowed {
+						continue
+					}
+					forced := false
+					for _, domain := range cat.Domains(g.ID) {
+						if settings.UserRoutes[domain] == "proxy" {
+							forced = true
+						}
+					}
+					if !forced {
+						retry = append(retry, id)
 					}
 				}
-				if !forced {
-					retry = append(retry, id)
-				}
-			}
-			if len(retry) > 0 {
-				direct := env
-				direct.YouTubeViaProxy, direct.DiscordViaProxy = false, false
-				direct.ViaProxyByGroup = map[string]bool{}
-				for _, r := range prober.Run(ctx, direct, retry) {
-					if r.Path == "direct" {
-						recovery = append(recovery, map[string]any{"id": r.ID, "path": r.Path, "state": r.State, "at_ms": r.AtMS})
+				if len(retry) > 0 {
+					direct := freshEnv
+					direct.YouTubeViaProxy, direct.DiscordViaProxy = false, false
+					direct.ViaProxyByGroup = map[string]bool{}
+					for _, r := range prober.Run(ctx, direct, retry) {
+						if r.Path == "direct" {
+							recovery = append(recovery, map[string]any{"id": r.ID, "path": r.Path, "state": r.State, "at_ms": r.AtMS})
+						}
 					}
 				}
 			}
@@ -231,7 +708,6 @@ func (s *Server) runHealthCycle(ctx context.Context, items []map[string]any) {
 		return
 	}
 	now := s.nowFunc()
-	st, _ := s.store.Load()
 	verdict := policy.Verdict(outItems)
 	level := policy.Level(outItems, policy.HealthCriticalBuiltins)
 	report := map[string]any{
@@ -255,23 +731,70 @@ func (s *Server) runHealthCycle(ctx context.Context, items []map[string]any) {
 	})
 }
 
+func deniedHealthEnv() HealthEnv {
+	env := HealthEnv{
+		TelegramViaProxy:   false,
+		ViaProxyByGroup:    map[string]bool{},
+		ProbeDirectAllowed: map[string]bool{},
+		ProbeProxyAllowed:  map[string]bool{},
+		HostAllowed:        func(string, bool) bool { return false },
+		AddressAllowed:     func(string, string, bool) bool { return false },
+	}
+	return env
+}
+
+// liveHealthProbePolicy reloads settings for one authorization decision. It
+// holds no daemon lock across caller I/O and fails closed on state errors.
+func (s *Server) liveHealthProbePolicy() (healthProbePolicy, bool) {
+	_, _, hp, _, err := s.auditProbeState(context.Background())
+	if err != nil {
+		return healthProbePolicy{}, false
+	}
+	return hp, true
+}
+
 // healthEnv — окружение проб: адрес локального прокси (если сеанс running
 // и путь verified; иначе пусто — VPN-проба вернёт bad) и путь каждой
 // stream-группы каталога: измерение идёт через прокси, если группа
 // применена на VPN-пути (или так требует явное намерение/маршрут). Старые
 // поля YouTubeViaProxy/DiscordViaProxy — снимок адаптера legacy-групп.
 func (s *Server) healthEnv() HealthEnv {
-	env := HealthEnv{TelegramViaProxy: true, ViaProxyByGroup: map[string]bool{}}
 	st, err := s.store.Load()
 	if err != nil {
-		return env
+		return deniedHealthEnv()
+	}
+	return s.healthEnvForState(st)
+}
+
+func (s *Server) healthEnvForState(st *storage.State) HealthEnv {
+	env := HealthEnv{
+		TelegramViaProxy:   true,
+		ViaProxyByGroup:    map[string]bool{},
+		ProbeDirectAllowed: map[string]bool{},
+		ProbeProxyAllowed:  map[string]bool{},
 	}
 	eff := s.effectiveRouting(st)
 	initial := initialRouting(st)
 	settings := routing.SettingsFrom(st.Data)
 	cat := settings.ServiceCatalog
 	decision, hasDecision := s.routingAdvisorLast()
-	forced := legacyForcedGroups(cat, settings)
+	forced := legacyForcedGroupsForHealth(st.Data, settings)
+	zapret := false
+	if dpi := s.dpiController(); dpi != nil {
+		zapret = dpi.Status(context.Background()).Observed == "running"
+	}
+	if settings.ZapretUserOff {
+		zapret = false
+	}
+	hp := s.newHealthProbePolicy(st, settings, zapret)
+	env.HostAllowed = func(host string, viaProxy bool) bool {
+		cur, ok := s.liveHealthProbePolicy()
+		return ok && cur.routeAllowed(host, viaProxy)
+	}
+	env.AddressAllowed = func(host, addr string, viaProxy bool) bool {
+		cur, ok := s.liveHealthProbePolicy()
+		return ok && cur.routeAllowedResolved(host, addr, viaProxy)
+	}
 	proxyPaths := map[string]string{}
 	for _, g := range cat.PlannedGroups() {
 		if g.Class != "stream" {
@@ -287,6 +810,19 @@ func (s *Server) healthEnv() HealthEnv {
 				break
 			}
 		}
+		direct, proxy := hp.permissions(g.ID)
+		env.ProbeDirectAllowed[g.ID] = direct
+		env.ProbeProxyAllowed[g.ID] = proxy
+		if !direct && !proxy {
+			viaProxy = false
+		} else {
+			if !proxy {
+				viaProxy = false
+			}
+			if !direct {
+				viaProxy = true
+			}
+		}
 		env.ViaProxyByGroup[g.ID] = viaProxy
 		if viaProxy {
 			proxyPaths[g.ID] = string(krouting.PathVPN)
@@ -295,6 +831,26 @@ func (s *Server) healthEnv() HealthEnv {
 		}
 	}
 	env.YouTubeViaProxy, env.DiscordViaProxy = legacyStreamFlags(cat, proxyPaths)
+	for _, id := range policy.HealthBuiltinProbes {
+		direct, proxy := hp.permissions(id)
+		env.ProbeDirectAllowed[id] = direct
+		env.ProbeProxyAllowed[id] = proxy
+	}
+	setPathFlag := func(flag *bool, direct, proxy bool) {
+		if !direct && !proxy {
+			*flag = false
+			return
+		}
+		if !proxy {
+			*flag = false
+		}
+		if !direct {
+			*flag = true
+		}
+	}
+	setPathFlag(&env.YouTubeViaProxy, env.ProbeDirectAllowed["youtube"], env.ProbeProxyAllowed["youtube"])
+	setPathFlag(&env.DiscordViaProxy, env.ProbeDirectAllowed["discord"], env.ProbeProxyAllowed["discord"])
+	setPathFlag(&env.TelegramViaProxy, env.ProbeDirectAllowed["telegram"], env.ProbeProxyAllowed["telegram"])
 	if normalizeSessionState(connStatus(st)) == SessionRunning {
 		if ex := s.currentExecutor(); ex != nil {
 			if x := ex.Status(); x.Running && x.Path == "verified" {

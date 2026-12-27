@@ -179,13 +179,18 @@ func (a *AdaptiveSession) exitRegistry(now time.Time) []ExitCandidate {
 	seen := map[string]bool{}
 	var metas map[string]nodeMeta
 	if a.nr != nil {
-		metas = a.nr.metas
+		a.nr.mu.Lock()
+		metas = make(map[string]nodeMeta, len(a.nr.metas))
+		for id, m := range a.nr.metas {
+			metas[id] = m
+		}
 		for _, id := range a.nr.order {
 			if !seen[id] {
 				seen[id] = true
 				order = append(order, id)
 			}
 		}
+		a.nr.mu.Unlock()
 		for id := range metas {
 			if !seen[id] {
 				seen[id] = true

@@ -303,13 +303,21 @@ func (s *Server) applySettingsPatch(id, method, digest string, patch map[string]
 	// Любая смена настроек/профиля аннулирует pending-токены подтверждения
 	// и одноразовые разрешения allow_once.
 	if a := s.liveReach.Load(); a != nil {
-		if _, changed := patch["automation"]; changed {
-			cfg, eff := adaptiveAutomation(saved.Data, routing.SettingsFrom(saved.Data))
-			a.live.Store(&liveAutomation{settings: cfg, switches: eff})
+		current := routing.SettingsFrom(saved.Data)
+		a.zapretUserOff.Store(current.ZapretUserOff)
+		a.tgwsManualOff.Store(current.TgwsManualOff)
+		cfg, eff := adaptiveAutomation(saved.Data, current)
+		a.live.Store(&liveAutomation{settings: cfg, switches: eff})
+		if _, changed := patch["catalog"]; changed {
+			a.syncCatalog(saved)
 		}
+		_, autoPatched := patch["automation"]
+		_, hadAutomation := st.Data["automation"]
+		_, hasAutomation := saved.Data["automation"]
+		autoChanged := autoPatched || hadAutomation != hasAutomation
 		_, profChanged := patch[settingQualityProfile]
 		_, udpChanged := patch[settingQualityUDPTarget]
-		if _, changed := patch["automation"]; changed || patch[settingQualityTestTargets] != nil || profChanged || udpChanged {
+		if autoChanged || patch[settingQualityTestTargets] != nil || profChanged || udpChanged {
 			a.stopComparison()
 			if profChanged || udpChanged {
 				a.resetRankStates()

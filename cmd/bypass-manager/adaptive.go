@@ -11,6 +11,7 @@ import (
 	"github.com/Blazeeers/bypass-manager/internal/component"
 	"github.com/Blazeeers/bypass-manager/internal/component/flowproxy"
 	"github.com/Blazeeers/bypass-manager/internal/daemon"
+	"github.com/Blazeeers/bypass-manager/internal/domain/routes"
 	"net"
 	"net/http"
 	"net/netip"
@@ -51,11 +52,186 @@ func resolveUDPTarget(ctx context.Context, addr string) (netip.AddrPort, error) 
 	return netip.AddrPortFrom(chosen.Unmap(), uint16(port)), nil
 }
 
+func adaptiveCatchAllRule(engine string) map[string]any {
+	if engine == "sing-box" {
+		return map[string]any{"action": "route", "network": []string{"tcp", "udp"}, "outbound": "adaptive"}
+	}
+	return map[string]any{"type": "field", "network": "tcp,udp", "outboundTag": "adaptive"}
+}
+
+func insertAdaptiveCatchAll(rules []map[string]any, engine string, policyManaged bool, activeNative []daemon.NativePolicyRule, nativeExact bool) []map[string]any {
+	catchAll := adaptiveCatchAllRule(engine)
+	if engine == "sing-box" {
+		if !policyManaged || len(activeNative) == 0 {
+			return rules
+		}
+		idx := -1
+		if nativeExact {
+			idx = len(rules) - len(activeNative)
+		} else {
+			for i, rule := range rules {
+				if _, native := rule["outbound"].(routes.Route); native {
+					idx = i
+					break
+				}
+			}
+			if idx < 0 {
+				for i := len(rules) - 1; i >= 0; i-- {
+					if nativeRouteName(rules[i]["action"]) == "reject" {
+						idx = i
+						break
+					}
+				}
+			}
+		}
+		if idx < 0 {
+			idx = len(rules)
+		}
+		return append(rules[:idx], append([]map[string]any{catchAll}, rules[idx:]...)...)
+	}
+	if !policyManaged {
+		return append(rules, catchAll)
+	}
+	xrayRuleHasDomain := func(rule map[string]any) bool {
+		for _, key := range []string{"domain", "domain_suffix"} {
+			values, _ := rule[key].([]string)
+			for _, value := range values {
+				if value != "" {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	opaqueTail := func(rule map[string]any) bool {
+		m := ruleMatcherOf(rule, "xray")
+		if !m.opaque {
+			return false
+		}
+		path := nativeRulePath(rule, "xray")
+		if path == "direct" {
+			return true
+		}
+		// IP-only opaque geodata cannot be intersected statically with native
+		// blocks; keep it behind native rules and the adaptive relay. Opaque
+		// proxy groups with domain matchers (including geosite) remain explicit
+		// and must stay ahead of the catch-all.
+		return path == "proxy" && !xrayRuleHasDomain(rule)
+	}
+	boundary := len(rules)
+	for i, rule := range rules {
+		if isNativeXrayConfigRule(rule) || opaqueTail(rule) {
+			boundary = i
+			break
+		}
+	}
+	var lateExplicit, tail []map[string]any
+	for _, rule := range rules[boundary:] {
+		if isNativeXrayConfigRule(rule) || opaqueTail(rule) {
+			tail = append(tail, rule)
+		} else {
+			lateExplicit = append(lateExplicit, rule)
+		}
+	}
+	// Opaque domain geodata cannot be statically intersected with native
+	// rules. Keep explicit forced-proxy groups ahead of the catch-all, but
+	// project only effective native domain blocks ahead of them so geosite-only
+	// members are blocked. Earlier native exceptions get narrowed guards for
+	// their overlaps, while unrelated native direct/proxy rules stay behind the
+	// managed relay. Guard rules use plain string tags to avoid duplicate native
+	// policy extraction.
+	var nativeBlockGuards []map[string]any
+	if len(lateExplicit) > 0 {
+		hasOpaqueExplicit := false
+		for _, rule := range lateExplicit {
+			if ruleMatcherOf(rule, "xray").opaque {
+				hasOpaqueExplicit = true
+				break
+			}
+		}
+		if hasOpaqueExplicit {
+			var nativeRules []map[string]any
+			for _, rule := range tail {
+				if isNativeXrayConfigRule(rule) {
+					nativeRules = append(nativeRules, rule)
+				}
+			}
+			seen := map[string]bool{}
+			emit := func(guard map[string]any) {
+				encoded, _ := json.Marshal(guard)
+				key := string(encoded)
+				if seen[key] {
+					return
+				}
+				seen[key] = true
+				nativeBlockGuards = append(nativeBlockGuards, guard)
+			}
+			for i, rule := range nativeRules {
+				path := nativeRulePath(rule, "xray")
+				m := ruleMatcherOf(rule, "xray")
+				if path == "block" && len(m.domains) > 0 {
+					guard := cloneRule(rule)
+					setRuleAction(guard, "xray", path)
+					emit(guard)
+					continue
+				}
+				if path == "block" || len(m.domains) == 0 {
+					continue
+				}
+				for _, later := range nativeRules[i+1:] {
+					if nativeRulePath(later, "xray") != "block" {
+						continue
+					}
+					blockMatcher := ruleMatcherOf(later, "xray")
+					if len(blockMatcher.domains) == 0 {
+						continue
+					}
+					var intersections []domainMatcher
+					for _, earlierDomain := range m.domains {
+						for _, blockDomain := range blockMatcher.domains {
+							if inter, ok := domainIntersection(earlierDomain, blockDomain); ok {
+								intersections = append(intersections, inter)
+							}
+						}
+					}
+					if len(intersections) == 0 {
+						continue
+					}
+					guard := cloneRule(rule)
+					setRuleMatcher(guard, "xray", ruleMatcher{domains: intersections})
+					// Non-block exceptions must go through the managed relay so the
+					// active policy still constrains their precedence.
+					setRuleAction(guard, "xray", "adaptive")
+					emit(guard)
+				}
+			}
+		}
+	}
+	next := make([]map[string]any, 0, len(rules)+1+len(nativeBlockGuards))
+	next = append(next, rules[:boundary]...)
+	next = append(next, nativeBlockGuards...)
+	next = append(next, lateExplicit...)
+	next = append(next, catchAll)
+	next = append(next, tail...)
+	return next
+}
+
 // Both private inbounds terminate in native exits before any profile rule.
 // Their ports stay reserved until the config is complete.
-func installAdaptive(cfg map[string]any, engine string, mainPort int, a *daemon.AdaptiveSession, dir, alias string) (func(), error) {
+func installAdaptive(cfg map[string]any, engine string, mainPort int, a *daemon.AdaptiveSession, dir, alias string, providedNative ...daemon.NativePolicyRule) (func(), error) {
 	const host = "127.0.0.1"
 	sing := engine == "sing-box"
+	activeNative := providedNative
+	nativeExact := len(providedNative) > 0
+	if len(activeNative) == 0 {
+		activeNative = nativePolicyRulesFromConfig(cfg, engine)
+	}
+	if a != nil {
+		a.SetMainOutboundDirect(mainOutboundDirectOnly(cfg, engine))
+		if len(activeNative) > 0 {
+			a.SetNativePolicyRules(activeNative)
+		}
+	}
 	section := "routing"
 	if sing {
 		section = "route"
@@ -76,7 +252,7 @@ func installAdaptive(cfg map[string]any, engine string, mainPort int, a *daemon.
 			continue
 		}
 		other, err := component.Load(dir, x.Alias)
-		if err != nil || other.Engine != engine || other.TUN || other.Policy != nil {
+		if err != nil || other.Engine != engine || other.TUN || other.Policy != nil || nodeOutboundDirectOnly(other) {
 			continue
 		}
 		var out map[string]any
@@ -133,40 +309,32 @@ func installAdaptive(cfg map[string]any, engine string, mainPort int, a *daemon.
 		// allowed, безусловного резерва direct→proxy больше нет.
 		Decide: func(req flowproxy.Request) flowproxy.RouteDecision {
 			<-configured
-			primary, allowed, reason := a.PlanFlow(req.FlowID, req.Target(), req.IsUDP())
+			primary, allowed, reason, policyOwned := a.PlanFlowOwned(req.FlowID, req.Target(), req.IsUDP())
 			// Подтверждённо отказавший выход исключается на cooldown: политика
 			// вызывается заново, но не получает его в списке кандидатов.
-			if req.Avoid != "" {
-				filtered := make([]string, 0, len(allowed))
-				for _, t := range allowed {
-					if t != req.Avoid {
-						filtered = append(filtered, t)
-					}
-				}
-				if primary == req.Avoid {
-					primary = ""
-					if len(filtered) > 0 {
-						primary = filtered[0]
-					}
-				}
-				allowed = filtered
-				if len(allowed) == 0 {
-					if reason == "" || reason == "confirmed_goodput" {
-						reason = "avoided_upstream_unavailable"
-					}
-				}
-			}
-			strict := reason == "blocked" || reason == "direct_forbidden" || reason == "proxy_forbidden"
+			primary, allowed, reason = daemon.FilterAvoidDecision(primary, allowed, reason, req.Avoid, policyOwned)
+			strict := daemon.DecisionStrict(reason)
 			return flowproxy.RouteDecision{Primary: primary, Allowed: allowed, Reason: reason, Strict: strict, PolicyRevision: a.PolicyRevision(), Generation: a.Epoch(), Scope: "adaptive"}
 		}, OnEvent: func(e flowproxy.Event) {
 			if e.Type == flowproxy.EventFlowClose {
 				a.ReleaseFlow(e.FlowID)
 				a.ObserveCloseFlow(e.FlowID, e.Epoch, e.Target, e.Upstream, e.UDP, e.RX, e.TX)
 			}
-			// Окончательный отказ открытия (без выбранного входа) снимает
-			// lease потока; промежуточный отказ кандидата — нет.
-			if e.Type == flowproxy.EventConnectError && e.FlowID != 0 && e.Upstream == "" {
-				a.ReleaseFlow(e.FlowID)
+			if e.Type == flowproxy.EventConnectOK {
+				a.BindFlowUpstream(e.FlowID, e.Upstream)
+			}
+			if e.Type == flowproxy.EventConnectError && e.FlowID != 0 {
+				if e.Upstream == "" {
+					a.ReleaseFlow(e.FlowID)
+				} else {
+					a.FailFlowUpstream(e.FlowID, e.Upstream)
+				}
+			}
+			if e.Type == flowproxy.EventConnectSkipped && e.FlowID != 0 && e.Upstream != "" {
+				a.ReleaseUpstreamReservation(e.FlowID, e.Upstream)
+			}
+			if e.Type == flowproxy.EventFirstReply {
+				a.ConfirmFlowUpstream(e.FlowID, e.Upstream)
 			}
 			if e.Type == flowproxy.EventFirstReply || e.Type == flowproxy.EventConnectError && e.Upstream != "" {
 				a.ObserveAt(e.Epoch, e.Target, e.Upstream, e.UDP, e.Type == flowproxy.EventFirstReply)
@@ -174,7 +342,7 @@ func installAdaptive(cfg map[string]any, engine string, mainPort int, a *daemon.
 			if e.Type == flowproxy.EventActionRequired {
 				a.PublishActionRequired(e.Target, e.Reason, e.RuleID, e.Actions, e.TTLMS, e.PolicyRevision)
 			}
-		}})
+		}, AuthorizeAttempt: a.UpstreamAuthorizedAttempt})
 	if err != nil {
 		return nil, err
 	}
@@ -217,6 +385,9 @@ func installAdaptive(cfg map[string]any, engine string, mainPort int, a *daemon.
 		})
 	}
 	a.Check = func(ctx context.Context, h, tag string) (bool, bool) { return checkAdaptive(ctx, h, upstreams[tag]) }
+	a.CheckPinned = func(ctx context.Context, h string, addr netip.Addr, tag string) (bool, bool) {
+		return checkAdaptiveAt(ctx, h, addr, upstreams[tag])
+	}
 	a.Counts = func() (int64, int64) { return srv.Active(), srv.ActiveUDP() }
 	a.Flows = func() []daemon.ConnectionInfo {
 		infos := srv.Flows()
@@ -235,11 +406,12 @@ func installAdaptive(cfg map[string]any, engine string, mainPort int, a *daemon.
 		cfg["outbounds"] = append(cfg["outbounds"].([]any), map[string]any{"type": "socks", "tag": "adaptive", "server": host, "server_port": port, "version": "5", "username": "adaptive", "password": pass})
 		if a.Mode == "all_captured" {
 			routing["final"] = "adaptive"
+			rules = insertAdaptiveCatchAll(rules, engine, a.PolicyManagedUnknown(), activeNative, nativeExact)
 		}
 	} else {
 		cfg["outbounds"] = append(cfg["outbounds"].([]map[string]any), map[string]any{"protocol": "socks", "tag": "adaptive", "settings": map[string]any{"servers": []any{map[string]any{"address": host, "port": port, "users": []any{map[string]any{"user": "adaptive", "pass": pass}}}}}})
 		if a.Mode == "all_captured" {
-			rules = append(rules, map[string]any{"type": "field", "network": "tcp,udp", "outboundTag": "adaptive"})
+			rules = insertAdaptiveCatchAll(rules, engine, a.PolicyManagedUnknown(), activeNative, nativeExact)
 		}
 	}
 	routing["rules"] = rules
@@ -262,7 +434,15 @@ func checkAdaptive(ctx context.Context, host string, up flowproxy.UpstreamConfig
 			return false, false
 		}
 	}
-	target := netip.AddrPortFrom(ips[0].Unmap(), 443)
+	return checkAdaptiveAt(ctx, host, ips[0].Unmap(), up)
+}
+
+func checkAdaptiveAt(ctx context.Context, host string, pinned netip.Addr, up flowproxy.UpstreamConfig) (bool, bool) {
+	ip := pinned.Unmap()
+	if !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() || netip.MustParsePrefix("100.64.0.0/10").Contains(ip) {
+		return false, false
+	}
+	target := netip.AddrPortFrom(ip, 443)
 	tr := &http.Transport{DisableKeepAlives: true, MaxResponseHeaderBytes: 32768, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return flowproxy.DialUpstreamEstablished(ctx, nil, up, target, "")
 	}}

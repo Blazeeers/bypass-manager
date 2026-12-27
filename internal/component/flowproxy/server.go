@@ -25,6 +25,7 @@ const (
 	EventFlowClose      EventType = "close"
 	EventConnectOK      EventType = "connect_ok"
 	EventConnectError   EventType = "connect_error"
+	EventConnectSkipped EventType = "connect_skipped"
 	EventFirstReply     EventType = "first_reply"
 	EventAuthRejected   EventType = "auth_rejected"
 	EventActionRequired EventType = "routing.action_required"
@@ -93,13 +94,22 @@ type ServerOptions struct {
 	Password   string
 	Route      RouteFunc
 	// Decide — маршрут с разрешённым набором путей (заменяет Route/Fallback).
-	Decide    DecideFunc
-	Fallback  bool
-	Upstreams map[string]UpstreamConfig
-	Dialer    Dialer
-	OnEvent   func(Event)
+	Decide   DecideFunc
+	Fallback bool
+	// AuthorizeTarget revalidates a pending candidate for the destination
+	// immediately before each dial (live destination/fallback/node gates).
+	// AuthorizeUpstream is the older tag-only form; nil callbacks fall back
+	// to re-asking Decide for retry candidates.
+	AuthorizeAttempt  func(flowID uint64, target, tag string, udp bool) bool
+	AuthorizeTarget   func(target, tag string, udp bool) bool
+	AuthorizeUpstream func(tag string, udp bool) bool
+	Upstreams         map[string]UpstreamConfig
+	Dialer            Dialer
+	OnEvent           func(Event)
 	// MaxTCP — предел одновременных TCP-соединений (план §5.6: 512).
 	MaxTCP int
+	// MaxUDP — предел одновременных UDP-привязок (по умолчанию 512).
+	MaxUDP int
 	// HandshakeTimeout — бюджет авторизации и разбора заголовков (5 с).
 	HandshakeTimeout time.Duration
 	// UDPIdleSeconds — простой UDP-ассоциации до закрытия (план §4: 120).
@@ -138,6 +148,9 @@ func NewServer(opts ServerOptions) (*Server, error) {
 	}
 	if opts.MaxTCP <= 0 {
 		opts.MaxTCP = 512
+	}
+	if opts.MaxUDP <= 0 {
+		opts.MaxUDP = 512
 	}
 	if opts.HandshakeTimeout <= 0 {
 		opts.HandshakeTimeout = 5 * time.Second
@@ -338,9 +351,18 @@ func (s *Server) handleDecideConnect(conn net.Conn, req Request, epoch, flowID u
 	var upstream net.Conn
 	var tag string
 	var lastErr error
-	for _, cand := range attempts {
+	for i, cand := range attempts {
 		if ctx.Err() != nil {
 			break
+		}
+		if !s.candidateAllowed(req, cand, false, i > 0) {
+			lastErr = fmt.Errorf("flowproxy: вход %s недоступен", cand)
+			s.emit(Event{
+				FlowID: flowID, Epoch: epoch, Type: EventConnectSkipped, Target: target, Upstream: cand,
+				Allowed: allowed, Reason: "upstream_unauthorized", DecisionReason: decision.Reason,
+				Scope: decision.Scope, PolicyRevision: decision.PolicyRevision, Err: lastErr.Error(),
+			})
+			continue
 		}
 		up, ok := s.opts.Upstreams[cand]
 		if !ok {
@@ -367,16 +389,18 @@ func (s *Server) handleDecideConnect(conn net.Conn, req Request, epoch, flowID u
 	if upstream == nil {
 		if lastErr == nil {
 			lastErr = errors.New("flowproxy: нет разрешённых входов")
-			reason := decision.Reason
-			if reason == "" {
-				reason = "connect_failed"
-			}
-			s.emit(Event{
-				FlowID: flowID, Epoch: epoch, Type: EventConnectError, Target: target,
-				Allowed: allowed, Reason: reason, DecisionReason: decision.Reason,
-				Scope: decision.Scope, PolicyRevision: decision.PolicyRevision, Err: lastErr.Error(),
-			})
 		}
+		reason := decision.Reason
+		if reason == "" {
+			reason = "connect_failed"
+		}
+		// Always emit the final untagged failure so the owner can release any
+		// remaining flow reservation even after tagged candidate errors.
+		s.emit(Event{
+			FlowID: flowID, Epoch: epoch, Type: EventConnectError, Target: target,
+			Allowed: allowed, Reason: reason, DecisionReason: decision.Reason,
+			Scope: decision.Scope, PolicyRevision: decision.PolicyRevision, Err: lastErr.Error(),
+		})
 		_ = WriteResponse(conn, repGeneralFailure, netipAddrPort())
 		return
 	}
@@ -391,7 +415,7 @@ func (s *Server) handleDecideConnect(conn net.Conn, req Request, epoch, flowID u
 		Scope: decision.Scope, PolicyRevision: decision.PolicyRevision,
 	})
 	stats := rec.stats
-	_, _ = RelayWithStats(ctx, conn, upstream, stats, func() {
+	relayRes := relayAdvanced(ctx, conn, upstream, stats, func() {
 		s.emit(Event{
 			FlowID: flowID, Epoch: epoch, Type: EventFirstReply, Target: target, Upstream: tag,
 			Allowed: allowed, DecisionReason: decision.Reason,
@@ -400,6 +424,13 @@ func (s *Server) handleDecideConnect(conn net.Conn, req Request, epoch, flowID u
 			LastActivity: lastActive(stats.FirstByte.Load(), stats.LastRX.Load(), stats.LastTX.Load()),
 		})
 	})
+	if relayRes.upstreamError != nil && ctx.Err() == nil {
+		s.emit(Event{
+			FlowID: flowID, Epoch: epoch, Type: EventConnectError, Target: target, Upstream: tag,
+			Allowed: allowed, Reason: "upstream_reset_before_reply", DecisionReason: decision.Reason,
+			Scope: decision.Scope, PolicyRevision: decision.PolicyRevision, Err: relayRes.upstreamError.Error(),
+		})
+	}
 	s.removeFlow(flowID)
 	s.emit(Event{
 		FlowID: flowID, Epoch: epoch, Type: EventFlowClose, Target: target, Upstream: tag,
@@ -409,6 +440,29 @@ func (s *Server) handleDecideConnect(conn net.Conn, req Request, epoch, flowID u
 		Allowed:      allowed, DecisionReason: decision.Reason,
 		Scope: decision.Scope, PolicyRevision: decision.PolicyRevision,
 	})
+}
+
+// candidateAllowed revalidates a pending candidate immediately before dial.
+func (s *Server) candidateAllowed(req Request, cand string, udp, allowRedecide bool) bool {
+	if s.opts.AuthorizeAttempt != nil {
+		return s.opts.AuthorizeAttempt(req.FlowID, reqAddr(req), cand, udp)
+	}
+	if s.opts.AuthorizeTarget != nil {
+		return s.opts.AuthorizeTarget(reqAddr(req), cand, udp)
+	}
+	if s.opts.AuthorizeUpstream != nil {
+		return s.opts.AuthorizeUpstream(cand, udp)
+	}
+	if !allowRedecide || s.opts.Decide == nil {
+		return true
+	}
+	decision := s.opts.Decide(req)
+	for _, tag := range decisionAllowed(decision) {
+		if tag == cand {
+			return true
+		}
+	}
+	return false
 }
 
 // handleLegacyConnect — старый путь Route + безусловный резерв direct→proxy
@@ -457,13 +511,19 @@ func (s *Server) handleLegacyConnect(conn net.Conn, req Request, epoch, flowID u
 	_ = WriteResponse(conn, repSuccess, netipAddrPort())
 	s.emit(Event{FlowID: flowID, Epoch: epoch, Type: EventConnectOK, Target: target, Upstream: tag, Allowed: allowed})
 	stats := rec.stats
-	_, _ = RelayWithStats(ctx, conn, upstream, stats, func() {
+	relayRes := relayAdvanced(ctx, conn, upstream, stats, func() {
 		s.emit(Event{
 			FlowID: flowID, Epoch: epoch, Type: EventFirstReply, Target: target, Upstream: tag,
 			Allowed: allowed, FirstReplyAt: stats.FirstByte.Load(),
 			LastActivity: lastActive(stats.FirstByte.Load(), stats.LastRX.Load(), stats.LastTX.Load()),
 		})
 	})
+	if relayRes.upstreamError != nil && ctx.Err() == nil {
+		s.emit(Event{
+			FlowID: flowID, Epoch: epoch, Type: EventConnectError, Target: target, Upstream: tag,
+			Allowed: allowed, Reason: "upstream_reset_before_reply", Err: relayRes.upstreamError.Error(),
+		})
+	}
 	s.removeFlow(flowID)
 	s.emit(Event{
 		FlowID: flowID, Epoch: epoch, Type: EventFlowClose, Target: target, Upstream: tag,

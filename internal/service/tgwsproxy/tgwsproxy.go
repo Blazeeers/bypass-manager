@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"time"
 
 	mod "github.com/Blazeeers/bypass-manager/contracts/modules/v1"
@@ -44,6 +45,8 @@ const (
 type Adapter struct {
 	store   *modulestore.Store
 	secrets storage.SecretsStore
+	// mu protects mutable configuration shared with module runtime restarts.
+	mu sync.RWMutex
 	// dialFn — шов тестов локальной проверки привязки (nil — net.Dial).
 	dialFn func(network, addr string) (net.Conn, error)
 	// workDir — приватный рабочий каталог экземпляра (сигнал готовности).
@@ -55,11 +58,48 @@ type Adapter struct {
 	detectOverride string
 }
 
+type adapterSnapshot struct {
+	dialFn         func(network, addr string) (net.Conn, error)
+	workDir        string
+	settings       map[string]any
+	detectOverride string
+}
+
+func cloneSettings(s map[string]any) map[string]any {
+	if s == nil {
+		return nil
+	}
+	out := make(map[string]any, len(s))
+	for k, v := range s {
+		out[k] = v
+	}
+	return out
+}
+
+func (a *Adapter) snapshot() adapterSnapshot {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return adapterSnapshot{
+		dialFn:         a.dialFn,
+		workDir:        a.workDir,
+		settings:       cloneSettings(a.settings),
+		detectOverride: a.detectOverride,
+	}
+}
+
 // SetSettings задаёт типизированные настройки (дефолты — DefaultSettings).
-func (a *Adapter) SetSettings(s map[string]any) { a.settings = s }
+func (a *Adapter) SetSettings(s map[string]any) {
+	a.mu.Lock()
+	a.settings = cloneSettings(s)
+	a.mu.Unlock()
+}
 
 // SetDetectOverride задаёт режим детекта для тестов (пусто — штатный детект).
-func (a *Adapter) SetDetectOverride(mode string) { a.detectOverride = mode }
+func (a *Adapter) SetDetectOverride(mode string) {
+	a.mu.Lock()
+	a.detectOverride = mode
+	a.mu.Unlock()
+}
 
 // New — адаптер для хоста; store и secrets могут быть nil (тогда
 // managed-детект и выдача секрета недоступны).
@@ -68,16 +108,23 @@ func New(store *modulestore.Store, secrets storage.SecretsStore) *Adapter {
 }
 
 // SetWorkDir задаёт приватный рабочий каталог экземпляра (шов тестов).
-func (a *Adapter) SetWorkDir(dir string) { a.workDir = dir }
+func (a *Adapter) SetWorkDir(dir string) {
+	a.mu.Lock()
+	a.workDir = dir
+	a.mu.Unlock()
+}
 
 // SetDialSeam задаёт шов локальной проверки привязки (тесты).
 func (a *Adapter) SetDialSeam(fn func(network, addr string) (net.Conn, error)) {
+	a.mu.Lock()
 	a.dialFn = fn
+	a.mu.Unlock()
 }
 
 func (a *Adapter) dial(network, addr string) (net.Conn, error) {
-	if a.dialFn != nil {
-		return a.dialFn(network, addr)
+	fn := a.snapshot().dialFn
+	if fn != nil {
+		return fn(network, addr)
 	}
 	return net.DialTimeout(network, addr, 2*time.Second)
 }
@@ -102,8 +149,12 @@ func (a *Adapter) findEntry() (modulestore.Entry, error) {
 // Detect — обнаружение: managed (пакет ядра) либо absent. Внешней системной
 // установки у tg-ws-proxy нет (локальный сервис, не системная служба).
 func (a *Adapter) Detect(ctx context.Context) service.Detection {
-	if a.detectOverride != "" {
-		return service.Detection{Mode: a.detectOverride, Owner: "bypass-manager", Reason: "тестовый режим"}
+	return a.detectWithOverride(ctx, a.snapshot().detectOverride)
+}
+
+func (a *Adapter) detectWithOverride(ctx context.Context, detectOverride string) service.Detection {
+	if detectOverride != "" {
+		return service.Detection{Mode: detectOverride, Owner: "bypass-manager", Reason: "тестовый режим"}
 	}
 	e, err := a.findEntry()
 	if err != nil {
@@ -227,13 +278,14 @@ func (a *Adapter) PrepareLaunch(ctx context.Context, req service.LaunchRequest) 
 			return nil, fmt.Errorf("проверенный слот: %w", err)
 		}
 	}
-	if a.workDir == "" {
+	snap := a.snapshot()
+	if snap.workDir == "" {
 		return nil, errors.New("приватный рабочий каталог не задан")
 	}
-	if err := ValidateSettings(a.settings); err != nil {
+	if err := ValidateSettings(snap.settings); err != nil {
 		return nil, err
 	}
-	host, port, err := a.HostPort()
+	host, port, err := hostPortFromSettings(snap.settings)
 	if err != nil {
 		return nil, err
 	}
@@ -243,7 +295,7 @@ func (a *Adapter) PrepareLaunch(ctx context.Context, req service.LaunchRequest) 
 	return &service.LaunchPlan{
 		Args:       []string{"--host", host, "--port", strconv.Itoa(port)},
 		Binary:     entry,
-		Dir:        a.workDir,
+		Dir:        snap.workDir,
 		SecretPipe: "stdin",
 	}, nil
 }
@@ -278,7 +330,8 @@ func (a *Adapter) EnsureSecret(ctx context.Context) (string, error) {
 // локальная проверка привязки. Недоступность Telegram не влияет на готовность
 // локального сервиса (связь с DC — отдельное состояние, не маршрут трафика).
 func (a *Adapter) Readiness(ctx context.Context) service.Readiness {
-	d := a.Detect(ctx)
+	snap := a.snapshot()
+	d := a.detectWithOverride(ctx, snap.detectOverride)
 	if d.Mode != service.ModeManaged {
 		return service.Readiness{
 			State:  service.ReadinessUnavailable,
@@ -286,12 +339,12 @@ func (a *Adapter) Readiness(ctx context.Context) service.Readiness {
 			Action: "установите пакет tg-ws-proxy через updater",
 		}
 	}
-	host, port, err := a.settingsHostPort()
+	host, port, err := hostPortFromSettings(snap.settings)
 	if err != nil {
 		return service.Readiness{State: service.ReadinessBlocked, Reason: err.Error()}
 	}
-	if a.workDir != "" {
-		if _, err := os.Lstat(filepath.Join(a.workDir, "ready")); err != nil {
+	if snap.workDir != "" {
+		if _, err := os.Lstat(filepath.Join(snap.workDir, "ready")); err != nil {
 			return service.Readiness{
 				State:  service.ReadinessDegraded,
 				Reason: "экземпляр не подтвердил готовность (нет сигнала)",
@@ -311,14 +364,47 @@ func (a *Adapter) Readiness(ctx context.Context) service.Readiness {
 	}
 }
 
+// CachedReadinessEndpoint snapshots readiness and endpoint configuration
+// without opening a network socket. It is intended for policy capability
+// evaluation, not as a substitute for the live PortConflict readiness probe.
+func (a *Adapter) CachedReadinessEndpoint(ctx context.Context) (service.Readiness, string, int, error) {
+	snap := a.snapshot()
+	d := a.detectWithOverride(ctx, snap.detectOverride)
+	host, port, err := hostPortFromSettings(snap.settings)
+	if d.Mode != service.ModeManaged {
+		return service.Readiness{State: service.ReadinessUnavailable, Reason: d.Reason}, host, port, nil
+	}
+	if err != nil {
+		return service.Readiness{State: service.ReadinessBlocked, Reason: err.Error()}, host, port, err
+	}
+	if snap.workDir != "" {
+		if _, err := os.Lstat(filepath.Join(snap.workDir, "ready")); err != nil {
+			return service.Readiness{State: service.ReadinessDegraded, Reason: "экземпляр не подтвердил готовность (нет сигнала)"}, host, port, nil
+		}
+	}
+	return service.Readiness{State: service.ReadinessReady, Final: true, Reason: "готовность подтверждена"}, host, port, nil
+}
+
+// CachedReadiness checks managed readiness and endpoint configuration without
+// opening a network socket. It is intended for policy capability evaluation,
+// not as a substitute for the live PortConflict readiness probe.
+func (a *Adapter) CachedReadiness(ctx context.Context) service.Readiness {
+	r, _, _, _ := a.CachedReadinessEndpoint(ctx)
+	return r
+}
+
 // settingsHostPort — host/port из настроек (дефолты снимка 22e3bb1).
 func (a *Adapter) settingsHostPort() (string, int, error) {
+	return hostPortFromSettings(a.snapshot().settings)
+}
+
+func hostPortFromSettings(settings map[string]any) (string, int, error) {
 	host, port := DefaultHost, DefaultPort
-	if a.settings != nil {
-		if h, ok := a.settings["host"].(string); ok && h != "" {
+	if settings != nil {
+		if h, ok := settings["host"].(string); ok && h != "" {
 			host = h
 		}
-		if p, ok := a.settings["port"]; ok {
+		if p, ok := settings["port"]; ok {
 			if n, err := toPort(p); err == nil {
 				port = n
 			}
@@ -329,8 +415,9 @@ func (a *Adapter) settingsHostPort() (string, int, error) {
 
 // Diagnostics — диагностика без секретов: адрес, порт, наличие секрета.
 func (a *Adapter) Diagnostics(ctx context.Context) map[string]any {
-	d := a.Detect(ctx)
-	host, port, _ := a.settingsHostPort()
+	snap := a.snapshot()
+	d := a.detectWithOverride(ctx, snap.detectOverride)
+	host, port, _ := hostPortFromSettings(snap.settings)
 	out := map[string]any{
 		"id":     ID,
 		"mode":   d.Mode,

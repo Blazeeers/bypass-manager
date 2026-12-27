@@ -53,6 +53,100 @@ func (f domainProberFunc) Check(ctx context.Context, domain, proxyAddr string, v
 	return f(ctx, domain, proxyAddr, viaProxy, timeout)
 }
 
+func (s *Server) domainProberWithPolicy(hp healthProbePolicy) DomainProber {
+	s.healthMu.Lock()
+	custom := s.domainProbe
+	s.healthMu.Unlock()
+	if custom != nil {
+		return custom
+	}
+	// The supplied snapshot is kept for compatibility, but every callback
+	// re-authorizes live state so redirects and resolved addresses cannot use
+	// stale policy after a concurrent settings.patch.
+	return domainProberFunc(func(ctx context.Context, domain, proxyAddr string, viaProxy bool, timeout time.Duration) (bool, string) {
+		return probe.CheckDomainWithPolicy(ctx, domain, proxyAddr, viaProxy, timeout,
+			func(host string, via bool) bool {
+				return hp.routeAllowedMainOnly(host, via) && s.auditHostAllowed(ctx, host, via)
+			},
+			func(host, addr string, via bool) bool {
+				return hp.routeAllowedResolvedMainOnly(host, addr, via) && s.auditHostAllowedResolved(ctx, host, addr, via)
+			})
+	})
+}
+
+// domainProberWithLivePolicy re-evaluates audit policy for every hostname,
+// redirect and resolved address inside a probe, so a concurrent settings.patch
+// cannot rely on an earlier authorization snapshot.
+func (s *Server) domainProberWithLivePolicy() DomainProber {
+	s.healthMu.Lock()
+	custom := s.domainProbe
+	s.healthMu.Unlock()
+	if custom != nil {
+		return custom
+	}
+	allow := func(ctx context.Context, host, addr string, via bool, resolved bool) bool {
+		if ctx.Err() != nil || s.stopping() {
+			return false
+		}
+		_, _, hp, _, err := s.auditProbeState(ctx)
+		if err != nil {
+			return false
+		}
+		if resolved {
+			return hp.routeAllowedResolvedMainOnly(host, addr, via)
+		}
+		return hp.routeAllowedMainOnly(host, via)
+	}
+	return domainProberFunc(func(ctx context.Context, domain, proxyAddr string, viaProxy bool, timeout time.Duration) (bool, string) {
+		return probe.CheckDomainWithPolicy(ctx, domain, proxyAddr, viaProxy, timeout,
+			func(host string, via bool) bool { return allow(ctx, host, "", via, false) },
+			func(host, addr string, via bool) bool { return allow(ctx, host, addr, via, true) })
+	})
+}
+
+func (s *Server) auditHostAllowed(ctx context.Context, host string, via bool) bool {
+	if ctx.Err() != nil || s.stopping() {
+		return false
+	}
+	_, _, hp, _, err := s.auditProbeState(ctx)
+	return err == nil && hp.routeAllowedMainOnly(host, via)
+}
+
+func (s *Server) auditHostAllowedResolved(ctx context.Context, host, addr string, via bool) bool {
+	if ctx.Err() != nil || s.stopping() {
+		return false
+	}
+	_, _, hp, _, err := s.auditProbeState(ctx)
+	return err == nil && hp.routeAllowedResolvedMainOnly(host, addr, via)
+}
+
+// auditProbeState loads a fresh authorization snapshot without holding any
+// daemon operation mutex. Callers use it before every direct/proxy probe so
+// concurrent settings changes cannot reuse stale permissions.
+func (s *Server) auditProbeState(ctx context.Context) (*storage.State, routing.Settings, healthProbePolicy, string, error) {
+	st, err := s.store.Load()
+	if err != nil {
+		return nil, routing.Settings{}, healthProbePolicy{}, "", err
+	}
+	proxyAddr := ""
+	if normalizeSessionState(connStatus(st)) == SessionRunning {
+		if ex := s.currentExecutor(); ex != nil {
+			if x := ex.Status(); x.Running && x.Path == "verified" {
+				proxyAddr = x.ListenAddr
+			}
+		}
+	}
+	settings := routing.SettingsFrom(st.Data)
+	zapret := false
+	if dpi := s.dpiController(); dpi != nil {
+		zapret = dpi.Status(ctx).Observed == "running"
+	}
+	if settings.ZapretUserOff {
+		zapret = false
+	}
+	return st, settings, s.newHealthProbePolicy(st, settings, zapret), proxyAddr, nil
+}
+
 // handleRoutesList — {overrides, effective, last_audit_ms, snapshots}.
 func (s *Server) handleRoutesList(params map[string]any) (map[string]any, *protocol.Error) {
 	layers := s.loadLayers()
@@ -138,17 +232,9 @@ func (s *Server) handleRoutesAudit(params map[string]any) (map[string]any, *prot
 // runRoutesAudit — тело задания аудита.
 func (s *Server) runRoutesAudit(ctx context.Context, id string, dryRun, full bool) (map[string]any, *protocol.Error) {
 	domains := routing.DefaultAuditDomains()
-	proxyAddr := ""
 	st, err := s.store.Load()
 	if err != nil {
 		return nil, protocol.InternalError("чтение состояния")
-	}
-	if normalizeSessionState(connStatus(st)) == SessionRunning {
-		if ex := s.currentExecutor(); ex != nil {
-			if x := ex.Status(); x.Running && x.Path == "verified" {
-				proxyAddr = x.ListenAddr
-			}
-		}
 	}
 	settings := routing.SettingsFrom(st.Data)
 	if strings.HasPrefix(id, "profile-routing-audit-") {
@@ -165,22 +251,68 @@ func (s *Server) runRoutesAudit(ctx context.Context, id string, dryRun, full boo
 		}
 	}
 	verdicts := make([]routing.Verdict, 0, len(domains))
-	prober := s.domainProber()
+	prober := s.domainProberWithLivePolicy()
 	for _, domain := range domains {
 		if ctx.Err() != nil || s.stopping() {
 			return nil, protocol.InternalError("аудит прерван")
 		}
+		_, settingsNow, hp, proxyAddr, lerr := s.auditProbeState(ctx)
+		if lerr != nil {
+			return nil, protocol.InternalError("чтение состояния")
+		}
 		if a := s.liveReach.Load(); a != nil && a.match(domain, "", 0) == "adaptive" {
 			continue
 		}
-		if _, explicit := settings.UserRoutes[domain]; explicit {
+		if _, explicit := settingsNow.UserRoutes[domain]; explicit {
 			continue
 		}
-		directOK, directDetail := prober.Check(ctx, domain, "", false, auditProbeTimeout)
-		v := routing.Verdict{Domain: domain, DirectOK: directOK, DirectChecked: true}
-		if proxyAddr != "" {
-			proxyOK, _ := prober.Check(ctx, domain, proxyAddr, true, auditProbeTimeout)
+		directAllowed, proxyAllowed := hp.permissionsMainOnly(domain)
+		if !directAllowed && (proxyAddr == "" || !proxyAllowed) {
+			continue
+		}
+		v := routing.Verdict{Domain: domain}
+		directOK := false
+		directDetail := ""
+		if directAllowed {
+			// Refresh authorization immediately before the direct probe; a
+			// previous probe may have blocked while settings changed.
+			_, settingsDirect, hpDirect, _, lerr := s.auditProbeState(ctx)
+			if lerr != nil {
+				return nil, protocol.InternalError("чтение состояния")
+			}
+			if ctx.Err() != nil || s.stopping() {
+				return nil, protocol.InternalError("аудит прерван")
+			}
+			if a := s.liveReach.Load(); a == nil || a.match(domain, "", 0) != "adaptive" {
+				if _, explicit := settingsDirect.UserRoutes[domain]; !explicit {
+					if allowed, _ := hpDirect.permissionsMainOnly(domain); allowed {
+						directOK, directDetail = prober.Check(ctx, domain, "", false, auditProbeTimeout)
+						v.DirectOK, v.DirectChecked = directOK, true
+					}
+				}
+			}
+		}
+		if ctx.Err() != nil || s.stopping() {
+			return nil, protocol.InternalError("аудит прерван")
+		}
+		// Refresh authorization again before the proxy probe (including
+		// when the direct probe above was allowed or skipped).
+		_, settingsProxy, hpProxy, proxyAddrNow, lerr := s.auditProbeState(ctx)
+		if lerr != nil {
+			return nil, protocol.InternalError("чтение состояния")
+		}
+		proxyAllowedNow := false
+		if a := s.liveReach.Load(); a == nil || a.match(domain, "", 0) != "adaptive" {
+			if _, explicit := settingsProxy.UserRoutes[domain]; !explicit {
+				_, proxyAllowedNow = hpProxy.permissionsMainOnly(domain)
+			}
+		}
+		if proxyAddrNow != "" && proxyAllowedNow {
+			proxyOK, _ := prober.Check(ctx, domain, proxyAddrNow, true, auditProbeTimeout)
 			v.ProxyOK, v.ProxyChecked = proxyOK, true
+		}
+		if !v.DirectChecked && !v.ProxyChecked {
+			continue
 		}
 		verdicts = append(verdicts, v)
 		s.bus.Publish("routes.audit.progress", map[string]any{
@@ -223,15 +355,15 @@ func (s *Server) runRoutesAudit(ctx context.Context, id string, dryRun, full boo
 		}
 	}
 	sort.Strings(changed)
-	if dryRun {
-		return map[string]any{"applied": false, "changed": changed, "verdicts": verdicts}, nil
-	}
 	if ctx.Err() != nil || s.stopping() {
 		return nil, protocol.InternalError("аудит прерван")
 	}
 	current, err := s.store.Load()
 	if err != nil || current.Revision != st.Revision {
 		return nil, protocol.NewError(protocol.KindStaleRevision, "состояние изменилось во время аудита")
+	}
+	if dryRun {
+		return map[string]any{"applied": false, "changed": changed, "verdicts": verdicts}, nil
 	}
 	if len(changed) == 0 && !full {
 		s.setLastAuditMS(s.nowFunc().UnixMilli())
