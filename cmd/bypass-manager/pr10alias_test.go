@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"testing"
 
 	"github.com/Blazeeers/bypass-manager/internal/component"
@@ -30,10 +29,24 @@ func TestPR10Alias(t *testing.T) {
 		if err := prepareXrayRuntime(cfg, dir, node, 10810, in); err != nil {
 			t.Fatal(err)
 		}
-		b, _ := json.Marshal(cfg["routing"])
-		t.Logf("%+v %s", in.ProfileRoutes, b)
 		if got := effectiveFirstIPOutbound(cfg, "xray", "192.0.2.7"); got != "block" {
 			t.Errorf("dual=%v got %s want block", dual, got)
 		}
+	}
+}
+
+func TestXrayFallbackFlagsKeepDuplicateOrder(t *testing.T) {
+	const ip = "192.0.2.7"
+	in := &config.Input{ProfileOrdered: true, ProfileRoutes: []config.ProfileRoute{
+		{Target: ip, Path: "direct", Auto: true, PolicyVPNFallback: true},
+		{Target: ip, Path: "direct"},
+	}}
+	node := testNode()
+	node.Engine = "xray"
+	direct := map[string]any{"ip": []string{ip}, "outboundTag": "direct"}
+	probe := map[string]any{"ip": []string{ip}, "outboundTag": "proxy"}
+	flags := xrayFallbackFlags(t.TempDir(), node, in, []map[string]any{direct, probe, direct, direct})
+	if len(flags) != 4 || flags[0] || flags[1] || !flags[2] || flags[3] {
+		t.Fatalf("fallback flags = %v, want [false false true false]", flags)
 	}
 }

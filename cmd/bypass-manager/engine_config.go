@@ -128,6 +128,15 @@ func rawUserRouteIsProxy(value any) bool {
 	}
 }
 
+func orderedProfileRoutes(in *config.Input) []config.ProfileRoute {
+	entries := in.ProfileRoutes
+	if len(entries) > 0 && !in.ProfilePreserveOrder && (in.ProfileOrdered || config.ProfileNeedsOrder(entries)) {
+		entries = append([]config.ProfileRoute(nil), entries...)
+		config.OrderProfile(entries)
+	}
+	return entries
+}
+
 func engineConfigFromDir(dir string, node component.Node, alias string, port int, routing *config.Input) (any, error) {
 	routing = prepareEngineRoutingInput(dir, alias, node, port, routing)
 	if node.TUN && routing != nil && (len(routing.ProfileRoutes) > 0 || routing.FinalBlock) {
@@ -145,10 +154,7 @@ func engineConfigFromDir(dir string, node component.Node, alias string, port int
 	}
 	out["tag"] = "proxy"
 	in := *routing
-	if len(in.ProfileRoutes) > 0 && !in.ProfilePreserveOrder && (in.ProfileOrdered || config.ProfileNeedsOrder(in.ProfileRoutes)) {
-		in.ProfileRoutes = append([]config.ProfileRoute(nil), in.ProfileRoutes...)
-		config.OrderProfile(in.ProfileRoutes)
-	}
+	in.ProfileRoutes = orderedProfileRoutes(routing)
 	in.Port = port
 	srv := config.Server{Name: alias, Link: "node:" + alias, Outbound: out}
 	in.Server, in.Servers, in.CurrentServer = srv, []config.Server{srv}, &srv
@@ -271,13 +277,11 @@ func prepareXrayRuntime(cfg map[string]any, dir string, node component.Node, por
 	if constrainNativeDirect {
 		nativeRules = filterNativeDirectRules(nativeRules, "xray")
 	}
-	var intersectionOptions []nativeIntersectionOptions
-	if len(routingInput) > 0 && routingInput[0] != nil {
-		if matchers := profileFallbackMatcherKeys(dir, node, routingInput[0], "xray"); len(matchers) > 0 {
-			intersectionOptions = append(intersectionOptions, nativeIntersectionOptions{fallbackMatchers: matchers})
-		}
+	var options nativeIntersectionOptions
+	if len(routingInput) > 0 && len(nativeRules) > 0 {
+		options.fallbackFlags = xrayFallbackFlags(dir, node, routingInput[0], generated)
 	}
-	generated = applyNativeIntersections(generated, nativeRules, "xray", intersectionOptions...)
+	generated = applyNativeIntersections(generated, nativeRules, "xray", options)
 	probeRules, err := xrayProbeRules(node)
 	if err != nil {
 		return err

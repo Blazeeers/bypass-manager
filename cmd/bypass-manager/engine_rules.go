@@ -514,67 +514,48 @@ func setRuleAction(rule map[string]any, engine, action string) {
 	rule["outboundTag"] = action
 }
 
-func profileRouteRuleMatcher(target, engine string) (ruleMatcher, bool) {
-	raw := strings.TrimSpace(target)
-	if raw == "" {
-		return ruleMatcher{}, false
-	}
-	if prefix, ok := parseRulePrefix(raw); ok {
-		return ruleMatcher{prefixes: []netip.Prefix{prefix}}, true
-	}
-	host := strings.ToLower(strings.TrimSuffix(strings.TrimPrefix(raw, "."), "."))
-	if host == "" {
-		return ruleMatcher{}, false
-	}
-	if engine == "sing-box" {
-		return ruleMatcher{domains: []domainMatcher{{host: host}, {host: host, suffix: true}}}, true
-	}
-	return ruleMatcher{domains: []domainMatcher{{host: host, suffix: true}}}, true
-}
-
-func ruleMatcherKey(m ruleMatcher) string {
-	var b strings.Builder
-	for _, d := range m.domains {
-		fmt.Fprintf(&b, "d:%t:%s;", d.suffix, d.host)
-	}
-	for _, p := range m.prefixes {
-		fmt.Fprintf(&b, "p:%s;", p.Masked())
-	}
-	return b.String()
-}
-
-func profileFallbackMatcherKeys(dir string, node component.Node, in *config.Input, engine string) map[string]bool {
-	if in == nil {
+// xrayFallbackFlags pairs direct profile entries with their emitted rules
+// before matcher normalization. Keep every occurrence, including denials:
+// an automatic route must never grant VPN fallback to a fixed direct rule.
+// Profile entries precede catalog rules; inserted probes are not direct.
+func xrayFallbackFlags(dir string, node component.Node, in *config.Input, rules []map[string]any) []bool {
+	if in == nil || len(in.ProfileRoutes) == 0 || nodeOutboundDirectOnly(node) {
 		return nil
 	}
-	out := map[string]bool{}
-	for _, r := range in.ProfileRoutes {
-		if r.Path != "direct" || !r.PolicyVPNFallback || r.Target == "" {
+	pending := make(map[string][]bool)
+	for _, r := range orderedProfileRoutes(in) {
+		if r.Path != "direct" || r.Target == "" || r.Process != "" || r.GamePort != 0 {
 			continue
 		}
-		selectedDirect := nodeOutboundDirectOnly(node)
-		if r.Server != "" {
+		allowed := r.PolicyVPNFallback
+		if allowed && r.Server != "" {
 			if other, err := component.Load(dir, r.Server); err == nil && other.Engine == node.Engine {
-				selectedDirect = nodeOutboundDirectOnly(other)
-			} else {
-				// Prepared input already carries the selected-transport decision
-				// when the server cannot be loaded from the runtime directory.
-				selectedDirect = false
+				allowed = !nodeOutboundDirectOnly(other)
 			}
 		}
-		if selectedDirect {
+		pending[r.Target] = append(pending[r.Target], allowed)
+	}
+	flags := make([]bool, len(rules))
+	for i, rule := range rules {
+		if nativeRulePath(rule, "xray") != "direct" || isDRouteGeneratedRule(rule, "xray") {
 			continue
 		}
-		if m, ok := profileRouteRuleMatcher(r.Target, engine); ok {
-			out[ruleMatcherKey(m)] = true
+		var target string
+		if ips, ok := rule["ip"].([]string); ok && len(ips) == 1 {
+			target = ips[0]
+		} else if domains, ok := rule["domain"].([]string); ok && len(domains) == 1 {
+			target, _ = strings.CutPrefix(domains[0], "domain:")
+		}
+		if queue := pending[target]; len(queue) > 0 {
+			flags[i] = queue[0]
+			pending[target] = queue[1:]
 		}
 	}
-	return out
+	return flags
 }
 
 type nativeIntersectionOptions struct {
-	fallbackFlags    []bool
-	fallbackMatchers map[string]bool
+	fallbackFlags []bool
 }
 
 // applyNativeIntersections injects narrowed native restrictions immediately
@@ -616,14 +597,7 @@ func applyNativeIntersections(generated, native []map[string]any, engine string,
 		if path != "" && path != "block" {
 			gm := ruleMatcherOf(rule, engine)
 			droute := isDRouteGeneratedRule(rule, engine)
-			fallbackEligible := false
-			if path == "direct" && !droute {
-				if i < len(opt.fallbackFlags) && opt.fallbackFlags[i] {
-					fallbackEligible = true
-				} else if len(opt.fallbackMatchers) > 0 {
-					fallbackEligible = opt.fallbackMatchers[ruleMatcherKey(gm)]
-				}
-			}
+			fallbackEligible := path == "direct" && !droute && i < len(opt.fallbackFlags) && opt.fallbackFlags[i]
 			for _, nativeRule := range native {
 				nPath := nativeRulePath(nativeRule, engine)
 				action := ""
