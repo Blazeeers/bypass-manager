@@ -112,10 +112,11 @@ func (s *Server) maybeHealthCycle(st *storage.State) {
 	if saved, err := s.healthStore().Load(); err == nil {
 		if raw, ok := saved.Data["report"].(string); ok && raw != "" {
 			var rep struct {
-				AtMS int64 `json:"at_ms"`
+				Generation *int  `json:"generation"`
+				AtMS       int64 `json:"at_ms"`
 			}
 			if json.Unmarshal([]byte(raw), &rep) == nil {
-				if s.nowFunc().UnixMilli() < rep.AtMS+s.healthCycleMS(st) {
+				if rep.Generation != nil && *rep.Generation == connGeneration(st) && s.nowFunc().UnixMilli() < rep.AtMS+s.healthCycleMS(st) {
 					s.healthMu.Unlock()
 					return
 				}
@@ -704,13 +705,13 @@ func (s *Server) runHealthCycle(ctx context.Context, items []map[string]any) {
 	for _, probe := range serviceItems {
 		outItems = append(outItems, s.healthServiceItem(ctx, probe))
 	}
-	if ctx.Err() != nil || s.stopping() {
+	if ctx.Err() != nil || s.stopping() || loadErr != nil || !s.currentHealthGeneration(connGeneration(st)) {
 		return
 	}
 	now := s.nowFunc()
 	verdict := policy.Verdict(outItems)
 	level := policy.Level(outItems, policy.HealthCriticalBuiltins)
-	report := map[string]any{
+	report := map[string]any{"generation": connGeneration(st),
 		"at_ms":          now.UnixMilli(),
 		"fresh_until_ms": now.Add(time.Duration(s.healthCycleMS(st)) * time.Millisecond).UnixMilli(),
 		"verdict":        verdict,
@@ -727,7 +728,7 @@ func (s *Server) runHealthCycle(ctx context.Context, items []map[string]any) {
 		return
 	}
 	s.bus.Publish("health.updated", map[string]any{
-		"verdict": verdict, "level": level, "at_ms": now.UnixMilli(),
+		"generation": connGeneration(st), "verdict": verdict, "level": level, "at_ms": now.UnixMilli(),
 	})
 }
 
@@ -869,25 +870,27 @@ func (s *Server) healthServiceItem(ctx context.Context, probe string) map[string
 		return map[string]any{"id": probe, "path": "local", "state": state,
 			"detail": detail, "ms": 0, "at_ms": now.UnixMilli()}
 	}
+	if probe == "zapret" || probe == "tgwsproxy" {
+		if st, err := s.store.Load(); err == nil {
+			cfg := routing.SettingsFrom(st.Data)
+			if probe == "zapret" && cfg.ZapretUserOff || probe == "tgwsproxy" && cfg.TgwsManualOff {
+				return item("warn", "off_config")
+			}
+		}
+	}
 	switch probe {
 	case "zapret":
 		dpi := s.dpiController()
 		if dpi == nil {
 			return item("bad", "адаптер не подключён")
 		}
-		if st := dpi.Status(ctx); st.Observed == "running" {
-			return item("ok", "running")
-		}
-		return item("bad", "off")
+		return observedHealth(item, dpi.Status(ctx).Observed)
 	case "tgwsproxy":
 		tgws := s.tgwsController()
 		if tgws == nil {
 			return item("bad", "адаптер не подключён")
 		}
-		if st := tgws.Status(ctx); st.Observed == "running" {
-			return item("ok", "running")
-		}
-		return item("bad", "off")
+		return observedHealth(item, tgws.Status(ctx).Observed)
 	case "tun":
 		return item("bad", "off")
 	}
@@ -911,7 +914,8 @@ func (s *Server) handleHealthGet(params map[string]any) (map[string]any, *protoc
 	}
 	fresh := false
 	if until, ok := report["fresh_until_ms"].(float64); ok {
-		fresh = s.nowFunc().UnixMilli() < int64(until)
+		gen, ok := report["generation"].(float64)
+		fresh = ok && s.currentHealthGeneration(int(gen)) && s.nowFunc().UnixMilli() < int64(until)
 	}
 	if wanted, ok := params["items"].([]any); ok {
 		ids := map[string]bool{}
@@ -987,4 +991,23 @@ func (s *Server) handleHealthRun(params map[string]any) (map[string]any, *protoc
 		return nil, protocol.NewError(protocol.KindOutcomeUnknown, "итог задания требует сверки")
 	}
 	return result, nil
+}
+
+func observedHealth(item func(string, string) map[string]any, observed string) map[string]any {
+	switch observed {
+	case "off_config":
+		return item("warn", "off_config")
+	case "running":
+		return item("ok", "running")
+	case "warn", "degraded":
+		return item("warn", "degraded")
+	case "stopped", "off":
+		return item("bad", "stopped")
+	default:
+		return item("bad", "unavailable")
+	}
+}
+func (s *Server) currentHealthGeneration(gen int) bool {
+	st, err := s.store.Load()
+	return err == nil && connGeneration(st) == gen
 }

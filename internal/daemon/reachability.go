@@ -150,7 +150,7 @@ func (s *Server) handleReachabilityStatus(params map[string]any) (map[string]any
 		"capabilities": map[string]any{
 			"tcp":     effective != "off",
 			"udp":     effective != "off",
-			"process": effective != "off",
+			"process": false, // SOCKS relay has no originating PID.
 			"pin":     effective != "off",
 		},
 	}
@@ -235,6 +235,9 @@ func (s *Server) handleReachabilityExplain(params map[string]any) (map[string]an
 		"automation_preset": string(autoSettings.Preset),
 	}
 	handled := false
+	if process != "" {
+		out["relay_policy"] = map[string]any{"process_available": false, "reason": "relay_inactive"}
+	}
 	if a := s.liveReach.Load(); a != nil {
 		target := net.JoinHostPort(key.Host, strconv.Itoa(key.Port))
 		if reason := a.flowTargetEligibility(target); reason != "" {
@@ -242,6 +245,9 @@ func (s *Server) handleReachabilityExplain(params map[string]any) (map[string]an
 			out["reason"] = reason
 			out["confidence"] = "none"
 			return out, nil
+		}
+		if process != "" || a.profilePolicy != nil || len(a.selectionRules) > 0 {
+			out["relay_policy"] = a.relayPolicyStatus(target, key.Host, key.Transport == domainreach.TransportUDP)
 		}
 		if view, dec, ok := a.policyDiagnostics(target, process, int(game), key.Transport == domainreach.TransportUDP); ok {
 			if activeKey, kerr := a.key(target, key.Transport == domainreach.TransportUDP); kerr == nil {

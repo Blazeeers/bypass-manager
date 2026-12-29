@@ -103,7 +103,7 @@ func (s *Server) recordRouting(eff EffectiveRouting, key string) {
 func (s *Server) routingSettingsKey(st *storage.State) string {
 	settings := routing.SettingsFrom(st.Data)
 	keys := map[string]any{"capture_mode": settings.Capture(), "reach_mode": settings.Reachability.Mode, "udp_idle": settings.Reachability.UDPIdleSeconds, "checks": settings.Reachability.ActiveChecks, "workers": settings.Reachability.ProbeWorkers, "budget": settings.Reachability.ProbesPerMinute}
-	for _, key := range []string{"xray_routes", "routing_mode", "xray_stats_port", "routing_catalog", "routing_active", "routing_profiles", "service_catalog", "droute_socks_port", "droute_game_enabled", "youtube_via_vpn", "discord_via"} {
+	for _, key := range []string{"xray_routes", "routing_mode", "xray_port", "xray_stats_port", "routing_catalog", "routing_active", "routing_profiles", "service_catalog", "droute_socks_port", "droute_game_enabled", "youtube_via_vpn", "discord_via"} {
 		keys[key] = st.Data[key]
 	}
 	keys["policy_managed_unknown"] = unknownPolicyManaged(st, settings, settings.Selection)
@@ -382,7 +382,8 @@ func (s *Server) brokenServices() []string {
 		return nil
 	}
 	until, _ := report["fresh_until_ms"].(float64)
-	if int64(until) <= s.nowFunc().UnixMilli() || report["trial"] == true {
+	gen, tagged := report["generation"].(float64)
+	if tagged && !s.currentHealthGeneration(int(gen)) || int64(until) <= s.nowFunc().UnixMilli() || report["trial"] == true {
 		return nil
 	}
 	return policy.BrokenServices(report)
@@ -421,6 +422,9 @@ func (s *Server) servicesForPlan() krouting.Services {
 // zapretRunningLegacyForPlan preserves the historical readiness used by
 // policy-free legacy zapret rules and service summaries.
 func (s *Server) zapretRunningLegacyForPlan() bool {
+	if m, ok := s.dpiController().(*managedDPI); ok && m.installed() {
+		return m.s.moduleRT.moduleRunning(m.id)
+	}
 	if dpi := s.dpiController(); dpi != nil {
 		return dpi.Status(context.Background()).Observed == "running"
 	}
@@ -487,6 +491,7 @@ func (s *Server) healthEvidence(now int64) []krouting.Evidence {
 	}
 	var report struct {
 		Trial        bool     `json:"trial"`
+		Generation   *int     `json:"generation"`
 		FreshUntilMS int64    `json:"fresh_until_ms"`
 		Recovery     []sample `json:"recovery"`
 		Items        []sample `json:"items"`
@@ -494,7 +499,7 @@ func (s *Server) healthEvidence(now int64) []krouting.Evidence {
 	if json.Unmarshal([]byte(raw), &report) != nil {
 		return nil
 	}
-	fresh := !report.Trial && now < report.FreshUntilMS
+	fresh := (report.Generation == nil || s.currentHealthGeneration(*report.Generation)) && !report.Trial && now < report.FreshUntilMS
 	out := []krouting.Evidence{}
 	cat := s.serviceCatalog()
 	for _, it := range append(report.Items, report.Recovery...) {
@@ -557,6 +562,15 @@ func (s *Server) applyRoutingDecision(st *storage.State, d *krouting.Decision, c
 			}
 			ok = true
 		case krouting.ActServiceStart, krouting.ActServiceStop, krouting.ActServiceRestart:
+			if a.Reason == "zapret_heal" {
+				dpi := s.dpiController()
+				if dpi == nil {
+					continue
+				}
+				if m, ok := dpi.(*managedDPI); ok && !m.installed() {
+					continue
+				}
+			}
 			ok = s.routingServiceAction(a)
 			if a.Reason == "zapret_heal" {
 				b.LastZapretHealMS = now
@@ -623,7 +637,7 @@ func (s *Server) applyRoutingDecision(st *storage.State, d *krouting.Decision, c
 		ok := s.routingReconfigure(st, candidate, &b, now)
 		s.bus.Publish("automation.action", map[string]any{
 			"action": string(krouting.ActReconfigureXray), "target": "xray", "source": "",
-			"reason": reconfigureReason, "ok": ok,
+			"reason": reconfigureReason, "detail": b.LastReason, "ok": ok,
 		})
 	}
 	b.Groups = cloneGroupStates(d.GroupStates)
@@ -645,7 +659,12 @@ func appendUnique(list []string, value string) []string {
 // отказе — причина restart_failed и пауза; при успехе — применённые
 // пути групп (кандидат), пауза и подтверждение effective.
 func (s *Server) routingReconfigure(st *storage.State, candidate EffectiveRouting, b *routingPlanBudget, now int64) bool {
-	if normalizeSessionState(connStatus(st)) != SessionRunning || now < b.NextAllowedMS {
+	if normalizeSessionState(connStatus(st)) != SessionRunning {
+		b.LastReason = "session_not_running"
+		return false
+	}
+	if now < b.NextAllowedMS {
+		b.LastReason = "cooldown"
 		return false
 	}
 	// A missing TUN after a child crash is not a user request to enable

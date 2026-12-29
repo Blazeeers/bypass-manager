@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"github.com/Blazeeers/bypass-manager/internal/domain/routing"
+	"github.com/Blazeeers/bypass-manager/internal/modulestore"
 	"github.com/Blazeeers/bypass-manager/internal/service"
 	"github.com/Blazeeers/bypass-manager/internal/service/tgwsproxy"
 	"github.com/Blazeeers/bypass-manager/internal/service/zapret2"
@@ -53,17 +54,33 @@ type managedDPI struct {
 }
 
 func (m *managedDPI) Status(ctx context.Context) DPIState {
-	if _, err := m.s.moduleStore.Get(m.id); err != nil {
+	entry, err := m.s.moduleStore.Get(m.id)
+	if err != nil {
 		if m.external != nil {
 			return m.external.Status(ctx)
 		}
 		return DPIState{Observed: "unavailable"}
 	}
+	if entry.State == modulestore.StateDisabled {
+		return DPIState{Observed: "off_config"}
+	}
 	fields, _ := m.s.moduleRT.settings.Get(m.id)
 	name, _ := fields["profile_id"].(string)
 	state := DPIState{Observed: "stopped", Core: m.id, Strategy: name}
-	if m.s.moduleRT.moduleRunning(m.id) {
-		state.Observed = "running"
+	rt := m.s.moduleRT
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if st := rt.states[m.id]; st != nil && st.proc != nil {
+		select {
+		case <-st.proc.Done():
+			return state
+		default:
+		}
+		if st.observed == ModRTDegraded {
+			state.Observed = "warn"
+		} else if st.observed == ModRTRunning {
+			state.Observed = "running"
+		}
 	}
 	return state
 }
@@ -124,6 +141,10 @@ func (m *managedDPI) LaunchTrial(ctx context.Context, id string) (func(), error)
 type managedTG struct{ *managedService }
 
 func (m *managedTG) Status(ctx context.Context) TgwsState {
+	entry, err := m.s.moduleStore.Get(m.id)
+	if err == nil && entry.State == modulestore.StateDisabled {
+		return TgwsState{Observed: "off_config"}
+	}
 	rt := m.s.moduleRT
 	ad, ok := rt.Adapter(m.id).(*tgwsproxy.Adapter)
 	if !ok {
@@ -133,7 +154,15 @@ func (m *managedTG) Status(ctx context.Context) TgwsState {
 	defer rt.mu.Unlock()
 	st := rt.states[m.id]
 	if st == nil || st.proc == nil {
+		if err != nil {
+			return TgwsState{Observed: "unavailable"}
+		}
 		return TgwsState{Observed: "stopped"}
+	}
+	select {
+	case <-st.proc.Done():
+		return TgwsState{Observed: "stopped"}
+	default:
 	}
 	if ad.Readiness(ctx).State != service.ReadinessReady {
 		return TgwsState{Observed: "degraded"}
@@ -183,4 +212,12 @@ func (s *Server) plannerSettings(data map[string]any) routing.Settings {
 		cfg.TelegramMode = "tgws"
 	}
 	return cfg
+}
+
+func (m *managedService) installed() bool {
+	if m.s.moduleStore == nil {
+		return false
+	}
+	entry, err := m.s.moduleStore.Get(m.id)
+	return err == nil && entry.State == modulestore.StateInstalled
 }

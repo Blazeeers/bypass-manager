@@ -1361,3 +1361,35 @@ func (a *AdaptiveSession) policyDiagnostics(target string, process string, game 
 	view["state"] = state
 	return view, &dec, true
 }
+
+// The SOCKS relay gets only the target. A process supplied to explain
+// describes a hypothetical match and is not evidence of process attribution.
+func (a *AdaptiveSession) relayPolicyStatus(target, host string, udp bool) map[string]any {
+	view := map[string]any{"process_available": false}
+	choice, _, _, matched, ok := a.resolvePolicyChoice(host, "", 0)
+	switch {
+	case !a.armed.Load():
+		view["reason"] = "relay_not_ready"
+	case !effectiveBool(a.switches(), automation.SwitchSelectPath):
+		view["reason"] = "select_path_disabled"
+	case !ok || choice.Policy == nil:
+		view["reason"] = "no_applicable_policy"
+	case !matched && a.Mode != "all_captured":
+		view["reason"] = "no_matching_target_rule"
+	case !matched && effectiveString(a.switches(), automation.SwitchUnknownDestinations) != automation.UnknownAuto:
+		view["reason"] = "unknown_destinations_not_auto"
+	default:
+		if decision, _, active := a.policyDiagnostics(target, "", 0, udp); active {
+			view["decision"] = decision
+		}
+		switch {
+		case !a.policy.ProxyAllowed:
+			view["vpn_skip"] = "proxy_not_allowed"
+		case a.mainOutboundIsDirect():
+			view["vpn_skip"] = "main_outbound_direct"
+		case udp && a.mainOutboundUDPDisabled():
+			view["vpn_skip"] = "udp_disabled"
+		}
+	}
+	return view
+}

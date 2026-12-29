@@ -92,8 +92,8 @@ func TestSettingsGetPatch(t *testing.T) {
 	if out["config_rev"] != 0 {
 		t.Errorf("config_rev = %v, хотим 0", out["config_rev"])
 	}
-	if settings, _ := out["settings"].(map[string]any); len(settings) != 0 {
-		t.Errorf("settings = %v, хотим пусто", out["settings"])
+	if settings, _ := out["settings"].(map[string]any); len(settings) != 2 || settings["capture_mode"] != "existing_proxy" || settings["routing_mode"] != "blocked" {
+		t.Errorf("settings = %v, ожидаются только режимы по умолчанию", out["settings"])
 	}
 
 	// Патч с верной ревизией.

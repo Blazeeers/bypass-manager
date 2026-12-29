@@ -230,6 +230,10 @@ func (s *Server) recordSessionFailure(entry map[string]any, id, reasonCode, outc
 	if len(stage) > 0 && ValidExecutorStartStage(stage[0]) {
 		detail = stage[0]
 		data["stage"] = detail
+		if detail == ExecutorStageNodesMissing {
+			reason += ". Не найден nodes.json в каталоге -components (обычно core-components/nodes.json). После добавления повторите запуск сеанса."
+			data["reason"] = reason
+		}
 	}
 	degraded, derr := s.saveSessionTransition(SessionDegraded, ObsWorkerUnavailable)
 	if derr != nil {

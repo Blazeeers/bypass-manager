@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -308,11 +309,12 @@ func checkVPNWithPolicy(ctx context.Context, proxyAddr string, timeout time.Dura
 		return allowHost == nil || allowHost(host, true)
 	}
 	client := HTTPClient(proxyAddr, timeout)
+	detail := ""
 	for attempt := 0; attempt < 2; attempt++ {
 		if attempt > 0 {
 			select {
 			case <-ctx.Done():
-				return Result{ID: "vpn", Path: "vpn", State: "bad", Detail: "данные VPN не подтверждены", MS: msSince(start), AtMS: at}
+				return Result{ID: "vpn", Path: "vpn", State: "bad", Detail: ctx.Err().Error(), MS: msSince(start), AtMS: at}
 			case <-time.After(500 * time.Millisecond):
 			}
 		}
@@ -320,11 +322,24 @@ func checkVPNWithPolicy(ctx context.Context, proxyAddr string, timeout time.Dura
 			return Result{ID: "vpn", Path: "proxy", State: "bad", Detail: "хост проверки запрещён политикой", MS: msSince(start), AtMS: at}
 		}
 		n, err := readVPNBytes(ctx, client)
+		detail = fmt.Sprintf("прочитано %d из %d байт", n, vpnMinBytes)
+		if err != nil {
+			switch {
+			case os.IsTimeout(err):
+				detail = "таймаут проверки VPN"
+			case strings.HasPrefix(err.Error(), "HTTP "):
+				detail = err.Error()
+			case err == io.EOF || err == io.ErrUnexpectedEOF:
+				detail += ": поток прерван"
+			default:
+				detail += ": ошибка соединения через прокси"
+			}
+		}
 		if err == nil && n >= vpnMinBytes {
 			return Result{ID: "vpn", Path: "vpn", State: "ok", Detail: fmt.Sprintf("прочитано %d байт", n), MS: msSince(start), AtMS: at}
 		}
 	}
-	return Result{ID: "vpn", Path: "vpn", State: "bad", Detail: "данные VPN не подтверждены", MS: msSince(start), AtMS: at}
+	return Result{ID: "vpn", Path: "vpn", State: "bad", Detail: detail, MS: msSince(start), AtMS: at}
 }
 
 // readVPNBytes — GET vpnCheckURL и чтение ≥ vpnMinBytes байт тела.
