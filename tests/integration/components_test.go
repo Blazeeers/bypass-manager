@@ -83,7 +83,11 @@ func exerciseExternal(t *testing.T, manager, ctl, components, engine string, tun
 	defer srv.Close()
 	probe := srv.URL + "/probe"
 	outbound := map[string]any{"type": "direct"}
-	if engine == "xray" {
+	if !tun && !managed {
+		outbound = gameTestOutbound(t, engine, srv.Listener.Addr().String())
+	} else if engine == "xray" && managed {
+		outbound = map[string]any{"protocol": "freedom", "settings": map[string]any{}}
+	} else if engine == "xray" {
 		outbound = map[string]any{"protocol": "freedom", "settings": map[string]any{"redirect": srv.Listener.Addr().String()}}
 		probe = "http://192.0.2.1:18080/probe"
 	}
@@ -155,6 +159,8 @@ func exerciseExternal(t *testing.T, manager, ctl, components, engine string, tun
 		}
 		gamePort = ln.Addr().(*net.TCPAddr).Port
 		ln.Close()
+		// The game profile must be evaluated independently of full-tunnel mode.
+		patch["mode"] = "blocked"
 		patch["routing_active"] = "games"
 		if managed {
 			patch["reachability"] = map[string]any{"mode": "profiles", "active_checks": "off"}
@@ -233,7 +239,8 @@ func exerciseExternal(t *testing.T, manager, ctl, components, engine string, tun
 	if gamePort != 0 {
 		gameProxy := &url.URL{Scheme: "socks5", Host: fmt.Sprintf("127.0.0.1:%d", gamePort)}
 		gameClient := http.Client{Transport: &http.Transport{DisableKeepAlives: true, Proxy: http.ProxyURL(gameProxy)}, Timeout: 5 * time.Second}
-		gameTarget := probe
+		// Only the dedicated SOCKS upstream maps TEST-NET to the HTTP fixture.
+		gameTarget := "http://192.0.2.1:18080/probe"
 		if managed {
 			gameTarget = srv.URL + "/probe"
 		}
@@ -361,4 +368,75 @@ func verifyGameUDP(t *testing.T, addr string) {
 		}
 	}
 	t.Log("Game UDP round trips verified with stable source")
+}
+
+// A direct-only outbound is intentionally blocked for a VPN-only game rule.
+// Serve just the local probe and its TEST-NET alias, never arbitrary targets.
+func gameTestOutbound(t *testing.T, engine, destination string) map[string]any {
+	t.Helper()
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go serveGameProbe(c, destination)
+		}
+	}()
+	port := ln.Addr().(*net.TCPAddr).Port
+	if engine == "xray" {
+		return map[string]any{"protocol": "socks", "settings": map[string]any{"servers": []any{map[string]any{"address": "127.0.0.1", "port": port}}}}
+	}
+	return map[string]any{"type": "socks", "server": "127.0.0.1", "server_port": port, "version": "5"}
+}
+
+func serveGameProbe(c net.Conn, destination string) {
+	defer c.Close()
+	deadline := time.Now().Add(10 * time.Second)
+	c.SetDeadline(deadline)
+	if method, err := flowproxy.ReadGreeting(c, false); err != nil || method != 0 {
+		return
+	}
+	req, err := flowproxy.ReadRequest(c)
+	if err != nil || req.CMD != 1 || req.Domain != "" || (req.Addr.String() != destination && req.Addr.String() != "192.0.2.1:18080") {
+		return
+	}
+	upstream, err := net.DialTimeout("tcp4", destination, time.Second)
+	if err != nil {
+		return
+	}
+	defer upstream.Close()
+	upstream.SetDeadline(deadline)
+	if flowproxy.WriteResponse(c, 0, upstream.LocalAddr().(*net.TCPAddr).AddrPort()) != nil {
+		return
+	}
+	go func() { io.Copy(upstream, c); upstream.Close() }()
+	io.Copy(c, upstream)
+}
+
+func TestGameProbeUpstream(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) }))
+	defer srv.Close()
+	cfg := gameTestOutbound(t, "sing-box", srv.Listener.Addr().String())
+	proxyURL := &url.URL{Scheme: "socks5", Host: fmt.Sprintf("127.0.0.1:%d", cfg["server_port"])}
+	client := http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL), DisableKeepAlives: true}, Timeout: 3 * time.Second}
+	for _, target := range []string{srv.URL, "http://192.0.2.1:18080"} {
+		resp, err := client.Get(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusNoContent {
+			t.Fatal(resp.Status)
+		}
+	}
+	if resp, err := client.Get("http://192.0.2.2:18080"); err == nil {
+		resp.Body.Close()
+		t.Fatal("unexpected forwarding outside the fixture")
+	}
 }

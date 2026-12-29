@@ -15,6 +15,11 @@ import (
 	"github.com/Blazeeers/bypass-manager/internal/storage"
 )
 
+// A 128 KiB probe with at least 150 ms injected delay stays below 1 MiB/s.
+// Use a reachable goal for the fast path even with race-instrumented TLS.
+// The production gain thresholds and consecutive windows remain unchanged.
+const p1LoopbackGoal = 2 << 20
+
 // p1Profile — профиль качества для P1-тестов: general допускает одну
 // достоверную метрику (TCP-goodput без выдуманных RTT), веса классов по
 // умолчанию.
@@ -309,7 +314,7 @@ func TestV4StablePingThenBandwidthDrop(t *testing.T) {
 	})
 	p1Save(t, s, func(st *storage.State) {
 		st.Data[settingQualityTestTargets] = []any{ts.URL + "/probe.bin"}
-		st.Data[settingQualityProfile] = p1Profile(1e8)
+		st.Data[settingQualityProfile] = p1Profile(p1LoopbackGoal)
 	})
 
 	const target = "video.example:443"
@@ -375,7 +380,7 @@ func TestV5AutoForbiddenStaleSamplesBadChannelsNetworkChange(t *testing.T) {
 		d := &p1UDPDial{tcpDelay: map[string]time.Duration{"proxy": 150 * time.Millisecond}}
 		p1Save(t, s, func(st *storage.State) {
 			st.Data[settingQualityTestTargets] = []any{ts.URL + "/probe.bin"}
-			st.Data[settingQualityProfile] = p1Profile(1e8)
+			st.Data[settingQualityProfile] = p1Profile(p1LoopbackGoal)
 		})
 		a.ConfigureExits([]AlternateExit{{ID: "B", Tag: "alt-b", Protocols: []string{"tcp"}}}, d.dial)
 		a.nr.pinned = "A" // ручной выбор узла: автосмена запрещена
