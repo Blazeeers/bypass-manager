@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 
 	"github.com/Blazeeers/bypass-manager/internal/domain/automation"
 	"github.com/Blazeeers/bypass-manager/internal/domain/quality"
@@ -46,10 +47,22 @@ func (s *Server) handleSettingsGet(params map[string]any) (map[string]any, *prot
 			wanted = append(wanted, "automation")
 		}
 	}
+	if !keysGiven {
+		wanted = append(wanted, "capture_mode", "routing_mode")
+	}
+	effective := routing.SettingsFrom(st.Data)
 	storedAuto, hasStoredAuto := storedAutomation(st.Data)
 	out := map[string]any{}
 	for _, name := range wanted {
 		if !settingKey(name) {
+			continue
+		}
+		switch name {
+		case "capture_mode":
+			out[name] = effective.CaptureMode
+			continue
+		case "routing_mode":
+			out[name] = effective.Mode
 			continue
 		}
 		if name == "automation" {
@@ -142,6 +155,12 @@ func (s *Server) applySettingsPatch(id, method, digest string, patch map[string]
 	if int64(st.Revision) != expected {
 		return nil, protocol.NewError(protocol.KindStaleRevision,
 			fmt.Sprintf("ревизия настроек: ожидается %d, фактическая %d", expected, st.Revision))
+	}
+	if mode, ok := patch["mode"].(string); ok && (mode == "all" || mode == "blocked") {
+		if _, explicit := patch["routing_mode"]; !explicit {
+			patch = maps.Clone(patch)
+			patch["routing_mode"] = mode
+		}
 	}
 	base := make(map[string]any, len(st.Data))
 	for k, v := range st.Data {
@@ -480,5 +499,8 @@ func publicSnapshot(data map[string]any) map[string]any {
 		}
 		out[k] = v
 	}
+	effective := routing.SettingsFrom(data)
+	out["capture_mode"] = effective.CaptureMode
+	out["routing_mode"] = effective.Mode
 	return observability.MaskDTO(out).(map[string]any)
 }

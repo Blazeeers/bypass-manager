@@ -65,7 +65,8 @@ type Server struct {
 // Input — параметры build_config. Zero-значения: RoutingMode → "blocked",
 // DiscordVia → "zapret", DroutePort → 10819, XrayStatsPort → 10085.
 type Input struct {
-	ProfileRoutes []ProfileRoute
+	PreferredProxyPort int // Preferred loopback port before the engine binds its actual Port.
+	ProfileRoutes      []ProfileRoute
 	// ProfileOrdered records that ProfileRoutes already went through the
 	// canonical precedence sort in daemon route resolution.
 	ProfileOrdered bool

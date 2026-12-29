@@ -184,6 +184,9 @@ func checkYouTubePaths(ctx context.Context, proxyAddr string, viaProxy bool, tim
 		return bad("видео-поток недоступен: " + err.Error())
 	}
 	defer rresp.Body.Close()
+	if rresp.StatusCode == http.StatusForbidden {
+		return Result{ID: "youtube", Path: path, State: "warn", Detail: "видео-поток: HTTP 403, доступность не определена", MS: msSince(start), AtMS: at}
+	}
 	if rresp.StatusCode != http.StatusOK && rresp.StatusCode != http.StatusPartialContent {
 		return bad(fmt.Sprintf("видео-поток: HTTP %d", rresp.StatusCode))
 	}

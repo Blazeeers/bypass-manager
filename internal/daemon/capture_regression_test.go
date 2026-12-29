@@ -71,6 +71,9 @@ func TestReviewSplitCandidateAndFullStrict(t *testing.T) {
 			s.SetSessionExecutor(ex)
 			rev := seedEndpointProfile(t, s)
 			_, e := patchSettings(t, s, "cap-"+tc.mode, rev, map[string]any{
+				// seedEndpointProfile sets mode=all, which also selects full routing.
+				// Exercise capture independently under split routing.
+				"routing_mode": "blocked",
 				"capture_mode": tc.mode,
 				"automation":   map[string]any{"preset": "automatic"},
 			})

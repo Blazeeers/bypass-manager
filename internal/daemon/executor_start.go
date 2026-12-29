@@ -21,6 +21,7 @@ const (
 	ExecutorStageEngineStartFailed     = "engine_start_failed"
 	ExecutorStageEngineExited          = "engine_exited"
 	ExecutorStageProbeFailed           = "probe_failed"
+	ExecutorStageNodesMissing          = "nodes_json_missing"
 	ExecutorStageNodeConfigInvalid     = "node_config_invalid"
 	ExecutorStageStartCancelled        = "start_cancelled"
 	ExecutorStageObserverStopped       = "observer_stopped"
@@ -63,7 +64,7 @@ func ValidExecutorStartStage(code string) bool {
 		ExecutorStageBridgeConfigInvalid, ExecutorStageTunAddrUnavailable,
 		ExecutorStageHelperUnavailable, ExecutorStageEngineStartFailed,
 		ExecutorStageEngineExited, ExecutorStageProbeFailed,
-		ExecutorStageNodeConfigInvalid, ExecutorStageStartCancelled,
+		ExecutorStageNodesMissing, ExecutorStageNodeConfigInvalid, ExecutorStageStartCancelled,
 		ExecutorStageObserverStopped, ExecutorStageGenerationMismatch,
 		ExecutorStageCapabilityMissing, ExecutorStageUnknown:
 		return true

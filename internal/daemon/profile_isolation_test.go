@@ -36,7 +36,7 @@ func TestProfilesIsolation(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if settings, _ := outB["settings"].(map[string]any); len(settings) != 0 {
+	if settings, _ := outB["settings"].(map[string]any); len(settings) != 2 || settings["capture_mode"] != "existing_proxy" || settings["routing_mode"] != "blocked" {
 		t.Errorf("профиль B затронут изменениями A: %v", outB)
 	}
 }

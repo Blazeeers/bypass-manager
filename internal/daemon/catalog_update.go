@@ -270,6 +270,9 @@ func (s *Server) handleCatalogUpdate(params map[string]any) (map[string]any, *pr
 				return false, err
 			}
 			restorePendingSelection(st2.Data, nodesAny)
+			if len(nodesAny) > 0 {
+				ensureConnectionDefaults(st2.Data)
+			}
 			st2.Data["catalog"] = map[string]any{"rev": cand.Rev, "nodes": nodesAny}
 			if active, _ := st2.Data["active_node"].(string); active != "" && !ids[active] {
 				delete(st2.Data, "active_node")
@@ -315,4 +318,23 @@ func (s *Server) handleCatalogUpdate(params map[string]any) (map[string]any, *pr
 		return nil, protocol.NewError(protocol.KindOutcomeUnknown, "итог задания требует сверки")
 	}
 	return result, nil
+}
+
+func ensureConnectionDefaults(data map[string]any) {
+	if data["mode"] == nil {
+		data["mode"] = "blocked"
+		if data["routing_mode"] == "all" {
+			data["mode"] = "all"
+		}
+	}
+	if data["active_profile"] != nil || data["pending_profile"] != nil {
+		return
+	}
+	if raw, exists := data["profiles"]; exists {
+		if list, ok := raw.([]any); !ok || len(list) > 0 {
+			return
+		}
+	}
+	data["profiles"] = []any{map[string]any{"id": "default", "name": "Основной"}}
+	data["active_profile"] = "default"
 }

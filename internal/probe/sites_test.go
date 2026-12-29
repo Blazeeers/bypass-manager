@@ -190,3 +190,22 @@ func TestRunDispatch(t *testing.T) {
 		t.Errorf("unknown: %+v", res[1])
 	}
 }
+
+func TestCheckYouTubeMediaForbidden(t *testing.T) {
+	media := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer media.Close()
+	page := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"playabilityStatus":{"status":"OK"},"url":"` + media.URL + `/media"}`))
+	}))
+	defer page.Close()
+	oldURL, oldRe := youtubeWatchURL, googleVideoRe
+	youtubeWatchURL = page.URL
+	googleVideoRe = regexp.MustCompile(`"url":"(http://127\.0\.0\.1:[0-9]+/media[^"]*)"`)
+	t.Cleanup(func() { youtubeWatchURL, googleVideoRe = oldURL, oldRe })
+	res := CheckYouTube(context.Background(), "", false, 3*time.Second)
+	if res.State != "warn" {
+		t.Errorf("State = %q (%s), хотим warn", res.State, res.Detail)
+	}
+}

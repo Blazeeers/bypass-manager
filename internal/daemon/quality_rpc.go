@@ -153,7 +153,7 @@ func (s *Server) handleConnectionsList(params map[string]any) (map[string]any, *
 	next := ""
 	a := s.liveReach.Load()
 	if a == nil || a.Flows == nil {
-		return map[string]any{"connections": connections, "next_cursor": next}, nil
+		return map[string]any{"tracking_available": false, "tracking_reason": "relay_inactive", "connections": connections, "next_cursor": next}, nil
 	}
 	infos := a.Flows()
 	sort.Slice(infos, func(i, j int) bool { return infos[i].FlowID < infos[j].FlowID })
@@ -169,7 +169,7 @@ func (s *Server) handleConnectionsList(params map[string]any) (map[string]any, *
 		after = f.FlowID
 		connections = append(connections, connectionView(f, nowMs))
 	}
-	return map[string]any{"connections": connections, "next_cursor": next}, nil
+	return map[string]any{"tracking_available": true, "tracking_scope": "relay", "connections": connections, "next_cursor": next}, nil
 }
 
 // handleQualityNodes — пассивная сводка качества по ключам (quality.nodes):

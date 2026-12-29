@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"os"
 	"runtime"
 	"strings"
 	"sync"
@@ -281,7 +282,7 @@ func (spec *externalLaunchSpec) launchRun(ctx context.Context, adaptive *daemon.
 			}
 		}()
 	}
-	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	ln, err := spec.listenProxy()
 	if err != nil {
 		return nil, err
 	}
@@ -560,6 +561,9 @@ func startExternal(ctx context.Context, dir, registry, alias string, gen int64, 
 		capture = "existing_proxy"
 	}
 	node, err := component.Load(dir, alias)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, stageWrap(daemon.ExecutorStageNodesMissing, err)
+	}
 	if err != nil {
 		return nil, stageWrap(daemon.ExecutorStageNodeConfigInvalid, err)
 	}
@@ -1053,4 +1057,16 @@ func (s *externalSession) stop(ctx context.Context) error {
 		s.mu.Unlock()
 		return err
 	}
+}
+
+func (spec *externalLaunchSpec) listenProxy() (net.Listener, error) {
+	preferred := 0
+	if spec.capture == "existing_proxy" && spec.routing != nil {
+		preferred = spec.routing.PreferredProxyPort
+	}
+	ln, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", preferred))
+	if err != nil && preferred != 0 {
+		ln, err = net.Listen("tcp4", "127.0.0.1:0")
+	}
+	return ln, err
 }

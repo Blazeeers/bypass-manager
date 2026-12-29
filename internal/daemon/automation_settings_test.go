@@ -42,13 +42,13 @@ func TestAutomationPatchGet(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Пустое состояние: settings пуст (совместимость), верхний уровень есть.
+	// Пустое состояние: settings содержит эффективные режимы, верхний уровень есть.
 	out, e := s.dispatch("settings.get", map[string]any{})
 	if e != nil {
 		t.Fatal(e)
 	}
 	settings, _ := out["settings"].(map[string]any)
-	if len(settings) != 0 {
+	if len(settings) != 2 || settings["capture_mode"] != "existing_proxy" || settings["routing_mode"] != "blocked" {
 		t.Fatalf("пустые настройки: %v", settings)
 	}
 	top, ok := out["automation"].(map[string]any)
