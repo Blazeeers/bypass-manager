@@ -201,7 +201,7 @@ func TestReviewCandidateLimitCountsProbed(t *testing.T) {
 			p1Save(t, s, func(st *storage.State) {
 				st.Data[settingQualityTestTargets] = []any{ts.URL + "/probe.bin"}
 				if withProfile {
-					st.Data[settingQualityProfile] = p1Profile(1e8)
+					st.Data[settingQualityProfile] = p1Profile(p1LoopbackGoal)
 				}
 			})
 			a.ConfigureExits([]AlternateExit{
@@ -293,7 +293,7 @@ func TestReviewDegradedRespectsRotationBudget(t *testing.T) {
 	d := &p1UDPDial{tcpDelay: map[string]time.Duration{"proxy": 150 * time.Millisecond}}
 	p1Save(t, s, func(st *storage.State) {
 		st.Data[settingQualityTestTargets] = []any{ts.URL + "/probe.bin"}
-		st.Data[settingQualityProfile] = p1Profile(1e8)
+		st.Data[settingQualityProfile] = p1Profile(p1LoopbackGoal)
 	})
 	a.ConfigureExits([]AlternateExit{{ID: "B", Tag: "alt-b", Protocols: []string{"tcp"}}}, d.dial)
 	sub, err := s.bus.Subscribe(s.bus.LatestSeq(), 64)
