@@ -10,16 +10,22 @@ import (
 
 // Never execute a subscription's Xray configuration. Reconstruct only fields
 // supported by the ordinary VLESS parser; skip multi-hop profiles.
+type vlessAccount struct{ ID, Flow, Encryption string }
+type vlessEndpoint struct {
+	Address string
+	Port    int
+	Users   []vlessAccount
+}
+
 type xrayProfile struct {
 	Outbounds []struct {
 		Protocol      string
 		ProxySettings json.RawMessage
 		Settings      struct {
-			Vnext []struct {
-				Address string
-				Port    int
-				Users   []struct{ ID, Flow, Encryption string }
-			}
+			Vnext                []vlessEndpoint
+			Address              string
+			Port                 int
+			ID, Flow, Encryption string
 		}
 		StreamSettings struct {
 			Network, Security string
@@ -62,6 +68,13 @@ func (p xrayProfile) link() string {
 	}
 	o := p.Outbounds[idx]
 	st := o.StreamSettings
+	if o.Settings.Address != "" {
+		s := o.Settings
+		if s.Vnext != nil {
+			return ""
+		}
+		o.Settings.Vnext = []vlessEndpoint{{Address: s.Address, Port: s.Port, Users: []vlessAccount{{ID: s.ID, Flow: s.Flow, Encryption: s.Encryption}}}}
+	}
 	if len(o.ProxySettings) != 0 || st.Sockopt.DialerProxy != "" || len(o.Settings.Vnext) != 1 {
 		return ""
 	}
@@ -78,7 +91,7 @@ func (p xrayProfile) link() string {
 	}
 	q := url.Values{"type": {st.Network}, "security": {st.Security}, "flow": {u.Flow}}
 	switch st.Network {
-	case "tcp", "raw":
+	case "", "tcp", "raw":
 		q.Set("type", "tcp")
 	case "ws":
 		ws := st.WSSettings

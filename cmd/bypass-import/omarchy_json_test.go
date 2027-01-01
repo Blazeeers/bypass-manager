@@ -23,3 +23,13 @@ func TestOmarchyProfileLinks(t *testing.T) {
 		}
 	}
 }
+
+func TestOmarchyCompactProfile(t *testing.T) {
+	raw := `{"outbounds":[{"protocol":"vless","settings":{"address":"server.example","port":443,"id":"00000000-0000-4000-8000-000000000001"},"streamSettings":{"security":"tls","tlsSettings":{"serverName":"server.example"}}}]}`
+	if !strings.Contains(profileLinks([]byte(raw)), "type=tcp") {
+		t.Fatal("compact VLESS not recognized")
+	}
+	if profileLinks([]byte(strings.Replace(raw, `"address"`, `"vnext":[],"address"`, 1))) != "" {
+		t.Fatal("mixed endpoint formats accepted")
+	}
+}

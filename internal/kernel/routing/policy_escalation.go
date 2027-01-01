@@ -13,6 +13,11 @@ import (
 // эскалированных сервисов (свежая ok-проба пункта).
 
 func policyEscalation(in Input) []Action {
+	// Full capture already sends these services over the VPN. Restarting
+	// it during an outage can remove the only working recovery path.
+	if in.Settings.TunEnabled && !in.Settings.TunSplit {
+		return nil
+	}
 	networkChanged := in.Budgets.PrevNetworkKey != "" && in.Budgets.NetworkKey != in.Budgets.PrevNetworkKey
 	if len(in.Overrides.Escalation) > 0 {
 		if networkChanged || escalatedRecovered(in) {

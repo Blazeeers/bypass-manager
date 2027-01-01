@@ -169,3 +169,14 @@ func TestPathMonitorNoProbeWithoutBinding(t *testing.T) {
 		t.Errorf("проба второй цели: вызовов = %d, хотим 1 (цель привязана)", second)
 	}
 }
+
+func TestOmarchyOptionalStream(t *testing.T) {
+	ok := func(context.Context) error { return nil }
+	m := newPathMonitor(ok, ok, nil, 0)
+	if m.tick(context.Background(), time.Now()) != "verified" {
+		t.Fatal("optional stream blocked healthy TUN")
+	}
+	if m.nextDelay("verified", time.Second) != 9*time.Second || m.nextDelay("suspect", 0) != 5*time.Second || m.nextDelay("unavailable", 12*time.Second) != time.Second {
+		t.Fatal("unexpected adaptive interval")
+	}
+}
