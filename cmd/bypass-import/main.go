@@ -127,6 +127,9 @@ func run(args []string, in io.Reader, out io.Writer) error {
 		}
 	}
 	r := links.ParseInput(string(raw))
+	if *remote && r.Kind == "json" && len(r.Servers) == 0 {
+		r = links.ParseInput(profileLinks(raw))
+	}
 	if !r.OK || len(r.Servers) == 0 || len(r.Warnings) != 0 {
 		return rejected
 	}

@@ -8,6 +8,7 @@ import (
 	"log"
 	"net"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -119,6 +120,11 @@ func pinExits(cfg map[string]any, engine, iface string, skipLocal bool) error {
 			if skipLocal && containsLoopbackAddress(out["settings"]) {
 				continue
 			}
+			if skipLocal && runtime.GOOS == "linux" {
+				if err := bootstrapVLESS(out, net.DefaultResolver.LookupIP); err != nil {
+					return err
+				}
+			}
 			settings := out
 			for _, key := range []string{"streamSettings", "sockopt"} {
 				if settings[key] == nil {
@@ -136,6 +142,23 @@ func pinExits(cfg map[string]any, engine, iface string, skipLocal bool) error {
 			settings["interface"] = iface
 		default:
 			return errors.New("unsupported split engine")
+		}
+	}
+	if runtime.GOOS == "linux" && engine == "xray" && skipLocal {
+		// Keep Xray's own DNS queries out of the port-53 interception loop.
+		// Only internal queries use this tag, never an application inbound.
+		dns, _ := cfg["dns"].(map[string]any)
+		routing, _ := cfg["routing"].(map[string]any)
+		rules, _ := routing["rules"].([]map[string]any)
+		for i, rule := range rules {
+			if rule["outboundTag"] != "dns" || rule["port"] != "53" || dns == nil {
+				continue
+			}
+			const tag = "omarchy-resolver"
+			dns["tag"] = tag
+			upstream := map[string]any{"type": "field", "inboundTag": []string{tag}, "outboundTag": "proxy"}
+			routing["rules"] = slices.Insert(rules, i, upstream)
+			break
 		}
 	}
 	if engine == "sing-box" {
@@ -418,4 +441,43 @@ func waitBridgeWith(ctx context.Context, ready func() bool, alive func() bool, r
 		case <-tick.C:
 		}
 	}
+}
+
+// Resolve the transport endpoint before installing DNS capture. Keep the
+// original TLS identity and never exempt the endpoint from the routing policy.
+func bootstrapVLESS(out map[string]any, lookup func(context.Context, string, string) ([]net.IP, error)) error {
+	if out["protocol"] != "vless" {
+		return nil
+	}
+	stream, _ := out["streamSettings"].(map[string]any)
+	security, _ := stream["security"].(string)
+	if security != "reality" && security != "tls" {
+		return nil
+	}
+	options, _ := stream[security+"Settings"].(map[string]any)
+	if name, _ := options["serverName"].(string); name == "" {
+		return nil
+	}
+	settings, _ := out["settings"].(map[string]any)
+	endpoints, _ := settings["vnext"].([]any)
+	if len(endpoints) != 1 {
+		return nil
+	}
+	endpoint, _ := endpoints[0].(map[string]any)
+	host, _ := endpoint["address"].(string)
+	if host == "" || net.ParseIP(host) != nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	ips, err := lookup(ctx, "ip4", host)
+	if err == nil {
+		for _, ip := range ips {
+			if ip.To4() != nil && ip.IsGlobalUnicast() && !ip.IsPrivate() && component.ValidTarget(ip.String()) {
+				endpoint["address"] = ip.String()
+				return nil
+			}
+		}
+	}
+	return errors.New("no public IPv4 for full tunnel endpoint")
 }

@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -74,8 +75,29 @@ func startLinuxBridge(spec linuxBridgeSpec, cfg map[string]any) (func() error, f
 	if err != nil {
 		return nil, nil, err
 	}
-	// component.Start verifies the pinned executable digest before spawning.
-	child, err := component.Start(dir, "sing-box", cfg)
+	// Do not take over a rule block already used by another VPN.
+	if os.Getenv("OMARCHY_TUN_SERVICE") == "1" && os.Getenv("RUNTIME_DIRECTORY") != "" {
+		for _, rule := range rulesBefore {
+			if bridgeOwnedRule(rule) {
+				return nil, nil, errors.New("policy routing block already in use")
+			}
+		}
+		path := filepath.Join(os.Getenv("RUNTIME_DIRECTORY"), "bridge")
+		tmp, err := os.CreateTemp(filepath.Dir(path), ".bridge-*")
+		if err != nil {
+			return nil, nil, err
+		}
+		defer os.Remove(tmp.Name())
+		_, writeErr := tmp.WriteString(spec.name)
+		if err = errors.Join(writeErr, tmp.Close()); err != nil {
+			return nil, nil, err
+		}
+		if err = os.Rename(tmp.Name(), path); err != nil {
+			return nil, nil, err
+		}
+	}
+	// StartLinuxBridge verifies the pinned executable digest before spawning.
+	child, err := component.StartLinuxBridge(dir, cfg)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -269,6 +291,15 @@ func openFullTunnelNamed(ctx context.Context, dir, registry string, managed, lea
 	if err := waitBridge(ctx, func() bool { return fullTunnelReady(name) }, alive, release, "full"); err != nil {
 		return nil, "", err
 	}
+	// systemd-resolved binds queries to a link and can otherwise keep
+	// using the Wi-Fi DNS server despite the full-tunnel policy rules.
+	if os.Getenv("OMARCHY_TUN_SERVICE") == "1" && os.Getenv("OMARCHY_DNS_SOCKET") != "" {
+		if _, err := os.Stat("/run/systemd/resolve/stub-resolv.conf"); err == nil {
+			if err := setTunnelDNS(ctx, name); err != nil {
+				return nil, "", errors.Join(err, release())
+			}
+		}
+	}
 	return release, name, nil
 }
 
@@ -307,4 +338,34 @@ func tunnelIPInUse() (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+// Link-scoped settings are removed by resolved when the TUN disappears.
+// Do not modify resolv.conf or DNS on the physical uplink.
+func setTunnelDNS(ctx context.Context, name string) error {
+	iface, err := net.InterfaceByName(name)
+	if err != nil {
+		return err
+	}
+	c, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	conn, err := (&net.Dialer{}).DialContext(c, "unix", os.Getenv("OMARCHY_DNS_SOCKET"))
+	if err != nil {
+		return fmt.Errorf("full tunnel DNS socket: %w", err)
+	}
+	defer conn.Close()
+	deadline, _ := c.Deadline()
+	if err := conn.SetDeadline(deadline); err != nil {
+		return err
+	}
+	stop := context.AfterFunc(c, func() { conn.Close() })
+	defer stop()
+	if _, err := fmt.Fprintf(conn, "%s %d\n", name, iface.Index); err != nil {
+		return err
+	}
+	var answer string
+	if _, err := fmt.Fscanln(conn, &answer); err != nil || answer != "ok" {
+		return errors.New("full tunnel DNS setup failed")
+	}
+	return nil
 }

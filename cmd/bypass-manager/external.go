@@ -661,9 +661,9 @@ func (s *externalSession) watch(disabled bool, observe func(string, time.Duratio
 	}
 	run := s.currentRun()
 	var pathC <-chan time.Time
-	var pathT *time.Ticker
+	var pathT *time.Timer
 	if !disabled && run != nil && run.path != nil {
-		pathT = time.NewTicker(run.path.interval)
+		pathT = time.NewTimer(run.path.interval)
 		pathC = pathT.C
 		defer pathT.Stop()
 	}
@@ -827,6 +827,7 @@ func (s *externalSession) watch(disabled bool, observe func(string, time.Duratio
 			}
 			cancel()
 			suspect = state == "suspect"
+			pathT.Reset(run.path.nextDelay(state, time.Since(started)))
 			s.mu.Lock()
 			if s.watchCtx.Err() != nil || s.run != run {
 				s.mu.Unlock()

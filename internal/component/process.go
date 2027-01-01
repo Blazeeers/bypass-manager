@@ -24,6 +24,12 @@ var digests = map[string]string{
 	"sing-box.exe": "3b05bed4dcbfcaf2cea3de786486d8bcc0354582b104a31db67c3a7c27ff9b2c",
 }
 
+// Official Linux arm64 binaries from the same releases as amd64.
+var linuxARM64Digests = map[string]string{
+	"xray":     "c2d1e66a130556d32089adcf38202fcb6f9027e41fb456cc2cda9a5fabdc093a",
+	"sing-box": "6c197cce43fd8c7aeeb409576d5a507a1a943b17ef586abac07ba321237e4dec",
+}
+
 // Pinned engine versions (docs/EXTERNAL.md), keyed like digests.
 var versions = map[string]string{
 	"xray":         "26.11.9",
@@ -54,7 +60,17 @@ func Start(dir, engine string, config any) (*Child, error) {
 // startForArch — внутренний запуск с явными goarch/goos (для детерминированных
 // тестов архитектуры и хеша на любом хосте). startBound остаётся платформенным.
 func startForArch(goarch, goos, dir, engine string, config any) (*Child, error) {
-	if goarch != "amd64" || !filepath.IsAbs(dir) || (engine != "xray" && engine != "sing-box") {
+	return startBoundForArch(goarch, goos, dir, engine, config, startBound)
+}
+
+func startBoundForArch(goarch, goos, dir, engine string, config any, launch func(*exec.Cmd) (func(), error)) (*Child, error) {
+	pins := digests
+	if goarch == "arm64" && goos == "linux" {
+		pins = linuxARM64Digests
+	} else if goarch != "amd64" {
+		return nil, errors.New("unsupported component or directory")
+	}
+	if !filepath.IsAbs(dir) || (engine != "xray" && engine != "sing-box") {
 		return nil, errors.New("unsupported component or directory")
 	}
 	file := engine
@@ -75,7 +91,7 @@ func startForArch(goarch, goos, dir, engine string, config any) (*Child, error) 
 	if _, err := io.Copy(h, f); err != nil {
 		return nil, err
 	}
-	if fmt.Sprintf("%x", h.Sum(nil)) != digests[file] {
+	if fmt.Sprintf("%x", h.Sum(nil)) != pins[file] {
 		return nil, fmt.Errorf("%s: SHA-256 mismatch", file)
 	}
 	payload, err := json.Marshal(config)
@@ -100,7 +116,7 @@ func startForArch(goarch, goos, dir, engine string, config any) (*Child, error) 
 		return nil, err
 	}
 	defer pipe.Close()
-	release, err := startBound(cmd)
+	release, err := launch(cmd)
 	if err != nil {
 		return nil, err
 	}

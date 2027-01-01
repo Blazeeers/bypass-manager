@@ -46,6 +46,10 @@ func newPathMonitor(p0, p1 pathProbe, data pathData, interval time.Duration) *pa
 	m.ev.SetProbe(1, m.probe(1))
 	if data != nil {
 		m.ev.SetDataCriterionTri(pathquality.DataCriterionTri(data))
+	} else {
+		// No configured stream means no demand. An explicit criterion returning
+		// DataUnknown must still prevent a verified verdict.
+		m.ev.SetDataCriterionTri(func(context.Context) pathquality.DataState { return pathquality.DataNoDemand })
 	}
 	return m
 }
@@ -157,4 +161,14 @@ func pathState(s pathquality.State) string {
 		return "unavailable"
 	}
 	return "unknown"
+}
+
+// Keep the next sample inside the daemon's 15s freshness window.
+// Count from the beginning of the probe, including its network latency.
+func (m *pathMonitor) nextDelay(state string, elapsed time.Duration) time.Duration {
+	interval := m.interval
+	if state == "verified" && interval == pathquality.CurrentObserver {
+		interval = 10 * time.Second
+	}
+	return max(time.Second, interval-elapsed)
 }
