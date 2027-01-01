@@ -103,6 +103,9 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 	// платформенного адаптера; DPI-обход — адаптер zapret2 (жизненный
 	// цикл — modules.runtime.*); остальные порты — P1.x.
 	adapters := daemon.Adapters{HealthProber: networkHealthProber{}, SystemProxy: systemProxyPort(), DPI: newZapretWire(*dataDir), Network: netInfoPort(), TrayDir: trayDirPort()}
+	// Приватный набор узлов (connection.import.*): каталог -components;
+	// флаг не задан — exec.components пуст, демон берёт <dataDir>/core-components.
+	adapters.ComponentsDir = exec.components
 	if err := daemon.RunWithAdapters(*dataDir, log, platformProbe(), exec, executorReaper(*dataDir, exec.liveChild), elevated, release, adapters); err != nil {
 		fmt.Fprintln(stderr, "bypass-manager serve:", err)
 		return 1

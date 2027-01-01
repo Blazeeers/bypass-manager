@@ -19,6 +19,9 @@ type Adapters struct {
 	// TrayDir — шов каталога настроек Tray (P1.6.2): cmd связывает на
 	// Windows (%APPDATA%\bypass-tray); nil — импорт Tray недоступен.
 	TrayDir func() (string, error)
+	// ComponentsDir — каталог компонентов (-components): приватный набор
+	// узлов (nodes.json) для connection.import.*; пусто — <dataDir>/core-components.
+	ComponentsDir string
 }
 
 // ---- порты механизмов (§3.5; реализации — P0.5/P1.2/P1.5) ----

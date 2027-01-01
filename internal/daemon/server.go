@@ -58,16 +58,19 @@ type Server struct {
 	failoverEnabled bool
 	failover        failoverAdvisor
 	dataDir         string
-	store           *storage.Store
-	routingDB       *storage.Store
-	journal         *storage.Journal
-	secrets         *storage.FileSecretsStore
-	bus             *kernel.Bus
-	statsBus        *kernel.Bus
-	kernel          *kernel.Registry
-	jobsQueue       *jobs.Queue
-	moduleStore     *modulestore.Store
-	moduleRT        *moduleRuntime
+	// componentsDir — каталог компонентов (-components): приватный набор
+	// узлов (nodes.json) для connection.import.*; пусто — <dataDir>/core-components.
+	componentsDir string
+	store         *storage.Store
+	routingDB     *storage.Store
+	journal       *storage.Journal
+	secrets       *storage.FileSecretsStore
+	bus           *kernel.Bus
+	statsBus      *kernel.Bus
+	kernel        *kernel.Registry
+	jobsQueue     *jobs.Queue
+	moduleStore   *modulestore.Store
+	moduleRT      *moduleRuntime
 	// routingWake — пробуждение оркестратора маршрутизации после мутаций
 	// настроек (буфер 1; такт — routingLoop, P0.4.3).
 	routingWake chan struct{}
@@ -536,6 +539,10 @@ func (s *Server) handlerFor(name string) func(params map[string]any) (map[string
 		return s.handleConnectionStop
 	case "connection.restart":
 		return s.handleConnectionRestart
+	case "connection.import.preview":
+		return s.handleConnectionImportPreview
+	case "connection.import.commit":
+		return s.handleConnectionImportCommit
 	case "routing.state":
 		return s.handleRoutingState
 	case "reachability.status":
@@ -1619,6 +1626,9 @@ func runService(dataDir string, log *observability.Logger, updaterOnly bool, pro
 	}
 	if adapters.TrayDir != nil {
 		server.SetTrayDirFn(adapters.TrayDir)
+	}
+	if adapters.ComponentsDir != "" {
+		server.SetComponentsDir(adapters.ComponentsDir)
 	}
 	if err := server.Start(); err != nil {
 		return fmt.Errorf("демон не запущен: %w", err)
