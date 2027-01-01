@@ -24,6 +24,11 @@ const (
 	ActionConflict  = "conflict"
 )
 
+// DefaultProbe — контрольная цель импортируемого узла, когда в наборе нет
+// узла с probe: пустой probe не проходит component.Load, импорт в пустой
+// набор обязан давать валидный узел.
+const DefaultProbe = "https://www.gstatic.com/generate_204"
+
 // CatalogNode — запись каталога (catalog.json).
 type CatalogNode struct {
 	ID       string `json:"id"`
@@ -77,6 +82,10 @@ func Build(raw string, base Base) (Result, error) {
 		Warnings: []string{},
 		Invalid:  len(r.Warnings),
 	}
+	probe := base.Probe
+	if probe == "" {
+		probe = DefaultProbe
+	}
 	for _, w := range r.Warnings {
 		res.Warnings = append(res.Warnings, maskWarning(w))
 	}
@@ -124,7 +133,7 @@ func Build(raw string, base Base) (Result, error) {
 				continue
 			}
 		}
-		res.Nodes[id] = component.Node{Engine: "xray", Outbound: b, Probe: base.Probe}
+		res.Nodes[id] = component.Node{Engine: "xray", Outbound: b, Probe: probe}
 		fpByID[id] = fp
 		if !catalogSeen[id] {
 			catalogSeen[id] = true

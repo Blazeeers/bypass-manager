@@ -160,3 +160,20 @@ func TestProbeFromBase(t *testing.T) {
 		}
 	}
 }
+
+// Пустой probe набора не проходит component.Load: импорт в пустой набор
+// обязан подставлять дефолтную контрольную цель.
+func TestProbeDefaultForEmptyBase(t *testing.T) {
+	res, err := Build(vless(uuidA, "A"), Base{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Nodes) != 1 {
+		t.Fatal("node not added")
+	}
+	for _, node := range res.Nodes {
+		if node.Probe != DefaultProbe {
+			t.Fatalf("probe %q, want %q", node.Probe, DefaultProbe)
+		}
+	}
+}
