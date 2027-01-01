@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -74,8 +75,29 @@ func startLinuxBridge(spec linuxBridgeSpec, cfg map[string]any) (func() error, f
 	if err != nil {
 		return nil, nil, err
 	}
-	// component.Start verifies the pinned executable digest before spawning.
-	child, err := component.Start(dir, "sing-box", cfg)
+	// Do not take over a rule block already used by another VPN.
+	if os.Getenv("OMARCHY_TUN_SERVICE") == "1" && os.Getenv("RUNTIME_DIRECTORY") != "" {
+		for _, rule := range rulesBefore {
+			if bridgeOwnedRule(rule) {
+				return nil, nil, errors.New("policy routing block already in use")
+			}
+		}
+		path := filepath.Join(os.Getenv("RUNTIME_DIRECTORY"), "bridge")
+		tmp, err := os.CreateTemp(filepath.Dir(path), ".bridge-*")
+		if err != nil {
+			return nil, nil, err
+		}
+		defer os.Remove(tmp.Name())
+		_, writeErr := tmp.WriteString(spec.name)
+		if err = errors.Join(writeErr, tmp.Close()); err != nil {
+			return nil, nil, err
+		}
+		if err = os.Rename(tmp.Name(), path); err != nil {
+			return nil, nil, err
+		}
+	}
+	// StartLinuxBridge verifies the pinned executable digest before spawning.
+	child, err := component.StartLinuxBridge(dir, cfg)
 	if err != nil {
 		return nil, nil, err
 	}

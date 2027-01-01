@@ -39,7 +39,7 @@ type linuxFullPreflight struct {
 }
 
 func checkFullTunnelAccess(euid int, tunDevice bool) error {
-	if euid != 0 {
+	if euid != 0 && !omarchyNetworkCaps() {
 		return &capabilityMissingError{Feature: "Linux full tunnel requires root (CAP_NET_ADMIN) to create TUN and routes"}
 	}
 	if !tunDevice {

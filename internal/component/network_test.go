@@ -66,9 +66,21 @@ func TestRejectUnknownBinary(t *testing.T) {
 	}
 }
 
+func TestLinuxARM64RejectUnknownBinary(t *testing.T) {
+	dir := t.TempDir()
+	for _, engine := range []string{"xray", "sing-box"} {
+		if err := os.WriteFile(filepath.Join(dir, engine), []byte("invalid"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := startForArch("arm64", "linux", dir, engine, nil); err == nil || !strings.Contains(err.Error(), "SHA-256") {
+			t.Fatalf("%s: %v", engine, err)
+		}
+	}
+}
+
 func TestRejectUnsupportedArch(t *testing.T) {
 	// Проверка архитектуры — до файла/хеша: файл можно не создавать.
-	_, err := startForArch("arm64", runtime.GOOS, t.TempDir(), "xray", nil)
+	_, err := startForArch("arm64", "windows", t.TempDir(), "xray", nil)
 	if err == nil || !strings.Contains(err.Error(), "unsupported") {
 		t.Fatalf("arm64: %v, хотим отказ по архитектуре/component", err)
 	}
