@@ -4,7 +4,6 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -22,6 +21,7 @@ import (
 	"github.com/Blazeeers/bypass-manager/internal/component"
 	"github.com/Blazeeers/bypass-manager/internal/domain/links"
 	"github.com/Blazeeers/bypass-manager/internal/kernel/subscriptions"
+	"github.com/Blazeeers/bypass-manager/internal/nodeimport"
 	"github.com/Blazeeers/bypass-manager/internal/storage"
 )
 
@@ -77,6 +77,7 @@ func run(args []string, in io.Reader, out io.Writer) error {
 	fs := flag.NewFlagSet("import", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	dst := fs.String("out", "", "new candidate directory")
+	from := fs.String("from", "", "existing candidate directory used as base")
 	probe := fs.String("probe", "", "HTTP verification URL")
 	rev := fs.Int("rev", 1, "catalog revision")
 	profile := fs.String("data-dir", "", "profile containing a migrated subscription")
@@ -85,6 +86,12 @@ func run(args []string, in io.Reader, out io.Writer) error {
 	if fs.Parse(args) != nil || fs.NArg() != 0 || *rev < 0 {
 		return rejected
 	}
+	revExplicit := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "rev" {
+			revExplicit = true
+		}
+	})
 	if *ref != "" || *profile != "" {
 		if *profile == "" || *ref == "" || *remote {
 			return rejected
@@ -126,30 +133,24 @@ func run(args []string, in io.Reader, out io.Writer) error {
 			return rejected
 		}
 	}
-	r := links.ParseInput(string(raw))
-	if !r.OK || len(r.Servers) == 0 || len(r.Warnings) != 0 {
+	base, err := loadBase(*from)
+	if err != nil {
 		return rejected
 	}
-	nodes := map[string]component.Node{}
-	var catalog []map[string]string
+	base.Probe = *probe
+	res, err := nodeimport.Build(string(raw), base)
+	if err != nil || res.Invalid > 0 || res.Conflict > 0 {
+		return rejected
+	}
 	counts := map[string]int{}
-	for _, server := range r.Servers {
-		p, err := links.ParseLink(server.Link)
-		if err != nil || p.Host == "" || p.Port < 1 || p.Port > 65535 {
-			return rejected
+	for _, entry := range res.Entries {
+		if entry.Action == nodeimport.ActionAdd || entry.Action == nodeimport.ActionUnchanged {
+			counts[entry.Protocol]++
 		}
-		b, err := json.Marshal(p.Outbound)
-		if err != nil {
-			return rejected
-		}
-		key := sha256.Sum256([]byte(fmt.Sprintf("%s/%s/%d", server.Protocol, strings.ToLower(p.Host), p.Port)))
-		id := fmt.Sprintf("node-%x", key[:10])
-		if _, exists := nodes[id]; exists {
-			return rejected
-		}
-		nodes[id] = component.Node{Engine: "xray", Outbound: b, Probe: *probe}
-		catalog = append(catalog, map[string]string{"id": id, "name": id, "endpoint": "external:" + id})
-		counts[server.Protocol]++
+	}
+	catalogRev := uint64(*rev)
+	if *from != "" && !revExplicit {
+		catalogRev = base.Rev
 	}
 	if *dst != "" {
 		if _, err := os.Lstat(*dst); !os.IsNotExist(err) {
@@ -160,13 +161,13 @@ func run(args []string, in io.Reader, out io.Writer) error {
 			return rejected
 		}
 		defer os.RemoveAll(tmp)
-		for name, value := range map[string]any{"nodes.json": nodes, "catalog.json": map[string]any{"rev": *rev, "nodes": catalog}} {
+		for name, value := range map[string]any{"nodes.json": res.Nodes, "catalog.json": map[string]any{"rev": catalogRev, "nodes": res.Catalog}} {
 			b, err := json.Marshal(value)
 			if err != nil || len(b) > 1<<20 || os.WriteFile(filepath.Join(tmp, name), b, 0600) != nil {
 				return rejected
 			}
 		}
-		for id := range nodes {
+		for id := range res.Nodes {
 			if _, err := component.Load(tmp, id); err != nil {
 				return rejected
 			}
@@ -175,11 +176,52 @@ func run(args []string, in io.Reader, out io.Writer) error {
 			return rejected
 		}
 	}
-	return json.NewEncoder(out).Encode(map[string]any{"count": len(nodes), "protocols": counts, "written": *dst != ""})
+	return json.NewEncoder(out).Encode(map[string]any{"count": len(res.Nodes), "protocols": counts, "written": *dst != ""})
+}
+
+// loadBase читает существующий набор (nodes.json + catalog.json) из dir;
+// пустой dir — пустой base. Формат строже всего: неизвестные поля и хвост
+// после JSON отвергаются.
+func loadBase(dir string) (nodeimport.Base, error) {
+	if dir == "" {
+		return nodeimport.Base{Nodes: map[string]component.Node{}}, nil
+	}
+	nodes := map[string]component.Node{}
+	nf, err := os.Open(filepath.Join(dir, "nodes.json"))
+	if err != nil {
+		return nodeimport.Base{}, err
+	}
+	defer nf.Close()
+	if info, err := nf.Stat(); err != nil || !info.Mode().IsRegular() || info.Size() > 1<<20 {
+		return nodeimport.Base{}, errors.New("invalid nodes.json file or size")
+	}
+	dec := json.NewDecoder(nf)
+	dec.DisallowUnknownFields()
+	if dec.Decode(&nodes) != nil || dec.Decode(new(any)) != io.EOF {
+		return nodeimport.Base{}, errors.New("неверный nodes.json")
+	}
+	var catalog struct {
+		Rev   uint64                   `json:"rev"`
+		Nodes []nodeimport.CatalogNode `json:"nodes"`
+	}
+	cf, err := os.Open(filepath.Join(dir, "catalog.json"))
+	if err != nil {
+		return nodeimport.Base{}, err
+	}
+	defer cf.Close()
+	if info, err := cf.Stat(); err != nil || !info.Mode().IsRegular() || info.Size() > 1<<20 {
+		return nodeimport.Base{}, errors.New("invalid catalog.json file or size")
+	}
+	dec = json.NewDecoder(cf)
+	dec.DisallowUnknownFields()
+	if dec.Decode(&catalog) != nil || dec.Decode(new(any)) != io.EOF {
+		return nodeimport.Base{}, errors.New("неверный catalog.json")
+	}
+	return nodeimport.Base{Rev: catalog.Rev, Nodes: nodes, Catalog: catalog.Nodes}, nil
 }
 func main() {
 	if run(os.Args[1:], os.Stdin, os.Stdout) != nil {
-		fmt.Fprintln(os.Stderr, "Import rejected. Usage: bypass-import [-fetch] [-out NEW_DIR -rev N -probe URL] < input")
+		fmt.Fprintln(os.Stderr, "Import rejected. Usage: bypass-import [-fetch] [-from DIR] [-out NEW_DIR -rev N -probe URL] < input")
 		os.Exit(1)
 	}
 }
