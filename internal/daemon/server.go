@@ -23,6 +23,7 @@ import (
 	kreach "github.com/Blazeeers/bypass-manager/internal/kernel/reachability"
 	"github.com/Blazeeers/bypass-manager/internal/kernel/session"
 	"github.com/Blazeeers/bypass-manager/internal/kernel/stats"
+	"github.com/Blazeeers/bypass-manager/internal/kernel/subscriptions"
 	"github.com/Blazeeers/bypass-manager/internal/modulestore"
 	"github.com/Blazeeers/bypass-manager/internal/observability"
 	"github.com/Blazeeers/bypass-manager/internal/protocol"
@@ -61,16 +62,20 @@ type Server struct {
 	// componentsDir — каталог компонентов (-components): приватный набор
 	// узлов (nodes.json) для connection.import.*; пусто — <dataDir>/core-components.
 	componentsDir string
-	store         *storage.Store
-	routingDB     *storage.Store
-	journal       *storage.Journal
-	secrets       *storage.FileSecretsStore
-	bus           *kernel.Bus
-	statsBus      *kernel.Bus
-	kernel        *kernel.Registry
-	jobsQueue     *jobs.Queue
-	moduleStore   *modulestore.Store
-	moduleRT      *moduleRuntime
+	// subFetcher — загрузчик подписок (connection.import.* по URL и
+	// автообновление subscriptions.json); nil — HTTPFetcher по умолчанию.
+	// Инъекция в тестах (SetSubscriptionFetcher).
+	subFetcher  subscriptions.Fetcher
+	store       *storage.Store
+	routingDB   *storage.Store
+	journal     *storage.Journal
+	secrets     *storage.FileSecretsStore
+	bus         *kernel.Bus
+	statsBus    *kernel.Bus
+	kernel      *kernel.Registry
+	jobsQueue   *jobs.Queue
+	moduleStore *modulestore.Store
+	moduleRT    *moduleRuntime
 	// routingWake — пробуждение оркестратора маршрутизации после мутаций
 	// настроек (буфер 1; такт — routingLoop, P0.4.3).
 	routingWake chan struct{}
@@ -835,6 +840,10 @@ func (s *Server) Start() error {
 		// События ОС о смене сети (P1 §5): один пересмотр на серию
 		// уведомлений; детектор без событий горутину не запускает.
 		s.routingWG.Go(s.networkEventLoop)
+		// Автообновление подписок (§3.3): при старте и далее по такту;
+		// такт входит в routingWG — Stop ждёт завершения (загрузка
+		// отменяется контекстом остановки).
+		s.routingWG.Go(s.subscriptionLoop)
 	}
 	// Координатор адаптивной маршрутизации: планировщик фоновых проб
 	// запускается вместе с сервером (в режиме off задач нет — простой).

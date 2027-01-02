@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -20,10 +21,27 @@ import (
 const (
 	DefaultTimeout  = 15 * time.Second
 	DefaultMaxBytes = 1 << 20 // 1 МиБ
+	// UserAgent — стандартный заголовок клиента (совместимость с
+	// фильтрацией поставщиков подписок по User-Agent).
+	UserAgent = "v2rayN/6.45"
+	// maxRedirects — предел числа перенаправлений (счётчик в CheckRedirect;
+	// сверх предела — ErrUseLastResponse, статус 3xx уходит в класс ошибки).
+	maxRedirects = 3
 )
 
 // ErrTooLarge — тело превышает лимит размера.
 var ErrTooLarge = errors.New("подписка: тело превышает лимит")
+
+// Классы ошибок загрузки: текст понятен пользователю и не содержит адрес
+// подписки (URL может нести токен в query/fragment).
+var (
+	errHTML         = errors.New("подписка: HTML вместо подписки")
+	errTimeout      = errors.New("подписка: тайм-аут загрузки")
+	errCanceled     = errors.New("подписка: загрузка отменена")
+	errNetwork      = errors.New("подписка: загрузка не удалась")
+	errUnauthorized = errors.New("подписка: доступ запрещён (401)")
+	errRateLimited  = errors.New("подписка: превышен лимит запросов (429)")
+)
 
 // Fetcher — интерфейс загрузки (тесты — локальный сервер).
 type Fetcher interface {
@@ -46,7 +64,17 @@ func (f *HTTPFetcher) client() *http.Client {
 	if timeout == 0 {
 		timeout = DefaultTimeout
 	}
-	return &http.Client{Timeout: timeout}
+	return &http.Client{
+		Timeout: timeout,
+		// Предел перенаправлений: сверх предела последний ответ
+		// (статус 3xx) становится ошибкой статуса.
+		CheckRedirect: func(_ *http.Request, via []*http.Request) error {
+			if len(via) >= maxRedirects {
+				return http.ErrUseLastResponse
+			}
+			return nil
+		},
+	}
 }
 
 func (f *HTTPFetcher) maxBytes() int64 {
@@ -58,21 +86,27 @@ func (f *HTTPFetcher) maxBytes() int64 {
 
 // Fetch выполняет GET с пределом времени и размера; статус вне 2xx —
 // ошибка; контент-тип вне text/* и application/* — ошибка (неправильный
-// тип); частичное тело (обрыв) — ошибка чтения.
+// тип); HTML вместо подписки — отдельный класс; частичное тело (обрыв) —
+// ошибка чтения. Тексты ошибок не содержат адрес подписки (URL может
+// нести токен): сетевые ошибки классифицируются без раскрытия URL.
 func (f *HTTPFetcher) Fetch(ctx context.Context, url string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return nil, fmt.Errorf("подписка: запрос: %w", err)
+		return nil, errors.New("подписка: неверный адрес подписки")
 	}
+	req.Header.Set("User-Agent", UserAgent)
 	resp, err := f.client().Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("подписка: загрузка: %w", err)
+		return nil, classifyTransportError(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("подписка: статус %d", resp.StatusCode)
+		return nil, statusError(resp.StatusCode)
 	}
 	if ct := resp.Header.Get("Content-Type"); ct != "" {
+		if strings.Contains(strings.ToLower(ct), "text/html") {
+			return nil, errHTML
+		}
 		if !isTextType(ct) {
 			return nil, fmt.Errorf("подписка: неверный тип %q", ct)
 		}
@@ -84,7 +118,47 @@ func (f *HTTPFetcher) Fetch(ctx context.Context, url string) ([]byte, error) {
 	if int64(len(body)) > f.maxBytes() {
 		return nil, ErrTooLarge
 	}
+	if isHTMLBody(body) {
+		return nil, errHTML
+	}
 	return body, nil
+}
+
+// classifyTransportError — класс ошибки транспорта без раскрытия URL:
+// тайм-аут (в т.ч. дедлайн контекста), отмена, прочее — «загрузка не
+// удалась». *url.Error и обёртки контекста разбираются по типу, а не
+// по тексту (текст url.Error содержит адрес).
+func classifyTransportError(err error) error {
+	var ue *url.Error
+	if errors.As(err, &ue) && ue.Timeout() {
+		return errTimeout
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return errTimeout
+	}
+	if errors.Is(err, context.Canceled) {
+		return errCanceled
+	}
+	return errNetwork
+}
+
+// statusError — класс ошибки статуса: 401 и 429 — отдельные тексты,
+// прочие не-2xx — статус числом.
+func statusError(code int) error {
+	switch code {
+	case http.StatusUnauthorized:
+		return errUnauthorized
+	case http.StatusTooManyRequests:
+		return errRateLimited
+	}
+	return fmt.Errorf("подписка: сервер вернул статус %d", code)
+}
+
+// isHTMLBody — тело похоже на HTML-страницу (doctype/html в начале);
+// поставщик может отдать страницу вместо списка без content-type.
+func isHTMLBody(body []byte) bool {
+	trimmed := strings.TrimLeft(strings.ToLower(string(body)), " \t\r\n")
+	return strings.HasPrefix(trimmed, "<!doctype html") || strings.HasPrefix(trimmed, "<html")
 }
 
 func isTextType(ct string) bool {

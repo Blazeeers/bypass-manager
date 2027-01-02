@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -90,9 +91,12 @@ func subscriptionURL(text string) string {
 	if err != nil {
 		return ""
 	}
-	if u.Port() != "" {
-		// Порт должен быть 1–65535 (url.Parse уже отвергает нецелые).
-		return ""
+	if p := u.Port(); p != "" {
+		// Порт должен быть 1–65535 (url.Parse отвергает нецелые, но не диапазон).
+		n, perr := strconv.Atoi(p)
+		if perr != nil || n < 1 || n > 65535 {
+			return ""
+		}
 	}
 	if u.Hostname() == "" {
 		return ""

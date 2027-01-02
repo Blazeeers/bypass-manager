@@ -129,6 +129,9 @@ func importEntriesObjects(entries []nodeimport.Entry) []any {
 
 // handleConnectionImportPreview — предпросмотр импорта (read): разбор
 // входа против текущего набора без записи на диск и в состояние.
+// Одиночный http(s)-URL подписки: ядро скачивает и декодирует тело само
+// (без записи подписки и узлов); ошибки загрузки — ok=false + error
+// (классифицированный текст без URL), процесс не падает.
 func (s *Server) handleConnectionImportPreview(params map[string]any) (map[string]any, *protocol.Error) {
 	input, ok := params["input"].(string)
 	if !ok || strings.TrimSpace(input) == "" {
@@ -141,31 +144,90 @@ func (s *Server) handleConnectionImportPreview(params map[string]any) (map[strin
 	if err != nil {
 		return nil, protocol.InternalError("чтение состояния")
 	}
+	if parsed := links.ParseInput(input); parsed.Kind == "subscription" {
+		return s.previewSubscription(input, parsed.Subscription, st), nil
+	}
 	res, berr := nodeimport.Build(input, s.importBase(st))
 	if berr != nil {
 		return nil, protocol.InvalidParams(berr.Error())
-	}
-	entries := make([]any, 0, len(res.Entries)+len(res.Warnings))
-	for _, e := range res.Entries {
-		message := ""
-		if e.Action == nodeimport.ActionConflict {
-			message = importConflictMsg
-		}
-		entries = append(entries, map[string]any{"id": e.ID, "name": e.Name, "protocol": e.Protocol, "action": e.Action, "message": message})
-	}
-	for _, w := range res.Warnings {
-		entries = append(entries, map[string]any{"id": "", "name": "", "protocol": "", "action": importActionInvalid, "message": w})
 	}
 	catalogRev := 0
 	if catalog, ok := st.Data["catalog"].(map[string]any); ok {
 		catalogRev = intFromValue(catalog["rev"])
 	}
 	return map[string]any{
-		"entries": entries, "added": res.Added, "unchanged": res.Unchanged,
+		"ok": true, "entries": importPreviewEntries(res), "added": res.Added, "unchanged": res.Unchanged,
 		"conflict": res.Conflict, "invalid": res.Invalid, "warnings": res.Warnings,
 		"config_rev": st.Revision, "catalog_rev": catalogRev,
 		"digest": importDigest(input),
 	}, nil
+}
+
+// previewSubscription — предпросмотр подписки по URL: загрузка и разбор
+// без записи (nodes.json, состояние и subscriptions.json не меняются).
+// Формат ответа — как у предпросмотра ссылок плюс ok/error.
+func (s *Server) previewSubscription(input, rawURL string, st *storage.State) map[string]any {
+	catalogRev := 0
+	if catalog, ok := st.Data["catalog"].(map[string]any); ok {
+		catalogRev = intFromValue(catalog["rev"])
+	}
+	out := map[string]any{
+		"ok": false, "entries": []any{}, "added": 0, "unchanged": 0,
+		"conflict": 0, "invalid": 0, "warnings": []string{},
+		"config_rev": st.Revision, "catalog_rev": catalogRev,
+		"digest": importDigest(input),
+	}
+	fctx, cancel := context.WithTimeout(context.Background(), subscriptionFetchTimeout)
+	defer cancel()
+	body, err := s.fetchSubscriptionBody(fctx, rawURL)
+	if err != nil {
+		out["error"] = err.Error()
+		return out
+	}
+	text, err := subscriptionImportText(body)
+	if err != nil {
+		out["error"] = err.Error()
+		return out
+	}
+	res, berr := nodeimport.Build(text, s.importBase(st))
+	if berr != nil {
+		out["error"] = berr.Error()
+		return out
+	}
+	out["ok"] = res.Added+res.Unchanged > 0
+	if !out["ok"].(bool) {
+		// Ни одного валидного сервера: предупреждения прикладываются.
+		out["error"] = links.NoServersError
+	}
+	out["entries"] = importPreviewEntries(res)
+	out["added"] = res.Added
+	out["unchanged"] = res.Unchanged
+	out["conflict"] = res.Conflict
+	out["invalid"] = res.Invalid
+	out["warnings"] = res.Warnings
+	return out
+}
+
+// importPreviewEntries — записи предпросмотра: кандидаты (id, имя,
+// протокол, endpoint) и предупреждения разбора; учётные данные ссылок не
+// раскрываются (тексты предупреждений маскируются nodeimport).
+func importPreviewEntries(res nodeimport.Result) []any {
+	entries := make([]any, 0, len(res.Entries)+len(res.Warnings))
+	for _, e := range res.Entries {
+		message := ""
+		if e.Action == nodeimport.ActionConflict {
+			message = importConflictMsg
+		}
+		endpoint := ""
+		if e.Action == nodeimport.ActionAdd || e.Action == nodeimport.ActionUnchanged {
+			endpoint = "external:" + e.ID
+		}
+		entries = append(entries, map[string]any{"id": e.ID, "name": e.Name, "protocol": e.Protocol, "endpoint": endpoint, "action": e.Action, "message": message})
+	}
+	for _, w := range res.Warnings {
+		entries = append(entries, map[string]any{"id": "", "name": "", "protocol": "", "endpoint": "", "action": importActionInvalid, "message": w})
+	}
+	return entries
 }
 
 // handleConnectionImportCommit — подтверждение импорта (long): повтор
@@ -223,7 +285,10 @@ func (s *Server) handleConnectionImportCommit(params map[string]any) (map[string
 // runConnectionImport — задание импорта: повторный разбор входа, затем
 // запись nodes.json (с проверкой component.Load и откатом) и одной
 // ревизией Store.Update. Конфликт/валидация отклоняются до записи;
-// пустой прирост — успех без записи.
+// пустой прирост — успех без записи. Вход-подписка (URL): загрузка и
+// декодирование тела, запись подписки в subscriptions.json после успеха
+// (при ошибке записи фиксируется статус error), текст ошибок и журнал —
+// без URL с токеном.
 func (s *Server) runConnectionImport(ctx context.Context, j *jobs.Job, id string, expected int64, input string) error {
 	jctx, cancel := context.WithTimeout(ctx, catalogJobTimeout)
 	defer cancel()
@@ -232,15 +297,42 @@ func (s *Server) runConnectionImport(ctx context.Context, j *jobs.Job, id string
 		return err
 	}
 	base := s.importBase(st)
-	r, berr := nodeimport.Build(input, base)
+	text := input
+	subURL := ""
+	if parsed := links.ParseInput(input); parsed.Kind == "subscription" {
+		subURL = parsed.Subscription
+		fctx, fc := context.WithTimeout(ctx, subscriptionFetchTimeout)
+		body, ferr := s.fetchSubscriptionBody(fctx, subURL)
+		fc()
+		if ferr != nil {
+			s.recordSubscription(subURL, markSubError(ferr.Error()))
+			return ferr
+		}
+		text, ferr = subscriptionImportText(body)
+		if ferr != nil {
+			s.recordSubscription(subURL, markSubError(ferr.Error()))
+			return ferr
+		}
+	}
+	r, berr := nodeimport.Build(text, base)
 	if berr != nil {
+		if subURL != "" {
+			s.recordSubscription(subURL, markSubError(berr.Error()))
+		}
 		return berr
 	}
 	if r.Conflict > 0 || r.Invalid > 0 {
-		return fmt.Errorf("конфликт %d, невалидных %d — импорт не выполнен, каталог не изменён", r.Conflict, r.Invalid)
+		msg := fmt.Errorf("конфликт %d, невалидных %d — импорт не выполнен, каталог не изменён", r.Conflict, r.Invalid)
+		if subURL != "" {
+			s.recordSubscription(subURL, markSubError(msg.Error()))
+		}
+		return msg
 	}
 	catalogObjects := importCatalogObjects(r.Catalog)
 	if r.Added == 0 {
+		if subURL != "" {
+			s.recordSubscriptionSuccess(subURL, r)
+		}
 		j.ReportProgress(100, 100)
 		j.SetResult(map[string]any{
 			"operation_id": id, "added": 0, "unchanged": r.Unchanged,
@@ -287,6 +379,9 @@ func (s *Server) runConnectionImport(ctx context.Context, j *jobs.Job, id string
 		return updateErr
 	}
 	s.syncLiveCatalog(saved)
+	if subURL != "" {
+		s.recordSubscriptionSuccess(subURL, r)
+	}
 	j.ReportProgress(100, 100)
 	j.SetResult(map[string]any{
 		"operation_id": id, "added": r.Added, "unchanged": r.Unchanged,
