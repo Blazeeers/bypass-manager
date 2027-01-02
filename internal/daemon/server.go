@@ -548,6 +548,14 @@ func (s *Server) handlerFor(name string) func(params map[string]any) (map[string
 		return s.handleConnectionImportPreview
 	case "connection.import.commit":
 		return s.handleConnectionImportCommit
+	case "subscriptions.list":
+		return s.handleSubscriptionsList
+	case "subscriptions.refresh":
+		return s.handleSubscriptionsRefresh
+	case "subscriptions.patch":
+		return s.handleSubscriptionsPatch
+	case "subscriptions.remove":
+		return s.handleSubscriptionsRemove
 	case "routing.state":
 		return s.handleRoutingState
 	case "reachability.status":

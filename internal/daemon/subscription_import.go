@@ -3,6 +3,8 @@ package daemon
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,8 +27,8 @@ import (
 // перенаправлений), декодирует (base64/текст через links.DecodeSubscription)
 // и разбирает ссылки тем же nodeimport.Build, что и для вставки ссылок.
 // Запись подписки живёт в <dataDir>/subscriptions.json (0600, атомарная
-// замена): url, name, added_at, last_fetch_at, last_status, last_error,
-// node_ids, missing_node_ids, interval_hours. Полный URL (с токеном) в
+// замена): id, url, name, added_at, last_fetch_at, last_status, last_error,
+// node_ids, missing_node_ids, interval_hours, enabled. Полный URL (с токеном) в
 // журнал операций и логи не попадает — только digest и маскированные
 // тексты ошибок. Автообновление: при старте демона и далее по такту
 // (subscriptionTickEvery) записи с истёкшим интервалом (по умолчанию 6
@@ -34,7 +36,8 @@ import (
 // обновляются, новые добавляются, пропавшие помечаются в missing_node_ids
 // (не удаляются), активный узел не меняется; ошибка обновления пишется в
 // last_status/last_error, набор узлов остаётся прежним. Ручное обновление
-// — повторный connection.import.commit тем же URL.
+// — subscriptions.refresh (или повторный connection.import.commit тем же
+// URL); выключенная запись (enabled=false) в такте пропускается.
 
 const (
 	// subscriptionDefaultInterval — интервал автообновления по умолчанию.
@@ -45,8 +48,12 @@ const (
 	subscriptionFetchTimeout = subscriptions.DefaultTimeout
 )
 
-// subRecord — запись подписки (subscriptions.json).
+// subRecord — запись подписки (subscriptions.json). ID — стабильный
+// идентификатор (sha256 от URL, первые 16 hex-символов); старые записи
+// без ID получают его при загрузке. Enabled — участие в автообновлении;
+// старые записи без поля считаются включёнными (nil → true).
 type subRecord struct {
+	ID             string   `json:"id,omitempty"`
 	URL            string   `json:"url"`
 	Name           string   `json:"name,omitempty"`
 	AddedAt        int64    `json:"added_at"`
@@ -56,6 +63,20 @@ type subRecord struct {
 	NodeIDs        []string `json:"node_ids"`
 	MissingNodeIDs []string `json:"missing_node_ids,omitempty"`
 	IntervalHours  float64  `json:"interval_hours,omitempty"`
+	Enabled        *bool    `json:"enabled,omitempty"`
+}
+
+// subID — стабильный ID записи: sha256 от URL, первые 16 hex-символов
+// (сам URL не раскрывается).
+func subID(rawURL string) string {
+	sum := sha256.Sum256([]byte(rawURL))
+	return hex.EncodeToString(sum[:])[:16]
+}
+
+// subEnabled — запись участвует в автообновлении: старые записи без
+// enabled-поля считаются включёнными.
+func subEnabled(rec *subRecord) bool {
+	return rec.Enabled == nil || *rec.Enabled
 }
 
 // errSubUpdateActive — активная транзакция обновления: слияние отложено,
@@ -81,23 +102,38 @@ func (s *Server) fetchSubscriptionBody(ctx context.Context, rawURL string) ([]by
 // loadSubscriptions читает subscriptions.json; отсутствующий файл —
 // пустой список; битый файл — ошибка (вызовы не перезаписывают файл).
 func (s *Server) loadSubscriptions() ([]subRecord, error) {
+	records, _, err := s.loadSubscriptionsChecked()
+	return records, err
+}
+
+// loadSubscriptionsChecked — то же, что loadSubscriptions, плюс
+// восстановление ID старых записей (без id): changed=true означает,
+// что ID были вычислены и запись не сохранена (сохраняет вызывающий).
+func (s *Server) loadSubscriptionsChecked() ([]subRecord, bool, error) {
 	raw, err := os.ReadFile(s.subscriptionsPath())
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, nil
+			return nil, false, nil
 		}
-		return nil, err
+		return nil, false, err
 	}
 	if len(raw) > importNodesLimit {
-		return nil, fmt.Errorf("subscriptions.json больше лимита %d байт", importNodesLimit)
+		return nil, false, fmt.Errorf("subscriptions.json больше лимита %d байт", importNodesLimit)
 	}
 	var records []subRecord
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&records); err != nil {
-		return nil, fmt.Errorf("неверный subscriptions.json: %v", err)
+		return nil, false, fmt.Errorf("неверный subscriptions.json: %v", err)
 	}
-	return records, nil
+	changed := false
+	for i := range records {
+		if records[i].ID == "" {
+			records[i].ID = subID(records[i].URL)
+			changed = true
+		}
+	}
+	return records, changed, nil
 }
 
 // saveSubscriptions атомарно заменяет subscriptions.json (временный файл
@@ -142,7 +178,7 @@ func (s *Server) recordSubscription(rawURL string, mutate func(*subRecord)) {
 	}
 	rec := findSubRecord(records, rawURL)
 	if rec == nil {
-		records = append(records, subRecord{URL: rawURL, Name: subHostName(rawURL), AddedAt: time.Now().Unix()})
+		records = append(records, subRecord{ID: subID(rawURL), URL: rawURL, Name: subHostName(rawURL), AddedAt: time.Now().Unix()})
 		rec = &records[len(records)-1]
 	}
 	mutate(rec)
@@ -268,7 +304,7 @@ func (s *Server) refreshDueSubscriptions(ctx context.Context) {
 			break
 		}
 		rec := &records[i]
-		if !subDue(rec, now) {
+		if !subEnabled(rec) || !subDue(rec, now) {
 			continue
 		}
 		switch err := s.refreshSubscription(ctx, rec); {

@@ -121,14 +121,16 @@ func TestIncompleteCancellationDoesNotRepeat(t *testing.T) {
 // routing.respond: подтверждение routing.action_required; quality.test:
 // отменяемая диагностическая загрузка с бюджетом; service_catalog.import:
 // доверенный импорт пакета каталога сервисов и откат; connection.import.*:
-// предпросмотр и подтверждение импорта ссылок в приватный набор узлов).
+// предпросмотр и подтверждение импорта ссылок в приватный набор узлов;
+// subscriptions.*: управление подписками (список, ручное обновление,
+// патч, удаление)).
 func TestAllMethodsReachable(t *testing.T) {
 	s, err := NewServer(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(AllMethods()) != 81 {
-		t.Fatalf("методов = %d, хотим 81", len(AllMethods()))
+	if len(AllMethods()) != 85 {
+		t.Fatalf("методов = %d, хотим 85", len(AllMethods()))
 	}
 	for _, name := range AllMethods() {
 		_, e := s.dispatch(name, map[string]any{})
