@@ -230,6 +230,11 @@ type Server struct {
 	qualityTests       *qualityTestManager
 	qualityTestAdapter QualityTestAdapter
 	qualityTestMetered func() bool
+	// nodeCheckMu/nodeProber/nodeChecks — RPC connection.node_test (§3.4):
+	// проер проверок узлов (cmd) и ленивое состояние прогонов.
+	nodeCheckMu sync.Mutex
+	nodeProber  NodeProber
+	nodeChecks  *nodeCheckManager
 	healthMu           sync.Mutex
 	healthRunning      bool
 	// auditPending — плановый аудит маршрутов уже запущен (P1.3 heal).
@@ -536,6 +541,8 @@ func (s *Server) handlerFor(name string) func(params map[string]any) (map[string
 		return s.handleProfilesApply
 	case "connection.nodes":
 		return s.handleConnectionNodes
+	case "connection.node_test":
+		return s.handleConnectionNodeTest
 	case "connection.select":
 		return s.handleConnectionSelect
 	case "connection.start":
@@ -1646,6 +1653,9 @@ func runService(dataDir string, log *observability.Logger, updaterOnly bool, pro
 	}
 	if adapters.ComponentsDir != "" {
 		server.SetComponentsDir(adapters.ComponentsDir)
+	}
+	if adapters.NodeProber != nil {
+		server.SetNodeProber(adapters.NodeProber)
 	}
 	if err := server.Start(); err != nil {
 		return fmt.Errorf("демон не запущен: %w", err)

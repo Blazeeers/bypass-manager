@@ -129,8 +129,8 @@ func TestAllMethodsReachable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(AllMethods()) != 85 {
-		t.Fatalf("методов = %d, хотим 85", len(AllMethods()))
+	if len(AllMethods()) != 86 {
+		t.Fatalf("методов = %d, хотим 86", len(AllMethods()))
 	}
 	for _, name := range AllMethods() {
 		_, e := s.dispatch(name, map[string]any{})

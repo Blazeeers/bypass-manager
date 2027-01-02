@@ -158,7 +158,14 @@ func (s *Server) handleConnectionNodes(params map[string]any) (map[string]any, *
 		}
 		public = append(public, map[string]any{"id": obj["id"], "name": obj["name"]})
 	}
-	result := map[string]any{"nodes": observability.MaskDTO(public), "catalog_rev": rev, "config_rev": st.Revision, "active_node": st.Data["active_node"]}
+	// Проверки узлов (§3.4): последние успешные/неуспешные tcp/request
+	// по каждому узлу; пустой объект, если проверок не было. Имена узлов
+	// публичны, адреса — никогда.
+	checks := map[string]any{}
+	if raw, ok := st.Data["node_checks"].(map[string]any); ok {
+		checks = raw
+	}
+	result := map[string]any{"nodes": observability.MaskDTO(public), "catalog_rev": rev, "config_rev": st.Revision, "active_node": st.Data["active_node"], "checks": checks}
 	if advisor, ok := s.currentExecutor().(interface{ Recommendation(int) string }); ok {
 		if id := advisor.Recommendation(rev); id != "" {
 			for _, item := range public {

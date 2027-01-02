@@ -22,6 +22,9 @@ type Adapters struct {
 	// ComponentsDir — каталог компонентов (-components): приватный набор
 	// узлов (nodes.json) для connection.import.*; пусто — <dataDir>/core-components.
 	ComponentsDir string
+	// NodeProber — выполнение проверок узлов (connection.node_test, §3.4);
+	// nil — метод отвечает FEATURE_UNAVAILABLE.
+	NodeProber NodeProber
 }
 
 // ---- порты механизмов (§3.5; реализации — P0.5/P1.2/P1.5) ----

@@ -106,6 +106,9 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 	// Приватный набор узлов (connection.import.*): каталог -components;
 	// флаг не задан — exec.components пуст, демон берёт <dataDir>/core-components.
 	adapters.ComponentsDir = exec.components
+	// Проверка узлов (connection.node_test, §3.4): тот же каталог движков,
+	// что у processExecutor (exec.components, exec.registry, exec.managed).
+	adapters.NodeProber = &nodeProber{legacy: exec.components, registry: exec.registry, managed: exec.managed}
 	if err := daemon.RunWithAdapters(*dataDir, log, platformProbe(), exec, executorReaper(*dataDir, exec.liveChild), elevated, release, adapters); err != nil {
 		fmt.Fprintln(stderr, "bypass-manager serve:", err)
 		return 1
